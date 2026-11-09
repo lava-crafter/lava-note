@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.PdfBaseKey
+import com.lavacrafter.notes.ink.pdf.PdfBaseMeasurementSwitch
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRasterizer
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
@@ -384,6 +385,65 @@ class PageBackgroundRendererTest {
             renderer.close()
             root.deleteRecursively()
         }
+    }
+
+    /** Phase 9 §7 stage A: the isolated tiles-only arm requests no BASE, visible or adjacent, and still plans HIGH. */
+    @Test
+    fun measurementSwitchStopsEveryPdfBaseRequestButKeepsVisibleHigh() {
+        fun rasteredKeys(disabled: Boolean): List<com.lavacrafter.notes.ink.pdf.PdfRasterKey> {
+            val context = RuntimeEnvironment.getApplication()
+            val root = File(context.cacheDir, "pdf-base-switch-$disabled").apply { deleteRecursively(); mkdirs() }
+            val store = NoteContentFileStore(context, root)
+            File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+            val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+            val coordinator = PdfRenderCoordinator(
+                rasterizer = object : PdfRasterizer {
+                    override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                        rastered += request
+                        return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                    }
+                },
+                baseCacheBytes = 8L * 1024L * 1024L,
+                highCacheBytes = 32L * 1024L * 1024L,
+                scope = CoroutineScope(Dispatchers.Unconfined),
+            )
+            val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+            val pages = (0..2).map { index ->
+                PageContentData(pageIndex = index, type = PageContentType.PDF, sourcePath = "pdf/source.pdf",
+                    sourcePageIndex = index, sourcePageWidth = 612f, sourcePageHeight = 792f)
+            }
+            val layout = com.lavacrafter.notes.model.PageLayout.build(pageContents = pages,
+                defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f)
+            // Settled on page 1, so the settled plan also owes adjacent-page BASE for pages 0 and 2.
+            val settled = InkHistoryRenderState(
+                drawingData = null, hiddenStrokeIds = emptySet(),
+                canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(612, 400),
+                pageLayout = layout, pageGapPx = 0f,
+                viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(1f, 0f, -800f),
+                renderScaleBucket = 1f, viewportRect = RectF(0f, 800f, 612f, 1200f), stableRenderScale = 1f,
+                rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+                noteContentFileStore = store, pageBackgroundRenderer = renderer,
+            )
+            PdfBaseMeasurementSwitch.setForTest(disabled)
+            try {
+                renderer.scheduleViewport(settled)
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (System.currentTimeMillis() < deadline && coordinator.snapshot().let { it.queuedCount > 0 || it.renderingKey != null }) {
+                    Thread.sleep(10L)
+                }
+                return rastered.map { it.key }
+            } finally {
+                PdfBaseMeasurementSwitch.setForTest(false)
+                renderer.close()
+                root.deleteRecursively()
+            }
+        }
+        val withBase = rasteredKeys(disabled = false)
+        assertTrue("control arm still requests BASE: $withBase", withBase.any { it is PdfBaseKey })
+        val tilesOnly = rasteredKeys(disabled = true)
+        assertTrue("tiles-only arm requests no BASE: $tilesOnly", tilesOnly.none { it is PdfBaseKey })
+        assertTrue("tiles-only arm still rasters visible HIGH", tilesOnly.any {
+            it is com.lavacrafter.notes.ink.pdf.PdfHighTileKey && it.identity.pageIndex == 1 })
     }
 
     @Test

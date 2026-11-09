@@ -32,6 +32,7 @@ import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.hasVerifiedPdfSourceMetrics
+import com.lavacrafter.notes.ink.pdf.PdfBaseMeasurementSwitch
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfPageTileRect
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugDiagnostics
@@ -452,7 +453,7 @@ class PageBackgroundRenderer internal constructor(
                 right = visibleDocument.right - data.pageRectDocument.left,
                 bottom = visibleDocument.bottom - data.pageRectDocument.top,
             )
-            visibleBase += PdfRasterRequest.base(
+            if (!PdfBaseMeasurementSwitch.baseDisabled) visibleBase += PdfRasterRequest.base(
                 key = baseKey,
                 sourceFile = data.sourceFile,
                 pageWidthPoints = pageLocal.width,
@@ -547,7 +548,7 @@ class PageBackgroundRenderer internal constructor(
             }
         }
 
-        if (motionPlan.prefetchAdjacentBase) {
+        if (motionPlan.prefetchAdjacentBase && !PdfBaseMeasurementSwitch.baseDisabled) {
             val firstVisible = visiblePageIndices.minOrNull()
             val lastVisible = visiblePageIndices.maxOrNull()
             val demandedBaseKeys = visibleBase.mapTo(LinkedHashSet()) { it.key }
