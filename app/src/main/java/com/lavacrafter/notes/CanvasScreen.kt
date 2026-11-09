@@ -127,6 +127,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
+import com.lavacrafter.notes.canvas.ui.UnreadablePagePlaceholders
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
@@ -2013,6 +2014,13 @@ internal fun CanvasScreen(
                         // Session eviction can win the frame against disposal of this LaunchedEffect.
                         demandProbe?.finish("session-closed")
                         return@LaunchedEffect
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        // Unreadable pages come back as Failed states; only the manifest throws. Keep
+                        // what is shown instead of taking the app down from a LaunchedEffect (A3).
+                        android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
+                        demandProbe?.finish("failed")
+                        return@LaunchedEffect
                     }
                     demandProbe?.stage("demand-returned")
                     val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
@@ -2146,6 +2154,7 @@ internal fun CanvasScreen(
             selectedToolTypeProvider = { selectedToolTypeState.value },
             palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
             twoFingerScrollOnlyEnabledProvider = { twoFingerScrollOnlyEnabledState.value },
+            pageWritableProvider = { pageId -> pageId !in documentState.failedPageIds },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
@@ -2783,6 +2792,11 @@ internal fun CanvasScreen(
             )
         },
         overlayLayer = {
+            UnreadablePagePlaceholders(
+                failedPageIds = documentState.failedPageIds,
+                pageLayout = pageLayout,
+                viewportTransform = viewportTransform,
+            )
             CanvasOverlayLayer(
                 state = CanvasRouteLayerStateFactory.overlay(
                     pageLayout = pageLayout,

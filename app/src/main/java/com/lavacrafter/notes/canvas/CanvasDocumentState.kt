@@ -34,6 +34,7 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.DocumentMaterialization
 import com.lavacrafter.notes.data.DocumentPageSnapshot
+import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
@@ -68,6 +69,13 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     var layoutRevision by mutableIntStateOf(0)
         private set
     private val loadedPageIds = linkedSetOf<Long>()
+
+    /**
+     * Pages the document session could not load (#141 A3). Panes draw a placeholder over them and
+     * refuse input on them, so nothing is written to a page whose stored content is not shown.
+     */
+    var failedPageIds by mutableStateOf<Set<Long>>(emptySet())
+        private set
     private var lastMaterializedManifest: NoteManifest? = null
     private var lastMaterializedSnapshots: List<DocumentPageSnapshot> = emptyList()
 
@@ -97,6 +105,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         imageObjects.clear()
         noteBranches.clear()
         loadedPageIds.clear()
+        failedPageIds = emptySet()
         activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
         bumpLayoutRevision("clear-for-reload")
     }
@@ -116,6 +125,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.addAll(result.noteBranches)
         loadedPageIds.clear()
         loadedPageIds.addAll(result.pageContents.map(PageContentData::pageId))
+        failedPageIds = emptySet()
         activeNoteBranchId = result.activeNoteBranchId
         bumpLayoutRevision("apply-load-result")
     }
@@ -138,6 +148,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.addAll(branches)
         loadedPageIds.clear()
         loadedPageIds.addAll(content.pageContents.map(PageContentData::pageId))
+        failedPageIds = emptySet()
         activeNoteBranchId = content.branchId
         bumpLayoutRevision("apply-note-branch-content")
     }
@@ -157,6 +168,9 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     /** Returns false when the same page demand produced no document change. */
     fun applyMaterialization(materialization: DocumentMaterialization): Boolean {
         val manifest = materialization.manifest
+        // Not scene content: a page turning Failed changes no ink, only the placeholder and input.
+        val nextFailed = materialization.states.filterValues { it is DocumentPageState.Failed }.keys
+        if (failedPageIds != nextFailed) failedPageIds = nextFailed.toSet()
         if (lastMaterializedManifest == manifest &&
             lastMaterializedSnapshots.size == materialization.readyPages.size &&
             lastMaterializedSnapshots.indices.all { index ->
@@ -236,6 +250,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         mathWidgets.clear()
         imageObjects.clear()
         loadedPageIds.clear()
+        failedPageIds = emptySet()
         bumpLayoutRevision("clear-heavyweight-state")
     }
 
