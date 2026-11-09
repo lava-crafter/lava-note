@@ -765,14 +765,22 @@ internal class CanvasMeasurementRecorder(
         }
         committed.panes.forEach { pane ->
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
-            if (cold["status"] != "pending" || identities[pane.identity.ownerId] != pane.identity) return@forEach
-            if (cold["target"] != pane.identity.asMap() || frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
+            val registered = identities[pane.identity.ownerId] ?: return@forEach
+            // Same view and content as registered, and as the cold target (Phase 9 §5): a demand revision that
+            // moved on after this frame republishes a demand and draws nothing when no pixel changes, so the
+            // frame that shows it never commits until the next real render (Phase 8B §8.3, Phase 9 §5.1).
+            if (cold["status"] != "pending" || !registered.sameViewAndContent(pane.identity)) return@forEach
+            if (!sameViewAndContent(cold["target"], pane.identity) || frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
             if (cold["firstContentFrameAtNanos"] == null && pane.layers.any { it.contentValid && it.highArea + it.nearHighArea + it.lowArea > 0 }) {
                 cold["firstContentFrameAtNanos"] = atNanos
             }
             if (pane.layers.any { it.applicability == "unknown" || it.missingArea > 0 || !it.contentValid }) cold["missingUntilNanos"] = atNanos
             else if (cold["firstNoMissingFrameAtNanos"] == null && pane.layers.any { it.applicability == "applicable" }) cold["firstNoMissingFrameAtNanos"] = atNanos
             if (pane.complete) {
+                cold["completionBasis"] = if (pane.identity == registered) "exact" else "demand-revision-only"
+                cold["registeredTarget"] = registered.asMap()
+                // The target is the identity the completing frame showed, so the record stays self-consistent.
+                cold["target"] = pane.identity.asMap()
                 cold["firstJointHighFrameAtNanos"] = atNanos
                 cold["frameToken"] = frameToken
                 cold["status"] = "completed"
@@ -864,6 +872,9 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun stop(id: Long) = stops[id]?.let { it.copy(publicationStages = LinkedHashMap(it.publicationStages)) }
     @Synchronized fun hasPendingStops() = stops.values.any { it.status == "pending" }
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
+    /** Status of the newest cold view of [ownerId] requested by the workload started at [workloadId], or null. */
+    @Synchronized fun coldViewStatus(workloadId: Long, ownerId: String): String? =
+        coldViews.values.lastOrNull { it["workloadId"] == workloadId && it["ownerId"] == ownerId }?.get("status") as? String
     @Synchronized fun ownerIdentities() = identities.values.toList()
     /** A previous traversal cannot satisfy a newly requested profile work window. */
     @Synchronized fun jointHighFrameAfter(atNanos: Long, owners: Set<String>): Map<String, Any?>? {
@@ -1029,6 +1040,14 @@ internal class CanvasMeasurementRecorder(
         }
     }
     private fun activeColdView(ownerId: String) = activeColdViews[ownerId]?.let(coldViews::get)
+    /** [CanvasMeasurementIdentity.sameViewAndContent] against a cold target stored as its map. */
+    private fun sameViewAndContent(target: Any?, identity: CanvasMeasurementIdentity): Boolean {
+        val map = target as? Map<*, *> ?: return false
+        val current = identity.asMap()
+        return map.keys == current.keys && current.all { (key, value) ->
+            key == "pdfDemandRevision" || key == "inkDemandRevision" || map[key] == value
+        }
+    }
     private fun terminateColdView(ownerId: String, status: String, reason: String, time: Long) {
         activeColdView(ownerId)?.takeIf { it["status"] == "pending" }?.let {
             it["status"] = status; it["terminalAtNanos"] = time; it["failureReason"] = reason

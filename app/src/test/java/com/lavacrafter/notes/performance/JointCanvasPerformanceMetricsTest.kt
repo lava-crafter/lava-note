@@ -554,6 +554,40 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.hasPendingMeasurements())
     }
 
+    @Test fun coldViewCompletesOnAFrameWhoseOnlyDifferenceIsAnOlderDemandRevision() {
+        // Phase 9 §5.1: the full-HIGH frame commits, then a demand revision moves on and the redraw that
+        // shows it changes no pixel, so it never commits. The view is visibly complete at the first commit.
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val shown = identity(); r.updateIdentity(shown)
+        r.recordPane(1, pane(shown, pdf = layer("pdf", complete = false)), 110); r.frameCommitted(1, 120)
+        val newer = shown.copy(inkDemandRevision = 2L)
+        r.recordPane(2, pane(shown), 130)
+        r.updateIdentity(newer)
+        r.frameCommitted(2, 140)
+        val cold = (r.snapshot()["coldViews"] as List<*>).single() as Map<*, *>
+        assertEquals("completed", cold["status"])
+        assertEquals("demand-revision-only", cold["completionBasis"])
+        assertEquals(120L, cold["firstContentFrameAtNanos"])
+        assertEquals(140L, cold["firstJointHighFrameAtNanos"])
+        assertEquals(shown.asMap(), cold["target"])
+        assertEquals(newer.asMap(), cold["registeredTarget"])
+    }
+
+    @Test fun coldViewDoesNotCompleteOnAFrameOfAnotherView() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val before = identity(); r.updateIdentity(before)
+        r.recordPane(1, pane(before), 110)
+        r.updateIdentity(before.copy(viewport = QualityRect(0.0, 5.0, 10.0, 15.0), viewportGeneration = 2))
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals(listOf("superseded", "pending"), cold.map { it["status"] })
+        assertNull(cold.last()["firstContentFrameAtNanos"])
+    }
+
     @Test fun geometryBeforeLayoutIsNotAColdViewOrExpectedPane() {
         val r = CanvasMeasurementRecorder(clock)
         r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open", "startedAtNanos" to 100L))
