@@ -91,7 +91,7 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
                     }.let(PdfBackendRenderResult::Success)
                 }
             },
-            baseCacheBytes = capBytes, highCacheBytes = capBytes, memoryAllocator = allocator,
+            highCacheBytes = capBytes, memoryAllocator = allocator,
             memoryOwnerId = "device-mixed-pdf-pane",
         )
         val history = HistoryRenderCoordinator(
@@ -136,7 +136,7 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
             pdf.acquireDrawPass().use {
                 val snapshot = pdf.getHigh(pdfKey)!!
                 val token = pdf.selectPresentation(1L, pdfIdentity, sourceRevision, pageRect, pageRect,
-                    com.lavacrafter.notes.ink.pdf.PdfBaseKey(pdfIdentity, sourceRevision), true)!!
+                    true)!!
                 val frame = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
                 try {
                     Canvas(frame).drawBitmap(snapshot.bitmap, null, Rect(0, 0, 256, 256), null)
@@ -193,7 +193,6 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
                         )
                     }
                 },
-                baseCacheBytes = capBytes,
                 highCacheBytes = capBytes,
                 memoryAllocator = allocator,
                 memoryOwnerId = "device-pdf-pane-$paneCount-$pane",

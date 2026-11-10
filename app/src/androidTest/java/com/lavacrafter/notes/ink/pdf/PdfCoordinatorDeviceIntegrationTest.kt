@@ -37,12 +37,6 @@ class PdfCoordinatorDeviceIntegrationTest {
     fun realBitmapRendersCachesEvictsAndRecyclesSafely() {
         val revision = PdfSourceRevision.from(source)
         val identity = PdfPageIdentity(33L, source.absolutePath, 0)
-        val baseRequest = PdfRasterRequest.base(
-            key = PdfBaseKey(identity, revision),
-            sourceFile = source,
-            pageWidthPoints = 612f,
-            pageHeightPoints = 792f,
-        )
         val pageRect = PdfPageTileRect(0f, 0f, 612f, 792f)
         val firstHigh = PdfRasterRequest.highTile(
             key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0),
@@ -57,23 +51,16 @@ class PdfCoordinatorDeviceIntegrationTest {
         val rasterizer = PdfPdfiumRasterizer(context)
         val coordinator = PdfRenderCoordinator(
             rasterizer = rasterizer,
-            baseCacheBytes = 2L * 1024L * 1024L,
             highCacheBytes = 1_100_000L,
         )
         var coordinatorClosed = false
         try {
             coordinator.publishDemand(
-                PdfTileDemand(1L, visibleBase = listOf(baseRequest), visibleHigh = listOf(firstHigh)),
+                PdfTileDemand(1L, visibleHigh = listOf(firstHigh)),
             )
-            assertTrue(eventually {
-                coordinator.state(baseRequest.key) == PdfRasterState.CACHED &&
-                    coordinator.state(firstHigh.key) == PdfRasterState.CACHED
-            })
-            val base = requireNotNull(coordinator.getBase(baseRequest.key as PdfBaseKey))
+            assertTrue(eventually { coordinator.state(firstHigh.key) == PdfRasterState.CACHED })
             val first = requireNotNull(coordinator.getHigh(firstHigh.key as PdfHighTileKey))
-            assertFalse(base.bitmap.isRecycled)
             assertFalse(first.bitmap.isRecycled)
-            assertTrue(Color.alpha(base.bitmap.getPixel(90, 90)) > 0)
             assertEquals(Color.BLUE, first.bitmap.getPixel(120, 120))
 
             val drawPass = coordinator.acquireDrawPass()
@@ -87,17 +74,16 @@ class PdfCoordinatorDeviceIntegrationTest {
             val second = requireNotNull(coordinator.getHigh(secondHigh.key as PdfHighTileKey))
             coordinator.close()
             coordinatorClosed = true
-            assertTrue(base.bitmap.isRecycled)
             assertTrue(second.bitmap.isRecycled)
 
             // Closing the source handle must allow a clean reopen and another native raster.
             val reopenRasterizer = PdfPdfiumRasterizer(context)
             try {
-                val opened = reopenRasterizer.rasterize(baseRequest) { false }
+                val opened = reopenRasterizer.rasterize(firstHigh) { false }
                 assertTrue(opened is PdfBackendRenderResult.Success)
                 (opened as PdfBackendRenderResult.Success).bitmap.recycle()
                 reopenRasterizer.closeSource(revision)
-                val reopened = reopenRasterizer.rasterize(baseRequest) { false }
+                val reopened = reopenRasterizer.rasterize(firstHigh) { false }
                 assertTrue(reopened is PdfBackendRenderResult.Success)
                 (reopened as PdfBackendRenderResult.Success).bitmap.recycle()
             } finally {

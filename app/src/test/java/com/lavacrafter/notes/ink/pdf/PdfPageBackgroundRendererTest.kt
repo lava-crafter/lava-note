@@ -176,7 +176,6 @@ class PdfPageBackgroundRendererTest {
             pageContentUpdatedAt = 123L,
             identity = identity,
             sourceRevision = revision,
-            baseKey = PdfBaseKey(identity, revision),
             viewportId = 8L,
             viewportGeneration = 12L,
             demandRevision = 5L,

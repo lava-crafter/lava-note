@@ -101,7 +101,7 @@ class RenderBitmapLifetimeDeviceTest {
                 return PdfBackendRenderResult.Success(bitmap) // Deliberately non-cancellable native-like output.
             }
         }
-        val coordinator = PdfRenderCoordinator(worker, allocator.capBytes, allocator.capBytes, memoryAllocator = allocator)
+        val coordinator = PdfRenderCoordinator(worker, allocator.capBytes, memoryAllocator = allocator)
         val pass = coordinator.acquireDrawPass()
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(raster)))

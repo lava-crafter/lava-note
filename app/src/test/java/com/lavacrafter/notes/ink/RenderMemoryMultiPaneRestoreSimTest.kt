@@ -75,7 +75,7 @@ class RenderMemoryMultiPaneRestoreSimTest {
                         return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx,
                             Bitmap.Config.ARGB_8888).also { synchronized(allocated) { allocated += it } })
                     }
-                }, cap, cap, scope = pdfScope, memoryAllocator = allocator,
+                }, cap, scope = pdfScope, memoryAllocator = allocator,
                     memoryOwnerId = "pane$i-pdf"),
                 HistoryRenderCoordinator(HistoryRasterizer { request, _ ->
                     HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx,

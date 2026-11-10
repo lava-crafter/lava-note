@@ -48,7 +48,6 @@ internal data class PdfMotionPlan(
     val retainPendingVisibleHigh: Boolean,
     val guardPolicy: PdfTileGuardPolicy,
     val holdStableScaleBucket: Boolean,
-    val prefetchAdjacentBase: Boolean,
 )
 
 /**
@@ -67,47 +66,40 @@ internal object PdfMotionPolicy {
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.ONE_RING,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = true,
         )
         PdfViewportMotionState.SMALL_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.MEDIUM_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.ZOOM_UNSETTLED -> PdfMotionPlan(
             enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = true,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.REALTIME_INK -> PdfMotionPlan(
             enqueueNewVisibleHigh = false,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         }
         return if (speculativeWorkAllowed) plan else plan.copy(
             guardPolicy = PdfTileGuardPolicy.NONE,
-            prefetchAdjacentBase = false,
         )
     }
 

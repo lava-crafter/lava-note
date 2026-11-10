@@ -102,9 +102,6 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         return result
     }
 
-    fun evictGuard(guardKeys: Set<K>, protectedKeys: Set<K>): Int =
-        evictMatching(protectedKeys) { it in guardKeys }
-
     fun evictUnprotected(protectedKeys: Set<K>): Int = evictMatching(protectedKeys) { true }
 
     fun trimToBytes(targetBytes: Long, protectedKeys: Set<K>): Int {
@@ -222,12 +219,6 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         }?.value
     }
 }
-
-internal class PdfBaseCache(
-    budgetBytes: Long,
-    recycleGuard: PdfBitmapRecycleGuard,
-    onEntryRemoved: (PdfBitmapSnapshot<PdfBaseKey>) -> Unit = {},
-) : PdfBitmapCache<PdfBaseKey>(budgetBytes, recycleGuard, preferGuardVictims = false, onEntryRemoved)
 
 internal class PdfHighTileCache(
     budgetBytes: Long,

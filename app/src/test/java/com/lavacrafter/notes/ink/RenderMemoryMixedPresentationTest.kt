@@ -67,7 +67,7 @@ class RenderMemoryMixedPresentationTest {
         val pdf = PdfRenderCoordinator(object : PdfRasterizer {
             override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean) =
                 PdfBackendRenderResult.Success(bitmap(request.widthPx, request.heightPx, Color.BLUE))
-        }, cap, newPdf.sumOf { it.estimatedBytes },
+        }, newPdf.sumOf { it.estimatedBytes },
             scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "mixed-pdf")
         val ink = HistoryRenderCoordinator(HistoryRasterizer { request, _ ->
             HistoryRasterResult.Success(bitmap(request.widthPx, request.heightPx, Color.GREEN), emptySet())
@@ -95,7 +95,7 @@ class RenderMemoryMixedPresentationTest {
             HistoryTileDemand(revision, 1, content, HistoryScaleBucketId(1_000), visibleHigh = requests))
         fun drawPdf() {
             val token = pdf.selectPresentation(pdf.snapshot().demandRevision, pdfIdentity, revision,
-                pdfPage, pdfPage, PdfBaseKey(pdfIdentity, revision), true)!!
+                pdfPage, pdfPage, true)!!
             val canvas = Canvas(pdfFrame)
             pdfFrame.eraseColor(Color.TRANSPARENT)
             val claimed = mutableListOf<QualityRect>()
@@ -220,7 +220,7 @@ class RenderMemoryMixedPresentationTest {
                 pdfCalls += 1
                 return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
             }
-        }, cap, cap, scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "fair-pdf")
+        }, cap, scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "fair-pdf")
         val guardPane = ink(guardDispatcher, "fair-guard-pane") { guardCalls += 1 }
         val visiblePane = ink(visibleDispatcher, "fair-visible-pane") {}
         try {

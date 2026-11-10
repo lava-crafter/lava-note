@@ -7,8 +7,6 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
-import com.lavacrafter.notes.ink.pdf.PdfBaseKey
-import com.lavacrafter.notes.ink.pdf.PdfBaseMeasurementSwitch
 import com.lavacrafter.notes.ink.pdf.PdfPageIdentity
 import com.lavacrafter.notes.ink.pdf.PdfRasterizer
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
@@ -81,7 +79,7 @@ class PageBackgroundRendererTest {
                 else drawScene(canvas)
                 return PdfBackendRenderResult.Success(bitmap)
             }
-        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+        }, highCacheBytes = 16L * 1024 * 1024,
             scope = CoroutineScope(Dispatchers.Unconfined))
         val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
         val content = PageContentData(pageIndex = 0, type = PageContentType.PDF,
@@ -166,7 +164,6 @@ class PageBackgroundRendererTest {
                     return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
                 }
             },
-            baseCacheBytes = 8L * 1024L * 1024L,
             highCacheBytes = 8L * 1024L * 1024L,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
@@ -235,7 +232,6 @@ class PageBackgroundRendererTest {
                     return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
                 }
             },
-            baseCacheBytes = 8L * 1024L * 1024L,
             highCacheBytes = 32L * 1024L * 1024L,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
@@ -344,7 +340,6 @@ class PageBackgroundRendererTest {
                     return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
                 }
             },
-            baseCacheBytes = 8L * 1024L * 1024L,
             highCacheBytes = 32L * 1024L * 1024L,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
@@ -380,19 +375,20 @@ class PageBackgroundRendererTest {
             renderer.scheduleViewport(moving)
             assertTrue("page 1 is not visible", coordinator.visibleHighKeys(nextPage).isEmpty())
             assertTrue("its entering band is rastered as guard HIGH", settle())
-            assertTrue("no BASE for the band", rastered.none { it.key == PdfBaseKey(nextPage, it.key.sourceRevision) })
+            assertTrue("only fixed tiles for the band", rastered.filter { it.key.identity == nextPage }.all {
+                it.widthPx <= (it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey).fixedTileEdgePx })
         } finally {
             renderer.close()
             root.deleteRecursively()
         }
     }
 
-    /** Phase 9 §7 stage A: the isolated tiles-only arm requests no BASE, visible or adjacent, and still plans HIGH. */
+    /** Phase 9 stage C: a settled view rasters fixed HIGH tiles only; no whole-page raster for it or its neighbours. */
     @Test
-    fun measurementSwitchStopsEveryPdfBaseRequestButKeepsVisibleHigh() {
-        fun rasteredKeys(disabled: Boolean): List<com.lavacrafter.notes.ink.pdf.PdfRasterKey> {
+    fun settledScheduleRastersOnlyFixedTilesOfTheVisiblePage() {
+        fun rastered(): List<PdfRasterRequest> {
             val context = RuntimeEnvironment.getApplication()
-            val root = File(context.cacheDir, "pdf-base-switch-$disabled").apply { deleteRecursively(); mkdirs() }
+            val root = File(context.cacheDir, "pdf-settled-tiles").apply { deleteRecursively(); mkdirs() }
             val store = NoteContentFileStore(context, root)
             File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
             val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
@@ -403,7 +399,6 @@ class PageBackgroundRendererTest {
                         return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
                     }
                 },
-                baseCacheBytes = 8L * 1024L * 1024L,
                 highCacheBytes = 32L * 1024L * 1024L,
                 scope = CoroutineScope(Dispatchers.Unconfined),
             )
@@ -414,7 +409,7 @@ class PageBackgroundRendererTest {
             }
             val layout = com.lavacrafter.notes.model.PageLayout.build(pageContents = pages,
                 defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f)
-            // Settled on page 1, so the settled plan also owes adjacent-page BASE for pages 0 and 2.
+            // Settled on page 1; before Phase 9 the settled plan also owed adjacent-page BASE for pages 0 and 2.
             val settled = InkHistoryRenderState(
                 drawingData = null, hiddenStrokeIds = emptySet(),
                 canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(612, 400),
@@ -424,53 +419,48 @@ class PageBackgroundRendererTest {
                 rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
                 noteContentFileStore = store, pageBackgroundRenderer = renderer,
             )
-            PdfBaseMeasurementSwitch.setForTest(disabled)
             try {
                 renderer.scheduleViewport(settled)
                 val deadline = System.currentTimeMillis() + 2_000L
                 while (System.currentTimeMillis() < deadline && coordinator.snapshot().let { it.queuedCount > 0 || it.renderingKey != null }) {
                     Thread.sleep(10L)
                 }
-                return rastered.map { it.key }
+                return rastered.toList()
             } finally {
-                PdfBaseMeasurementSwitch.setForTest(false)
                 renderer.close()
                 root.deleteRecursively()
             }
         }
-        val withBase = rasteredKeys(disabled = false)
-        assertTrue("control arm still requests BASE: $withBase", withBase.any { it is PdfBaseKey })
-        val tilesOnly = rasteredKeys(disabled = true)
-        assertTrue("tiles-only arm requests no BASE: $tilesOnly", tilesOnly.none { it is PdfBaseKey })
-        assertTrue("tiles-only arm still rasters visible HIGH", tilesOnly.any {
-            it is com.lavacrafter.notes.ink.pdf.PdfHighTileKey && it.identity.pageIndex == 1 })
+        val requests = rastered()
+        assertTrue("every raster is one fixed tile: $requests", requests.isNotEmpty() && requests.all {
+            val key = it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey
+            it.widthPx <= key.fixedTileEdgePx && it.heightPx <= key.fixedTileEdgePx })
+        assertTrue("visible HIGH is rastered", requests.any { it.key.identity.pageIndex == 1 })
     }
 
     @Test
     fun subTileViewportSamplesDoNotChangePdfRasterWork() {
         val source = File("/notes/7/pdf/document.pdf")
         val revision = PdfSourceRevision(source.absolutePath, 1_024L, 200L)
-        val request = PdfRasterRequest.base(
-            PdfBaseKey(PdfPageIdentity(7L, "pdf/document.pdf", 3), revision),
+        val request = PdfRasterRequest.highTile(
+            com.lavacrafter.notes.ink.pdf.PdfHighTileKey(PdfPageIdentity(7L, "pdf/document.pdf", 3), revision,
+                PdfScaleBucketId(2_000), 0, 0),
             source,
-            1_000f,
-            1_400f,
+            com.lavacrafter.notes.ink.pdf.PdfPageTileRect(0f, 0f, 1_000f, 1_400f),
         )
         val signature = PageBackgroundRenderer.PdfDemandSignature(
             viewportId = 8L,
             viewportGeneration = 12L,
             motionState = PdfViewportMotionState.SETTLED,
             selectedBucket = PdfScaleBucketId(2_000),
-            visibleBase = listOf(request),
-            visibleHigh = emptyList(),
+            visibleHigh = listOf(request),
             guardHigh = emptyList(),
-            nearPageBase = emptyList(),
         )
 
         assertTrue(signature.sameRasterWorkAs(signature.copy(viewportGeneration = 13L)))
         assertFalse(signature.sameRasterWorkAs(signature.copy(viewportId = 9L)))
         assertFalse(signature.sameRasterWorkAs(signature.copy(selectedBucket = PdfScaleBucketId(1_600))))
-        assertFalse(signature.sameRasterWorkAs(signature.copy(visibleBase = emptyList())))
+        assertFalse(signature.sameRasterWorkAs(signature.copy(visibleHigh = emptyList())))
     }
 
     @Test
@@ -552,7 +542,7 @@ class PageBackgroundRendererTest {
         val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
             override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
                 PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
-        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+        }, highCacheBytes = 16L * 1024 * 1024,
             scope = CoroutineScope(Dispatchers.Unconfined))
         val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
         val content = PageContentData(pageIndex = 0, type = PageContentType.PDF,
@@ -581,7 +571,7 @@ class PageBackgroundRendererTest {
         try {
             val before = outcomes().single()
             assertEquals("no-plan", before["outcome"])
-            assertEquals(false, before["baseDrawn"])
+            assertFalse("no BASE field after Phase 9", before.containsKey("baseDrawn"))
             assertNull(before["planMatchesViewport"])
 
             renderer.scheduleViewport(state)
@@ -605,7 +595,7 @@ class PageBackgroundRendererTest {
         val coordinator = PdfRenderCoordinator(rasterizer = object : PdfRasterizer {
             override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult =
                 PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
-        }, baseCacheBytes = 16L * 1024 * 1024, highCacheBytes = 16L * 1024 * 1024,
+        }, highCacheBytes = 16L * 1024 * 1024,
             scope = CoroutineScope(Dispatchers.Unconfined))
         val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
         val original = PageContentData(pageIndex = 0, type = PageContentType.PDF,

@@ -59,7 +59,6 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasPerformanceSnapshot
 import com.lavacrafter.notes.performance.RenderAllocationProbe
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
-import com.lavacrafter.notes.ink.pdf.PdfBaseMeasurementSwitch
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -447,8 +446,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
 
         // Phase 9 isolated tiles-only arm (record §7 stage A): set once, before any note opens.
-        if (intent.getBooleanExtra("pdfBaseDisabled", false)) PdfBaseMeasurementSwitch.disableBaseForMeasurement()
-        event("pdf-base-mode", mapOf("pdfBaseMode" to PdfBaseMeasurementSwitch.mode))
+        // Phase 9 deleted the canvas PDF BASE; the old measurement switch has nothing left to turn off.
+        require(!intent.hasExtra("pdfBaseDisabled")) { "pdfBaseDisabled: the canvas PDF BASE no longer exists" }
+        event("pdf-base-mode", mapOf("pdfBaseMode" to PDF_BASE_MODE))
 
         if (memoryMode) {
             runMemoryAcceptance(fixtures)
@@ -575,7 +575,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 writeMeasurementCheckpoint()
                 event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "cold-view",
                     "jointFixture" to requested, "coldOpens" to opens, "coldJumps" to jumps,
-                    "pdfBaseMode" to PdfBaseMeasurementSwitch.mode, "refreshRateHz" to display?.refreshRate))
+                    "pdfBaseMode" to PDF_BASE_MODE, "refreshRateHz" to display?.refreshRate))
                 return
             }
             if (intent.getStringExtra("focusedKind") == "motion-v2") {
@@ -948,7 +948,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "persistedStrokes" to fixture["strokeCount"], "pdfPages" to fixture["pageCount"]),
             "observedVisibleContent" to mapOf("state" to "not-yet-sampled"),
             "trajectoryId" to trajectory, "startedAtNanos" to SystemClock.elapsedRealtimeNanos(),
-            "pdfBaseMode" to PdfBaseMeasurementSwitch.mode,
+            "pdfBaseMode" to PDF_BASE_MODE,
         )
         CanvasPerformanceMetrics.measurement?.workload(value)
         return value
@@ -3667,6 +3667,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private companion object {
+        /** Workload field kept so judges can tell builds apart; "enabled"/"disabled-for-measurement" were Phase 9 stage B. */
+        const val PDF_BASE_MODE = "deleted"
         const val EXTRA_RUN_ID = "runId"
         const val EXTRA_ITERATION = "iteration"
         const val EXTRA_TARGET_REFRESH_HZ = "targetRefreshHz"

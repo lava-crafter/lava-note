@@ -22,16 +22,11 @@ internal value class PdfScaleBucketId(val scalePermille: Int) : Comparable<PdfSc
     }
 }
 
+/** Canvas PDF rasters are HIGH tiles only; the whole-page BASE was deleted in Phase 9. */
 internal sealed interface PdfRasterKey {
     val identity: PdfPageIdentity
     val sourceRevision: PdfSourceRevision
 }
-
-@Serializable
-internal data class PdfBaseKey(
-    override val identity: PdfPageIdentity,
-    override val sourceRevision: PdfSourceRevision,
-) : PdfRasterKey
 
 @Serializable
 internal data class PdfHighTileKey(

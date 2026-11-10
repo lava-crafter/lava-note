@@ -211,9 +211,9 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         } finally { addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started) }
     }
     /** Why one page drew what it drew; observation only, bounded so a frame cannot grow unboundedly. */
-    fun pageOutcome(pageIndex: Int, outcome: String, baseDrawn: Boolean, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
+    fun pageOutcome(pageIndex: Int, outcome: String, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
         if (pageOutcomes.size >= MAX_PAGE_OUTCOMES) return
-        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome, "baseDrawn" to baseDrawn,
+        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome,
             "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
     }
     /** Target tiles this frame did not draw at target density, and where each one stands (Phase 7 §17.51). */
