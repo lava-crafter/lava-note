@@ -588,6 +588,22 @@ class JointCanvasPerformanceMetricsTest {
         assertNull(cold.last()["firstContentFrameAtNanos"])
     }
 
+    /** Phase 9 record §12: a cold jump's view follows the jump to its destination, timed from the jump command. */
+    @Test fun coldJumpFollowsTheViewToWhereTheJumpLands() {
+        val r = CanvasMeasurementRecorder(clock)
+        val before = identity(); r.updateIdentity(before)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "cold-raster",
+            "trajectoryId" to "cold-jump-v1", "startedAtNanos" to 100L))
+        val landed = before.copy(viewport = QualityRect(0.0, 500.0, 10.0, 510.0), viewportGeneration = 2)
+        r.updateIdentity(landed)
+        r.recordPane(1, pane(landed), 110)
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals("completed", cold.last()["status"])
+        assertEquals(100L, cold.last()["requestedAtNanos"])
+        assertEquals(landed.asMap()["viewport"], (cold.last()["target"] as Map<*, *>)["viewport"])
+    }
+
     @Test fun geometryBeforeLayoutIsNotAColdViewOrExpectedPane() {
         val r = CanvasMeasurementRecorder(clock)
         r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open", "startedAtNanos" to 100L))

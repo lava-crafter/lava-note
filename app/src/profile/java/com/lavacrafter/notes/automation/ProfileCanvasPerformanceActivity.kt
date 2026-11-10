@@ -1377,17 +1377,26 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
     }
 
-    /** Waits until the cold view this workload requested for [session] has a terminal status; returns it, or "pending". */
-    private suspend fun awaitColdViewTerminal(workload: Map<String, Any?>, session: ProfileCanvasAutomationSession): String {
+    /**
+     * Waits until the newest cold view (link) this workload requested for [session] is terminal and no newer link
+     * has appeared for [COLD_VIEW_QUIET_MS]: content that keeps loading after a first completion retargets the
+     * view, and the sample is the view the user ends on (Phase 9 record §12). Returns its status, or the last seen.
+     */
+    private suspend fun awaitColdViewTerminal(workload: MutableMap<String, Any?>, session: ProfileCanvasAutomationSession): String {
         val requested = workload["startedAtNanos"] as Long
-        var status: String? = null
-        awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS + 250L) {
+        var latest: Pair<Long, String>? = null
+        var terminalSince = 0L
+        val settled = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS + 250L + COLD_VIEW_QUIET_MS) {
             val measurement = CanvasPerformanceMetrics.measurement
             measurement?.expire()
-            status = measurement?.coldViewStatus(requested, session.sessionId)
-            status != null && status != "pending"
+            val now = SystemClock.elapsedRealtime()
+            val seen = measurement?.latestColdView(requested, session.sessionId)
+            if (seen != latest) { latest = seen; terminalSince = now }
+            seen != null && seen.second != "pending" && now - terminalSince >= COLD_VIEW_QUIET_MS
         }
-        return status ?: "missing"
+        workload["coldViewQuiet"] = settled
+        workload["coldViewQuietMs"] = COLD_VIEW_QUIET_MS
+        return latest?.second ?: "missing"
     }
 
     private suspend fun eraseOnce(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
@@ -3687,6 +3696,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val COLD_JUMP_PAGES = 2 to 21
         /** Fixed quiet time after the UI_HIDDEN dispatch so its launched evictions run before the next open. */
         const val COLD_OPEN_QUIET_MS = 300L
+        const val COLD_VIEW_QUIET_MS = 500L
         /** Phase 9 §10.5 option A: bound on waiting for the cleared current view before a cold input; recorded, not forced. */
         const val COLD_INPUT_REFILL_TIMEOUT_MS = 5_000L
         const val REPAIR_TRANSITION_TIMEOUT_MS = 3_000L

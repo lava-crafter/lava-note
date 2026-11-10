@@ -598,8 +598,11 @@ internal class CanvasMeasurementRecorder(
             // Initial layout/source/materialization can change before a note has its first useful
             // frame. Preserve those invalid targets, then observe the ready target from the SAME
             // open request time; do not reset the first-open clock or lose the load entirely.
+            // A programmatic cold jump (Phase 9 record §12) likewise follows the view to where the
+            // jump lands, timed from the jump command.
             if (currentWorkload["trajectoryId"] == "first-open-v1" ||
-                currentWorkload["cacheState"] == "first-open") beginColdView(identity)
+                currentWorkload["cacheState"] == "first-open" ||
+                currentWorkload["trajectoryId"] == "cold-jump-v1") beginColdView(identity)
             stops.values.filter { it.status == "pending" && identity.ownerId in it.expectedOwners }.forEach {
                 terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock(), changed)
             }
@@ -874,7 +877,13 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
     /** Status of the newest cold view of [ownerId] requested by the workload started at [workloadId], or null. */
     @Synchronized fun coldViewStatus(workloadId: Long, ownerId: String): String? =
-        coldViews.values.lastOrNull { it["workloadId"] == workloadId && it["ownerId"] == ownerId }?.get("status") as? String
+        latestColdView(workloadId, ownerId)?.second
+
+    /** The newest cold view (link) this workload requested for [ownerId]: its id and status. */
+    @Synchronized fun latestColdView(workloadId: Long, ownerId: String): Pair<Long, String>? =
+        coldViews.values.lastOrNull { it["workloadId"] == workloadId && it["ownerId"] == ownerId }?.let {
+            (it["coldViewId"] as Long) to (it["status"] as String)
+        }
     @Synchronized fun ownerIdentities() = identities.values.toList()
     /** A previous traversal cannot satisfy a newly requested profile work window. */
     @Synchronized fun jointHighFrameAfter(atNanos: Long, owners: Set<String>): Map<String, Any?>? {
