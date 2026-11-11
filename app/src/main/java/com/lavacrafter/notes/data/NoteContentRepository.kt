@@ -85,7 +85,11 @@ class NoteContentRepository(
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
     )
     private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
-    private val strokeIdsReservedForNotes = ConcurrentHashMap.newKeySet<Long>()
+    /**
+     * Branches, by note, whose persisted stroke IDs [strokeManager] has been moved past. A branch
+     * neither copy of which could be read stays out, so the next reservation reads it again.
+     */
+    private val strokeIdsReservedForBranches = ConcurrentHashMap<Long, MutableSet<String>>()
     private val previewGenerator = NotePreviewGenerator(context, fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
     private val liveDocumentSessions = ConcurrentHashMap<Long, MutableSet<PageBackedDocumentSession>>()
@@ -938,7 +942,7 @@ class NoteContentRepository(
         } finally {
             mutexFor(noteId).markWritten()
         }
-        strokeIdsReservedForNotes.remove(noteId)
+        strokeIdsReservedForBranches.remove(noteId)
     }
 
     override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
@@ -947,7 +951,7 @@ class NoteContentRepository(
         } finally {
             mutexFor(targetNoteId).markWritten()
         }
-        strokeIdsReservedForNotes.remove(targetNoteId)
+        strokeIdsReservedForBranches.remove(targetNoteId)
     }
 
     /** The marker is installed before any legacy append and removed only after page publication. */
@@ -1230,26 +1234,40 @@ class NoteContentRepository(
 
     /** Reserve IDs from every branch before a partially loaded document can accept new ink. */
     private fun reservePersistedStrokeIdsLocked(noteId: Long, branches: List<NoteBranchMeta>) {
-        if (noteId in strokeIdsReservedForNotes) return
-        val maximum = branches.maxOfOrNull { branch ->
-            val branchId = branch.branchId
+        val reserved = strokeIdsReservedForBranches.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
+        val pending = branches.map(NoteBranchMeta::branchId).filterNot(reserved::contains)
+        if (pending.isEmpty()) return
+        val maximumByBranch = pending.mapNotNull { branchId ->
             try {
-                if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                    withPageStoreRecoveryLocked(noteId, branchId) {
-                        branchPageStore.readManifest(noteId, branchId).strokePageIndex.keys.maxOrNull() ?: 0
-                    }
-                } else {
-                    strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
-                }
+                branchId to persistedStrokeIdMaximumLocked(noteId, branchId)
             } catch (damage: StorageCorruptionException) {
-                // An unreadable branch must not keep the others from opening (A3). Its strokes
-                // cannot be shown or extended either, so their IDs cannot collide with new ones yet.
+                // An unreadable branch must not keep the others from opening (A3). It is left
+                // unreserved: opening it, or any later reservation, reads it again first.
                 android.util.Log.e(TAG, "Stroke IDs of an unreadable branch skipped noteId=$noteId branchId=$branchId", damage)
-                0
+                null
             }
-        } ?: 0
-        strokeManager.ensureNextIdAtLeast(maximum + 1)
-        strokeIdsReservedForNotes += noteId
+        }
+        strokeManager.ensureNextIdAtLeast((maximumByBranch.maxOfOrNull { it.second } ?: 0) + 1)
+        maximumByBranch.forEach { (branchId, _) -> reserved += branchId }
+    }
+
+    /** The page store when it can be read or rebuilt, else the legacy strokes: both hold every ID. */
+    private fun persistedStrokeIdMaximumLocked(noteId: Long, branchId: String): Int {
+        if (!pageStoreReadyLocked(noteId, branchId, forRead = true)) {
+            return strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+        }
+        return try {
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                branchPageStore.readManifest(noteId, branchId).strokePageIndex.keys.maxOrNull() ?: 0
+            }
+        } catch (damage: StorageCorruptionException) {
+            try {
+                strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+            } catch (legacyDamage: StorageCorruptionException) {
+                damage.addSuppressed(legacyDamage)
+                throw damage
+            }
+        }
     }
 
     private fun aggregatePageStoreLocked(

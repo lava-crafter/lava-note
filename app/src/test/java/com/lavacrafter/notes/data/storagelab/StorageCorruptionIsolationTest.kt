@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.CorruptOperationLogException
 import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
@@ -224,6 +225,33 @@ class StorageCorruptionIsolationTest {
         assertTrue(marker.exists())
         assertTrue(legacySnapshot.contentEquals(lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()))
         assertTrue(quarantineEntries("page-store").isEmpty())
+    }
+
+    @Test
+    fun a3_strokeIdsOfABranchSkippedAsUnreadableAreReservedOnceItCanBeRead() {
+        val setup = lab.newRepository()
+        val other = runBlocking { setup.createEmptyNoteBranch(noteId, "other") }.branchId
+        setup.openDocumentSession(noteId, other).use { runBlocking { it.manifest(refresh = true) } }
+        val page = pageStore().readManifest(noteId, other).pages.first()
+        runBlocking {
+            setup.appendMutations(noteId, listOf(BranchNoteMutation(other, OpType.ADD, StorageLab.stroke(500, page.pageId, page.pageIndex))))
+        }
+        val files = listOf(
+            lab.fileStore.branchPageManifestFile(noteId, other),
+            lab.fileStore.branchSnapshotFile(noteId, other),
+            lab.fileStore.branchOperationFile(noteId, other),
+        ).filter(File::isFile)
+        val saved = files.associateWith(File::readBytes)
+        files.forEach { it.writeText("damaged") }
+
+        val strokeManager = StrokeManager()
+        val repository = NoteContentRepository(RuntimeEnvironment.getApplication(), strokeManager)
+        // Opening the active branch skips the branch neither copy of which can be read.
+        repository.openDocumentSession(noteId, branchId).use { runBlocking { it.manifest(refresh = true) } }
+        saved.forEach { (file, bytes) -> file.writeBytes(bytes) }
+        repository.openDocumentSession(noteId, other).use { runBlocking { it.manifest(refresh = true) } }
+
+        assertTrue(strokeManager.allocateStrokeId() > 500)
     }
 
     // --- Appending to a corrupt log ----------------------------------------------------------------
