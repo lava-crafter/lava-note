@@ -1031,6 +1031,9 @@ class NoteContentRepository(
         // Until the damaged file changes, another attempt fails the same way. A page operation
         // that rebuilds through its own sync replaces the file and so ends this.
         if (failedRebuilds[key] == signature) throw damage
+        // An interrupted legacy compaction may have left a log whose CLEARs are not idempotent over
+        // the snapshot it already published; the legacy strokes are not a copy to rebuild from.
+        if (fileStore.branchLegacyCompactionFile(noteId, branchId).exists()) throw damage
         android.util.Log.w(TAG, "Rebuilding page store from legacy noteId=$noteId branchId=$branchId: ${damage.message}")
         val entry = quarantine.newEntry(noteId, "page-store", "branch=$branchId ${damage.message}")
         quarantine.copyFile(entry, damage.file)
@@ -1056,9 +1059,7 @@ class NoteContentRepository(
     private fun repairLegacyStrokesFromPageStoreLocked(noteId: Long, branchId: String, damage: StorageCorruptionException): Boolean {
         if (!branchPageStore.isActive(noteId, branchId)) return false
         val strokes = try {
-            val manifest = branchPageStore.readManifest(noteId, branchId)
-            manifest.pages.flatMap { page -> branchPageStore.readPageStrokeData(noteId, branchId, page.pageId) }
-                .distinctBy(StrokeData::id)
+            readPageStoreStrokesLocked(noteId, branchId)
         } catch (failure: IOException) {
             damage.addSuppressed(failure)
             android.util.Log.e(TAG, "Legacy stroke repair impossible noteId=$noteId branchId=$branchId", failure)
@@ -1070,6 +1071,13 @@ class NoteContentRepository(
         quarantine.copyFile(entry, fileStore.branchOperationFile(noteId, branchId))
         strokeBranchStore.writeSnapshot(noteId, branchId, strokes)
         return true
+    }
+
+    /** Every stroke in [branchId]'s page store, page-local and global, each once. */
+    private fun readPageStoreStrokesLocked(noteId: Long, branchId: String): List<StrokeData> {
+        val manifest = branchPageStore.readManifest(noteId, branchId)
+        return manifest.pages.flatMap { page -> branchPageStore.readPageStrokeData(noteId, branchId, page.pageId) }
+            .distinctBy(StrokeData::id)
     }
 
     private fun isPageStoreFile(noteId: Long, branchId: String, file: File): Boolean {
@@ -1124,11 +1132,22 @@ class NoteContentRepository(
             check(!fileStore.branchPageLegacySyncFile(noteId, branchId).exists()) {
                 "Conflicting pending legacy writes for noteId=$noteId branchId=$branchId"
             }
-            val manifest = branchPageStore.readManifest(noteId, branchId)
-            val strokes = manifest.pages.flatMap { page ->
-                branchPageStore.readPageStrokeData(noteId, branchId, page.pageId)
-            }.distinctBy(StrokeData::id)
+            val key = legacyCompaction.absolutePath
+            val stamp = legacyCompaction.lastModified()
+            if (forRead && failedLegacySyncs[key] == stamp) return true
+            val strokes = try {
+                readPageStoreStrokesLocked(noteId, branchId)
+            } catch (damage: StorageCorruptionException) {
+                // Neither copy can restore the other now (rebuildPageStoreFromLegacyLocked refuses
+                // while this marker exists). Readers get the page store as it is, its damaged pages
+                // failing alone (A3); writers fail, as for a failed pending replay below.
+                failedLegacySyncs[key] = stamp
+                if (!forRead) throw damage
+                android.util.Log.e(TAG, "Legacy compaction restore failed; serving the page store noteId=$noteId branchId=$branchId", damage)
+                return true
+            }
             strokeBranchStore.writeSnapshot(noteId, branchId, strokes)
+            failedLegacySyncs.remove(key)
             clearDurableMarker(legacyCompaction)
         }
         val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
@@ -1358,9 +1377,18 @@ class NoteContentRepository(
         try {
             strokeBranchStore.compactPersistedOperations(noteId, branchId)
         } catch (damage: StorageCorruptionException) {
+            // Damage is only met while reading, before anything is written: the legacy files are
+            // as they were, so the marker can go whatever happens next. Left in place, it would
+            // make every later open restore the legacy strokes from a page store that cannot be
+            // read in full, and fail the whole branch instead of one page (A3).
+            clearDurableMarker(legacyCompaction)
             // The repair writes the same snapshot a compaction would, from the other copy.
             if (!isLegacyStrokeFile(noteId, branchId, damage.file)) throw damage
-            if (!repairLegacyStrokesFromPageStoreLocked(noteId, branchId, damage)) throw damage
+            if (!repairLegacyStrokesFromPageStoreLocked(noteId, branchId, damage)) {
+                // Both copies are damaged. The legacy log stays as it is; the page store's
+                // readable shards still compact below.
+                android.util.Log.e(TAG, "Legacy compaction skipped noteId=$noteId branchId=$branchId", damage)
+            }
         }
         clearDurableMarker(legacyCompaction)
         val compaction = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.compact(noteId, branchId) }

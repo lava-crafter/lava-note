@@ -189,6 +189,43 @@ class StorageCorruptionIsolationTest {
         assertEquals(1, quarantineEntries("page-store").size)
     }
 
+    @Test
+    fun a3_compactionWithBothCopiesDamagedLeavesNoMarkerAndOnlyThatPageFails() {
+        val (first, second) = twoPages()
+        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        lab.fileStore.branchSnapshotFile(noteId, branchId).writeText("not a legacy snapshot")
+
+        // The legacy compaction meets the damaged snapshot and cannot repair it from the page store.
+        runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
+
+        assertFalse(lab.fileStore.branchLegacyCompactionFile(noteId, branchId).exists())
+        val states = demand(first.pageId, second.pageId)
+        assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
+        assertTrue("$states", states[second.pageId] is DocumentPageState.Failed)
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        assertEquals(1, pageStore().readPageStrokeData(noteId, branchId, first.pageId).single().id)
+    }
+
+    @Test
+    fun a3_interruptedLegacyCompactionWithADamagedShardStillOpensTheOtherPages() {
+        val (first, second) = twoPages()
+        val marker = lab.fileStore.branchLegacyCompactionFile(noteId, branchId)
+        marker.parentFile!!.mkdirs()
+        marker.writeBytes(byteArrayOf(1))
+        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        val legacySnapshot = lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()
+
+        val states = demand(first.pageId, second.pageId)
+
+        assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
+        assertTrue("$states", states[second.pageId] is DocumentPageState.Failed)
+        // The legacy strokes may repeat a folded log, so they neither rebuild the shard nor get
+        // overwritten from a page store that cannot be read in full.
+        assertTrue(marker.exists())
+        assertTrue(legacySnapshot.contentEquals(lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()))
+        assertTrue(quarantineEntries("page-store").isEmpty())
+    }
+
     // --- Appending to a corrupt log ----------------------------------------------------------------
 
     @Test
