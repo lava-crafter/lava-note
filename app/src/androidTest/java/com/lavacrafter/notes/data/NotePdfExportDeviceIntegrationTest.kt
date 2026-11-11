@@ -47,6 +47,12 @@ import org.junit.runner.RunWith
  * exported file is imported again as a new note. The source pages are filled edge to edge with a page-specific colour,
  * a vertical green ramp and dark lines every 8 pt, so a gap shows as a paper-coloured row, a shifted strip as moved
  * line edges, and a missing, repeated or reordered page as the wrong colour.
+ *
+ * Record §12.21 (after the §12.20 run): a row of the export passes when, per channel, its mean lies within the range
+ * of the source rows one above, level and one below (± tolerance). The §12.19 rule ("close to one of those rows")
+ * failed on a correct export, because an image edge renders one blended row that a hard vector edge never has.
+ * Every check is computed and recorded before anything is asserted, and the exported files are kept in
+ * `files/test-artifacts/pdf-export/` for the runner to pull.
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -86,13 +92,8 @@ class NotePdfExportDeviceIntegrationTest {
 
         val expected = note.pdfPageIndices.map { note.layout.pageSpec(it)!! }
         val report = verifyExport(exported, note, expected, options.dpi)
-        assertTrue("600 DPI must split at least one page into several strips: $report",
-            report.stripsPerPage.any { it >= 2 })
-        val reimported = reimport(testId, exported)
-        assertEquals(expected.size, reimported)
-        DebugTestDiagnostics.record(context, TestRun.runId, testId, "pdf-export", "multi-page-verified",
-            report.asMap() + mapOf("reimportedPages" to reimported))
-        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-export-multi")
+        if (report.stripsPerPage.none { it >= 2 }) report.failures += "600 DPI split no page into several strips"
+        finish(testId, "multi-page", exported, note, report)
     }
 
     @Test
@@ -105,9 +106,21 @@ class NotePdfExportDeviceIntegrationTest {
         export(note, exported, options)
 
         val report = verifyExport(exported, note, listOf(note.layout.pageSpec(selected)!!), options.dpi)
-        assertEquals(1, reimport(testId, exported))
-        DebugTestDiagnostics.record(context, TestRun.runId, testId, "pdf-export", "single-page-verified", report.asMap())
-        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-export-single")
+        finish(testId, "single-page", exported, note, report)
+    }
+
+    /** Keeps the files, re-imports the export, records everything, then asserts. */
+    private fun finish(testId: String, name: String, exported: File, note: ImportedNote, report: ExportReport) {
+        val kept = File(context.filesDir, "test-artifacts/pdf-export").apply { mkdirs() }
+        note.source.copyTo(File(kept, "$testId-source.pdf"), overwrite = true)
+        if (exported.isFile) exported.copyTo(File(kept, "$testId-export.pdf"), overwrite = true)
+        val reimported = runCatching { reimport(testId, exported) }
+            .onFailure { report.failures += "reimport: ${it.message}" }.getOrNull()
+        if (reimported != null && reimported != report.pages) report.failures += "reimported $reimported pages, expected ${report.pages}"
+        DebugTestDiagnostics.record(context, TestRun.runId, testId, "pdf-export", "$name-measured",
+            report.asMap() + mapOf("reimportedPages" to reimported))
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-export-$name")
+        assertTrue(report.failures.joinToString("; "), report.failures.isEmpty())
     }
 
     @Test
@@ -176,67 +189,68 @@ class NotePdfExportDeviceIntegrationTest {
                 .import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(exported), insertAtPageIndex = 0)
         ) { "reimport of the exported file failed" }
         val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).filter { it.pageKind == NotePageKind.PDF }
-        assertTrue(pages.all { it.background.pdfSourceMetricsVersion == 1 })
+        check(pages.all { it.background.pdfSourceMetricsVersion == 1 }) { "reimported pages lack pdfSourceMetricsVersion 1" }
         return result.insertedPageCount
     }
 
-    private data class ExportReport(
-        val pages: Int,
-        val stripsPerPage: List<Int>,
-        val worstPageRowDiff: Int,
-        val worstBoundaryRowDiff: Int,
-        val boundariesChecked: Int,
-    ) {
-        fun asMap() = mapOf("pages" to pages, "stripsPerPage" to stripsPerPage, "worstPageRowDiff" to worstPageRowDiff,
-            "worstBoundaryRowDiff" to worstBoundaryRowDiff, "boundariesChecked" to boundariesChecked)
+    private class ExportReport(val pages: Int) {
+        val stripsPerPage = ArrayList<Int>()
+        val pageExcess = ArrayList<Int>()
+        val boundaryExcess = ArrayList<Int>()
+        val failures = ArrayList<String>()
+        fun asMap() = mapOf("pages" to pages, "stripsPerPage" to stripsPerPage, "pageExcess" to pageExcess,
+            "boundaryExcess" to boundaryExcess, "boundariesChecked" to boundaryExcess.size, "failures" to failures)
     }
 
-    /** Page count, sizes, order and content of [exported] against the source pages of [expected]. */
+    /** Page count, sizes, order and content of [exported] against the source pages of [expected]; collects, never throws. */
     private fun verifyExport(exported: File, note: ImportedNote, expected: List<PageSpec>, dpi: Int): ExportReport {
+        val report = ExportReport(expected.size)
+        if (!exported.isFile) {
+            report.failures += "no exported file"
+            return report
+        }
         val scale = dpi / 96f
         val budget = PdfExportRasterPolicy.stripBudgetBytes(memoryClassMb())
-        val strips = ArrayList<Int>()
-        var worstPage = 0
-        var worstBoundary = 0
-        var boundaries = 0
         openPdf(exported) { output ->
-            assertEquals("exported page count", expected.size, output.pageCount)
+            if (output.pageCount != expected.size) {
+                report.failures += "exported page count ${output.pageCount}, expected ${expected.size}"
+                return@openPdf
+            }
             openPdf(note.source) { source ->
                 expected.forEachIndexed { exportIndex, spec ->
                     val widthPx = (spec.widthPx * scale).roundToInt()
                     val heightPx = (spec.heightPx * scale).roundToInt()
                     val sourceIndex = requireNotNull(spec.content.background.pdfSourcePageIndex) { "page ${spec.index} has no PDF source page" }
                     output.openPage(exportIndex).use { page ->
-                        assertEquals("page $exportIndex width", widthPx, page.width)
-                        assertEquals("page $exportIndex height", heightPx, page.height)
+                        if (page.width != widthPx || page.height != heightPx) {
+                            report.failures += "page $exportIndex is ${page.width}x${page.height}, expected ${widthPx}x$heightPx"
+                            return@use
+                        }
                         source.openPage(sourceIndex).use { sourcePage ->
                             // Whole page at low resolution: right page, right order, nothing missing.
-                            val diff = rowDiff(render(page, 256, null), render(sourcePage, 256, null))
-                            assertTrue("page $exportIndex differs from source page $sourceIndex (row diff $diff)", diff <= PAGE_TOLERANCE)
-                            worstPage = max(worstPage, diff)
+                            val excess = rangeExcess(render(page, 256, null), render(sourcePage, 256, null))
+                            report.pageExcess += excess
+                            if (excess > TOLERANCE) report.failures += "page $exportIndex vs source page $sourceIndex: excess $excess"
                             // Full export resolution around each strip boundary of the production loop.
                             var top = 0
                             var count = 0
                             while (top < heightPx) {
-                                val height = PdfExportRasterPolicy.stripHeightPx(widthPx, heightPx - top, budget)
-                                top += height
+                                top += PdfExportRasterPolicy.stripHeightPx(widthPx, heightPx - top, budget)
                                 count++
                                 if (top < heightPx) {
                                     val band = maxOf(0, top - BAND / 2)
-                                    val boundaryDiff = rowDiff(render(page, widthPx, band), render(sourcePage, widthPx, band))
-                                    assertTrue("seam at strip boundary $top of page $exportIndex (row diff $boundaryDiff)",
-                                        boundaryDiff <= BOUNDARY_TOLERANCE)
-                                    worstBoundary = max(worstBoundary, boundaryDiff)
-                                    boundaries++
+                                    val boundary = rangeExcess(render(page, widthPx, band), render(sourcePage, widthPx, band))
+                                    report.boundaryExcess += boundary
+                                    if (boundary > TOLERANCE) report.failures += "seam at strip boundary $top of page $exportIndex: excess $boundary"
                                 }
                             }
-                            strips += count
+                            report.stripsPerPage += count
                         }
                     }
                 }
             }
         }
-        return ExportReport(expected.size, strips, worstPage, worstBoundary, boundaries)
+        return report
     }
 
     /**
@@ -257,19 +271,22 @@ class NotePdfExportDeviceIntegrationTest {
     }
 
     /**
-     * Worst row of [actual] against [expected]: per row, the largest channel difference of the row means, taking the
-     * best of the expected rows one above, level and one below (resampling may move an edge by a row).
+     * Worst amount by which a row of [actual] leaves the expected range: per row and channel, the row mean must lie
+     * within [min, max] of the [expected] row means one above, level and one below (resampling may move an edge by a
+     * row, and an image edge may render one blended row between the two sides).
      */
-    private fun rowDiff(actual: Bitmap, expected: Bitmap): Int {
+    private fun rangeExcess(actual: Bitmap, expected: Bitmap): Int {
         val rows = minOf(actual.height, expected.height)
         val a = rowMeans(actual, rows)
         val e = rowMeans(expected, rows)
         var worst = 0
         for (y in 0 until rows) {
-            val best = (maxOf(0, y - 1)..minOf(rows - 1, y + 1)).minOf { other ->
-                (0 until 3).maxOf { channel -> abs(a[y][channel] - e[other][channel]) }
+            val near = maxOf(0, y - 1)..minOf(rows - 1, y + 1)
+            for (channel in 0 until 3) {
+                val low = near.minOf { e[it][channel] }
+                val high = near.maxOf { e[it][channel] }
+                worst = max(worst, max(low - a[y][channel], a[y][channel] - high))
             }
-            worst = max(worst, best)
         }
         actual.recycle()
         expected.recycle()
@@ -323,8 +340,7 @@ class NotePdfExportDeviceIntegrationTest {
     private companion object {
         /** Rows rendered around a strip boundary: wider than the 8 pt line period at 300–600 DPI. */
         const val BAND = 128
-        /** Largest channel difference of row means allowed after a one-row slack (0–255). */
-        const val PAGE_TOLERANCE = 24
-        const val BOUNDARY_TOLERANCE = 24
+        /** Largest amount (0–255) a row mean may leave the expected range, whole page and strip boundaries alike. */
+        const val TOLERANCE = 24
     }
 }
