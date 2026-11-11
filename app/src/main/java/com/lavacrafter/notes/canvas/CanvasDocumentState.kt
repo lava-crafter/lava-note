@@ -231,6 +231,16 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
 
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
+    /**
+     * The session could not read its manifest, so none of [pageIds] that is not loaded yet can be
+     * (#141 A3). They get the placeholder and refuse input like Failed pages until a demand
+     * succeeds again and [applyMaterialization] replaces the set.
+     */
+    fun markUnloadedPagesUnreadable(pageIds: Set<Long>) {
+        val next = failedPageIds + (pageIds - loadedPageIds)
+        if (next != failedPageIds) failedPageIds = next
+    }
+
     /** Do not write an untouched neighbor (possibly edited in another pane) with this pane's copy. */
     fun changedMathPageIds(): Set<Long> {
         if (lastMaterializedManifest == null) return materializedPageIds()

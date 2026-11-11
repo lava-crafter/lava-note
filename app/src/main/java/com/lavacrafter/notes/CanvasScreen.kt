@@ -2018,7 +2018,9 @@ internal fun CanvasScreen(
                         if (failure is CancellationException) throw failure
                         // Unreadable pages come back as Failed states; only the manifest throws. Keep
                         // what is shown instead of taking the app down from a LaunchedEffect (A3).
+                        // Visible pages not loaded yet cannot be: they must not look empty and take ink.
                         android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
+                        documentState.markUnloadedPagesUnreadable(visibleDemandPageIds)
                         demandProbe?.finish("failed")
                         return@LaunchedEffect
                     }

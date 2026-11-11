@@ -26,6 +26,26 @@ import org.junit.Test
 
 class CanvasDocumentStateTest {
     @Test
+    fun visiblePagesNotLoadedWhenTheManifestFailsAreUnreadableUntilADemandSucceeds() {
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        val manifest = NoteManifest(1L, "main", 1L, pages, emptyList(), 0)
+        val first = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = pages[0])
+        state.applyMaterialization(DocumentMaterialization(manifest, listOf(first), mapOf(1L to DocumentPageState.Ready(first, 0L, 1L))))
+
+        state.markUnloadedPagesUnreadable(setOf(1L, 2L))
+        assertEquals(setOf(2L), state.failedPageIds)
+
+        val second = DocumentPageSnapshot(pageId = 2L, pageIndex = 1, pageContent = pages[1])
+        state.applyMaterialization(DocumentMaterialization(
+            manifest,
+            listOf(first, second),
+            mapOf(1L to DocumentPageState.Ready(first, 0L, 1L), 2L to DocumentPageState.Ready(second, 0L, 1L)),
+        ))
+        assertEquals(emptySet<Long>(), state.failedPageIds)
+    }
+
+    @Test
     fun stalePageDemandCannotOverwriteStrokeCommittedDuringPageLoad() {
         val state = CanvasDocumentState()
         val page = PageContentData(pageId = 1L, pageIndex = 0)
