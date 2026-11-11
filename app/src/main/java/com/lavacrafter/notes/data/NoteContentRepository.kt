@@ -1422,10 +1422,20 @@ class NoteContentRepository(
         // full, so they can usually replace the damaged shards now; if not, the pages stay Failed
         // and the compaction that did happen still counts.
         compaction.skipped.firstOrNull()?.let { damage -> tryRebuildPageStoreFromLegacyLocked(noteId, branchId, damage) }
-        val manifest = branchPageStore.readManifest(noteId, branchId)
-        val firstPage = manifest.pages.minByOrNull(PageContentData::pageIndex)
-            ?: return NotePreviewGenerationResult.Empty
-        val page = loadPreviewPageLocked(noteId, branchId, manifest, firstPage.pageId)
+        val (manifest, page) = try {
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                val firstPage = manifest.pages.minByOrNull(PageContentData::pageIndex)
+                    ?: return NotePreviewGenerationResult.Empty
+                manifest to loadPreviewPageLocked(noteId, branchId, manifest, firstPage.pageId)
+            }
+        } catch (damage: StorageCorruptionException) {
+            // The first page is one of those Failed pages. Only the preview is lost: throwing would
+            // tell the caller the compaction failed, and it would compact again straight away.
+            if (!isPageStoreFile(noteId, branchId, damage.file)) throw damage
+            android.util.Log.e(TAG, "Preview page unreadable after compaction noteId=$noteId branchId=$branchId", damage)
+            return NotePreviewGenerationResult.Failed(damage)
+        }
         return generatePreviewSafely(
             noteId,
             branchId,

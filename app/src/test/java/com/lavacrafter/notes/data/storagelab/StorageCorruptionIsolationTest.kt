@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
@@ -216,6 +217,21 @@ class StorageCorruptionIsolationTest {
         val observation = lab.observe()
         assertEquals(mapOf(1 to second.pageId, 2 to second.pageId), observation.strokes)
         assertEquals(1, quarantineEntries("page-store").size)
+    }
+
+    @Test
+    fun a3_compactionWithAnUnreadableFirstPageStillCompactsTheOthers() {
+        val (first, second) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, second))) }
+        shardFile(first.pageId, "strokes.snapshot").writeText("not a snapshot")
+        // The legacy strokes still compact, but a damaged legacy page list fails the rebuild (§4).
+        lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
+
+        val result = runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
+
+        assertTrue("$result", result is NotePreviewGenerationResult.Failed)
+        assertEquals(0L, shardFile(second.pageId, "strokes.ops").length())
+        assertEquals(listOf(1), pageStore().readPageStrokeData(noteId, branchId, second.pageId).map { it.id })
     }
 
     @Test
