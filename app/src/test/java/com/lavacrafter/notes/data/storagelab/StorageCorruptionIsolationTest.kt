@@ -190,6 +190,23 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
+    fun a3_aSecondManifestRebuildStaysAboveTheFirstAfterTheClockWentBack() {
+        twoPages()
+        var clock = 1_000L
+        val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, unknownRevisionFloor = { clock })
+        val pages = store.readManifest(noteId, branchId).pages
+        val manifest = lab.fileStore.branchPageManifestFile(noteId, branchId)
+
+        manifest.writeText("not a manifest")
+        val first = store.replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
+        clock = 10L
+        manifest.writeText("not a manifest")
+        val second = store.replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
+
+        assertTrue("$first then $second", second > first)
+    }
+
+    @Test
     fun a3_compactionSkipsADamagedShardAndKeepsItsTransactions() {
         val (first, second) = twoPages()
         val store = pageStore()

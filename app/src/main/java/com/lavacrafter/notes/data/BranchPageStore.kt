@@ -123,6 +123,12 @@ internal class BranchPageStore(
     }
 
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    /**
+     * The highest revision read or written, by manifest path. Sessions hold revisions they read
+     * through this store, so a rebuild over an unreadable manifest stays above them even if the
+     * wall clock went back since an earlier such rebuild.
+     */
+    private val revisionsSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val operationLog = OperationLog(
         name = "page op",
         encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
@@ -167,8 +173,13 @@ internal class BranchPageStore(
         val previousRevision = when {
             previous != null -> previous.revision
             // Sessions hold the old revision and require it never to move backwards; counters
-            // advance by one per write, so the wall clock is far above any of them.
-            unreadablePrevious -> maxOf(unknownRevisionFloor(), 1L)
+            // advance by one per write, so the wall clock is far above any of them, unless an
+            // earlier rebuild like this one used a clock that has since gone back.
+            unreadablePrevious -> maxOf(
+                unknownRevisionFloor(),
+                revisionsSeen[fileStore.branchPageManifestFile(noteId, branchId).absolutePath] ?: 0L,
+                1L,
+            )
             else -> 0L
         }
         val transactionWatermark = previous?.lastAppliedTransactionSequence
@@ -645,6 +656,7 @@ internal class BranchPageStore(
         return when (val result = snapshots.read(file, PageStoreManifestSnapshot.serializer(), PageStoreManifestSnapshot::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value.also {
                 if (it.branchId != branchId) throw StorageCorruptionException(file, "Page manifest branch mismatch ${file.path}")
+                revisionsSeen.merge(file.absolutePath, it.revision, ::maxOf)
             }
             SnapshotReadResult.Missing -> throw IOException("Missing page manifest noteId=$noteId branchId=$branchId")
             is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page manifest version=${result.version} ${file.path}")
@@ -656,11 +668,9 @@ internal class BranchPageStore(
         if (isActive(noteId, branchId)) readManifest(noteId, branchId) else null
 
     private fun writeManifest(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
-        snapshots.write(
-            fileStore.branchPageManifestFile(noteId, branchId),
-            PageStoreManifestSnapshot.serializer(),
-            manifest,
-        )
+        val file = fileStore.branchPageManifestFile(noteId, branchId)
+        snapshots.write(file, PageStoreManifestSnapshot.serializer(), manifest)
+        revisionsSeen.merge(file.absolutePath, manifest.revision, ::maxOf)
     }
 
     private fun writeStrokeSnapshot(directory: File, clearEpoch: Long, strokes: List<StrokeData>) {
