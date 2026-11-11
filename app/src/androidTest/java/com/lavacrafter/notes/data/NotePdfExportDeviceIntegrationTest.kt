@@ -43,7 +43,7 @@ import org.junit.runner.RunWith
  *
  * `PdfExportRasterPolicyTest` only proves the strip policy. Here every PDF page of the note is exported through the
  * production strip loop, the file is reopened with the platform `PdfRenderer` and compared with the source page
- * (whole page at low resolution, and at full export resolution around every strip boundary), and finally the
+ * (the whole page band by band, and a band around every strip boundary, at full export resolution), and finally the
  * exported file is imported again as a new note. The source pages are filled edge to edge with a page-specific colour,
  * a vertical green ramp and dark lines every 8 pt, so a gap shows as a paper-coloured row, a shifted strip as moved
  * line edges, and a missing, repeated or reordered page as the wrong colour.
@@ -53,6 +53,11 @@ import org.junit.runner.RunWith
  * failed on a correct export, because an image edge renders one blended row that a hard vector edge never has.
  * Every check is computed and recorded before anything is asserted, and the exported files are kept in
  * `files/test-artifacts/pdf-export/` for the runner to pull.
+ *
+ * Record §12.26 (after the §12.23 run, reviewed in §12.25): the whole page is compared at full export resolution,
+ * band by band, instead of at 256 px wide. At 256 px a 2 pt line is under one pixel, and the export (an image scaled
+ * down about 15x) and the source (vectors) sample it differently, so a correct export failed on one row. The 256 px
+ * reading is still recorded, report only.
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -196,10 +201,12 @@ class NotePdfExportDeviceIntegrationTest {
     private class ExportReport(val pages: Int) {
         val stripsPerPage = ArrayList<Int>()
         val pageExcess = ArrayList<Int>()
+        val pageExcess256 = ArrayList<Int>()
         val boundaryExcess = ArrayList<Int>()
         val failures = ArrayList<String>()
         fun asMap() = mapOf("pages" to pages, "stripsPerPage" to stripsPerPage, "pageExcess" to pageExcess,
-            "boundaryExcess" to boundaryExcess, "boundariesChecked" to boundaryExcess.size, "failures" to failures)
+            "pageExcess256ReportOnly" to pageExcess256, "boundaryExcess" to boundaryExcess,
+            "boundariesChecked" to boundaryExcess.size, "failures" to failures)
     }
 
     /** Page count, sizes, order and content of [exported] against the source pages of [expected]; collects, never throws. */
@@ -227,8 +234,18 @@ class NotePdfExportDeviceIntegrationTest {
                             return@use
                         }
                         source.openPage(sourceIndex).use { sourcePage ->
-                            // Whole page at low resolution: right page, right order, nothing missing.
-                            val excess = rangeExcess(render(page, 256, null), render(sourcePage, 256, null))
+                            // Report only (§12.25): the whole page at 256 px wide. A 15x downscale of the export's
+                            // image aliases 2 pt lines differently from the vector source, so it is not a judgement.
+                            report.pageExcess256 += rangeExcess(render(page, 256, null), render(sourcePage, 256, null))
+                            // Whole page at full export resolution, band by band: right page, right order, nothing
+                            // missing or shifted anywhere on the page.
+                            var bandTop = 0
+                            var excess = 0
+                            while (bandTop < heightPx) {
+                                excess = max(excess, rangeExcess(render(page, widthPx, bandTop), render(sourcePage, widthPx, bandTop),
+                                    rows = minOf(BAND, heightPx - bandTop)))
+                                bandTop += BAND
+                            }
                             report.pageExcess += excess
                             if (excess > TOLERANCE) report.failures += "page $exportIndex vs source page $sourceIndex: excess $excess"
                             // Full export resolution around each strip boundary of the production loop.
@@ -275,8 +292,7 @@ class NotePdfExportDeviceIntegrationTest {
      * within [min, max] of the [expected] row means one above, level and one below (resampling may move an edge by a
      * row, and an image edge may render one blended row between the two sides).
      */
-    private fun rangeExcess(actual: Bitmap, expected: Bitmap): Int {
-        val rows = minOf(actual.height, expected.height)
+    private fun rangeExcess(actual: Bitmap, expected: Bitmap, rows: Int = minOf(actual.height, expected.height)): Int {
         val a = rowMeans(actual, rows)
         val e = rowMeans(expected, rows)
         var worst = 0
