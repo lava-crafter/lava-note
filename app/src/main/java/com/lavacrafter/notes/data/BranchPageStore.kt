@@ -262,6 +262,12 @@ internal class BranchPageStore(
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
+        // Missing or damaged math and images fail the page (A4); find that before building ink
+        // that would only be thrown away and built again after the rebuild.
+        val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
+        val images = readImages(directory).map { image ->
+            image.copy(pageId = pageId, pageIndex = page.pageIndex)
+        }
         val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
         val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
         val strokes = mutableListOf<Stroke>()
@@ -284,10 +290,6 @@ internal class BranchPageStore(
             if (diagnostic != null && diagnosticTicket != null) {
                 diagnostic.pageFinished(diagnosticTicket, strokes.size, rebuildFailed, rebuildCancelled)
             }
-        }
-        val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
-        val images = readImages(directory).map { image ->
-            image.copy(pageId = pageId, pageIndex = page.pageIndex)
         }
         return DocumentPageSnapshot(
             pageId = pageId,
