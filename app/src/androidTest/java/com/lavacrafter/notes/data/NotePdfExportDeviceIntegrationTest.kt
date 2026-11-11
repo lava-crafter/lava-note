@@ -58,6 +58,11 @@ import org.junit.runner.RunWith
  * band by band, instead of at 256 px wide. At 256 px a 2 pt line is under one pixel, and the export (an image scaled
  * down about 15x) and the source (vectors) sample it differently, so a correct export failed on one row. The 256 px
  * reading is still recorded, report only.
+ *
+ * Record §12.33 (after the §12.31 A1 run): every band is rendered with one context row above and below and only its
+ * own rows are judged. A band judged on its own has no row below its last row, so a correct half-pixel line edge that
+ * the export's image blends and the vector source fills solid failed on the band's last row (98–112 at rows 2687 and
+ * 5887 of the 600 DPI pages; inside a band the next row covers it).
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -242,8 +247,7 @@ class NotePdfExportDeviceIntegrationTest {
                             var bandTop = 0
                             var excess = 0
                             while (bandTop < heightPx) {
-                                excess = max(excess, rangeExcess(render(page, widthPx, bandTop), render(sourcePage, widthPx, bandTop),
-                                    rows = minOf(BAND, heightPx - bandTop)))
+                                excess = max(excess, bandExcess(page, sourcePage, widthPx, heightPx, bandTop))
                                 bandTop += BAND
                             }
                             report.pageExcess += excess
@@ -255,8 +259,7 @@ class NotePdfExportDeviceIntegrationTest {
                                 top += PdfExportRasterPolicy.stripHeightPx(widthPx, heightPx - top, budget)
                                 count++
                                 if (top < heightPx) {
-                                    val band = maxOf(0, top - BAND / 2)
-                                    val boundary = rangeExcess(render(page, widthPx, band), render(sourcePage, widthPx, band))
+                                    val boundary = bandExcess(page, sourcePage, widthPx, heightPx, maxOf(0, top - BAND / 2))
                                     report.boundaryExcess += boundary
                                     if (boundary > TOLERANCE) report.failures += "seam at strip boundary $top of page $exportIndex: excess $boundary"
                                 }
@@ -271,12 +274,23 @@ class NotePdfExportDeviceIntegrationTest {
     }
 
     /**
-     * Renders [page] scaled to [widthPx] wide; with [bandTop] only a [BAND]-row band starting at that row of the
-     * full-width rendering, otherwise the whole page.
+     * [rangeExcess] of the [BAND] rows from [top] (fewer at the page end), rendered with one context row above and below
+     * where the page has one, so the band's first and last rows are judged against both neighbours (§12.33).
      */
-    private fun render(page: PdfRenderer.Page, widthPx: Int, bandTop: Int?): Bitmap {
+    private fun bandExcess(page: PdfRenderer.Page, sourcePage: PdfRenderer.Page, widthPx: Int, heightPx: Int, top: Int): Int {
+        val from = maxOf(0, top - 1)
+        val to = minOf(heightPx, top + BAND + 1)
+        val judged = (top - from) until (minOf(heightPx, top + BAND) - from)
+        return rangeExcess(render(page, widthPx, from, to - from), render(sourcePage, widthPx, from, to - from), judged)
+    }
+
+    /**
+     * Renders [page] scaled to [widthPx] wide; with [bandTop] only [rows] rows starting at that row of the full-width
+     * rendering, otherwise the whole page.
+     */
+    private fun render(page: PdfRenderer.Page, widthPx: Int, bandTop: Int?, rows: Int = BAND): Bitmap {
         val scale = widthPx.toFloat() / page.width
-        val height = if (bandTop == null) (page.height * scale).roundToInt() else BAND
+        val height = if (bandTop == null) (page.height * scale).roundToInt() else rows
         val bitmap = Bitmap.createBitmap(widthPx, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
         val matrix = Matrix().apply {
@@ -290,13 +304,16 @@ class NotePdfExportDeviceIntegrationTest {
     /**
      * Worst amount by which a row of [actual] leaves the expected range: per row and channel, the row mean must lie
      * within [min, max] of the [expected] row means one above, level and one below (resampling may move an edge by a
-     * row, and an image edge may render one blended row between the two sides).
+     * row, and an image edge may render one blended row between the two sides). Only the [judged] rows are judged;
+     * the rows around them serve as neighbours.
      */
-    private fun rangeExcess(actual: Bitmap, expected: Bitmap, rows: Int = minOf(actual.height, expected.height)): Int {
+    private fun rangeExcess(actual: Bitmap, expected: Bitmap,
+                            judged: IntRange = 0 until minOf(actual.height, expected.height)): Int {
+        val rows = minOf(actual.height, expected.height)
         val a = rowMeans(actual, rows)
         val e = rowMeans(expected, rows)
         var worst = 0
-        for (y in 0 until rows) {
+        for (y in judged) {
             val near = maxOf(0, y - 1)..minOf(rows - 1, y + 1)
             for (channel in 0 until 3) {
                 val low = near.minOf { e[it][channel] }
