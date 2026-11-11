@@ -155,6 +155,25 @@ internal object PdfMotionPolicy {
     }
 
     /**
+     * Settled, the bands of one HIGH tile edge ([tileEdgeDocument], document units) just above and below the
+     * viewport, planned as guard HIGH across page boundaries. The one-ring guard stops at the visible pages, so this
+     * is what prepares the facing edge of each adjacent page now that it has no BASE ("相邻也用有界瓦片", master
+     * plan Phase 9; record §12.36). Bounded by one tile row per side; none when speculative work is not allowed.
+     */
+    fun settledAdjacentBands(
+        viewport: RectF,
+        state: PdfViewportMotionState,
+        speculativeWorkAllowed: Boolean,
+        tileEdgeDocument: Float,
+    ): List<RectF> {
+        if (!speculativeWorkAllowed || state != PdfViewportMotionState.SETTLED || !(tileEdgeDocument > 0f)) return emptyList()
+        return listOf(
+            RectF(viewport.left, viewport.top - tileEdgeDocument, viewport.right, viewport.top),
+            RectF(viewport.left, viewport.bottom, viewport.right, viewport.bottom + tileEdgeDocument),
+        )
+    }
+
+    /**
      * Resident HIGH may be finer than the bucket being planned by at most this linear factor and still
      * serve a moving viewport. It covers a 6.75x to 10x pinch (1.48) without reaching for tiles whose
      * count per planned tile grows without bound.

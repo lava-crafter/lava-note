@@ -506,11 +506,15 @@ class PageBackgroundRenderer internal constructor(
             ))
         }
 
-        // The band the motion enters next, including pages not yet visible (P7-G, §17.36): planned at the
-        // selected bucket as guard HIGH, after every visible request. No draw plan for it.
-        PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state, state.pdfMotion.highRequiredWhileMoving,
-            speculativeWorkAllowed, guardDirection)?.let { band ->
-            val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+        // The band the motion enters next, including pages not yet visible (P7-G, §17.36), and settled, one tile
+        // row of each adjacent page (record §12.36): planned at the selected bucket as guard HIGH, after every
+        // visible request. No draw plan for them.
+        val guardBands = listOfNotNull(PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state,
+            state.pdfMotion.highRequiredWhileMoving, speculativeWorkAllowed, guardDirection)) +
+            PdfMotionPolicy.settledAdjacentBands(viewport, state.pdfMotion.state, speculativeWorkAllowed,
+                tileEdgeDocument = highTileEdgePx / selectedBucket.rasterScale)
+        val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+        guardBands.forEach { band ->
             layout.visiblePageSpecs(band).forEach { spec ->
                 val data = resolvePageRequestData(state, spec.index) ?: return@forEach
                 val bandDocument = RectF(data.pageRectDocument)

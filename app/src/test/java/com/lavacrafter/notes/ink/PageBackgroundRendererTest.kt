@@ -316,6 +316,18 @@ class PageBackgroundRendererTest {
         ).forEach { assertEquals(null, it) }
     }
 
+    @Test
+    fun settledAdjacentBandsAreOneTileRowEachSideOnlyWhenSettledAndSpeculative() {
+        val viewport = RectF(0f, 400f, 1_000f, 800f)
+        val bands = com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.settledAdjacentBands(viewport, PdfViewportMotionState.SETTLED, true, 128f)
+            .map { listOf(it.left, it.top, it.right, it.bottom) }
+        assertEquals(listOf(listOf(0f, 272f, 1_000f, 400f), listOf(0f, 800f, 1_000f, 928f)), bands)
+        assertTrue(com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.settledAdjacentBands(viewport, PdfViewportMotionState.SETTLED, false, 128f).isEmpty())
+        PdfViewportMotionState.entries.filter { it != PdfViewportMotionState.SETTLED }.forEach { state ->
+            assertTrue(com.lavacrafter.notes.ink.pdf.PdfMotionPolicy.settledAdjacentBands(viewport, state, true, 128f).isEmpty())
+        }
+    }
+
     /** P7-G (Phase 7 §17.36): a fling toward the next page plans its entering band before it is visible. */
     @Test
     fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
@@ -383,10 +395,14 @@ class PageBackgroundRendererTest {
         }
     }
 
-    /** Phase 9 stage C: a settled view rasters fixed HIGH tiles only; no whole-page raster for it or its neighbours. */
+    /**
+     * Phase 9 stage C: a settled view rasters fixed HIGH tiles only; no whole-page raster for it or its neighbours.
+     * Record §12.36: the neighbours get one bounded row of guard tiles at their facing edge, and only when
+     * speculative work is allowed.
+     */
     @Test
-    fun settledScheduleRastersOnlyFixedTilesOfTheVisiblePage() {
-        fun rastered(): List<PdfRasterRequest> {
+    fun settledScheduleRastersOnlyFixedTilesAndOneFacingRowOfEachNeighbour() {
+        fun rastered(speculative: Boolean = true): List<PdfRasterRequest> {
             val context = RuntimeEnvironment.getApplication()
             val root = File(context.cacheDir, "pdf-settled-tiles").apply { deleteRecursively(); mkdirs() }
             val store = NoteContentFileStore(context, root)
@@ -418,6 +434,7 @@ class PageBackgroundRendererTest {
                 renderScaleBucket = 1f, viewportRect = RectF(0f, 800f, 612f, 1200f), stableRenderScale = 1f,
                 rasterTargetScale = 1f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
                 noteContentFileStore = store, pageBackgroundRenderer = renderer,
+                prefetchEnvironment = com.lavacrafter.notes.ink.HistoryPrefetchEnvironment(powerSaveMode = !speculative),
             )
             try {
                 renderer.scheduleViewport(settled)
@@ -436,6 +453,14 @@ class PageBackgroundRendererTest {
             val key = it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey
             it.widthPx <= key.fixedTileEdgePx && it.heightPx <= key.fixedTileEdgePx })
         assertTrue("visible HIGH is rastered", requests.any { it.key.identity.pageIndex == 1 })
+        fun keys(page: Int) = requests.map { it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey }
+            .filter { it.identity.pageIndex == page }
+        assertTrue("the page above gets guard tiles at its facing edge", keys(0).isNotEmpty())
+        // The band below reaches one tile edge past the viewport bottom (1200 + edge), and page 2 starts at 1584.
+        val below = keys(2)
+        assertTrue("the page below gets only its top row: $below", below.isNotEmpty() && below.all { it.tileY == 0 })
+        assertTrue("no neighbour tiles without speculative work",
+            rastered(speculative = false).none { it.key.identity.pageIndex != 1 })
     }
 
     @Test
