@@ -75,11 +75,14 @@ class NoteContentRepository(
     /** Pending-sync markers whose replay already failed, by path, with the marker's mtime then. */
     private val failedLegacySyncs = ConcurrentHashMap<String, Long>()
     /**
-     * Damaged page-store files a rebuild already failed for, by path, with their length and mtime
-     * then. A failed page is retried after every write; without this each retry would read the
-     * whole legacy branch again and add another quarantine entry for the same damage.
+     * Damaged page-store files a rebuild already failed for because the legacy copy is damaged too,
+     * by path, with their length and mtime then. A failed page is retried after every write;
+     * without this each retry would read the whole legacy branch again for nothing. A rebuild that
+     * failed otherwise (no space, an I/O error) is not recorded: the next attempt may succeed.
      */
     private val failedRebuilds = ConcurrentHashMap<String, Pair<Long, Long>>()
+    /** Damaged page-store files already copied into quarantine, keyed as [failedRebuilds]. */
+    private val quarantinedDamage = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
         scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
@@ -1032,22 +1035,27 @@ class NoteContentRepository(
     private fun rebuildPageStoreFromLegacyLocked(noteId: Long, branchId: String, damage: StorageCorruptionException) {
         val key = damage.file.absolutePath
         val signature = damage.file.length() to damage.file.lastModified()
-        // Until the damaged file changes, another attempt fails the same way. A page operation
-        // that rebuilds through its own sync replaces the file and so ends this.
+        // Until the damaged file changes, another attempt meets the same damaged legacy copy. A
+        // page operation that rebuilds through its own sync replaces the file and so ends this.
         if (failedRebuilds[key] == signature) throw damage
         // An interrupted legacy compaction may have left a log whose CLEARs are not idempotent over
         // the snapshot it already published; the legacy strokes are not a copy to rebuild from.
         if (fileStore.branchLegacyCompactionFile(noteId, branchId).exists()) throw damage
         android.util.Log.w(TAG, "Rebuilding page store from legacy noteId=$noteId branchId=$branchId: ${damage.message}")
-        val entry = quarantine.newEntry(noteId, "page-store", "branch=$branchId ${damage.message}")
-        quarantine.copyFile(entry, damage.file)
+        // A retry after a failure that was not damage keeps the copy it already made.
+        if (quarantinedDamage[key] != signature) {
+            val entry = quarantine.newEntry(noteId, "page-store", "branch=$branchId ${damage.message}")
+            quarantine.copyFile(entry, damage.file)
+            quarantinedDamage[key] = signature
+        }
         try {
             syncPageStoreFromLegacyLocked(noteId, branchId)
         } catch (failure: Throwable) {
-            failedRebuilds[key] = signature
+            if (failure is StorageCorruptionException) failedRebuilds[key] = signature
             throw failure
         }
         failedRebuilds.remove(key)
+        quarantinedDamage.remove(key)
         clearPendingPageSyncLocked(noteId, branchId)
     }
 

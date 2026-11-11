@@ -148,6 +148,34 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
+    fun a3_aRebuildThatFailedWithoutDamageIsTriedAgain() {
+        val (first, second) = twoPages()
+        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        // The new generation cannot be written there: a plain I/O failure, as with a full disk.
+        val pageDir = File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.pageId.toString())
+        assertTrue(pageDir.setWritable(false))
+
+        val repository = lab.newRepository()
+        val session = repository.openDocumentSession(noteId, branchId)
+        try {
+            runBlocking {
+                val demand = DocumentPageDemand("pane", setOf(first.pageId, second.pageId), motion = DocumentViewportMotion.PowerSaver)
+                assertTrue(session.updateDemand(demand).states[second.pageId] is DocumentPageState.Failed)
+
+                assertTrue(pageDir.setWritable(true))
+                repository.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(77))))
+                val states = session.updateDemand(demand).states
+                assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
+            }
+        } finally {
+            pageDir.setWritable(true)
+            session.close()
+        }
+        // The retry did not copy the same damage again.
+        assertEquals(1, quarantineEntries("page-store").size)
+    }
+
+    @Test
     fun a3_damagedManifestIsRebuiltWithARevisionAboveTheOldOne() {
         twoPages()
         val before = pageStore().readManifest(noteId, branchId).revision
