@@ -769,11 +769,12 @@ internal class CanvasMeasurementRecorder(
         committed.panes.forEach { pane ->
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
             val registered = identities[pane.identity.ownerId] ?: return@forEach
-            // Same view and content as registered, and as the cold target (Phase 9 §5): a demand revision that
-            // moved on after this frame republishes a demand and draws nothing when no pixel changes, so the
-            // frame that shows it never commits until the next real render (Phase 8B §8.3, Phase 9 §5.1).
+            // Same view and content as registered, which a pending cold view's target always is (updateIdentity
+            // sets it on every registration; Phase 9 §5): a demand revision that moved on after this frame
+            // republishes a demand and draws nothing when no pixel changes, so the frame that shows it never
+            // commits until the next real render (Phase 8B §8.3, Phase 9 §5.1).
             if (cold["status"] != "pending" || !registered.sameViewAndContent(pane.identity)) return@forEach
-            if (!sameViewAndContent(cold["target"], pane.identity) || frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
+            if (frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
             if (cold["firstContentFrameAtNanos"] == null && pane.layers.any { it.contentValid && it.highArea + it.nearHighArea + it.lowArea > 0 }) {
                 cold["firstContentFrameAtNanos"] = atNanos
             }
@@ -875,10 +876,6 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun stop(id: Long) = stops[id]?.let { it.copy(publicationStages = LinkedHashMap(it.publicationStages)) }
     @Synchronized fun hasPendingStops() = stops.values.any { it.status == "pending" }
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
-    /** Status of the newest cold view of [ownerId] requested by the workload started at [workloadId], or null. */
-    @Synchronized fun coldViewStatus(workloadId: Long, ownerId: String): String? =
-        latestColdView(workloadId, ownerId)?.second
-
     /** The newest cold view (link) this workload requested for [ownerId]: its id and status. */
     @Synchronized fun latestColdView(workloadId: Long, ownerId: String): Pair<Long, String>? =
         coldViews.values.lastOrNull { it["workloadId"] == workloadId && it["ownerId"] == ownerId }?.let {
@@ -1052,14 +1049,6 @@ internal class CanvasMeasurementRecorder(
         }
     }
     private fun activeColdView(ownerId: String) = activeColdViews[ownerId]?.let(coldViews::get)
-    /** [CanvasMeasurementIdentity.sameViewAndContent] against a cold target stored as its map. */
-    private fun sameViewAndContent(target: Any?, identity: CanvasMeasurementIdentity): Boolean {
-        val map = target as? Map<*, *> ?: return false
-        val current = identity.asMap()
-        return map.keys == current.keys && current.all { (key, value) ->
-            key == "pdfDemandRevision" || key == "inkDemandRevision" || map[key] == value
-        }
-    }
     private fun terminateColdView(ownerId: String, status: String, reason: String, time: Long) {
         activeColdView(ownerId)?.takeIf { it["status"] == "pending" }?.let {
             it["status"] = status; it["terminalAtNanos"] = time; it["failureReason"] = reason
