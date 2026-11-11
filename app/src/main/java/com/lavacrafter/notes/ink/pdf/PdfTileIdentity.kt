@@ -22,22 +22,16 @@ internal value class PdfScaleBucketId(val scalePermille: Int) : Comparable<PdfSc
     }
 }
 
-/** Canvas PDF rasters are HIGH tiles only; the whole-page BASE was deleted in Phase 9. */
-internal sealed interface PdfRasterKey {
-    val identity: PdfPageIdentity
-    val sourceRevision: PdfSourceRevision
-}
-
+/** The one canvas PDF raster key: a fixed HIGH tile (the whole-page BASE was deleted in Phase 9). */
 @Serializable
 internal data class PdfHighTileKey(
-    override val identity: PdfPageIdentity,
-    override val sourceRevision: PdfSourceRevision,
+    val identity: PdfPageIdentity,
+    val sourceRevision: PdfSourceRevision,
     val scaleBucketId: PdfScaleBucketId,
     val tileX: Int,
     val tileY: Int,
     val fixedTileEdgePx: Int = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX,
-) : PdfRasterKey
-{
+) {
     init {
         require(fixedTileEdgePx > 0) { "fixedTileEdgePx must be positive" }
     }

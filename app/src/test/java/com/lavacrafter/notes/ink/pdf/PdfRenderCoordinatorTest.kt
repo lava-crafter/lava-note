@@ -111,7 +111,7 @@ class PdfRenderCoordinatorTest {
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
             assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
-            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val original = coordinator.getHigh(old.key)!!.bitmap
             coordinator.publishDemand(PdfTileDemand(2, visibleHigh = targets))
             assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
             val first = coordinator.selectPresentation(2, identity, revision, page, page)!!
@@ -146,7 +146,7 @@ class PdfRenderCoordinatorTest {
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
             assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
-            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val original = coordinator.getHigh(old.key)!!.bitmap
             val oldToken = coordinator.selectPresentation(1, identity, revision, page, page)!!
             coordinator.acknowledgePresentation(oldToken, setOf(old.key))
             val demand = PdfTileDemand(2, visibleHigh = listOf(replacement))
@@ -174,11 +174,11 @@ class PdfRenderCoordinatorTest {
         val coordinator = PdfRenderCoordinator(rasterizer, 64, scope = scope, transitionHeadroomBytes = 0)
         val page = PdfPageTileRect(0f, 0f, 4f, 4f)
         val old = highRequest(0, PdfScaleBucketPolicy.DEFAULT_BUCKETS.first()).copy(pageRect = page, widthPx = 4, heightPx = 4)
-        val target = old.copy(key = (old.key as PdfHighTileKey).copy(fixedTileEdgePx = 256))
+        val target = old.copy(key = old.key.copy(fixedTileEdgePx = 256))
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
             dispatcher.runAll()
-            val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
+            val original = coordinator.getHigh(old.key)!!.bitmap
             val demand = PdfTileDemand(2, visibleHigh = listOf(target))
             coordinator.publishDemand(demand)
             dispatcher.runAll()
@@ -209,7 +209,7 @@ class PdfRenderCoordinatorTest {
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(high)))
             assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
-            val original = coordinator.getHigh(high.key as PdfHighTileKey)!!.bitmap
+            val original = coordinator.getHigh(high.key)!!.bitmap
             coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(low, misleading)))
             assertTrue(eventually { coordinator.state(misleading.key) == PdfRasterState.CACHED })
             val region = PdfPageTileRect(300f, 10f, 400f, 90f)
@@ -288,7 +288,7 @@ class PdfRenderCoordinatorTest {
 
             assertTrue(eventually { coordinator.state(high.key) == PdfRasterState.CACHED })
             assertEquals(1, rasterizer.callCount.get())
-            assertNotNull(coordinator.getHigh(high.key as PdfHighTileKey))
+            assertNotNull(coordinator.getHigh(high.key))
         } finally {
             coordinator.close()
         }
@@ -443,7 +443,7 @@ class PdfRenderCoordinatorTest {
             assertTrue(rasterizer.firstStarted.await(2, TimeUnit.SECONDS))
             source.appendText("changed")
             val freshRevision = PdfSourceRevision.from(source)
-            val freshKey = (old.key as PdfHighTileKey).copy(sourceRevision = freshRevision)
+            val freshKey = old.key.copy(sourceRevision = freshRevision)
             val fresh = old.copy(key = freshKey)
             coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(fresh)))
             rasterizer.releaseFirst.countDown()
@@ -608,7 +608,7 @@ class PdfRenderCoordinatorTest {
 
             assertTrue(eventually { coordinator.snapshot().renderingKey == null })
             assertTrue(events.isEmpty())
-            assertNull(coordinator.getHigh(first.key as PdfHighTileKey))
+            assertNull(coordinator.getHigh(first.key))
             assertEquals(1, rasterizer.callCount.get())
         } finally {
             rasterizer.releaseFirst.countDown()
@@ -632,7 +632,7 @@ class PdfRenderCoordinatorTest {
             assertEquals(0, suspended.visibleRequiredCount)
             assertEquals(0, suspended.queuedCount)
             assertEquals(residentEntries, suspended.highCacheEntries)
-            assertNotNull(coordinator.getHigh(high.key as PdfHighTileKey))
+            assertNotNull(coordinator.getHigh(high.key))
         } finally {
             coordinator.close()
         }
@@ -749,7 +749,7 @@ class PdfRenderCoordinatorTest {
             coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(visible), guardHigh = listOf(guard)))
 
             assertTrue(eventually { coordinator.failure(guard.key)?.reason == PdfRasterFailureReason.CACHE_ADMISSION })
-            assertNotNull(coordinator.getHigh(visible.key as PdfHighTileKey))
+            assertNotNull(coordinator.getHigh(visible.key))
             assertEquals(emptyList<PdfPressureReplan>(), events.toList())
             assertEquals(0, coordinator.snapshot().pressureReplanCount)
         } finally {
@@ -773,7 +773,7 @@ class PdfRenderCoordinatorTest {
             coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(visible), guardHigh = listOf(guard)))
 
             assertTrue(eventually { coordinator.failure(guard.key)?.reason == PdfRasterFailureReason.OUT_OF_MEMORY })
-            assertNotNull(coordinator.getHigh(visible.key as PdfHighTileKey))
+            assertNotNull(coordinator.getHigh(visible.key))
             assertEquals(emptyList<PdfPressureReplan>(), events.toList())
             assertEquals(0, coordinator.snapshot().pressureReplanCount)
         } finally {
@@ -889,7 +889,7 @@ class PdfRenderCoordinatorTest {
 
             assertEquals(0, coordinator.snapshot().visibleRequiredCount)
             assertEquals("only the displayed tile stays", 1, coordinator.snapshot().highCacheEntries)
-            assertNotNull(coordinator.getHigh(shown.key as PdfHighTileKey))
+            assertNotNull(coordinator.getHigh(shown.key))
             coordinator.publishDemand(PdfTileDemand(2L, visibleHigh = listOf(shown)))
             assertEquals(PdfRasterState.CACHED, coordinator.state(shown.key))
             assertEquals(0, coordinator.snapshot().missingVisibleCount)
@@ -1133,7 +1133,7 @@ class PdfRenderCoordinatorTest {
             // Any later pump (here an unchanged republish; in production a reclaim or retry wakeup) reaches the guard.
             coordinator.publishDemand(demand)
             Thread.sleep(100L)
-            assertEquals(emptyList<PdfRasterKey>(), rasterizer.calls.toList())
+            assertEquals(emptyList<PdfHighTileKey>(), rasterizer.calls.toList())
             assertEquals(PdfRasterState.QUEUED, coordinator.state(guard.key))
             blocker.release(held)
             assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
@@ -1162,7 +1162,7 @@ class PdfRenderCoordinatorTest {
             memoryAllocator = allocator, memoryOwnerId = "turn-pdf")
         try {
             coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(big, small)))
-            assertEquals(emptyList<PdfRasterKey>(), rasterizer.calls.toList())
+            assertEquals(emptyList<PdfHighTileKey>(), rasterizer.calls.toList())
             val flag = PdfRenderCoordinator::class.java.getDeclaredField("retryBlockedOnCompletion")
                 .apply { isAccessible = true }
             assertFalse("no tile started, so no completion will run the retry", flag.getBoolean(coordinator))
@@ -1189,7 +1189,7 @@ class PdfRenderCoordinatorTest {
             coordinator.publishDemand(PdfTileDemand(2, visiblePages = shown))
             assertEquals("writing keeps the shown tile", protectedBytes, coordinator.displayProtectedBytes())
             coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
-            assertNotNull("pressure keeps the only content of a visible page", coordinator.getHigh(tile.key as PdfHighTileKey))
+            assertNotNull("pressure keeps the only content of a visible page", coordinator.getHigh(tile.key))
 
             coordinator.publishDemand(PdfTileDemand(3))
             assertEquals("a page that left the screen is no longer protected", 0L, coordinator.displayProtectedBytes())
@@ -1251,8 +1251,8 @@ class PdfRenderCoordinatorTest {
             val coordinator = PdfRenderCoordinator(FakeRasterizer(), 1024,
                 memoryAllocator = allocator, memoryOwnerId = "draw-owner")
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(request)))
-            assertTrue(eventually { coordinator.getHigh(request.key as PdfHighTileKey) != null })
-            val bitmap = coordinator.getHigh(request.key as PdfHighTileKey)!!.bitmap
+            assertTrue(eventually { coordinator.getHigh(request.key) != null })
+            val bitmap = coordinator.getHigh(request.key)!!.bitmap
             val first = coordinator.acquireDrawPass()
             val last = coordinator.acquireDrawPass()
             try {
@@ -1400,7 +1400,7 @@ class PdfRenderCoordinatorTest {
         private val results: ArrayDeque<PdfBackendRenderResult> = ArrayDeque(),
     ) : PdfRasterizer {
         val callCount = AtomicInteger(0)
-        val calls: MutableList<PdfRasterKey> = Collections.synchronizedList(mutableListOf())
+        val calls: MutableList<PdfHighTileKey> = Collections.synchronizedList(mutableListOf())
         val firstStarted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(if (blockFirst) 1 else 0)
 

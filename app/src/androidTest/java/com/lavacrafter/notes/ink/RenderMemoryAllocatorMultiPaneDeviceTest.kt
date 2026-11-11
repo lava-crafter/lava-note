@@ -234,7 +234,7 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
                 requests.forEach { request ->
                     assertEquals(PdfRasterState.CACHED, coordinators[pane].state(request.key))
                     assertEquals(
-                        (request.key as PdfHighTileKey).scaleBucketId,
+                        request.key.scaleBucketId,
                         coordinators[pane].getHigh(request.key)?.key?.scaleBucketId,
                     )
                 }

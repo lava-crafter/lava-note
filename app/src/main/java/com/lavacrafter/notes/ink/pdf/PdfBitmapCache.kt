@@ -9,7 +9,7 @@ internal enum class PdfCacheAdmission {
     PROTECTED_NO_SPACE,
 }
 
-internal open class PdfBitmapCache<K : PdfRasterKey>(
+internal open class PdfBitmapCache<K : PdfHighTileKey>(
     val budgetBytes: Long,
     private val recycleGuard: PdfBitmapRecycleGuard,
     private val preferGuardVictims: Boolean,
@@ -158,11 +158,10 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                      pageRect: PdfPageTileRect, region: PdfPageTileRect): List<PdfBitmapSnapshot<K>> = synchronized(lock) {
         byPage[identity].orEmpty().values.filter { snapshot ->
             snapshot.key.sourceRevision == revision && snapshot.pageRect == pageRect &&
-                !snapshot.bitmap.isRecycled && (snapshot.key as? PdfHighTileKey)?.let { key ->
-                    PdfTilePlanner.tileRect(pageRect, key)?.let { rect ->
-                        rect.left < region.right && rect.right > region.left &&
-                            rect.top < region.bottom && rect.bottom > region.top
-                    }
+                !snapshot.bitmap.isRecycled &&
+                PdfTilePlanner.tileRect(pageRect, snapshot.key)?.let { rect ->
+                    rect.left < region.right && rect.right > region.left &&
+                        rect.top < region.bottom && rect.bottom > region.top
                 } == true
         }
     }

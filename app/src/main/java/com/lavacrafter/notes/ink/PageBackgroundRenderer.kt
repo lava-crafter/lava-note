@@ -47,7 +47,6 @@ import com.lavacrafter.notes.ink.pdf.PdfMotionPolicy
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfCoordinatorSnapshot
 import com.lavacrafter.notes.ink.pdf.PdfPressureReplan
-import com.lavacrafter.notes.ink.pdf.PdfRasterKey
 import com.lavacrafter.notes.ink.pdf.PdfRasterRequest
 import com.lavacrafter.notes.ink.pdf.PdfResourceReady
 import com.lavacrafter.notes.ink.pdf.PdfStableScaleBucket
@@ -170,7 +169,7 @@ class PageBackgroundRenderer internal constructor(
     private var lastPdfDemandDrawMismatchSignature: String? = null
     private var lastPdfDemandSignature: PdfDemandSignature? = null
     /** Shared-raster keys already reported, so a persistent conflict logs once, not per viewport event. */
-    private val reportedRasterGeometryConflicts = HashSet<PdfRasterKey>()
+    private val reportedRasterGeometryConflicts = HashSet<PdfHighTileKey>()
     @Volatile
     private var pdfPlannedTileEdgePx = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX
     @Volatile
@@ -663,7 +662,7 @@ class PageBackgroundRenderer internal constructor(
     private fun applyPdfResourceReady(event: PdfResourceReady) {
         if (!renderingActive) return
         pdfCacheRevision += 1L
-        if (pdfDiagnosticsEnabled && event.key is PdfHighTileKey) {
+        if (pdfDiagnosticsEnabled) {
             val identity = event.key.identity
             val signature = lastPdfDemandSignature
             if (signature != null && event.demandRevision == pdfDemandRevision) {
@@ -702,7 +701,7 @@ class PageBackgroundRenderer internal constructor(
             replan.demandRevision == pdfLastPressureReplanRevision
         ) return
         pdfLastPressureReplanRevision = replan.demandRevision
-        val failedBucket = (replan.failedKey as? PdfHighTileKey)?.scaleBucketId ?: return
+        val failedBucket = replan.failedKey.scaleBucketId
         pdfPressureOriginBucket = pdfPressureOriginBucketForReplan(
             pressureBucket = pdfPressureBucket,
             pressureOriginBucket = pdfPressureOriginBucket,

@@ -209,8 +209,8 @@ class PdfCacheAndQueueTest {
             guardHigh = listOf(request(highKey(0), source), request(highKey(1), source)),
         )
 
-        assertEquals(listOf<PdfRasterKey>(highKey(0)), demand.visibleHigh.map { it.key })
-        assertEquals(listOf<PdfRasterKey>(highKey(1)), demand.guardHigh.map { it.key })
+        assertEquals(listOf<PdfHighTileKey>(highKey(0)), demand.visibleHigh.map { it.key })
+        assertEquals(listOf<PdfHighTileKey>(highKey(1)), demand.guardHigh.map { it.key })
     }
 
     @Test
@@ -232,7 +232,7 @@ class PdfCacheAndQueueTest {
 
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
-    private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(
+    private fun request(key: PdfHighTileKey, source: File) = PdfRasterRequest(
         key = key,
         sourceFile = source,
         widthPx = 4,

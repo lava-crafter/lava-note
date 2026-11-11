@@ -59,7 +59,7 @@ class PdfCoordinatorDeviceIntegrationTest {
                 PdfTileDemand(1L, visibleHigh = listOf(firstHigh)),
             )
             assertTrue(eventually { coordinator.state(firstHigh.key) == PdfRasterState.CACHED })
-            val first = requireNotNull(coordinator.getHigh(firstHigh.key as PdfHighTileKey))
+            val first = requireNotNull(coordinator.getHigh(firstHigh.key))
             assertFalse(first.bitmap.isRecycled)
             assertEquals(Color.BLUE, first.bitmap.getPixel(120, 120))
 
@@ -71,7 +71,7 @@ class PdfCoordinatorDeviceIntegrationTest {
             drawPass.close()
             assertTrue(first.bitmap.isRecycled)
 
-            val second = requireNotNull(coordinator.getHigh(secondHigh.key as PdfHighTileKey))
+            val second = requireNotNull(coordinator.getHigh(secondHigh.key))
             coordinator.close()
             coordinatorClosed = true
             assertTrue(second.bitmap.isRecycled)

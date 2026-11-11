@@ -129,7 +129,7 @@ class PageBackgroundRendererTest {
                 val state = first.copy(stableRenderScale = scale, rasterTargetScale = scale,
                     viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(scale, 0f, 0f))
                 renderer.scheduleViewport(state)
-                if (calls.none { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 256 }) {
+                if (calls.none { it.key.fixedTileEdgePx == 256 }) {
                     val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
                     val page = com.lavacrafter.notes.ink.pdf.PdfPageTileRect(0f, 0f, 640f, 100f)
                     val keys = com.lavacrafter.notes.ink.pdf.PdfTilePlanner.plan(page, page, identity,
@@ -140,8 +140,8 @@ class PageBackgroundRendererTest {
                 assertScene(state)
             }
             assertEquals("zooming back must reuse original high grid", 2,
-                calls.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 512 && it.renderScale == 1.25f })
-            assertEquals(4, calls.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.fixedTileEdgePx == 256 })
+                calls.count { it.key.fixedTileEdgePx == 512 && it.renderScale == 1.25f })
+            assertEquals(4, calls.count { it.key.fixedTileEdgePx == 256 })
             changed = true
             source.appendText(" changed content")
             renderer.scheduleViewport(first)
@@ -277,7 +277,7 @@ class PageBackgroundRendererTest {
             assertEquals("moving demand keeps the resident 10x tiles that cover the view", fine, reused)
             Thread.sleep(50L)
             assertEquals("no intermediate HIGH is rastered", 0,
-                rastered.drop(rasteredBefore).count { it.key is com.lavacrafter.notes.ink.pdf.PdfHighTileKey })
+                rastered.drop(rasteredBefore).size)
 
             // Settled at the same scale still asks for the exact bucket.
             renderer.scheduleViewport(zoomingAt8.copy(viewportGeneration = 2L,
@@ -374,7 +374,7 @@ class PageBackgroundRendererTest {
             pdfMotion = motion,
         )
         val nextPage = PdfPageIdentity(7L, "pdf/source.pdf", 1)
-        fun nextPageHigh() = rastered.count { (it.key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey)?.identity == nextPage }
+        fun nextPageHigh() = rastered.count { it.key.identity == nextPage }
         fun settle(): Boolean {
             val deadline = System.currentTimeMillis() + 2_000L
             while (System.currentTimeMillis() < deadline) {
@@ -388,7 +388,7 @@ class PageBackgroundRendererTest {
             assertTrue("page 1 is not visible", coordinator.visibleHighKeys(nextPage).isEmpty())
             assertTrue("its entering band is rastered as guard HIGH", settle())
             assertTrue("only fixed tiles for the band", rastered.filter { it.key.identity == nextPage }.all {
-                it.widthPx <= (it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey).fixedTileEdgePx })
+                it.widthPx <= it.key.fixedTileEdgePx })
         } finally {
             renderer.close()
             root.deleteRecursively()
@@ -450,10 +450,10 @@ class PageBackgroundRendererTest {
         }
         val requests = rastered()
         assertTrue("every raster is one fixed tile: $requests", requests.isNotEmpty() && requests.all {
-            val key = it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey
+            val key = it.key
             it.widthPx <= key.fixedTileEdgePx && it.heightPx <= key.fixedTileEdgePx })
         assertTrue("visible HIGH is rastered", requests.any { it.key.identity.pageIndex == 1 })
-        fun keys(page: Int) = requests.map { it.key as com.lavacrafter.notes.ink.pdf.PdfHighTileKey }
+        fun keys(page: Int) = requests.map { it.key }
             .filter { it.identity.pageIndex == page }
         assertTrue("the page above gets guard tiles at its facing edge", keys(0).isNotEmpty())
         // The band below reaches one tile edge past the viewport bottom (1200 + edge), and page 2 starts at 1584.

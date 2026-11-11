@@ -49,7 +49,7 @@ internal data class PdfRasterFailure(
 
 /** Fully resolved native raster geometry for one fixed HIGH tile. */
 internal data class PdfRasterRequest(
-    val key: PdfRasterKey,
+    val key: PdfHighTileKey,
     val sourceFile: File,
     val widthPx: Int,
     val heightPx: Int,
@@ -124,22 +124,22 @@ internal data class PdfTileDemand(
         }) { "One demand cannot mix revisions of the same source" }
     }
 
-    internal val requestsByKey: Map<PdfRasterKey, PdfRasterRequest> by lazy(LazyThreadSafetyMode.NONE) {
+    internal val requestsByKey: Map<PdfHighTileKey, PdfRasterRequest> by lazy(LazyThreadSafetyMode.NONE) {
         (visibleHigh + guardHigh).associateBy { it.key }
     }
-    internal val priorityByKey: Map<PdfRasterKey, PdfRasterPriority> by lazy(LazyThreadSafetyMode.NONE) {
+    internal val priorityByKey: Map<PdfHighTileKey, PdfRasterPriority> by lazy(LazyThreadSafetyMode.NONE) {
         buildMap {
             visibleHigh.forEach { put(it.key, PdfRasterPriority.VISIBLE_HIGH) }
             guardHigh.forEach { put(it.key, PdfRasterPriority.GUARD_HIGH) }
         }
     }
-    internal val visibleKeys: Set<PdfRasterKey> by lazy(LazyThreadSafetyMode.NONE) {
+    internal val visibleKeys: Set<PdfHighTileKey> by lazy(LazyThreadSafetyMode.NONE) {
         visibleHigh.mapTo(LinkedHashSet()) { it.key }
     }
     internal val guardKeys: Set<PdfHighTileKey> by lazy(LazyThreadSafetyMode.NONE) {
-        guardHigh.mapTo(LinkedHashSet()) { it.key as PdfHighTileKey }
+        guardHigh.mapTo(LinkedHashSet()) { it.key }
     }
-    internal val requiredKeys: Set<PdfRasterKey> get() = requestsByKey.keys
+    internal val requiredKeys: Set<PdfHighTileKey> get() = requestsByKey.keys
 
     companion object {
         fun empty(revision: Long): PdfTileDemand = PdfTileDemand(revision)
@@ -163,7 +163,7 @@ internal data class PdfTileDemand(
             visiblePages: Set<PdfVisiblePage> = emptySet(),
             onGeometryConflict: (claimed: PdfRasterRequest, rejected: PdfRasterRequest) -> Unit = { _, _ -> },
         ): PdfTileDemand {
-            val claims = HashMap<PdfRasterKey, PdfRasterRequest>()
+            val claims = HashMap<PdfHighTileKey, PdfRasterRequest>()
             fun List<PdfRasterRequest>.claim(): List<PdfRasterRequest> = filter { request ->
                 val claimed = claims.putIfAbsent(request.key, request)
                 if (claimed != null && claimed != request) onGeometryConflict(claimed, request)
@@ -179,13 +179,11 @@ internal data class PdfTileDemand(
     }
 }
 
-internal data class PdfBitmapSnapshot<K : PdfRasterKey>(
+internal data class PdfBitmapSnapshot<K : PdfHighTileKey>(
     val key: K,
     val bitmap: Bitmap,
     /** Effective native scale of the tile's bucket. */
-    val renderScale: Float = when (key) {
-        is PdfHighTileKey -> key.scaleBucketId.rasterScale
-    },
+    val renderScale: Float = key.scaleBucketId.rasterScale,
     val createdAtUptimeMs: Long = SystemClock.elapsedRealtime(),
     val pageRect: PdfPageTileRect? = null,
 ) {
@@ -197,7 +195,7 @@ internal data class PdfBitmapSnapshot<K : PdfRasterKey>(
 }
 
 internal data class PdfResourceReady(
-    val key: PdfRasterKey,
+    val key: PdfHighTileKey,
     val demandRevision: Long,
 )
 
@@ -209,7 +207,7 @@ internal data class PdfCoordinatorSnapshot(
     val missingVisibleCount: Int,
     val queuedCount: Int,
     val queuedHighCount: Int,
-    val renderingKey: PdfRasterKey?,
+    val renderingKey: PdfHighTileKey?,
     val renderingHighCount: Int,
     /** HIGH rasters admitted for the current demand revision, not cache hits from an older plan. */
     val completedHighCount: Int,

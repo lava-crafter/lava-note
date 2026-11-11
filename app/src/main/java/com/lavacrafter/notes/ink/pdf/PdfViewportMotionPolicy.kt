@@ -108,7 +108,7 @@ internal object PdfMotionPolicy {
         planned: List<PdfRasterRequest>,
         stateForKey: (PdfHighTileKey) -> PdfRasterState,
     ): List<PdfRasterRequest> = planned.filter { request ->
-        when (stateForKey(request.key as PdfHighTileKey)) {
+        when (stateForKey(request.key)) {
             PdfRasterState.QUEUED,
             PdfRasterState.RENDERING,
             -> true

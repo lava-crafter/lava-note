@@ -117,7 +117,7 @@ class RenderMemoryMultiPaneRestoreSimTest {
             list.forEach { action(it); partial(6) }
         }
         fun missing(pdfReqs: List<PdfRasterRequest>, inkReqs: List<HistoryRasterRequest>) = panes.sumOf { p ->
-            pdfReqs.count { p.pdf.getHigh(it.key as PdfHighTileKey) == null } +
+            pdfReqs.count { p.pdf.getHigh(it.key) == null } +
                 inkReqs.count { p.ink.getHigh(it.key as HistoryHighKey) == null }
         }
         val log = StringBuilder()
