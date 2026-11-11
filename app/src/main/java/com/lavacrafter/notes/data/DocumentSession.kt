@@ -184,7 +184,14 @@ internal class PageBackedDocumentSession(
             val ready = states[pageId] as? DocumentPageState.Ready
             val mathLoader = mathWidgetLoader
             val reloaded = if (ready != null && mathLoader != null) {
-                ready.snapshot.copy(mathWidgets = mathLoader(manifest, pageId))
+                val widgets = try {
+                    mathLoader(manifest, pageId)
+                } catch (failure: IOException) {
+                    // One page's unreadable math must not keep the others from refreshing (A3).
+                    // It keeps the math it shows; the repository logged the damage and the rebuild.
+                    ready.snapshot.mathWidgets
+                }
+                ready.snapshot.copy(mathWidgets = widgets)
             } else {
                 pageLoader(manifest, pageId)
             }

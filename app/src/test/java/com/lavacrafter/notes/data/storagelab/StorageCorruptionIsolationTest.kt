@@ -373,6 +373,29 @@ class StorageCorruptionIsolationTest {
         }
     }
 
+    @Test
+    fun a4_mathDamagedAfterThePageLoadedIsRebuiltOrKeptByTheRefresh() {
+        val (first, second) = twoPages()
+        val session = lab.newRepository().openDocumentSession(noteId, branchId)
+        try {
+            runBlocking {
+                session.updateDemand(DocumentPageDemand("pane", setOf(first.pageId, second.pageId), motion = DocumentViewportMotion.PowerSaver))
+                assertTrue(shardFile(second.pageId, "math.bin").delete())
+
+                // The legacy files rebuild the page store.
+                assertEquals(2, session.refreshMathWidgets(setOf(first.pageId, second.pageId)).size)
+                assertTrue(shardFile(second.pageId, "math.bin").isFile)
+
+                // With the legacy copy damaged too, that page keeps its math and the other refreshes.
+                assertTrue(shardFile(second.pageId, "math.bin").delete())
+                lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
+                assertEquals(2, session.refreshMathWidgets(setOf(first.pageId, second.pageId)).size)
+            }
+        } finally {
+            session.close()
+        }
+    }
+
     // --- A5 ------------------------------------------------------------------------------------
 
     @Test

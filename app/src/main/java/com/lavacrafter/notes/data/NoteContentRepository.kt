@@ -317,13 +317,16 @@ class NoteContentRepository(
                 withContext(Dispatchers.IO) {
                     mutexFor(noteId).readLocked {
                         if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                            val stored = branchPageStore.readManifest(noteId, branchId)
-                            require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
-                            val page = stored.pages.firstOrNull { it.pageId == pageId }
-                                ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
-                            resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) +
-                                branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
-                                .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
+                            // Damage met here is rebuilt as for a page load (A3, A4).
+                            withPageStoreRecoveryLocked(noteId, branchId) {
+                                val stored = branchPageStore.readManifest(noteId, branchId)
+                                require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
+                                val page = stored.pages.firstOrNull { it.pageId == pageId }
+                                    ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
+                                resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) +
+                                    branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
+                                    .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
+                            }
                         } else {
                             val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
                                 ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
