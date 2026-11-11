@@ -41,6 +41,7 @@ import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
 import com.lavacrafter.notes.ink.pdf.PdfHighTileKey
+import com.lavacrafter.notes.ink.pdf.PdfVisiblePage
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfMotionPolicy
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
@@ -98,6 +99,7 @@ class PageBackgroundRenderer internal constructor(
         val selectedBucket: PdfScaleBucketId,
         val visibleHigh: List<PdfRasterRequest>,
         val guardHigh: List<PdfRasterRequest>,
+        val visiblePages: Set<PdfVisiblePage>,
     ) {
         fun sameRasterWorkAs(other: PdfDemandSignature): Boolean =
             copy(viewportGeneration = other.viewportGeneration) == other
@@ -539,6 +541,7 @@ class PageBackgroundRenderer internal constructor(
             revision = 0L,
             visibleHigh = visibleHigh,
             guardHigh = guardHigh,
+            visiblePages = scheduledPages.mapTo(linkedSetOf()) { PdfVisiblePage(it.identity, it.sourceRevision) },
             onGeometryConflict = ::reportSharedRasterGeometryConflict,
         )
 
@@ -549,6 +552,7 @@ class PageBackgroundRenderer internal constructor(
             selectedBucket = selectedBucket,
             visibleHigh = dedupedDemand.visibleHigh,
             guardHigh = dedupedDemand.guardHigh,
+            visiblePages = dedupedDemand.visiblePages,
         )
         val demandChanged = lastPdfDemandSignature?.sameRasterWorkAs(signature) != true
         lastPdfDemandSignature = signature
@@ -812,21 +816,21 @@ class PageBackgroundRenderer internal constructor(
                 return
             }
 
-            drawPass = coordinator.acquireDrawPass()
             val canPresentHigh = publishedPlans.highEnabled && publishedPdfDrawPlans === publishedPlans &&
                 plan.canPresentHighIn(state.pdfViewportId)
-            val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
-                plan.pageRectLocal, visibleLocal, canPresentHigh,
-                owner = plan.viewportId to plan.documentPageIndex)
-            val coverage = token?.high.orEmpty()
-            val successfulDraws = mutableListOf<PdfRenderCoordinator.PresentationDraw>()
-            val outerClip = pdfCanvasClipBounds(canvas)
-            // Finish this immutable frame selection under its draw pass.
+            // Nothing to present: do not select (a selection replaces this page's presentation hold).
             if (!canPresentHigh) {
                 drawOutcome = "high-not-presentable"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
+            drawPass = coordinator.acquireDrawPass()
+            // Finish this immutable frame selection under its draw pass.
+            val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
+                plan.pageRectLocal, visibleLocal, owner = plan.viewportId to plan.documentPageIndex)
+            val coverage = token?.high.orEmpty()
+            val successfulDraws = mutableListOf<PdfRenderCoordinator.PresentationDraw>()
+            val outerClip = pdfCanvasClipBounds(canvas)
 
             val exactPlan = plan.matchesViewport(
                 state.pdfViewportId,

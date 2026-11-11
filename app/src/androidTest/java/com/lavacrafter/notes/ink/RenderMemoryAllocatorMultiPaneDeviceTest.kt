@@ -135,8 +135,7 @@ class RenderMemoryAllocatorMultiPaneDeviceTest {
             })
             pdf.acquireDrawPass().use {
                 val snapshot = pdf.getHigh(pdfKey)!!
-                val token = pdf.selectPresentation(1L, pdfIdentity, sourceRevision, pageRect, pageRect,
-                    true)!!
+                val token = pdf.selectPresentation(1L, pdfIdentity, sourceRevision, pageRect, pageRect)!!
                 val frame = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
                 try {
                     Canvas(frame).drawBitmap(snapshot.bitmap, null, Rect(0, 0, 256, 256), null)

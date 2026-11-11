@@ -95,7 +95,7 @@ class RenderMemoryMixedPresentationTest {
             HistoryTileDemand(revision, 1, content, HistoryScaleBucketId(1_000), visibleHigh = requests))
         fun drawPdf() {
             val token = pdf.selectPresentation(pdf.snapshot().demandRevision, pdfIdentity, revision,
-                pdfPage, pdfPage, true)!!
+                pdfPage, pdfPage)!!
             val canvas = Canvas(pdfFrame)
             pdfFrame.eraseColor(Color.TRANSPARENT)
             val claimed = mutableListOf<QualityRect>()

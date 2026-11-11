@@ -41,7 +41,7 @@ class PdfRenderCoordinatorTest {
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
             assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
-            coordinator.selectPresentation(1, identity, revision, page, page, true)
+            coordinator.selectPresentation(1, identity, revision, page, page)
             coordinator.publishDemand(PdfTileDemand(2, visibleHigh = listOf(replacement)))
             assertTrue(eventually { coordinator.state(replacement.key) == PdfRasterState.CACHED })
             val canvas = android.graphics.Canvas(output)
@@ -49,11 +49,11 @@ class PdfRenderCoordinatorTest {
             val regions = com.lavacrafter.notes.ink.pdfClippedDrawRegions(canvas,
                 android.graphics.RectF(0f, 0f, 64f, 64f), android.graphics.RectF(0f, 0f, 64f, 64f), emptyList())
             assertEquals(listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 32.0, 64.0)), regions)
-            val token = coordinator.selectPresentation(2, identity, revision, page, page, true)!!
+            val token = coordinator.selectPresentation(2, identity, revision, page, page)!!
             val before = coordinator.displayProtectedBytes()
             coordinator.acknowledgePresentationRegions(token, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key, regions)))
             assertEquals("undrawn right half cannot retire the old display", before, coordinator.displayProtectedBytes())
-            val full = coordinator.selectPresentation(2, identity, revision, page, page, true)!!
+            val full = coordinator.selectPresentation(2, identity, revision, page, page)!!
             coordinator.acknowledgePresentationRegions(full, listOf(PdfRenderCoordinator.PresentationDraw(replacement.key,
                 listOf(com.lavacrafter.notes.performance.QualityRect(0.0, 0.0, 64.0, 64.0)))))
             assertTrue(coordinator.displayProtectedBytes() < before)
@@ -79,8 +79,8 @@ class PdfRenderCoordinatorTest {
         try {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = tiles))
             assertTrue(eventually { tiles.all { coordinator.state(it.key) == PdfRasterState.CACHED } })
-            val pageA = coordinator.selectPresentation(1, identity, revision, page, top, true, owner = "A")!!
-            val pageB = coordinator.selectPresentation(1, identity, revision, page, bottom, true, owner = "B")!!
+            val pageA = coordinator.selectPresentation(1, identity, revision, page, top, owner = "A")!!
+            val pageB = coordinator.selectPresentation(1, identity, revision, page, bottom, owner = "B")!!
             val bothShown = coordinator.displayProtectedBytes()
             assertEquals(2 * 64L * 64 * 4, bothShown)
 
@@ -114,14 +114,14 @@ class PdfRenderCoordinatorTest {
             val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
             coordinator.publishDemand(PdfTileDemand(2, visibleHigh = targets))
             assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
-            val first = coordinator.selectPresentation(2, identity, revision, page, page, true)!!
+            val first = coordinator.selectPresentation(2, identity, revision, page, page)!!
             assertEquals(setOf(old.key, targets[0].key), first.high.map { it.key }.toSet())
             coordinator.acknowledgePresentation(first, first.high.mapTo(linkedSetOf()) { it.key })
             assertFalse("first actual replacement leaves the second source contribution alive", original.isRecycled)
             releaseSecond.countDown()
             assertTrue(eventually { coordinator.state(targets[1].key) == PdfRasterState.CACHED })
             assertFalse("raster completion alone cannot retire the old display", original.isRecycled)
-            val last = coordinator.selectPresentation(2, identity, revision, page, page, true)!!
+            val last = coordinator.selectPresentation(2, identity, revision, page, page)!!
             assertEquals(targets.map { it.key }.toSet(), last.high.map { it.key }.toSet())
             coordinator.acknowledgePresentation(first, targets.mapTo(linkedSetOf()) { it.key })
             assertFalse("superseded presentation token is ignored", original.isRecycled)
@@ -147,7 +147,7 @@ class PdfRenderCoordinatorTest {
             coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(old)))
             assertTrue(eventually { coordinator.state(old.key) == PdfRasterState.CACHED })
             val original = coordinator.getHigh(old.key as PdfHighTileKey)!!.bitmap
-            val oldToken = coordinator.selectPresentation(1, identity, revision, page, page, true)!!
+            val oldToken = coordinator.selectPresentation(1, identity, revision, page, page)!!
             coordinator.acknowledgePresentation(oldToken, setOf(old.key))
             val demand = PdfTileDemand(2, visibleHigh = listOf(replacement))
             coordinator.publishDemand(demand)
@@ -1031,8 +1031,7 @@ class PdfRenderCoordinatorTest {
         }, 1L shl 20)
         coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(shown), guardHigh = listOf(guard)))
         assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
-        assertNotNull(coordinator.selectPresentation(1L, identity, revision, page, PdfPageTileRect(0f, 0f, 64f, 64f),
-            true))
+        assertNotNull(coordinator.selectPresentation(1L, identity, revision, page, PdfPageTileRect(0f, 0f, 64f, 64f)))
         return Triple(coordinator, calls, shown)
     }
 
@@ -1113,6 +1112,88 @@ class PdfRenderCoordinatorTest {
             blocker.release(held)
             assertTrue("the refused tile recovers on release", eventually { coordinator.state(big.key) == PdfRasterState.CACHED })
         } finally { coordinator.close(); blocker.close() }
+    }
+
+    /** Phase 9 review: guard tiles wait for a visible tile the allocator refused, even after it left the queue. */
+    @Test
+    fun aGuardTileWaitsForAVisibleTileTheAllocatorRefused() {
+        val big = highRequest(0)
+        val guard = highRequest(1).copy(widthPx = 4, heightPx = 4)
+        val allocator = RenderMemoryAllocator(capBytes = 64L * 1_024L)
+        val blocker = allocator.registerConsumer("guard-blocker")
+        val held = (blocker.reserve(RenderMemoryAllocator.Request("guard-blocker", "pane", null,
+            RenderMemoryAllocator.ResourceKind.HIGH, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, null, 1,
+            allocator.capBytes - guard.estimatedBytes, tag = "held")) as RenderMemoryAllocator.Reservation.Granted).lease
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, highCacheBytes = 8L * 1_024L * 1_024L,
+            memoryAllocator = allocator, memoryOwnerId = "guard-pdf")
+        try {
+            val demand = PdfTileDemand(1L, visibleHigh = listOf(big), guardHigh = listOf(guard))
+            coordinator.publishDemand(demand)
+            // Any later pump (here an unchanged republish; in production a reclaim or retry wakeup) reaches the guard.
+            coordinator.publishDemand(demand)
+            Thread.sleep(100L)
+            assertEquals(emptyList<PdfRasterKey>(), rasterizer.calls.toList())
+            assertEquals(PdfRasterState.QUEUED, coordinator.state(guard.key))
+            blocker.release(held)
+            assertTrue(eventually { coordinator.state(guard.key) == PdfRasterState.CACHED })
+            assertEquals(listOf(big.key, guard.key), rasterizer.calls.toList())
+        } finally { coordinator.close(); blocker.close() }
+    }
+
+    /** Phase 9 review: going past a size refusal without starting any tile leaves no retry flag behind. */
+    @Test
+    fun aSizeRefusalWithoutAGrantLeavesNoCompletionRetryPending() {
+        val big = highRequest(0)
+        val small = highRequest(1).copy(widthPx = 4, heightPx = 4)
+        val allocator = RenderMemoryAllocator(capBytes = 64L * 1_024L)
+        val blocker = allocator.registerConsumer("turn-blocker")
+        val held = (blocker.reserve(RenderMemoryAllocator.Request("turn-blocker", "pane", null,
+            RenderMemoryAllocator.ResourceKind.HIGH, RenderMemoryAllocator.Priority.GUARD, null, 1,
+            allocator.capBytes - small.estimatedBytes, RenderMemoryAllocator.Residency.RESIDENT,
+            tag = "held")) as RenderMemoryAllocator.Reservation.Granted).lease
+        // Another owner waits first for the whole cap, so this owner has no admission turn even for a tile that fits.
+        val waiter = allocator.registerConsumer("turn-waiter")
+        assertTrue(waiter.reserve(RenderMemoryAllocator.Request("turn-waiter", "pane", null,
+            RenderMemoryAllocator.ResourceKind.HIGH, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH, null, 1,
+            allocator.capBytes, tag = "wait")) is RenderMemoryAllocator.Reservation.Denied)
+        val rasterizer = FakeRasterizer()
+        val coordinator = PdfRenderCoordinator(rasterizer, highCacheBytes = 8L * 1_024L * 1_024L,
+            memoryAllocator = allocator, memoryOwnerId = "turn-pdf")
+        try {
+            coordinator.publishDemand(PdfTileDemand(1L, visibleHigh = listOf(big, small)))
+            assertEquals(emptyList<PdfRasterKey>(), rasterizer.calls.toList())
+            val flag = PdfRenderCoordinator::class.java.getDeclaredField("retryBlockedOnCompletion")
+                .apply { isAccessible = true }
+            assertFalse("no tile started, so no completion will run the retry", flag.getBoolean(coordinator))
+        } finally { coordinator.close(); blocker.release(held); blocker.close(); waiter.close() }
+    }
+
+    /**
+     * Phase 9 review: a visible page whose motion state requests no visible HIGH (writing, far scrollbar, unsettled
+     * zoom) keeps what it shows protected; without BASE nothing else would be shown (MP §0.3.2).
+     */
+    @Test
+    fun aVisiblePageWithoutVisibleRequestsKeepsItsShownTilesProtected() {
+        val page = PdfPageTileRect(0f, 0f, 64f, 64f)
+        val tile = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 64), source, page)
+        val shown = setOf(PdfVisiblePage(identity, revision))
+        val coordinator = PdfRenderCoordinator(FakeRasterizer(), highCacheBytes = 8L * 1_024L * 1_024L)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(tile), visiblePages = shown))
+            assertTrue(eventually { coordinator.state(tile.key) == PdfRasterState.CACHED })
+            coordinator.selectPresentation(1, identity, revision, page, page)
+            val protectedBytes = coordinator.displayProtectedBytes()
+            assertTrue(protectedBytes > 0L)
+
+            coordinator.publishDemand(PdfTileDemand(2, visiblePages = shown))
+            assertEquals("writing keeps the shown tile", protectedBytes, coordinator.displayProtectedBytes())
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            assertNotNull("pressure keeps the only content of a visible page", coordinator.getHigh(tile.key as PdfHighTileKey))
+
+            coordinator.publishDemand(PdfTileDemand(3))
+            assertEquals("a page that left the screen is no longer protected", 0L, coordinator.displayProtectedBytes())
+        } finally { coordinator.close() }
     }
 
     @Test

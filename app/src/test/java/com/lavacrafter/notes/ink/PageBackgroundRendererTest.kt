@@ -455,12 +455,15 @@ class PageBackgroundRendererTest {
             selectedBucket = PdfScaleBucketId(2_000),
             visibleHigh = listOf(request),
             guardHigh = emptyList(),
+            visiblePages = setOf(com.lavacrafter.notes.ink.pdf.PdfVisiblePage(PdfPageIdentity(7L, "pdf/document.pdf", 3), revision)),
         )
 
         assertTrue(signature.sameRasterWorkAs(signature.copy(viewportGeneration = 13L)))
         assertFalse(signature.sameRasterWorkAs(signature.copy(viewportId = 9L)))
         assertFalse(signature.sameRasterWorkAs(signature.copy(selectedBucket = PdfScaleBucketId(1_600))))
         assertFalse(signature.sameRasterWorkAs(signature.copy(visibleHigh = emptyList())))
+        // Which pages are on screen is part of the demand even when they request nothing (writing, far scrollbar).
+        assertFalse(signature.sameRasterWorkAs(signature.copy(visiblePages = emptySet())))
     }
 
     @Test

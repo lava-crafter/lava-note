@@ -99,11 +99,18 @@ internal data class PdfRasterRequest(
     }
 }
 
-/** One immutable demand revision. Categories are disjoint and directly drive queue priority. */
+/** A PDF source page some visible document page shows at this source revision. */
+internal data class PdfVisiblePage(val identity: PdfPageIdentity, val sourceRevision: PdfSourceRevision)
+
+/**
+ * One immutable demand revision. Categories are disjoint and directly drive queue priority. [visiblePages] requests
+ * nothing: it names the pages on screen, so a page whose motion state asks for no visible HIGH keeps what it shows.
+ */
 internal data class PdfTileDemand(
     val revision: Long,
     val visibleHigh: List<PdfRasterRequest> = emptyList(),
     val guardHigh: List<PdfRasterRequest> = emptyList(),
+    val visiblePages: Set<PdfVisiblePage> = emptySet(),
 ) {
     init {
         val categorized = listOf(visibleHigh, guardHigh)
@@ -153,6 +160,7 @@ internal data class PdfTileDemand(
             revision: Long,
             visibleHigh: List<PdfRasterRequest> = emptyList(),
             guardHigh: List<PdfRasterRequest> = emptyList(),
+            visiblePages: Set<PdfVisiblePage> = emptySet(),
             onGeometryConflict: (claimed: PdfRasterRequest, rejected: PdfRasterRequest) -> Unit = { _, _ -> },
         ): PdfTileDemand {
             val claims = HashMap<PdfRasterKey, PdfRasterRequest>()
@@ -165,6 +173,7 @@ internal data class PdfTileDemand(
                 revision = revision,
                 visibleHigh = visibleHigh.claim(),
                 guardHigh = guardHigh.claim(),
+                visiblePages = visiblePages,
             )
         }
     }

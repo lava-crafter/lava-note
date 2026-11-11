@@ -190,7 +190,10 @@ internal class PdfRenderCoordinator(
     private var allocatorPlanGeneration = 0L
     private var lastBudgetRetryGeneration = Long.MIN_VALUE
     private var degradedState: PdfDegradedState? = null
-    /** Set when the pump went past a budget refusal to a tile that fits; see [pumpLocked]. */
+    /**
+     * Set when the pump went past a budget refusal and started a tile that fits; see [pumpLocked]. Cleared when
+     * that retry runs or the demand changes, so it never outlives the refusal it was set for.
+     */
     private var retryBlockedOnCompletion = false
     private var closed = false
 
@@ -222,7 +225,10 @@ internal class PdfRenderCoordinator(
             }
             probe.demand(demand.revision)
             allocatorPlanGeneration = admissionPlan?.generation ?: allocatorPlanGeneration
-            if (demandChanged) allocatorBlockedKeys.clear()
+            if (demandChanged) {
+                allocatorBlockedKeys.clear()
+                retryBlockedOnCompletion = false
+            }
             allocatorBlockedKeys.removeIf { it !in demand.requiredKeys }
             if (admissionPlan?.fitsProcessCap == false && demand.visibleHigh.isNotEmpty()) {
                 degradedState = PdfDegradedState(
@@ -290,10 +296,10 @@ internal class PdfRenderCoordinator(
     /** Select and pin contributing coverage while serialized with local admission/reclaim. */
     fun selectPresentation(revision: Long, identity: PdfPageIdentity, source: PdfSourceRevision,
                            pageRect: PdfPageTileRect, region: PdfPageTileRect,
-                           highEnabled: Boolean, owner: Any? = null): PresentationToken? = synchronized(lock) {
+                           owner: Any? = null): PresentationToken? = synchronized(lock) {
         if (closed || revision != currentDemand.revision || latestRevisionByPath[source.canonicalPath] != source) return@synchronized null
         // Any resident bucket of the page may stand in for missing target tiles (Phase 9: no BASE floor).
-        val high = if (highEnabled) selectHighLocked(identity, source, pageRect, region) else emptyList()
+        val high = selectHighLocked(identity, source, pageRect, region)
         val newlySelected = high.mapTo(linkedSetOf()) { it.key } - displayProtectedKeys
         displayProtectedKeys = displayProtectedKeys + newlySelected
         if (newlySelected.isNotEmpty()) retagResidentLeasesLocked(newlySelected)
@@ -380,8 +386,13 @@ internal class PdfRenderCoordinator(
 
     private fun refreshDisplayProtectionLocked() {
         val demand = currentDemand
+        // A visible page with no visible HIGH request (writing, far scrollbar, unsettled zoom) asks for no new
+        // raster, but what it shows stays protected: nothing may clear still valid content (MP §0.3.2). Draws
+        // retire such tiles once they leave the presented region (acknowledgePresentationRegions).
+        val requestedPages = demand.visibleHigh.mapTo(hashSetOf()) { PdfVisiblePage(it.key.identity, it.key.sourceRevision) }
+        val heldPages = demand.visiblePages - requestedPages
         displayProtectedKeys = displayProtectedKeys.filterTo(linkedSetOf()) { key ->
-            demand.visibleHigh.any { target -> target.key.identity == key.identity && target.key.sourceRevision == key.sourceRevision &&
+            PdfVisiblePage(key.identity, key.sourceRevision) in heldPages || demand.visibleHigh.any { target -> target.key.identity == key.identity && target.key.sourceRevision == key.sourceRevision &&
                 target.pageRect?.let { page ->
                     val old = PdfTilePlanner.tileRect(page, key as PdfHighTileKey) ?: page
                     val current = PdfTilePlanner.tileRect(page, target.key as PdfHighTileKey) ?: page
@@ -516,6 +527,7 @@ internal class PdfRenderCoordinator(
         failures.clear()
         pressureReplansByRevision.clear()
         allocatorBlockedKeys.clear()
+        retryBlockedOnCompletion = false
         degradedState = null
         renderGeneration += 1L
         cancelRetryWakeupLocked()
@@ -609,15 +621,22 @@ internal class PdfRenderCoordinator(
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     private fun pumpLocked() {
         if (closed || renderingKey != null) return
+        var passedSizeRefusal = false
         while (true) {
             val job = queue.poll() ?: return
             val currentPriority = currentDemand.priorityByKey[job.key] ?: continue
             if (isCachedLocked(job.key) || hasTerminalFailureLocked(job.key) || job.key in locallyBlockedKeys) continue
-            if (currentPriority == PdfRasterPriority.GUARD_HIGH &&
-                queue.any { it.priority.order < PdfRasterPriority.GUARD_HIGH.order }
-            ) {
-                queue.offer(job.request, currentPriority, currentDemand.revision)
-                continue
+            if (currentPriority == PdfRasterPriority.GUARD_HIGH) {
+                if (queue.any { it.priority.order < PdfRasterPriority.GUARD_HIGH.order }) {
+                    queue.offer(job.request, currentPriority, currentDemand.revision)
+                    continue
+                }
+                // A visible tile refused by the allocator has left the queue until its recovery trigger; guard
+                // tiles still wait for it, or they would take the memory it is waiting for (Phase 9 §12.4).
+                if (allocatorBlockedKeys.any { currentDemand.priorityByKey[it] == PdfRasterPriority.VISIBLE_HIGH }) {
+                    queue.offer(job.request, currentPriority, currentDemand.revision)
+                    return
+                }
             }
             // A blocked key leaves the queue; its recovery triggers (budget generation, new demand) enqueue it
             // again. Re-offering it would put it back at the head and hold every later tile (#139 review).
@@ -641,16 +660,18 @@ internal class PdfRenderCoordinator(
                     // not hold back a smaller tile of the same priority that fits what is free now. Lower
                     // priorities still wait, so the allocator keeps this priority as this owner's waiter.
                     // A grant drops this owner's allocator waiter, so the refused keys are retried when that
-                    // tile completes (see complete()); otherwise a later release would never wake them.
+                    // tile completes (see complete()); otherwise a later release would never wake them. Without a
+                    // grant the waiter stays and its budget generation wakes them as before.
                     val refusedForSize = reservation.requestedBytes > reservation.availableBytes
                     if (refusedForSize && queue.any { it.priority == currentPriority &&
                             it.request.estimatedBytes <= reservation.availableBytes && it.key !in allocatorBlockedKeys }) {
-                        retryBlockedOnCompletion = true
+                        passedSizeRefusal = true
                         continue
                     }
                     return
                 }
             }
+            if (passedSizeRefusal) retryBlockedOnCompletion = true
             val generation = renderGeneration
             renderingKey = job.key
             if (residency.active) renderingStartedAtNanos = android.os.SystemClock.elapsedRealtimeNanos()
