@@ -1004,7 +1004,8 @@ internal class CanvasMeasurementRecorder(
         return linkedMapOf(
             "schemaVersion" to 2, "fixtureVersion" to "joint-v1", "trajectoryVersion" to "input-v1",
             "thresholdVersion" to "baseline-v1", "nearHighBoundary" to "exclusive-0.9", "clock" to "elapsedRealtimeNanos",
-            "completionSignal" to "frameCommit", "minimumStopSamples" to 20,
+            "completionSignal" to "frameCommit", "frameCommitBinding" to CanvasFrameCommitBinding.VERSION,
+            "minimumStopSamples" to 20,
             "thresholds" to mapOf("ordinaryHighFraction" to .995, "nearHighFraction" to .995,
                 "stopP95Nanos" to 100_000_000L, "stopMaxNanos" to 200_000_000L,
                 "coldFirstContentMaxNanos" to 1_000_000_000L, "coldJointHighMaxNanos" to 2_000_000_000L,

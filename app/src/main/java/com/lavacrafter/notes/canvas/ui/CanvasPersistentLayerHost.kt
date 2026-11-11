@@ -60,15 +60,40 @@ internal class CanvasPersistentLayerHost(
         // UI-thread registry. Reused RenderNodes are revalidated at this traversal, never blindly
         // copied from a latest per-page gauge. A changed child stamp produces unknown coverage.
         private val measuredHosts = linkedSetOf<CanvasPersistentLayerHost>()
-        private data class RootMeasurement(val observer: android.view.ViewTreeObserver,
-            val listener: android.view.ViewTreeObserver.OnDrawListener, var hosts: Int = 1)
+        private class RootMeasurement(val observer: android.view.ViewTreeObserver,
+            val listener: android.view.ViewTreeObserver.OnDrawListener,
+            val preDrawListener: android.view.ViewTreeObserver.OnPreDrawListener, var hosts: Int = 1) {
+            val commits = com.lavacrafter.notes.performance.CanvasFrameCommitBinding()
+        }
         private val measuredRoots = java.util.WeakHashMap<View, RootMeasurement>()
+
+        private fun measuredTraversal(root: View) =
+            measuredHosts.any { it.rootView === root && it.runtimeState.renderingActive }
+
+        /**
+         * Phase 9 record §12.12: `performDraw` captures commit callbacks before `draw()` dispatches
+         * `OnDrawListener`, so the callback is registered here, before `performDraw`, and the draw binds its token.
+         */
+        private fun armFrameCommit(root: View) {
+            val commits = measuredRoots[root]?.commits ?: return
+            commits.clear()
+            val recorder = CanvasPerformanceMetrics.measurement ?: return
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !root.isHardwareAccelerated || !measuredTraversal(root)) return
+            val slot = commits.arm()
+            root.viewTreeObserver.registerFrameCommitCallback {
+                val committedAt = SystemClock.elapsedRealtimeNanos()
+                // Recorder is synchronized and does not access Views. A second UI post
+                // could let a new input supersede a frame that was already committed.
+                if (slot.frameToken != 0L) recorder.frameCommitted(slot.frameToken, committedAt)
+            }
+        }
 
         private fun observeTraversal(root: View) {
             val recorder = CanvasPerformanceMetrics.measurement ?: return
-            if (measuredHosts.none { it.rootView === root && it.runtimeState.renderingActive }) return
+            if (!measuredTraversal(root)) return
             val started = SystemClock.elapsedRealtimeNanos()
             val token = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.begin(root)
+            measuredRoots[root]?.commits?.bind(token)
             // Sample reused RenderNodes before this traversal, not from a posted callback that
             // may already see the next input's View state. Dirty hosts replace this sample after
             // their children actually draw below, using the same root token.
@@ -76,14 +101,6 @@ internal class CanvasPersistentLayerHost(
                 host.measurePane(token)?.let { recorder.recordPane(token, it, SystemClock.elapsedRealtimeNanos()) }
             }
             recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && root.isHardwareAccelerated) {
-                root.viewTreeObserver.registerFrameCommitCallback {
-                    val committedAt = SystemClock.elapsedRealtimeNanos()
-                    // Recorder is synchronized and does not access Views. A second UI post
-                    // could let a new input supersede a frame that was already committed.
-                    recorder.frameCommitted(token, committedAt)
-                }
-            }
         }
     }
     private var measurementOwnerId: String? = null
@@ -210,7 +227,9 @@ internal class CanvasPersistentLayerHost(
         val old = measuredRoots[root]
         if (old != null) old.hosts++ else {
             val listener = android.view.ViewTreeObserver.OnDrawListener { observeTraversal(root) }
-            measuredRoots[root] = RootMeasurement(root.viewTreeObserver, listener)
+            val preDrawListener = android.view.ViewTreeObserver.OnPreDrawListener { armFrameCommit(root); true }
+            measuredRoots[root] = RootMeasurement(root.viewTreeObserver, listener, preDrawListener)
+            root.viewTreeObserver.addOnPreDrawListener(preDrawListener)
             root.viewTreeObserver.addOnDrawListener(listener)
         }
     }
@@ -501,7 +520,11 @@ internal class CanvasPersistentLayerHost(
         measurementRoot?.let { root ->
             measuredRoots[root]?.let { registration ->
                 if (--registration.hosts == 0) {
-                    if (registration.observer.isAlive) registration.observer.removeOnDrawListener(registration.listener)
+                    if (registration.observer.isAlive) {
+                        registration.observer.removeOnDrawListener(registration.listener)
+                        registration.observer.removeOnPreDrawListener(registration.preDrawListener)
+                    }
+                    registration.commits.clear()
                     measuredRoots.remove(root)
                     com.lavacrafter.notes.performance.CanvasMeasurementTraversal.remove(root)
                 }
