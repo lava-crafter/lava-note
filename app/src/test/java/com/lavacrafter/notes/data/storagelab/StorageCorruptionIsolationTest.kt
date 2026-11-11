@@ -354,6 +354,29 @@ class StorageCorruptionIsolationTest {
         assertTrue(log.parentFile!!.list()!!.none { ".dropped-" in it })
     }
 
+    @Test
+    fun aDroppedTailThatCannotBeQuarantinedKeepsItsGenerationWithoutFailingTheWrite() {
+        val (first, _) = twoPages()
+        val oldGeneration = shardFile(first.pageId, "strokes.ops").parentFile!!
+        File(oldGeneration, "strokes.ops.dropped-5").writeBytes(byteArrayOf(1, 2, 3))
+        val quarantineRoot = lab.fileStore.quarantineDir(noteId)
+        assertTrue(quarantineRoot.mkdirs() || quarantineRoot.isDirectory)
+        assertTrue(quarantineRoot.setWritable(false))
+        try {
+            // A page operation publishes a new generation and cleans up the old one.
+            runBlocking { lab.newRepository().addStandardPage(noteId, branchId, null) }
+            assertTrue(oldGeneration.isDirectory)
+        } finally {
+            quarantineRoot.setWritable(true)
+        }
+
+        runBlocking { lab.newRepository().addStandardPage(noteId, branchId, null) }
+
+        assertFalse(oldGeneration.exists())
+        val entry = quarantineEntries("dropped-tail").single()
+        assertTrue(entry.list()!!.toList().toString(), entry.list()!!.any { it.endsWith("strokes.ops.dropped-5") })
+    }
+
     // --- A4 ------------------------------------------------------------------------------------
 
     @Test

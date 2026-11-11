@@ -765,7 +765,14 @@ internal class BranchPageStore(
         } + fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
             .filter { it.name != "g$retainedGeneration" }
         old.forEach { directory ->
-            rescueDroppedTails(noteId, directory)
+            // The new generation is already published: failing to keep PR2's dropped tails must not
+            // fail the write that published it. Their directory stays for a later cleanup.
+            try {
+                rescueDroppedTails(noteId, directory)
+            } catch (failure: IOException) {
+                Log.e(TAG, "kept old generation ${directory.path}: its dropped tails could not be quarantined", failure)
+                return@forEach
+            }
             deleteTree(directory)
         }
     }
