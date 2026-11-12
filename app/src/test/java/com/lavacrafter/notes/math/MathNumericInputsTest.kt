@@ -28,7 +28,7 @@ class MathNumericInputsTest {
         val known = nativeNumericProjections(mapOf("x" to "2", "y" to "1+1"), mapOf("x" to 2.0, "y" to 2.0))
         assertEquals(mapOf("2" to 2.0), known)
         assertTrue(buildMathWidgetsFromRequest(MathEditorRequest(MathEditorOperation.POINT,
-            MathPoint(100.0, 200.0), numericInputsReady = false), emptyList()).isEmpty())
+            MathPoint(100.0, 200.0), numericInputsReady = false), emptyList(), solver = PureGeometryOnly).isEmpty())
     }
     @Test fun styleEditsKeepConstraintParametersAndRadiusPointReferences() {
         val source = MathEditorRequest(MathEditorOperation.POINT, MathPoint(0.0, 0.0), point = MathPoint(1.0, 2.0))

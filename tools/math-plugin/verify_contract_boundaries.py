@@ -64,8 +64,8 @@ for label, artifact in {
     if label.startswith("host") and label != "hostDebug":
         assert b"MathPluginPocActivity" not in dex, label
         assert b"Lcom/lavacrafter/notes/data/plugins/PluginDocumentStore;" in dex, label
-    if label.startswith("plugin"):
-        assert b"net/objecthunter/exp4j" not in dex
+    # R2 removed the host's legacy evaluator: no APK may carry exp4j.
+    assert b"net/objecthunter/exp4j" not in dex, label
     report[label] = {"bytes": artifact.stat().st_size, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
                      "genericApi": has_base, "mathCapability": has_math, "core": has_core,
                      "legacyExp4jStillPresent": b"net/objecthunter/exp4j" in dex}
@@ -77,7 +77,7 @@ for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
 for name, expected in {
-    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph"],
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph", "solveGraphs"],
     "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
@@ -92,14 +92,20 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
-report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/3", "graphResultFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/4", "graphResultFormat": 1, "graphSolveFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
 for name in ("MathRendering.kt", "MathOverlayView.kt", "MathModels.kt", "MathTouchRouter.kt"):
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
     assert not any(token in source for token in ("buildExpression(", "evaluateExpression(", "normalizeMathExpression(", "sampleFunctionGraph(", "sampleFunctionGraphPolyline(", "IMathPlugin")), "Draw/hit/labels must consume prepared geometry: " + name
-report["functionConsumers"] = {"drawHitLabelsHaveNoEvaluatorOrIpc": True, "constructionMigrationStillPending": True}
+# Constructions read finished solve outcomes; neither they nor the geometry may evaluate or call IPC.
+for name in ("MathConstruction.kt", "MathGeometry.kt", "MathIntersections.kt", "MathWidgetUtils.kt", "MathGraphSolving.kt"):
+    source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
+    assert not any(token in source for token in ("exp4j", "ExpressionBuilder", "IMathPlugin", "MathInputClient", "suspend fun")), "Constructions must stay synchronous lookups: " + name
+for source in (host / "app/src/main/java").rglob("*.kt"):
+    assert "net.objecthunter" not in source.read_text(encoding="utf-8"), source
+report["functionConsumers"] = {"drawHitLabelsHaveNoEvaluatorOrIpc": True, "constructionsUsePluginSolving": True, "hostExp4j": False}
 
 args.output.parent.mkdir(parents=True, exist_ok=True)
 args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

@@ -214,7 +214,8 @@ class MathSourceMigrationTest {
 
     @Test fun openingFunctionEditorsPreservesOriginalInputInsteadOfReplacingItWithNormalizedText() {
         val raw = "\\frac{1}{3} + \\frac{1}{6}"
-        val widget = createMathFunctionWidget(input = raw)
+        val widget = createMathFunctionWidget(input = raw,
+            preparedInput = ParsedGraphInput("(1)/(3)+(1)/(6)", "x", GraphOrientation.Y_OF_X))
         val graph = widget.geoObjects.single() as GeoObject.FunctionGraph
         assertNotEquals(raw, graph.expression)
         assertEquals(raw, graph.rawInput)

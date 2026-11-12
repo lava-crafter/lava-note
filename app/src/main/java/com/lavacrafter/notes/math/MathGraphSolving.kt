@@ -1,0 +1,87 @@
+package com.lavacrafter.notes.math
+
+/**
+ * Host-side description of the function solving a construction needs. The math plugin computes
+ * these (math2/4 solveGraphs); constructions only read finished outcomes and never evaluate
+ * expressions themselves. Ranges, line representations and nearest-candidate choice stay here.
+ */
+enum class MathSolveKind { ZEROS, MINIMA, MAXIMA, LINE, CIRCLE, FUNCTION, VALUES }
+
+enum class MathSolveStatus { READY, UNSUPPORTED, TIMEOUT, UNAVAILABLE }
+
+data class MathSolveProblem(
+    val kind: MathSolveKind,
+    val input: String,
+    val variable: String,
+    val minAxis: Double,
+    val maxAxis: Double,
+    val params: List<Double> = emptyList(),
+    val secondInput: String = "",
+    val secondVariable: String = "",
+)
+
+/** Approximate candidates: math (x, y) points, or (axis, value) pairs for [MathSolveKind.VALUES]. */
+data class MathSolveOutcome(
+    val status: MathSolveStatus,
+    val orientation: GraphOrientation? = null,
+    val points: List<MathPoint> = emptyList(),
+)
+
+/** Returns a finished outcome, or null while the problem has not been computed yet. */
+fun interface MathGraphSolver {
+    fun solve(problem: MathSolveProblem): MathSolveOutcome?
+}
+
+/** For intersections that never involve a function (line/circle against the x-axis). */
+internal val PureGeometryOnly = MathGraphSolver { error("Pure geometry asked for function solving: $it") }
+
+/** The raw function a solve request carries; identical to the input used for function geometry. */
+internal fun GeoObject.FunctionGraph.solveInput(): String =
+    rawInput ?: if (orientation == GraphOrientation.Y_OF_X) expression else "x=$expression"
+
+/**
+ * Candidates for [graph], or an empty list when pending, failed, or solved under a different
+ * orientation than the stored graph (the plugin parsed something other than what is drawn).
+ */
+internal fun MathGraphSolver.candidates(problem: MathSolveProblem, graph: GeoObject.FunctionGraph): List<MathPoint> {
+    val outcome = solve(problem) ?: return emptyList()
+    if (outcome.status != MathSolveStatus.READY || outcome.orientation != graph.orientation) return emptyList()
+    return outcome.points
+}
+
+/** Content-keyed results shared by previews and dependency rebuilds of one screen. */
+class MathSolveCache(private val capacity: Int = 512) {
+    private val entries = object : LinkedHashMap<MathSolveProblem, MathSolveOutcome>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MathSolveProblem, MathSolveOutcome>?) = size > capacity
+    }
+
+    @Synchronized fun get(problem: MathSolveProblem): MathSolveOutcome? = entries[problem]
+
+    /** Only deterministic outcomes are retained; timeouts and transport failures are retried later. */
+    @Synchronized fun put(problem: MathSolveProblem, outcome: MathSolveOutcome) {
+        if (outcome.status == MathSolveStatus.READY || outcome.status == MathSolveStatus.UNSUPPORTED) entries[problem] = outcome
+    }
+
+    /** A solver view for one build attempt that records what it could not answer yet. */
+    fun recorder(transient: Map<MathSolveProblem, MathSolveOutcome> = emptyMap()): MathSolveRecorder = MathSolveRecorder(this, transient)
+}
+
+class MathSolveRecorder internal constructor(
+    private val cache: MathSolveCache,
+    private val transient: Map<MathSolveProblem, MathSolveOutcome>,
+) : MathGraphSolver {
+    private val misses = linkedSetOf<MathSolveProblem>()
+    private val failures = linkedSetOf<MathSolveProblem>()
+    val missing: Set<MathSolveProblem> get() = synchronized(misses) { misses.toSet() }
+
+    /** Problems answered only by a timeout or an unreachable plugin: no answer, not "no solution". */
+    val blocked: Set<MathSolveProblem> get() = synchronized(misses) { failures.toSet() }
+
+    override fun solve(problem: MathSolveProblem): MathSolveOutcome? {
+        transient[problem]?.let { outcome ->
+            if (outcome.status == MathSolveStatus.TIMEOUT || outcome.status == MathSolveStatus.UNAVAILABLE) synchronized(misses) { failures += problem }
+            return outcome
+        }
+        return cache.get(problem) ?: run { synchronized(misses) { misses += problem }; null }
+    }
+}

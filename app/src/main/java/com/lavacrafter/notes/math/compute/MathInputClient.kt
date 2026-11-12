@@ -38,6 +38,17 @@ internal class MathInputClient(context: Context) {
             decode = { output, engine -> output.inputStream().use { GraphResult.read(it) }.toHostFunction(query, engine) })
     }
 
+    /** One bounded math2/4 batch of function solving; outcomes are in request order. */
+    suspend fun solveGraphs(problems: List<com.lavacrafter.notes.math.MathSolveProblem>, budgetMillis: Int = 2000): List<com.lavacrafter.notes.math.MathSolveOutcome> {
+        require(budgetMillis in 0..2000)
+        val request = GraphSolve.Request(problems.map { requireNotNull(it.toWireOrNull()) { "Unsendable solve problem" } })
+        val encoded = request.encode()
+        val revision = nextSolveRevision()
+        return compute(requiredMinor = 4, exact = false,
+            send = { remote, id, fd -> remote.solveGraphs(id, 1, revision, encoded, budgetMillis, fd) },
+            decode = { output, engine -> output.inputStream().use { GraphSolve.Result.read(it) }.toHostOutcomes(request, revision, engine) })
+    }
+
     private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
         send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
         withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }

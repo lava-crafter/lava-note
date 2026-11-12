@@ -230,10 +230,15 @@ fun MathWidgetDependencySpec.toRequest(selectedWidgetIndex: Int?): MathEditorReq
     )
 }
 
+/**
+ * Builds the widgets a request describes. Function zeros, extrema and crossings are read from
+ * [solver]; while one is still being computed the result is empty and the caller resolves it.
+ */
 fun buildMathWidgetsFromRequest(
     request: MathEditorRequest,
     widgets: List<MathWidget>,
-    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0
+    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0,
+    solver: MathGraphSolver,
 ): List<MathWidget> {
     if (!request.numericInputsReady) return emptyList()
     val guess = request.guess ?: request.center
@@ -330,17 +335,17 @@ fun buildMathWidgetsFromRequest(
                 MathPointDefinitionMode.INTEGER -> MathPoint(rawPoint.x.roundToInt().toDouble(), rawPoint.y.roundToInt().toDouble())
                 MathPointDefinitionMode.INTERSECTION -> {
                     val intersectionObjects = allObjects.filter { it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph }
-                    nearestIntersection(intersectionObjects, rawPoint, viewport = combinedViewport(widgets)) ?: return emptyList()
+                    nearestIntersection(intersectionObjects, rawPoint, viewport = combinedViewport(widgets), solver = solver) ?: return emptyList()
                 }
                 MathPointDefinitionMode.EXTREMUM_MIN -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                        nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = false)
+                        nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = false, solver = solver)
                     }
                     extremumCandidates.minByOrNull { it.distanceTo(rawPoint) } ?: return emptyList()
                 }
                 MathPointDefinitionMode.EXTREMUM_MAX -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
-                        nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = true)
+                        nearestExtremumPoint(graph, rawPoint, searchRadiusPx = request.searchRadius, viewport = widget.contentViewportOrDefault(), findMax = true, solver = solver)
                     }
                     extremumCandidates.minByOrNull { it.distanceTo(rawPoint) } ?: return emptyList()
                 }
@@ -460,11 +465,8 @@ fun buildMathWidgetsFromRequest(
 
         MathEditorOperation.FUNCTION -> {
             if (request.preparedGraph != null && !request.preparedGraph.matches(request.expression, request.variableName)) return emptyList()
-            val parsed = request.preparedGraph?.graph ?: run {
-                val legacy = parseGraphInput(request.expression, request.variableName)
-                if (buildExpression(normalizeMathExpression(legacy.expression, legacy.variableName), legacy.variableName) == null) return emptyList()
-                legacy
-            }
+            // Only an input the math plugin has interpreted can become a function; there is no host parser fallback.
+            val parsed = request.preparedGraph?.graph ?: return emptyList()
             listOf(
                 createMathFunctionWidget(
                     center = Offset.Zero,
@@ -493,7 +495,8 @@ fun buildMathWidgetsFromRequest(
                 viewport = combinedViewport(widgets),
                 searchStartValue = request.searchStartValue,
                 searchEndValue = request.searchEndValue,
-                searchOrientation = searchOrientation
+                searchOrientation = searchOrientation,
+                solver = solver,
             ) ?: return emptyList()
             listOf(
                 createMathPointWidgetAt(
@@ -513,7 +516,8 @@ fun buildMathWidgetsFromRequest(
                 guess = guess,
                 searchStartValue = request.searchStartValue,
                 searchEndValue = request.searchEndValue,
-                viewport = searchWidget.contentViewportOrDefault()
+                viewport = searchWidget.contentViewportOrDefault(),
+                solver = solver,
             ) ?: return emptyList()
             listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: "零点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
@@ -527,7 +531,8 @@ fun buildMathWidgetsFromRequest(
                 searchStartValue = request.searchStartValue,
                 searchEndValue = request.searchEndValue,
                 viewport = searchWidget.contentViewportOrDefault(),
-                findMax = false
+                findMax = false,
+                solver = solver,
             ) ?: return emptyList()
             listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极小值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
@@ -541,7 +546,8 @@ fun buildMathWidgetsFromRequest(
                 searchStartValue = request.searchStartValue,
                 searchEndValue = request.searchEndValue,
                 viewport = searchWidget.contentViewportOrDefault(),
-                findMax = true
+                findMax = true,
+                solver = solver,
             ) ?: return emptyList()
             listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极大值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
@@ -695,13 +701,14 @@ private fun widgetFromLocalObjects(
 fun buildMathWidgetsFromDependency(
     dependency: MathWidgetDependencySpec,
     widgets: List<MathWidget>,
-    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0
+    pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0,
+    solver: MathGraphSolver,
 ): List<MathWidget> {
     val selectedWidgetIndex = dependency.selectedWidgetId?.let { selectedId ->
         widgets.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
     }
     val request = dependency.toRequest(selectedWidgetIndex)
-    return buildMathWidgetsFromRequest(request, widgets, pageIndex = pageIndex).map { widget ->
+    return buildMathWidgetsFromRequest(request, widgets, pageIndex = pageIndex, solver = solver).map { widget ->
         if (widget.interactionMode == MathWidgetInteractionMode.FUNCTION) {
             widget
         } else {

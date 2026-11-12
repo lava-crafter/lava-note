@@ -596,9 +596,15 @@ fun MathEditorDialog(
     val currentRequest = currentDraft.request.copy(numericInputsReady = currentDraft.request.numericInputsReady && currentDraft.hasValidNumericInputs(numbers))
     val selectionHint = selectionHintFor(currentRequest, widgets)
     var previewWidgets by remember(currentRequest, widgets, pageIndex) { mutableStateOf(emptyList<MathWidget>()) }
+    val solverContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val constructionSolver = remember(solverContext) { com.lavacrafter.notes.math.compute.MathConstructionSolver.from(solverContext) }
     LaunchedEffect(currentRequest, widgets, pageIndex) {
+        // Function zeros/extrema/crossings come from the math plugin; creation stays disabled until
+        // the preview for exactly this request has been built.
         if (currentRequest.numericInputsReady) previewWidgets = withContext(Dispatchers.Default) {
-            buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex)
+            constructionSolver.build(debounceMillis = 120) { solver ->
+                buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex, solver = solver)
+            }
         }
     }
     LaunchedEffect(currentRequest) {

@@ -15,8 +15,10 @@ fun normalizeMathWorkspaceWidget(widget: MathWidget): MathWidget {
 fun rebuildMathWorkspaceDependentWidgets(
     widgets: MutableList<MathWidget>,
     changedWidgetIds: Set<Long>,
-): Boolean {
-    return rebuildDependentMathWidgets(widgets, changedWidgetIds) { rebuilt, previous ->
+    solver: MathSolveCache,
+    transient: Map<MathSolveProblem, MathSolveOutcome> = emptyMap(),
+): MathDependencyRebuild {
+    return rebuildDependentMathWidgets(widgets, changedWidgetIds, solver, transient) { rebuilt, previous ->
         normalizeMathWorkspaceWidget(
             if (previous == null) {
                 rebuilt

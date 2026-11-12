@@ -148,6 +148,9 @@ import com.lavacrafter.notes.math.normalizeMathWorkspaceWidget
 import com.lavacrafter.notes.math.primarySearchOrientation
 import com.lavacrafter.notes.math.primaryColor
 import com.lavacrafter.notes.math.rebuildMathWorkspaceDependentWidgets
+import com.lavacrafter.notes.math.MathSolveOutcome
+import com.lavacrafter.notes.math.MathSolveProblem
+import com.lavacrafter.notes.math.compute.MathConstructionSolver
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.workspace.MathPaneDraftState
@@ -176,6 +179,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MATH_SAVE_IDLE_DEBOUNCE_MS = 750L
+// Same coalescing window as live function geometry; drags only solve once they pause.
+private const val MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS = 120L
 
 @OptIn(ExperimentalComposeUiApi::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
@@ -205,6 +210,9 @@ internal fun MathPaperEditor(
     val mathLoadFailedMessage = stringResource(R.string.math_load_failed)
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    val constructionSolver = remember(context) { MathConstructionSolver.from(context) }
+    val pendingDependentIds = remember(noteId, workspaceId, workspacePageId) { mutableSetOf<Long>() }
+    val dependentSolveJob = remember(noteId, workspaceId, workspacePageId) { java.util.concurrent.atomic.AtomicReference<Job?>(null) }
     val density = LocalDensity.current
     val mathDecimalPlaces by appPreferences.mathDecimalPlaces.collectAsState(initial = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
     val mathRenderConfig = remember(mathDecimalPlaces) {
@@ -806,6 +814,33 @@ internal fun MathPaperEditor(
         refreshOverlay()
     }
 
+    // Dependent constructions on functions (zeros, extrema, crossings) are solved by the math plugin.
+    // A rebuild that still needs an answer keeps those dependents as they were; this computes the
+    // answers off the main thread and rebuilds the same sources again once a drag or edit pauses.
+    fun rebuildDependents(changedIds: Set<Long>) {
+        val result = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedIds, constructionSolver.cache)
+        if (result.pending.isEmpty()) return
+        pendingDependentIds += changedIds
+        dependentSolveJob.getAndSet(null)?.cancel()
+        dependentSolveJob.set(scope.launch {
+            delay(MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS)
+            var transient = emptyMap<MathSolveProblem, MathSolveOutcome>()
+            repeat(4) {
+                val ids = pendingDependentIds.toSet()
+                val attempt = rebuildMathWorkspaceDependentWidgets(mathWidgets, ids, constructionSolver.cache, transient)
+                if (attempt.pending.isEmpty()) {
+                    pendingDependentIds.removeAll(ids)
+                    refreshOverlay()
+                    scheduleMathWidgetsPersist()
+                    return@launch
+                }
+                transient = transient + constructionSolver.resolve(attempt.pending)
+            }
+            refreshOverlay()
+            scheduleMathWidgetsPersist()
+        })
+    }
+
     fun deletePointWidget(widgetIndex: Int) {
         if (mathDraftState.returnInFlight) return
         val removed = mathWidgets.getOrNull(widgetIndex) ?: return
@@ -813,7 +848,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearPointSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -825,7 +860,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearLineSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -837,7 +872,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearCircleSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -848,7 +883,7 @@ internal fun MathPaperEditor(
         mathWidgets.removeAt(widgetIndex)
         selectedWidgetIndex = null
         clearFunctionSettingsDraft()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -895,7 +930,7 @@ internal fun MathPaperEditor(
                 interactionReadyProvider = { mathWidgetsLoaded },
                 functionGeometryProvider = { mathOverlayViewRef.value?.preparedFunctions },
                 onWidgetsChanged = { changedWidgetIds ->
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
+                    rebuildDependents(changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
                         selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
                     }
@@ -943,7 +978,9 @@ internal fun MathPaperEditor(
             emptyList()
         } else {
             withContext(Dispatchers.Default) {
-                buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets).map { it.asPreview() }
+                constructionSolver.build(debounceMillis = MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS) { solver ->
+                    buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets, solver = solver)
+                }.map { it.asPreview() }
             }
         }
         refreshOverlay()
@@ -1894,7 +1931,7 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearPointSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
@@ -1935,7 +1972,7 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearLineSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
@@ -1976,7 +2013,7 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearCircleSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
@@ -2017,7 +2054,7 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearFunctionSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }

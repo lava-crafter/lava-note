@@ -40,9 +40,11 @@ class MathFunctionInputsTest {
         assertNull(state.copy(status = MathFunctionStatus.PENDING).graphFor(query.input, "x"))
         val request = MathEditorRequest(MathEditorOperation.FUNCTION, MathPoint(0.0, 0.0), expression = query.input,
             preparedGraph = PreparedGraphInput(query.input, "x", parsed))
-        assertEquals("y^2", buildMathWidgetsFromRequest(request, emptyList()).single().geoObjects.filterIsInstance<GeoObject.FunctionGraph>().firstOrNull()!!.expression)
-        assertTrue(buildMathWidgetsFromRequest(request.copy(expression = "y=x+1"), emptyList()).isEmpty())
-        assertTrue(buildMathWidgetsFromRequest(request.copy(numericInputsReady = false), emptyList()).isEmpty())
+        assertEquals("y^2", buildMathWidgetsFromRequest(request, emptyList(), solver = PureGeometryOnly).single().geoObjects.filterIsInstance<GeoObject.FunctionGraph>().firstOrNull()!!.expression)
+        assertTrue(buildMathWidgetsFromRequest(request.copy(expression = "y=x+1"), emptyList(), solver = PureGeometryOnly).isEmpty())
+        assertTrue(buildMathWidgetsFromRequest(request.copy(numericInputsReady = false), emptyList(), solver = PureGeometryOnly).isEmpty())
+        // Without the plugin's interpretation there is no host parser to fall back to.
+        assertTrue(buildMathWidgetsFromRequest(request.copy(preparedGraph = null), emptyList(), solver = PureGeometryOnly).isEmpty())
     }
     @Test fun existingStyleChangesKeepRawSourceDomainIdentityAndDoublePrecisionOffline() {
         val raw = "\\frac{x^2-1}{x-1}"

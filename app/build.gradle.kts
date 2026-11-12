@@ -161,7 +161,7 @@ kotlin {
 }
 
 dependencies {
-    implementation("com.lavacrafter.plugins:math:0.7.0-poc.1")
+    implementation("com.lavacrafter.plugins:math:0.8.0-poc.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
     val material3Version = "1.5.0-alpha26"
@@ -204,7 +204,6 @@ dependencies {
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.24.0")
     implementation("org.commonmark:commonmark-ext-gfm-strikethrough:0.24.0")
     implementation("org.commonmark:commonmark-ext-task-list-items:0.24.0")
-    implementation("net.objecthunter:exp4j:0.4.8")
     implementation("io.legere:pdfiumandroid:2.0.3")
 
     testImplementation("junit:junit:4.13.2")

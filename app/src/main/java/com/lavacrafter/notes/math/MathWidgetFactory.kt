@@ -269,9 +269,10 @@ fun createMathFunctionWidget(
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.FUNCTION,
     dependency: MathWidgetDependencySpec? = null,
-    preparedInput: ParsedGraphInput? = null,
+    // The math plugin's interpretation of [input]; the host has no expression parser of its own.
+    preparedInput: ParsedGraphInput,
 ): MathWidget {
-    val parsed = preparedInput ?: parseGraphInput(input, variableName)
+    val parsed = preparedInput
     val widget = createMathPageWidget(
         center = center,
         frameWidthPx = frameWidthPx,
@@ -289,16 +290,6 @@ fun createMathFunctionWidget(
         label = label
     )
     return widget.appendObject(graph, expandViewport = false)
-}
-
-fun createFunctionPageWidget(
-    center: Offset = Offset.Zero,
-    expression: String,
-    variableName: String = "x",
-    label: String? = null,
-    pageIndex: Int = 0
-): MathWidget {
-    return createMathFunctionWidget(center = center, input = expression, variableName = variableName, label = label, pageIndex = pageIndex)
 }
 
 fun addObjectToWidget(widget: MathWidget, geoObject: GeoObject, autoExpandViewport: Boolean = true): MathWidget {
