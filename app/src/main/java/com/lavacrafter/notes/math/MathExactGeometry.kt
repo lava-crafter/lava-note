@@ -114,6 +114,18 @@ internal class MathExactIndex(widgets: Collection<MathWidget>) {
     fun calculation(value: Double): MathCalculation? = (operand(value) as? MathExactOperand.Exact)?.let { exact ->
         sources[value.toBits()].orEmpty().firstNotNullOfOrNull { it.calculation?.takeIf { c -> c.value == exact.value } }
     }
+
+    /**
+     * Core's approximate result for [value] when every source agrees it is one (a typed decimal such
+     * as 0.1): labels then mark it, while as an operand it stays [MathExactOperand.Approximate].
+     */
+    fun approximateCalculation(value: Double): MathCalculation? {
+        val found = sources[value.toBits()].orEmpty()
+        val calculations = found.mapNotNull { it.calculation }
+        if (calculations.isEmpty() || calculations.size != found.size) return null
+        return calculations.takeIf { list -> list.none { it.status == MathCalculationStatus.EXACT } }
+            ?.distinctBy { it.value to it.status }?.singleOrNull()?.takeIf { it.status == MathCalculationStatus.APPROXIMATE }
+    }
 }
 
 /** Picks the candidate whose approximations match the Doubles the host already computed. */
@@ -147,7 +159,8 @@ fun exactGeometryPass(widgets: List<MathWidget>, solver: MathExactSolver): List<
             for (key in shape.exactCoordinateKeys()) {
                 if (key in computedKeys || shape.exactValue(key) != null) continue
                 val value = shape.exactFieldValue(key) ?: continue
-                (ownIndex.calculation(value) ?: relatedIndex.calculation(value))?.let { updates[key] = MathDerivedValue.of(value, it) }
+                (ownIndex.calculation(value) ?: relatedIndex.calculation(value) ?: ownIndex.approximateCalculation(value)
+                    ?: relatedIndex.approximateCalculation(value))?.let { updates[key] = MathDerivedValue.of(value, it) }
             }
             // Construction outputs.
             for (recipe in recipes) {

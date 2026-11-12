@@ -74,5 +74,25 @@ private fun product(arguments: List<MathValueNode>): Rendered {
     return Rendered(text, PRODUCT, negative)
 }
 
-/** The label text for [key]: its exact value while that is valid, otherwise [decimal]. */
-internal fun GeoObject.exactLabelText(key: String, decimal: String): String = exactValue(key)?.exactDisplayText() ?: decimal
+/** Marks approximate decimals in labels. */
+internal const val APPROXIMATE_MARK = "≈"
+
+/**
+ * A decimal label for [value]: marked [APPROXIMATE_MARK] when [approximate] (Core said so) or when
+ * the shown digits are rounded and so do not equal the stored value.
+ */
+internal fun approximateLabelText(value: Double, decimalPlaces: Int, approximate: Boolean = false): String {
+    val decimal = MathNumberFormatter.format(value, decimalPlaces)
+    val rounded = value.isFinite() && decimal.toDoubleOrNull() != value
+    return if (approximate || rounded) "$APPROXIMATE_MARK$decimal" else decimal
+}
+
+/**
+ * The label text for field [key] of this object: its exact value while that is valid, otherwise
+ * the decimal of [value], marked when it is approximate.
+ */
+internal fun GeoObject.fieldLabelText(key: String, value: Double, decimalPlaces: Int): String {
+    val known = exactValue(key)
+    known?.exactDisplayText()?.let { return it }
+    return approximateLabelText(value, decimalPlaces, approximate = known != null)
+}

@@ -119,6 +119,48 @@ internal fun visibleCircleLabelAnchor(circle: GeoObject.Circle, visibleContentRe
     return Offset(closestX.toFloat(), closestY.toFloat())
 }
 
+/** The content-space part of [visibleDocumentRect] where this widget's labels may be anchored. */
+internal fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
+    val renderOutsideBounds = rendersFunctionOutsideBounds()
+    val labelDocumentRect = if (renderOutsideBounds) {
+        visibleDocumentRect
+    } else {
+        functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
+    }
+    val mappedPoints = listOf(
+        Offset(labelDocumentRect.left, labelDocumentRect.top),
+        Offset(labelDocumentRect.right, labelDocumentRect.top),
+        Offset(labelDocumentRect.left, labelDocumentRect.bottom),
+        Offset(labelDocumentRect.right, labelDocumentRect.bottom)
+    ).mapNotNull { point -> documentToContent(point) }
+    if (mappedPoints.isEmpty()) {
+        return null
+    }
+    val mappedRect = RectF().apply {
+        left = mappedPoints.minOf { it.x }
+        top = mappedPoints.minOf { it.y }
+        right = mappedPoints.maxOf { it.x }
+        bottom = mappedPoints.maxOf { it.y }
+    }
+    if (renderOutsideBounds) {
+        return mappedRect
+    }
+    val contentViewport = contentViewportOrDefault()
+    val left = maxOf(mappedRect.left, contentViewport.left)
+    val top = maxOf(mappedRect.top, contentViewport.top)
+    val right = minOf(mappedRect.right, contentViewport.right)
+    val bottom = minOf(mappedRect.bottom, contentViewport.bottom)
+    if (right <= left || bottom <= top) {
+        return null
+    }
+    return RectF().apply {
+        this.left = left
+        this.top = top
+        this.right = right
+        this.bottom = bottom
+    }
+}
+
 private fun RectF.containsInclusive(point: Offset): Boolean {
     return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
 }
@@ -398,7 +440,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(${point.exactLabelText("x", formatCoordinate(point.x))}, ${point.exactLabelText("y", formatCoordinate(point.y))})"
+                text = "(${point.fieldLabelText("x", point.x, renderConfig.decimalPlaces)}, ${point.fieldLabelText("y", point.y, renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -430,7 +472,7 @@ class MathOverlayView @JvmOverloads constructor(
                 ?: "Line"
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "($label, ${line.exactLabelText("length", formatCoordinate(line.labelLength()))})"
+                text = "($label, ${line.fieldLabelText("length", line.labelLength(), renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -459,7 +501,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(r=${circle.exactLabelText("radius", formatCoordinate(circle.labelRadius()))})"
+                text = "(r=${circle.fieldLabelText("radius", circle.labelRadius(), renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -512,13 +554,6 @@ class MathOverlayView @JvmOverloads constructor(
         }
     }
 
-    private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
-    }
-
-    private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
-    }
 
     private fun drawWidget(
         canvas: Canvas,
@@ -566,47 +601,6 @@ class MathOverlayView @JvmOverloads constructor(
             GraphOrientation.X_OF_Y -> "x"
         }
         return "$left=$expressionText"
-    }
-
-    private fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
-        val renderOutsideBounds = rendersFunctionOutsideBounds()
-        val labelDocumentRect = if (renderOutsideBounds) {
-            visibleDocumentRect
-        } else {
-            functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
-        }
-        val mappedPoints = listOf(
-            Offset(labelDocumentRect.left, labelDocumentRect.top),
-            Offset(labelDocumentRect.right, labelDocumentRect.top),
-            Offset(labelDocumentRect.left, labelDocumentRect.bottom),
-            Offset(labelDocumentRect.right, labelDocumentRect.bottom)
-        ).mapNotNull { point -> documentToContent(point) }
-        if (mappedPoints.isEmpty()) {
-            return null
-        }
-        val mappedRect = RectF().apply {
-            left = mappedPoints.minOf { it.x }
-            top = mappedPoints.minOf { it.y }
-            right = mappedPoints.maxOf { it.x }
-            bottom = mappedPoints.maxOf { it.y }
-        }
-        if (renderOutsideBounds) {
-            return mappedRect
-        }
-        val contentViewport = contentViewportOrDefault()
-        val left = maxOf(mappedRect.left, contentViewport.left)
-        val top = maxOf(mappedRect.top, contentViewport.top)
-        val right = minOf(mappedRect.right, contentViewport.right)
-        val bottom = minOf(mappedRect.bottom, contentViewport.bottom)
-        if (right <= left || bottom <= top) {
-            return null
-        }
-        return RectF().apply {
-            this.left = left
-            this.top = top
-            this.right = right
-            this.bottom = bottom
-        }
     }
 
     private fun MathWidget.functionLabelDocumentPoint(

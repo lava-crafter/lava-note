@@ -65,7 +65,8 @@ class MathWidgetRenderer(
         selected: Boolean = false,
         showAnchors: Boolean = false,
         showWidgetChrome: Boolean = true,
-        showPointCoordinates: Boolean = false
+        showPointCoordinates: Boolean = false,
+        showDocumentLabels: Boolean = false,
     ) {
         if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             CanvasPerformanceMetrics.recordMathOffscreenSkip()
@@ -83,7 +84,8 @@ class MathWidgetRenderer(
                 selected = selected,
                 showAnchors = showAnchors,
                 showWidgetChrome = showWidgetChrome,
-                showPointCoordinates = showPointCoordinates
+                showPointCoordinates = showPointCoordinates,
+                showDocumentLabels = showDocumentLabels,
             )
         } finally {
             canvas.restoreToCount(saveCount)
@@ -175,7 +177,12 @@ class MathWidgetRenderer(
         selected: Boolean = false,
         showAnchors: Boolean = false,
         showWidgetChrome: Boolean = true,
-        showPointCoordinates: Boolean = false
+        showPointCoordinates: Boolean = false,
+        /**
+         * Output without a screen overlay (PDF, cold preview): draws the coordinate, length and
+         * radius labels the overlay shows on screen for widgets whose labels are always on.
+         */
+        showDocumentLabels: Boolean = false,
     ) {
         drawFrame(canvas, widget, zoom, selected, showWidgetChrome)
         if (showAnchors || selected) {
@@ -196,10 +203,11 @@ class MathWidgetRenderer(
             } else {
                 null
             }
-            if (showPointCoordinates) {
-                val pointCoordinateLabels = collectPointCoordinateLabels(displayWidget, viewport, measurementBounds)
-                if (pointCoordinateLabels.isNotEmpty()) {
-                    drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+            val alwaysOnLabels = showDocumentLabels && displayWidget.measurementDisplayMode.shouldShowMeasurements(false)
+            if (showPointCoordinates || alwaysOnLabels) {
+                val labels = collectDocumentLabels(displayWidget, viewport, measurementBounds, includeMeasurements = alwaysOnLabels)
+                if (labels.isNotEmpty()) {
+                    drawPointCoordinateLabels(canvas, labels)
                 }
             }
         }
@@ -514,15 +522,47 @@ class MathWidgetRenderer(
         return transformRect(contentToDocument, background)
     }
 
-    private fun collectPointCoordinateLabels(
+    /**
+     * Labels in document space, placed away from the other objects: point coordinates, and with
+     * [includeMeasurements] also line lengths and circle radii, with the same text as the overlay.
+     */
+    private fun collectDocumentLabels(
         widget: MathWidget,
         viewport: RectF,
-        measurementBounds: RectF?
+        measurementBounds: RectF?,
+        includeMeasurements: Boolean,
     ): List<PointCoordinateLabel> {
-        val pointObjects = widget.geoObjects.withIndex().mapNotNull { indexedObject ->
-            (indexedObject.value as? GeoObject.Point)?.let { indexedObject.index to it }
+        class Anchor(val objectIndex: Int, val point: Offset, val clearance: Float, val text: String)
+        val places = renderConfig.decimalPlaces
+        val contentViewport = widget.contentViewportOrDefault()
+        val labelContentRect = if (includeMeasurements) widget.visibleLabelContentRect(viewport) else null
+        val anchors = mutableListOf<Anchor>()
+        fun add(index: Int, content: Offset?, clearance: Float, text: String) {
+            val document = content?.let(widget::contentToDocument) ?: return
+            if (document.x.isFinite() && document.y.isFinite() && viewport.contains(document.x, document.y)) {
+                anchors += Anchor(index, document, clearance, text)
+            }
         }
-        if (pointObjects.isEmpty()) {
+        widget.geoObjects.forEachIndexed { index, shape ->
+            when (shape) {
+                is GeoObject.Point -> {
+                    val content = MathPoint(shape.x, shape.y).toOffset()
+                    if (content.x in contentViewport.left..contentViewport.right && content.y in contentViewport.top..contentViewport.bottom) {
+                        add(index, content, max(shape.radius, 8f),
+                            "(${shape.fieldLabelText("x", shape.x, places)}, ${shape.fieldLabelText("y", shape.y, places)})")
+                    }
+                }
+                is GeoObject.LineSegment -> labelContentRect?.let { rect ->
+                    val name = shape.label?.takeIf { it.isNotBlank() } ?: widget.label?.takeIf { it.isNotBlank() } ?: "Line"
+                    add(index, visibleLineLabelAnchor(shape, rect), 4f, "($name, ${shape.fieldLabelText("length", shape.labelLength(), places)})")
+                }
+                is GeoObject.Circle -> labelContentRect?.let { rect ->
+                    add(index, visibleCircleLabelAnchor(shape, rect), 4f, "(r=${shape.fieldLabelText("radius", shape.labelRadius(), places)})")
+                }
+                is GeoObject.FunctionGraph -> Unit
+            }
+        }
+        if (anchors.isEmpty()) {
             return emptyList()
         }
 
@@ -546,29 +586,26 @@ class MathWidgetRenderer(
 
         measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
 
-        return pointObjects.mapNotNull { (objectIndex, point) ->
-            val pointDocument = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
-            val pointRadiusDocument = max(point.radius, 8f)
-            val text = "(${point.exactLabelText("x", formatCoordinate(point.x))}, ${point.exactLabelText("y", formatCoordinate(point.y))})"
-            val textWidth = pointCoordinateTextPaint.measureText(text)
+        return anchors.map { anchor ->
+            val textWidth = pointCoordinateTextPaint.measureText(anchor.text)
             val textHeight = fontMetrics.descent - fontMetrics.ascent
             val candidateRects = pointCoordinateCandidateRects(
-                point = pointDocument,
-                pointRadius = pointRadiusDocument,
+                point = anchor.point,
+                pointRadius = anchor.clearance,
                 textWidth = textWidth,
                 textHeight = textHeight,
                 padding = padding
             )
             val obstacleRects = widget.geoObjects.withIndex().mapNotNull { (otherIndex, geoObject) ->
-                if (otherIndex == objectIndex) {
+                if (otherIndex == anchor.objectIndex) {
                     null
                 } else {
                     geoObject.boundsOrNull()?.let { bounds -> transformRect(matrix, bounds).expanded(labelPadding) }
                 }
             } + occupiedRects
-            val placement = chooseBestPointCoordinatePlacement(candidateRects, obstacleRects, viewport = allowedBounds, point = pointDocument)
+            val placement = chooseBestPointCoordinatePlacement(candidateRects, obstacleRects, viewport = allowedBounds, point = anchor.point)
             occupiedRects += placement.expanded(labelPadding)
-            PointCoordinateLabel(bounds = placement, text = text, cornerRadius = cornerRadius, padding = padding)
+            PointCoordinateLabel(bounds = placement, text = anchor.text, cornerRadius = cornerRadius, padding = padding)
         }
     }
 
@@ -682,13 +719,6 @@ class MathWidgetRenderer(
         return RectF(left, top, right, bottom)
     }
 
-    private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
-    }
-
-    private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
-    }
 
     private data class PointCoordinateLabel(
         val bounds: RectF,
@@ -738,7 +768,8 @@ fun Canvas.drawMathWidget(
     selected: Boolean = false,
     showAnchors: Boolean = false,
     showWidgetChrome: Boolean = true,
-    showPointCoordinates: Boolean = false
+    showPointCoordinates: Boolean = false,
+    showDocumentLabels: Boolean = false,
 ) {
     renderer.draw(
         canvas = this,
@@ -748,6 +779,7 @@ fun Canvas.drawMathWidget(
         selected = selected,
         showAnchors = showAnchors,
         showWidgetChrome = showWidgetChrome,
-        showPointCoordinates = showPointCoordinates
+        showPointCoordinates = showPointCoordinates,
+        showDocumentLabels = showDocumentLabels,
     )
 }

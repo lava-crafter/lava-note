@@ -36,6 +36,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -188,6 +190,10 @@ import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+
+// Exact values are labels and caches, not interaction: compute them once edits settle.
+private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
+
 @Composable
 internal fun CanvasScreen(
     noteId: Long,
@@ -935,6 +941,28 @@ internal fun CanvasScreen(
 
     fun persistMathWidgets() {
         mathController.persistMathWidgets()
+    }
+
+    // Exact coordinates and measurements for math widgets placed directly on note pages, computed
+    // by the math plugin once edits settle (as on the math page). Embeds show their workspace
+    // source's values and are not computed here. Geometry is never changed: answers are merged
+    // only into widgets that are still identical, and are not user edits or history entries.
+    val exactGeometry = remember(context) { com.lavacrafter.notes.math.compute.MathExactGeometrySolver.from(context) }
+    LaunchedEffect(noteId, exactGeometry) {
+        androidx.compose.runtime.snapshotFlow { mathWidgets.filter { it.isRenderableOnMainNote() && !it.isEmbedWidget() } }
+            .distinctUntilChanged()
+            .collectLatest { pageWidgets ->
+                if (pageWidgets.isEmpty()) return@collectLatest
+                delay(CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS)
+                val enriched = withContext(kotlinx.coroutines.Dispatchers.Default) { exactGeometry.enrich(pageWidgets) }
+                val changed = mergeExactValues(mathWidgets.toList(), enriched).values
+                if (changed.isEmpty()) return@collectLatest
+                changed.forEach { merged ->
+                    documentState.updateMathWidgetById(merged.id) { live -> mergeExactValues(listOf(live), enriched)[0] ?: live }
+                }
+                mathOverlayBridge.onWidgetsChanged()
+                persistMathWidgets()
+            }
     }
 
     fun persistImageObjects() {

@@ -452,6 +452,7 @@ internal class NotePdfPagePainter(
                     viewport = visibleRect,
                     zoom = 1f,
                     renderer = mathWidgetRenderer,
+                    showDocumentLabels = true,
                 )
             }
         } finally {

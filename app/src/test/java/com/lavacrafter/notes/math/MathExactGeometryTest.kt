@@ -61,7 +61,7 @@ class MathExactGeometryTest {
         assertEquals("2/3", labels(point)["中点.x"])
         // A candidate that is not the drawn point is never attached.
         val wrong = FakePlugin { MathExactOutcome(MathSolveStatus.READY, listOf(listOf(exact(rat(1, 2), 0.5), exact(int(0), 0.0)))) }
-        assertEquals("0.6667", labels(exactGeometryPass(listOf(a, b, mid), wrong)[2])["中点.x"])
+        assertEquals("≈0.6667", labels(exactGeometryPass(listOf(a, b, mid), wrong)[2])["中点.x"])
     }
 
     @Test fun circleMeasurementsChainFromAnExactRadiusAndGoStaleWithTheGeometry() {
@@ -84,7 +84,7 @@ class MathExactGeometryTest {
         // Resizing the circle invalidates every cached exact value: labels fall back to decimals.
         val resized = enriched.copy(geoObjects = enriched.geoObjects.map { (it as GeoObject.Circle).copy(radius = 3.0) })
         assertEquals("3", labels(resized)["Circle.radius"])
-        assertEquals("28.2743", labels(resized)["Circle.area"])
+        assertEquals("≈28.2743", labels(resized)["Circle.area"])
     }
 
     @Test fun approximateGeometryNeverReachesThePluginAndEditsAreNotOverwritten() {
@@ -97,6 +97,31 @@ class MathExactGeometryTest {
         val moved = point.copy(geoObjects = point.geoObjects.map { (it as GeoObject.Point).copy(x = 0.75) })
         assertTrue(mergeExactValues(listOf(moved), enriched).isEmpty())
         assertEquals(enriched.single(), mergeExactValues(listOf(point), enriched)[0])
+    }
+
+    @Test fun labelsMarkRoundedAndCoreApproximateDecimals() {
+        // Shown digits equal to the stored value stay plain; rounded digits are marked.
+        assertEquals("0.5", approximateLabelText(0.5, 4))
+        assertEquals("2", approximateLabelText(2.0, 4))
+        assertEquals("0", approximateLabelText(-0.0, 4))
+        assertEquals("≈0.3333", approximateLabelText(1.0 / 3, 4))
+        assertEquals("≈1.4142", approximateLabelText(Math.sqrt(2.0), 4))
+        assertEquals("≈0.1", approximateLabelText(0.1, 4, approximate = true))
+        // A typed decimal is Core-approximate: the pass carries that onto the field, and labels mark it.
+        val approximate = MathCalculation(1, MathCalculation.hash("0.1"), "engine", MathCalculationStatus.APPROXIMATE,
+            MathValueNode(MathValueKind.DECIMAL, "0.1"), "0.1", 53)
+        val request = MathEditorRequest(MathEditorOperation.POINT, MathPoint(0.0, 0.0), point = MathPoint(0.1, 0.0),
+            scalarInputs = mapOf("pointX" to MathScalarInput("0.1", 0.1, approximate.json().toString()), "pointY" to typed("0", 0.0, int(0))))
+        val point = buildMathWidgetsFromRequest(request, emptyList(), solver = PureGeometryOnly).single().copy(id = 1)
+        assertEquals("0.1", labels(point)["Point.x"])
+        val enriched = exactGeometryPass(listOf(point), FakePlugin { error("nothing to compute: $it") }).single()
+        assertEquals("≈0.1", labels(enriched)["Point.x"])
+        assertEquals("0", labels(enriched)["Point.y"])
+        val shape = enriched.geoObjects.single()
+        assertEquals("≈0.1", shape.fieldLabelText("x", 0.1, 4))
+        assertEquals("0", shape.fieldLabelText("y", 0.0, 4))
+        // As an operand it is still approximate: the plugin is never told 0.1 is 1/10.
+        assertEquals(MathExactOperand.Approximate(0.1), MathExactIndex(listOf(enriched)).operand(0.1))
     }
 
     @Test fun exactValuesAreTypesetWithoutSimplifying() {

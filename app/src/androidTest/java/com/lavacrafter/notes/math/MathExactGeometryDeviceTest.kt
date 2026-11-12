@@ -55,7 +55,7 @@ class MathExactGeometryDeviceTest {
             assertEquals("1/2", labels(byId.getValue(2))["P2.x"])
             assertEquals("π", labels(byId.getValue(2))["P2.y"])
             assertEquals("√2", labels(byId.getValue(3))["P3.x"])
-            assertEquals("0.1", labels(byId.getValue(4))["P4.x"])
+            assertEquals("≈0.1", labels(byId.getValue(4))["P4.x"])
             val circleLabels = labels(byId.getValue(5))
             assertEquals("2√2", circleLabels["C.radius"])
             assertEquals("4√2", circleLabels["C.diameter"])
