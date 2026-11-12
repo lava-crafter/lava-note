@@ -35,6 +35,7 @@
     <string name="math_point_mode_coordinate">坐标</string>
     <string name="math_point_mode_integer">整点</string>
     <string name="math_point_mode_intersection">交点</string>
+    <string name="math_point_constrained_hint">此点约束在线上：输入的坐标会投影到线上。</string>
     <string name="math_x">X</string>
     <string name="math_y">Y</string>
     <string name="math_line_instruction">依次点选两个已经放置的点。</string>

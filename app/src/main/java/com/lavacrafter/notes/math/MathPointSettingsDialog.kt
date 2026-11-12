@@ -39,7 +39,16 @@ data class MathPointSettingsDraft(
 ) {
     companion object {
         fun fromWidget(widget: MathWidget, point: GeoObject.Point): MathPointSettingsDraft =
-            MathPointSettingsDraft(
+            if (point.constraintLineOrNull() != null) {
+                // A point on a line is edited through its guess, which is projected onto the line.
+                val guess = widget.constrainedPointGuess(point)
+                MathPointSettingsDraft(
+                    widget.dependency?.scalarInputs?.get("pointX")?.rawFor(guess.x) ?: editableMathDouble(guess.x),
+                    widget.dependency?.scalarInputs?.get("pointY")?.rawFor(guess.y) ?: editableMathDouble(guess.y),
+                    widget.measurementDisplayMode,
+                    point.color,
+                )
+            } else MathPointSettingsDraft(
                 point.metadata?.scalarInputs?.get("x")?.rawFor(point.x) ?: widget.dependency?.scalarInputs?.get("pointX")?.rawFor(point.x) ?: editableMathDouble(point.x),
                 point.metadata?.scalarInputs?.get("y")?.rawFor(point.y) ?: widget.dependency?.scalarInputs?.get("pointY")?.rawFor(point.y) ?: editableMathDouble(point.y),
                 widget.measurementDisplayMode,
@@ -157,6 +166,9 @@ fun MathPointSettingsDialog(
                 isError = numbers.ready && !numbers.unavailable && numbers.coordinate(yText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (widget.firstPointOrNull()?.constraintLineOrNull() != null) {
+                Text(stringResource(R.string.math_point_constrained_hint), style = MaterialTheme.typography.bodySmall)
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -243,11 +255,31 @@ private fun MathWidget.withPoint(point: GeoObject.Point): MathWidget {
     )
 }
 
+/** The guess a point constrained to a line was placed from (its own position when none is known). */
+internal fun MathWidget.constrainedPointGuess(point: GeoObject.Point): MathPoint =
+    MathPoint(dependency?.pointX ?: point.x, dependency?.pointY ?: point.y)
+
 internal fun MathWidget.applyPointSettingsDraft(draft: MathPointSettingsDraft, numbers: MathNumericInputs): MathWidget? {
     val point = firstPointOrNull() ?: return null
     val original = MathPointSettingsDraft.fromWidget(this, point)
     val changedX = draft.xText != original.xText
     val changedY = draft.yText != original.yText
+    if (point.constraintLineOrNull() != null) {
+        // Typed coordinates are the guess; the point stays on its line at the guess's projection.
+        // An unchanged component keeps its previous guess and typed input, so it stays exact.
+        val previous = constrainedPointGuess(point)
+        val x = if (!changedX) previous.x else numbers.coordinate(draft.xText)?.doubleValue ?: return null
+        val y = if (!changedY) previous.y else numbers.coordinate(draft.yText)?.doubleValue ?: return null
+        val inputs = linkedMapOf<String, MathScalarInput?>()
+        if (changedX) inputs["pointX"] = numbers.source(draft.xText) ?: return null
+        if (changedY) inputs["pointY"] = numbers.source(draft.yText) ?: return null
+        val guided = if (!changedX && !changedY) this else withConstrainedPointGuess(geoObjects.indexOf(point), MathPoint(x, y), inputs)
+        val moved = guided.firstPointOrNull()!!.copy(color = draft.colorArgb)
+        return guided.withPoint(moved).copy(
+            measurementDisplayMode = draft.displayMode,
+            dependency = guided.dependency?.copy(colorArgb = draft.colorArgb, measurementDisplayMode = draft.displayMode),
+        )
+    }
     val x = if (!changedX) point.x else numbers.coordinate(draft.xText)?.doubleValue ?: return null
     val y = if (!changedY) point.y else numbers.coordinate(draft.yText)?.doubleValue ?: return null
     val inputs = point.metadata?.scalarInputs.orEmpty().toMutableMap()

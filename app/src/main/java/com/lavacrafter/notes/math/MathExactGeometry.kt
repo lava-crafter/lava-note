@@ -79,6 +79,9 @@ private fun GeoObject.withDerived(values: Map<String, MathDerivedValue>): GeoObj
     }
 }
 
+private fun GeoObject.hasExactValue(key: String) = exactValue(key)?.status == MathCalculationStatus.EXACT
+private fun MathDerivedValue.isExact() = calculationFor(projection)?.status == MathCalculationStatus.EXACT
+
 /** Exact sources for Doubles, limited to the widgets a value can legitimately come from. */
 internal class MathExactIndex(widgets: Collection<MathWidget>) {
     private class Source(val raw: String?, val calculation: MathCalculation?)
@@ -86,10 +89,17 @@ internal class MathExactIndex(widgets: Collection<MathWidget>) {
 
     init {
         for (widget in widgets) {
-            widget.dependency?.scalarInputs?.values?.forEach { add(it.projection, Source(it.raw, it.calculation())) }
+            // A typed value is a source only while it is still in effect: a current field or recipe
+            // operand of its widget. After a drag it is history, and matching it by Double alone
+            // would be guessing.
+            val live = widget.liveValueBits()
+            fun typed(input: MathScalarInput) {
+                if (input.projection.toBits() in live) add(input.projection, Source(input.raw, input.calculation()))
+            }
+            widget.dependency?.scalarInputs?.values?.forEach(::typed)
             for (shape in widget.geoObjects) {
                 val metadata = shape.metadata ?: continue
-                metadata.scalarInputs.values.forEach { add(it.projection, Source(it.raw, it.calculation())) }
+                metadata.scalarInputs.values.forEach(::typed)
                 metadata.derivedValues.forEach { (key, derived) ->
                     val current = shape.exactFieldValue(key) ?: return@forEach
                     derived.calculationFor(current)?.let { add(current, Source(null, it)) }
@@ -128,6 +138,38 @@ internal class MathExactIndex(widgets: Collection<MathWidget>) {
     }
 }
 
+private fun MathWidget.liveValueBits(): Set<Long> = geoObjects.flatMapTo(hashSetOf()) { shape ->
+    shape.exactCoordinateKeys().mapNotNull { shape.exactFieldValue(it)?.toBits() } +
+        shape.metadata?.exactRecipes.orEmpty().flatMap { recipe -> recipe.operands.map(Double::toBits) }
+}
+
+/**
+ * Gives the point at [pointIndex], which is constrained to a line, a new guess (typed in its
+ * settings): the point is the guess projected onto the line, its exact recipe is that projection,
+ * and the dependency keeps the guess so a rebuild after the line moves projects from it.
+ * [guessInputs] replaces typed guess components ("pointX"/"pointY"); null removes one.
+ */
+internal fun MathWidget.withConstrainedPointGuess(
+    pointIndex: Int,
+    guess: MathPoint,
+    guessInputs: Map<String, MathScalarInput?>,
+): MathWidget {
+    val point = geoObjects.getOrNull(pointIndex) as? GeoObject.Point ?: return this
+    val line = point.constraintLineOrNull() ?: return this
+    val projected = projectPointToLine(guess, line)
+    val base = point.metadata ?: MathObjectMetadata(java.util.UUID.randomUUID().toString())
+    // The point's own field inputs no longer describe it: its coordinates are the projection.
+    val metadata = base.copy(scalarInputs = base.scalarInputs - "x" - "y", exactRecipes = listOf(recipe(MathExactKind.PROJECT,
+        listOf(guess.x, guess.y, line.start.x, line.start.y, line.end.x, line.end.y), listOf("x", "y"))))
+    val objects = geoObjects.toMutableList().also { it[pointIndex] = point.copy(x = projected.x, y = projected.y, metadata = metadata) }
+    val spec = dependency?.takeIf { it.operation == MathEditorOperation.POINT }?.let { current ->
+        var inputs = current.scalarInputs
+        guessInputs.forEach { (key, input) -> inputs = if (input == null) inputs - key else inputs + (key to input) }
+        current.copy(pointX = guess.x, pointY = guess.y, scalarInputs = inputs)
+    } ?: dependency
+    return copy(geoObjects = objects, dependency = spec)
+}
+
 /** Picks the candidate whose approximations match the Doubles the host already computed. */
 internal fun matchingCandidate(candidates: List<List<MathCalculation>>, expected: List<Double>): List<MathCalculation>? =
     candidates.firstOrNull { candidate ->
@@ -157,7 +199,7 @@ fun exactGeometryPass(widgets: List<MathWidget>, solver: MathExactSolver): List<
             // Fields no recipe computes keep the exact value they were given or copied from: typed
             // values of this widget, or an unchanged source field (e.g. the radius of a rotated circle).
             for (key in shape.exactCoordinateKeys()) {
-                if (key in computedKeys || shape.exactValue(key) != null) continue
+                if (key in computedKeys || shape.hasExactValue(key)) continue
                 val value = shape.exactFieldValue(key) ?: continue
                 (ownIndex.calculation(value) ?: relatedIndex.calculation(value) ?: ownIndex.approximateCalculation(value)
                     ?: relatedIndex.approximateCalculation(value))?.let { updates[key] = MathDerivedValue.of(value, it) }
@@ -167,7 +209,9 @@ fun exactGeometryPass(widgets: List<MathWidget>, solver: MathExactSolver): List<
                 val kind = runCatching { MathExactKind.valueOf(recipe.kind) }.getOrNull() ?: continue
                 if (recipe.operands.size != kind.operands || recipe.outputKeys.size != kind.arity) continue
                 val expected = recipe.outputKeys.map { shape.exactFieldValue(it) ?: Double.NaN }
-                if (recipe.outputKeys.all { key -> updates.containsKey(key) || shape.exactValue(key) != null }) continue
+                // Only exact values are final: an approximate answer (an operand was not exact yet,
+                // e.g. earlier in a chain) is replaced once the operands are exact.
+                if (recipe.outputKeys.all { key -> updates[key]?.isExact() == true || shape.hasExactValue(key) }) continue
                 val item = MathExactItem(kind, recipe.operands.map(relatedIndex::operand))
                 if (!item.hasExactOperand) continue
                 val outcome = solver.solve(item) ?: continue
@@ -200,7 +244,7 @@ private fun measurementUpdates(shape: GeoObject, solver: MathExactSolver): Map<S
 
 private fun measure(shape: GeoObject, kind: MathExactKind, inputs: List<String>, outputs: List<String>, solver: MathExactSolver,
     operand: (String) -> MathExactOperand): Map<String, MathDerivedValue> {
-    if (outputs.all { shape.exactValue(it) != null }) return emptyMap()
+    if (outputs.all { shape.hasExactValue(it) }) return emptyMap()
     val item = MathExactItem(kind, inputs.map(operand))
     if (!item.hasExactOperand) return emptyMap()
     val outcome = solver.solve(item) ?: return emptyMap()

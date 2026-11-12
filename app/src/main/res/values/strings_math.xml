@@ -35,6 +35,7 @@
     <string name="math_point_mode_coordinate">Coordinates</string>
     <string name="math_point_mode_integer">Integer point</string>
     <string name="math_point_mode_intersection">Intersection</string>
+    <string name="math_point_constrained_hint">This point stays on its line: the coordinates you enter are projected onto it.</string>
     <string name="math_x">X</string>
     <string name="math_y">Y</string>
     <string name="math_line_instruction">Select two placed points in order.</string>
