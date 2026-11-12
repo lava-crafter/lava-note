@@ -1029,9 +1029,9 @@ class PageBackgroundRenderer internal constructor(
         val save = canvas.save()
         try {
             canvas.clipRect(destination)
-            excluded.forEach { canvas.clipOutRect(RectF(pageRect.left + it.left, pageRect.top + it.top,
+            excluded.forEach { canvas.clipOutRectCompat(RectF(pageRect.left + it.left, pageRect.top + it.top,
                 pageRect.left + it.right, pageRect.top + it.bottom)) }
-            if (canvas.quickReject(destination)) return emptyList()
+            if (canvas.quickRejectCompat(destination)) return emptyList()
             canvas.drawBitmap(snapshot.bitmap, null, bitmapRect, bitmapPaint)
             regions.forEach { region ->
                 state.qualityCollector?.draw(QualityRect(region.left + documentPageRect.left,

@@ -75,9 +75,9 @@ class MathPageNavigationDeviceTest {
         assertTrue(runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, first.workspacePageId).isEmpty() })
         compose.onNodeWithText(context.getString(R.string.math_pages)).performClick()
         compose.onNodeWithTag("math_page_preview_${first.workspacePageId}").performClick()
-        compose.onNodeWithTag("math_page_tab_${first.workspacePageId}").assertIsSelected()
+        awaitSelectedTab(first.workspacePageId)
         compose.onNodeWithTag("math_page_tab_${second.workspacePageId}").performClick()
-        compose.onNodeWithTag("math_page_tab_${second.workspacePageId}").assertIsSelected()
+        awaitSelectedTab(second.workspacePageId)
         assertTrue(runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId).isNotEmpty() })
     }
 
@@ -182,5 +182,12 @@ class MathPageNavigationDeviceTest {
             sessionRepository.loadNoteLastSession(noteId)?.mathNavigation?.viewports?.get(first.workspacePageId)
                 ?.let { kotlin.math.abs(it.centerX - 12.0) < 0.001 && kotlin.math.abs(it.centerY - 22.0) < 0.001 } == true
         } }
+    }
+
+    // Page switches finish after the async save of the current page; tabs stay disabled until then.
+    private fun awaitSelectedTab(pageId: Long) {
+        val tag = "math_page_tab_$pageId"
+        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag(tag) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(tag).assertIsSelected()
     }
 }
