@@ -398,7 +398,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+                text = "(${point.exactLabelText("x", formatCoordinate(point.x))}, ${point.exactLabelText("y", formatCoordinate(point.y))})"
             )
         }
     }
@@ -430,7 +430,7 @@ class MathOverlayView @JvmOverloads constructor(
                 ?: "Line"
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "($label, ${formatCoordinate(line.labelLength())})"
+                text = "($label, ${line.exactLabelText("length", formatCoordinate(line.labelLength()))})"
             )
         }
     }
@@ -459,7 +459,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(r=${formatCoordinate(circle.labelRadius())})"
+                text = "(r=${circle.exactLabelText("radius", formatCoordinate(circle.labelRadius()))})"
             )
         }
     }

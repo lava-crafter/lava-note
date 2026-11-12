@@ -549,7 +549,7 @@ class MathWidgetRenderer(
         return pointObjects.mapNotNull { (objectIndex, point) ->
             val pointDocument = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
             val pointRadiusDocument = max(point.radius, 8f)
-            val text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+            val text = "(${point.exactLabelText("x", formatCoordinate(point.x))}, ${point.exactLabelText("y", formatCoordinate(point.y))})"
             val textWidth = pointCoordinateTextPaint.measureText(text)
             val textHeight = fontMetrics.descent - fontMetrics.ascent
             val candidateRects = pointCoordinateCandidateRects(

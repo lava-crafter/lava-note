@@ -300,6 +300,30 @@ fun nearestIntersection(
     return rangedCandidates.minByOrNull { it.distanceTo(guess) }
 }
 
+/**
+ * The exact-geometry recipe for an intersection point the host chose: the line/circle pair whose
+ * own intersection set contains exactly [point]. Function crossings are numerical and have none.
+ */
+internal fun intersectionRecipe(objects: List<GeoObject>, point: MathPoint): MathExactRecipe? {
+    val shapes = objects.filter { it is GeoObject.LineSegment || it is GeoObject.Circle }
+    val keys = listOf("x", "y")
+    for (i in 0 until shapes.lastIndex) for (j in i + 1 until shapes.size) {
+        val (first, second) = shapes[i] to shapes[j]
+        val hit = intersectionsBetween(first, second, null, PureGeometryOnly).any { it.x.toBits() == point.x.toBits() && it.y.toBits() == point.y.toBits() }
+        if (!hit) continue
+        fun line(l: GeoObject.LineSegment) = listOf(l.startX, l.startY, l.endX, l.endY)
+        fun circle(c: GeoObject.Circle) = listOf(c.centerX, c.centerY, c.radius)
+        return when {
+            first is GeoObject.LineSegment && second is GeoObject.LineSegment -> recipe(MathExactKind.LINE_LINE, line(first) + line(second), keys)
+            first is GeoObject.LineSegment && second is GeoObject.Circle -> recipe(MathExactKind.LINE_CIRCLE, line(first) + circle(second), keys)
+            first is GeoObject.Circle && second is GeoObject.LineSegment -> recipe(MathExactKind.LINE_CIRCLE, line(second) + circle(first), keys)
+            first is GeoObject.Circle && second is GeoObject.Circle -> recipe(MathExactKind.CIRCLE_CIRCLE, circle(first) + circle(second), keys)
+            else -> null
+        }
+    }
+    return null
+}
+
 /** Conservative broad-phase bounds; null means the pair must proceed to exact intersection. */
 private fun intersectionSearchBounds(geoObject: GeoObject, viewport: RectF?): RectF? = when (geoObject) {
     // Point intersections accept distances up to the *other* object's stroke width. A point's

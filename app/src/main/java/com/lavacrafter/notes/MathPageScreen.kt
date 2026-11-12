@@ -181,6 +181,8 @@ import kotlin.math.roundToInt
 private const val MATH_SAVE_IDLE_DEBOUNCE_MS = 750L
 // Same coalescing window as live function geometry; drags only solve once they pause.
 private const val MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS = 120L
+// Exact values are labels and caches, not interaction: compute them once edits settle.
+private const val MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
 
 @OptIn(ExperimentalComposeUiApi::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
@@ -211,6 +213,7 @@ internal fun MathPaperEditor(
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
     val constructionSolver = remember(context) { MathConstructionSolver.from(context) }
+    val exactGeometry = remember(context) { com.lavacrafter.notes.math.compute.MathExactGeometrySolver.from(context) }
     val pendingDependentIds = remember(noteId, workspaceId, workspacePageId) { mutableSetOf<Long>() }
     val dependentSolveJob = remember(noteId, workspaceId, workspacePageId) { java.util.concurrent.atomic.AtomicReference<Job?>(null) }
     val density = LocalDensity.current
@@ -984,6 +987,19 @@ internal fun MathPaperEditor(
             }
         }
         refreshOverlay()
+    }
+
+    // Exact coordinates and measurements for typed and constructed objects, computed by the math
+    // plugin off the main thread. Geometry is never changed; only matching objects receive values.
+    LaunchedEffect(previewSourceWidgets, mathWidgetsLoaded) {
+        if (!mathWidgetsLoaded) return@LaunchedEffect
+        delay(MATH_EXACT_GEOMETRY_DEBOUNCE_MS)
+        val enriched = withContext(Dispatchers.Default) { exactGeometry.enrich(previewSourceWidgets) }
+        val changes = com.lavacrafter.notes.math.mergeExactValues(mathWidgets.toList(), enriched)
+        if (changes.isEmpty()) return@LaunchedEffect
+        changes.forEach { (index, widget) -> if (index < mathWidgets.size && mathWidgets[index].id == widget.id) mathWidgets[index] = widget }
+        refreshOverlay()
+        scheduleMathWidgetsPersist()
     }
 
     LaunchedEffect(focused, mathWidgetsLoaded) {

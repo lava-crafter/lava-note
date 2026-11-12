@@ -49,6 +49,17 @@ internal class MathInputClient(context: Context) {
             decode = { output, engine -> output.inputStream().use { GraphSolve.Result.read(it) }.toHostOutcomes(request, revision, engine) })
     }
 
+    /** One bounded math2/5 batch of exact geometry on the exact lane; outcomes are in item order. */
+    suspend fun evaluateGeometry(items: List<com.lavacrafter.notes.math.MathExactItem>, budgetMillis: Int = 2000): List<com.lavacrafter.notes.math.MathExactOutcome> {
+        require(budgetMillis in 0..2000)
+        val request = GeometryEval.Request(items.map { requireNotNull(it.toWireOrNull()) { "Unsendable geometry item" } })
+        val encoded = request.encode()
+        val revision = nextGeometryRevision()
+        return compute(requiredMinor = 5, exact = true,
+            send = { remote, id, fd -> remote.evaluateGeometry(id, 1, revision, encoded, budgetMillis, fd) },
+            decode = { output, engine -> output.inputStream().use { GeometryEval.Result.read(it) }.toHostOutcomes(request, revision, engine) })
+    }
+
     private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
         send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
         withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }

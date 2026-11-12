@@ -90,6 +90,25 @@ class MathSourceMigrationTest {
         assertEquals("sqrt(8)", saved.widgets.single().metadata()[1].rawInputs["expression"])
     }
 
+    @Test fun derivedExactValuesAndRecipesSurviveReopenWithoutCountingAsUserContent() = fixture { file, store ->
+        val half = MathCalculation(0, "b".repeat(64), "test-core", MathCalculationStatus.EXACT, MathValueNode(MathValueKind.RATIONAL, "1", "3"), "0.3333333333333333", 53)
+        val recipe = MathExactRecipe("MIDPOINT", listOf(0.0, 0.0, 2.0 / 3, 0.0), listOf("x", "y"))
+        val point = (widget().geoObjects[0] as GeoObject.Point).copy(metadata = MathObjectMetadata(UUID.randomUUID().toString(),
+            derivedValues = mapOf("x" to MathDerivedValue.of(1.0 / 3, half)), exactRecipes = listOf(recipe)))
+        val original = widget().copy(geoObjects = listOf(point, widget().geoObjects[1]))
+        store.write(file, MathSnapshot(widgets = listOf(original.toSnapshot())))
+        val saved = store.read(file)!!
+        val reopened = saved.widgets.single().toMathWidget().geoObjects[0]
+        assertEquals(listOf(recipe), reopened.metadata!!.exactRecipes)
+        assertEquals("1/3", reopened.exactValue("x")!!.value!!.plainText())
+        // Only the cache differs: user content is identical, so filling it in is not an edit.
+        val withoutCache = saved.copy(widgets = listOf(saved.widgets.single().toMathWidget().let { widget -> widget.copy(geoObjects = listOf(
+            (widget.geoObjects[0] as GeoObject.Point).let { it.copy(metadata = it.metadata!!.copy(derivedValues = emptyMap())) }, widget.geoObjects[1])) }.toSnapshot()))
+        assertEquals(store.userContent(saved), store.userContent(withoutCache))
+        // A moved point keeps the stored value but no longer shows it.
+        assertNull((reopened as GeoObject.Point).copy(x = 0.5).exactValue("x"))
+    }
+
     @Test fun v8ReadPreservesOriginalBytesAndSourceIdentityUntilV9Save() = fixture { file, store ->
         val id = UUID.randomUUID().toString()
         val original = bytes(MathSnapshot(version = 8, sourceId = id, sourceRevision = 7,

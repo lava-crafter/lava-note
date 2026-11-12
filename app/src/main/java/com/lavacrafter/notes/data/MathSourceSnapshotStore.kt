@@ -62,7 +62,8 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     fun userContent(snapshot: MathSnapshot): List<MathWidgetData> = canonical(snapshot, snapshot.legacySourceSha256).widgets.map { widget ->
         widget.copy(preciseGeoObjects = widget.toMathWidget().geoObjects.map { shape ->
             val metadata = shape.metadata?.let { original -> original.copy(calculationJson = null,
-                scalarInputs = original.scalarInputs.mapValues { it.value.copy(calculationJson = null) }) }
+                scalarInputs = original.scalarInputs.mapValues { it.value.copy(calculationJson = null) },
+                derivedValues = emptyMap()) }
             when (shape) {
                 is GeoObject.Point -> shape.copy(metadata = metadata)
                 is GeoObject.LineSegment -> shape.copy(metadata = metadata)
@@ -110,7 +111,8 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                 }
                 val metadata = MathObjectMetadata(id, approximateCoordinates = prior?.approximateCoordinates ?: true,
                     rawInputs = rawInputs, calculationJson = calculation?.copy(revision = snapshot.sourceRevision)?.json()?.toString(),
-                    sourceId = sourceId, widgetId = widgetId, scalarInputs = scalarInputs)
+                    sourceId = sourceId, widgetId = widgetId, scalarInputs = scalarInputs,
+                    derivedValues = prior?.derivedValues.orEmpty(), exactRecipes = prior?.exactRecipes.orEmpty())
                 when (shape) {
                     is GeoObject.Point -> shape.copy(metadata = metadata)
                     is GeoObject.LineSegment -> shape.copy(metadata = metadata)

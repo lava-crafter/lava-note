@@ -134,9 +134,11 @@ data class MathMeasurement(
     val label: String,
     val value: Double,
     val unit: String = "",
+    /** Typeset exact value from the math plugin, shown instead of the decimal when present. */
+    val exactText: String? = null,
 ) {
     fun formattedValue(decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES): String {
-        val formatted = MathNumberFormatter.format(value, decimalPlaces)
+        val formatted = exactText ?: MathNumberFormatter.format(value, decimalPlaces)
         return if (unit.isBlank()) formatted else "$formatted $unit"
     }
 }
@@ -808,7 +810,8 @@ data class MathWidget(
         geoObjects.forEachIndexed { index, geoObject ->
             val prefix = geoObjectLabel(index, geoObject)
             geoObject.measurements().forEach { measurement ->
-                items += measurement.copy(label = "$prefix.${measurement.label}")
+                val exact = geoObject.exactValue(measurement.label.substringAfterLast('.'))?.exactDisplayText()
+                items += measurement.copy(label = "$prefix.${measurement.label}", exactText = exact)
             }
         }
         return items
