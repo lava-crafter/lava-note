@@ -10,6 +10,7 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.performance.MeasurementTrace
 import kotlin.math.max
 
 
@@ -29,28 +30,33 @@ internal fun eraseStrokesAt(
         val documentSelectionRect = RectF(x - radius, y - radius, x + radius, y + radius)
         // The loop below mutates the page bucket, so it iterates a copy; the copy is only the strokes that can reach
         // the eraser, not the whole page (Phase 8B C3).
-        val pageStrokes = eraserCandidateStrokes(drawingData, pageIndex, x, y, radius, pageRectResolver(pageIndex))
+        val pageStrokes = MeasurementTrace.section("p8c:eraser-candidates") {
+            eraserCandidateStrokes(drawingData, pageIndex, x, y, radius, pageRectResolver(pageIndex))
+        }
         val removedStrokes = mutableListOf<Stroke>()
-        pageStrokes.forEach { stroke ->
-            val strokePageRect = pageRectResolver(stroke.pageIndex)
-            val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, strokePageRect)
-            if (documentBounds != null && !documentBounds.intersectsCircle(x, y, radius)) {
-                return@forEach
-            }
-            val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, strokePageRect)
-                ?: return@forEach
-            if (stroke.inkStroke.shape.intersectsCircle(
-                    centerX = selectionRect.centerX(),
-                    centerY = selectionRect.centerY(),
-                    radius = max(selectionRect.width(), selectionRect.height()) / 2f,
-                )
-            ) {
-                removedStrokes.add(stroke)
+        // Phase 8C slices (Profile only): candidates / per-stroke test / removal split the 8B hit-test slice.
+        MeasurementTrace.section("p8c:eraser-shape-test") {
+            pageStrokes.forEach { stroke ->
+                val strokePageRect = pageRectResolver(stroke.pageIndex)
+                val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, strokePageRect)
+                if (documentBounds != null && !documentBounds.intersectsCircle(x, y, radius)) {
+                    return@forEach
+                }
+                val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, strokePageRect)
+                    ?: return@forEach
+                if (stroke.inkStroke.shape.intersectsCircle(
+                        centerX = selectionRect.centerX(),
+                        centerY = selectionRect.centerY(),
+                        radius = max(selectionRect.width(), selectionRect.height()) / 2f,
+                    )
+                ) {
+                    removedStrokes.add(stroke)
+                }
             }
         }
         if (removedStrokes.isNotEmpty()) {
             // One pass per index for all hits instead of one linear removal per stroke (Phase 8B C3b).
-            historyController.removeStrokesById(removedStrokes)
+            MeasurementTrace.section("p8c:eraser-remove") { historyController.removeStrokesById(removedStrokes) }
             historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.RemoveStrokes(removedStrokes))
             historyController.clearRedo()
         }

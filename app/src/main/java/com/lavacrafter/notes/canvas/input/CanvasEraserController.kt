@@ -48,13 +48,15 @@ internal class CanvasEraserController(
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
         updateCursor(documentPoint)
-        val removedStrokes = MeasurementTrace.section("p8b:eraser-hit-test") {
-            eraseStrokesAt(
-                documentPoint.x,
-                documentPoint.y,
-                EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
-                pageGeometry.pageIndex,
-            )
+        val removedStrokes = MeasurementTrace.section("p8c:eraser-down") {
+            MeasurementTrace.section("p8b:eraser-hit-test") {
+                eraseStrokesAt(
+                    documentPoint.x,
+                    documentPoint.y,
+                    EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+                    pageGeometry.pageIndex,
+                )
+            }
         }
         handleRemovedStrokes(removedStrokes)
         return true
@@ -66,13 +68,15 @@ internal class CanvasEraserController(
         documentPoint: Offset,
     ): Boolean {
         updateCursor(documentPoint)
-        val removedStrokes = MeasurementTrace.section("p8b:eraser-hit-test") {
-            eraseStrokesAt(
-                documentPoint.x,
-                documentPoint.y,
-                EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
-                eraserPageIndex,
-            )
+        val removedStrokes = MeasurementTrace.section("p8c:eraser-move") {
+            MeasurementTrace.section("p8b:eraser-hit-test") {
+                eraseStrokesAt(
+                    documentPoint.x,
+                    documentPoint.y,
+                    EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+                    eraserPageIndex,
+                )
+            }
         }
         handleRemovedStrokes(removedStrokes)
         return true
