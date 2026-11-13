@@ -177,6 +177,21 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
+    fun a3_branchContentFallsBackToLegacyWhenThePageStoreCannotBeRebuilt() {
+        val (first, second) = twoPages()
+        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        // The rebuild cannot write its new generation; the legacy files still read.
+        val pageDir = File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.pageId.toString())
+        assertTrue(pageDir.setWritable(false))
+        try {
+            val content = runBlocking { lab.newRepository().loadNoteBranchContent(noteId, branchId) }
+            assertEquals(listOf(first.pageId, second.pageId), content.pageContents.sortedBy { it.pageIndex }.map { it.pageId })
+        } finally {
+            pageDir.setWritable(true)
+        }
+    }
+
+    @Test
     fun a3_damagedManifestIsRebuiltWithARevisionAboveTheOldOne() {
         twoPages()
         val before = pageStore().readManifest(noteId, branchId).revision

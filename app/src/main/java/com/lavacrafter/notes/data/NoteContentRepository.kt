@@ -613,7 +613,13 @@ class NoteContentRepository(
             val branches = branchStore.ensureBranches(noteId)
             if (pageStoreReadyLocked(noteId, branchId)) {
                 reservePersistedStrokeIdsLocked(noteId, branches)
-                val loaded = withPageStoreRecoveryLocked(noteId, branchId) { aggregatePageStoreLocked(noteId, branchId, branches) }
+                val loaded = try {
+                    withPageStoreRecoveryLocked(noteId, branchId) { aggregatePageStoreLocked(noteId, branchId, branches) }
+                } catch (failure: StorageCorruptionException) {
+                    // As loadNote: the legacy files are still a whole copy (A3).
+                    android.util.Log.e(TAG, "Page store unreadable; loading legacy branch noteId=$noteId branchId=$branchId", failure)
+                    documentLoader.load(noteId, branchId, branches)
+                }
                 NoteBranchContent(
                     branchId = branchId,
                     pageContents = loaded.pageContents,
