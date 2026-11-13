@@ -144,7 +144,8 @@ class MainActivityMathProductionEntryE2eTest {
             w.geoObjects.single().text("radius") == "√2" && w.geoObjects.single().exactValue("area")?.exactDisplayText() == "2π" } == true } }
         screenshot("6-circle.png")
 
-        // Intersection of AB and the circle, from a real tap near it: exact radicals from the plugin.
+        // Intersection of AB and the circle, from a real tap near it: exact radicals from the plugin
+        // (x = 1/3 + 8√290/145, shown over one denominator since P6-2).
         clickText(R.string.math_toolbar_point)
         waitText(R.string.math_point_mode_intersection)
         clickText(R.string.math_point_mode_intersection)
@@ -152,7 +153,7 @@ class MainActivityMathProductionEntryE2eTest {
         tap(screenOf(line, near.first, near.second))
         waitEnabled(R.string.math_add_to_page)
         clickText(R.string.math_add_to_page)
-        waitSaved("intersection exact") { now -> now.any { w -> w.geoObjects.singleOrNull()?.text("x")?.let { x -> x.startsWith("1/3") && "√" in x } == true } }
+        waitSaved("intersection exact") { now -> now.any { w -> w.geoObjects.singleOrNull()?.text("x")?.let { x -> "√290" in x } == true } }
         screenshot("7-intersection.png")
 
         // A function typed into the equation field.
