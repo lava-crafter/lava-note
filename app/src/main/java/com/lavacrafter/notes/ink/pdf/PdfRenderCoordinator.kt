@@ -203,10 +203,14 @@ internal class PdfRenderCoordinator(
         synchronized(lock) {
             if (closed || demand.revision < currentDemand.revision) return
             val admissionPlan = publishWorkingSet(demand)
-            demand.requiredKeys.forEach { key ->
-                val path = key.sourceRevision.canonicalPath
-                val previous = latestRevisionByPath.put(path, key.sourceRevision)
-                if (previous != null && previous != key.sourceRevision) obsoleteRevisions += previous
+            // Visible pages name their source even when no key is requested (writing, far move, unsettled zoom), so
+            // tiles kept across UI_HIDDEN stay presentable without BASE. Requested keys win a same-path conflict.
+            val demandSources = LinkedHashMap<String, PdfSourceRevision>()
+            demand.requiredKeys.forEach { demandSources.putIfAbsent(it.sourceRevision.canonicalPath, it.sourceRevision) }
+            demand.visiblePages.forEach { demandSources.putIfAbsent(it.sourceRevision.canonicalPath, it.sourceRevision) }
+            demandSources.forEach { (path, source) ->
+                val previous = latestRevisionByPath.put(path, source)
+                if (previous != null && previous != source) obsoleteRevisions += previous
             }
             val demandChanged = currentDemand != demand
             currentDemand = demand

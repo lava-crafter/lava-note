@@ -1345,10 +1345,14 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         val current = requireNotNull(session) { "cold-view needs at least one open" }
         val (low, high) = COLD_JUMP_PAGES
+        // The last open stays the current workload after it finishes; without its own warm-raster workload this
+        // adjustment would extend that open's cold-view chain and become its sample (Phase 9 record §12.41).
+        val adjust = beginMeasurementWorkload(fixture.noteId, "programmatic-reset-v1", "warm-raster")
         withContext(Dispatchers.Main) {
             current.beginViewportInteraction(); current.jumpToPage(low); current.endViewportInteraction()
         }
         awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) { CanvasPerformanceMetrics.measurement?.jointHighSettled() == true }
+        finishMeasurementWorkload(adjust, current)
         var at = low
         repeat(jumps) { jumpIndex ->
             val target = if (at == low) high else low

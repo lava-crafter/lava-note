@@ -1196,6 +1196,29 @@ class PdfRenderCoordinatorTest {
         } finally { coordinator.close() }
     }
 
+    /**
+     * Phase 9 review: UI_HIDDEN keeps the shown tile but forgets the source. Returning into a motion state that asks
+     * for no visible HIGH publishes only [PdfTileDemand.visiblePages]; the kept tile must still be presentable.
+     */
+    @Test
+    fun aVisiblePagesOnlyDemandAfterUiHiddenPresentsTheKeptTile() {
+        val page = PdfPageTileRect(0f, 0f, 64f, 64f)
+        val tile = PdfRasterRequest.highTile(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0, 64), source, page)
+        val shown = setOf(PdfVisiblePage(identity, revision))
+        val coordinator = PdfRenderCoordinator(FakeRasterizer(), highCacheBytes = 8L * 1_024L * 1_024L)
+        try {
+            coordinator.publishDemand(PdfTileDemand(1, visibleHigh = listOf(tile), visiblePages = shown))
+            assertTrue(eventually { coordinator.state(tile.key) == PdfRasterState.CACHED })
+            coordinator.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            assertNotNull("UI_HIDDEN keeps the visible tile", coordinator.getHigh(tile.key))
+
+            coordinator.publishDemand(PdfTileDemand(2, visiblePages = shown))
+            val token = coordinator.selectPresentation(2, identity, revision, page, page)
+            assertNotNull("the kept tile is presentable", token)
+            assertEquals(listOf(tile.key), token!!.high.map { it.key })
+        } finally { coordinator.close() }
+    }
+
     @Test
     fun globalBudgetDenialKeepsDesiredHighAndRecoversAfterLeaseRelease() {
         val allocator = RenderMemoryAllocator(capBytes = 1_024L)
