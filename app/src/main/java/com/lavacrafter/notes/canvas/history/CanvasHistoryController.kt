@@ -44,6 +44,48 @@ internal class CanvasHistoryController(
 ) {
     private val fallbackHistoryState = CanvasHistoryState()
     private val historyState: () -> CanvasHistoryState = historyStateProvider ?: { fallbackHistoryState }
+
+    /** The undo entry of the eraser gesture in progress; non-null between [beginEraseGesture] and [endEraseGesture]. */
+    private var eraseGesture: EraseGestureUndo? = null
+
+    private class EraseGestureUndo {
+        var action: HistoryAction.RemoveStrokes? = null
+    }
+
+    /** Everything the eraser removes until [endEraseGesture] is one undo step (Phase 8C record §3.6). */
+    fun beginEraseGesture() {
+        eraseGesture = EraseGestureUndo()
+    }
+
+    fun endEraseGesture() {
+        eraseGesture = null
+    }
+
+    /**
+     * Records strokes the eraser just removed. Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes]
+     * and later ones replace it with the union, as long as it is still the top of the undo stack; anything pushed or
+     * undone in between starts a new entry. Outside a gesture each call is its own step.
+     */
+    fun recordErasedStrokes(removed: List<Stroke>) {
+        if (removed.isEmpty()) return
+        val gesture = eraseGesture
+        coordinator.clearRedo(currentBranchId())
+        val state = historyState()
+        synchronized(state.mutationLock) {
+            val open = gesture?.action
+            val undoStack = state.undoStack
+            if (open != null && undoStack.lastOrNull() === open) {
+                val merged = HistoryAction.RemoveStrokes(open.strokes + removed)
+                undoStack[undoStack.lastIndex] = merged
+                gesture?.action = merged
+            } else {
+                val action = HistoryAction.RemoveStrokes(removed)
+                appendUndo(action, state)
+                gesture?.action = action
+            }
+        }
+        coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
+    }
     fun addUndoAction(action: HistoryAction) {
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
@@ -260,9 +302,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canUndo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> drawingData.strokes.any { it.id == action.stroke.id }
-        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.any { it.id == removed.id } }
-        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.any { it.id == added.id } }
+        is HistoryAction.AddStroke -> drawingData.strokes.containsHistoryStrokeId(action.stroke.id)
+        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
+        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.containsHistoryStrokeId(added.id) }
         is HistoryAction.AddImageObject -> imageObjects.any { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.none { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.after.id }
@@ -274,9 +316,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canRedo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> drawingData.strokes.none { it.id == action.stroke.id }
-        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.any { it.id == removed.id } }
-        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.AddStroke -> !drawingData.strokes.containsHistoryStrokeId(action.stroke.id)
+        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
+        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
         is HistoryAction.AddImageObject -> imageObjects.none { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.any { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.before.id }
