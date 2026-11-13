@@ -57,6 +57,14 @@ Drafts whose files (including `.bak`/`.new`) were last modified more than seven 
 are deleted by the startup retention cleanup unless an open editor holds them, including
 drafts with unsaved edits. The period is fixed.
 
+Each note's files are captured while the note's lock is held and packed after it is released
+(#141 PR4): files that writers only ever replace by rename (snapshots, the preview, PDF and image
+assets) are hard-linked into `no_backup/note-freeze/<uuid>/` (`noBackupFilesDir`: same file system, outside Auto Backup), everything else (operation logs, markers,
+`.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied. The capture is a crash-
+consistent state, so recovery files are kept. Backups include `quarantine/`; copying a note leaves
+it out. `note-freeze/` is scratch space next to `notes/`, removed after each use and, for captures
+a killed process left behind, once they are a day old.
+
 Manifest metadata is read in one Room transaction before streaming files. It includes
 task and directory recycle bins, directory deletion batches, and a versioned task
 library whose references explicitly separate source identity, target kind/identity,
