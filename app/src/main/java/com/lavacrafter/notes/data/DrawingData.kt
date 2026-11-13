@@ -93,9 +93,13 @@ class PageIndexedStrokeList(
     override fun add(index: Int, element: Stroke) {
         val appended = index == backing.size
         backing.add(index, element)
-        if (appended) recordStrokeOrder(element) else rebuildStrokeOrder()
-        addToPageBucket(element)
-        addToSpatialIndex(element)
+        if (appended) {
+            recordStrokeOrder(element)
+            addToPageBucket(element)
+            addToSpatialIndex(element)
+        } else {
+            rebuildIndexes()
+        }
         recordHistoryMutation(
             if (appended) {
                 PageIndexedStrokeMutation.Appended(nextHistoryMutationVersion(), listOf(element.historyMutationToken()))
@@ -107,10 +111,15 @@ class PageIndexedStrokeList(
     }
 
     override fun removeAt(index: Int): Stroke {
-        val removed = backing.removeAt(index)
+        val positional = ordersArePositional()
+        val removed = backing[index]
         val mutationToken = removed.historyMutationToken()
-        removeFromPageBucket(removed)
-        removeFromSpatialIndex(removed)
+        val order = strokeOrderById[removed.id]
+        backing.removeAt(index)
+        val orders = if (positional && order != null) longArrayOf(order) else null
+        val ids = setOf(removed.id)
+        removeFromPageBucket(removed, orders, ids)
+        removeFromSpatialIndex(removed, orders, ids)
         strokeOrderById.remove(removed.id)
         recordHistoryMutation(
             PageIndexedStrokeMutation.Removed(nextHistoryMutationVersion(), listOf(mutationToken)),
@@ -120,53 +129,79 @@ class PageIndexedStrokeList(
     }
 
     /**
-     * Removes every stroke whose id is in [ids] with one pass over each index instead of one pass per stroke
-     * (Phase 8B C3b: [removeAt] is linear in the page, so erasing 21 strokes of a 10 000-stroke page was the bulk of
-     * the first-edit input cost). The resulting list, page buckets, spatial index and order map are exactly what
-     * calling [removeAt] for each of them in list order leaves; only the bookkeeping is coarser: one journal entry
-     * carrying all tokens, one version step and one [onChanged]. Returns the removed strokes in list order.
+     * Removes every stroke whose id is in [ids]. The resulting list, page buckets, spatial index and order map are
+     * exactly what calling [removeAt] for each of them in list order leaves; only the bookkeeping is coarser: one
+     * journal entry carrying all tokens, one version step and one [onChanged]. Returns the removed strokes in list
+     * order.
+     *
+     * Phase 8C: the list and every bucket are sorted by stroke order (see [ordersArePositional]), so each removed
+     * stroke is found by binary search on its order and each list is compacted once, instead of testing every
+     * element of the document against [ids] (Phase 8B C3b did one such pass per index).
      */
     fun removeAllById(ids: Set<Int>): List<Stroke> {
         if (ids.isEmpty()) return emptyList()
-        val removed = ArrayList<Stroke>(ids.size)
-        backing.removeAll { stroke -> (stroke.id in ids).also { if (it) removed += stroke } }
+        val positional = ordersArePositional()
+        val removed: List<Stroke>
+        val orders: LongArray?
+        if (positional) {
+            val wanted = ids.mapNotNull { strokeOrderById[it] }.toLongArray().also { it.sort() }
+            val positions = positionsOf(backing, wanted)
+            if (positions == null) {
+                removed = removeScanning(backing, ids)
+                orders = null
+            } else {
+                removed = positions.map { backing[it] }
+                orders = wanted
+                removeSortedPositions(backing, positions)
+            }
+        } else {
+            removed = removeScanning(backing, ids)
+            orders = null
+        }
         if (removed.isEmpty()) return removed
         val removedIds = removed.mapTo(HashSet(removed.size * 2)) { it.id }
         val tokens = removed.map { it.historyMutationToken() }
+        val ordersOf = { members: List<Int> -> orders?.let { all -> LongArray(members.size) { all[members[it]] } } }
 
-        removed.mapNotNullTo(HashSet()) { stroke -> stroke.pageId.takeIf { it > 0L } }.forEach { pageId ->
-            strokesByPageId[pageId]?.removeAll { it.id in removedIds }
-            if (strokesByPageId[pageId].isNullOrEmpty()) strokesByPageId.remove(pageId)
-        }
-        removed.mapTo(HashSet()) { it.pageIndex }.forEach pageLoop@{ pageIndex ->
-            val bucket = strokesByPage[pageIndex] ?: return@pageLoop
-            bucket.removeAll { it.id in removedIds }
-            if (bucket.isEmpty()) strokesByPage.remove(pageIndex)
-            val countsBySpace = strokeCountByPageAndSpace[pageIndex] ?: return@pageLoop
-            removed.filter { it.pageIndex == pageIndex }.groupingBy { it.coordinateSpace }.eachCount()
-                .forEach { (space, count) ->
-                    val remaining = (countsBySpace[space] ?: 0) - count
-                    if (remaining > 0) countsBySpace[space] = remaining else countsBySpace.remove(space)
-                }
-            if (countsBySpace.isEmpty()) strokeCountByPageAndSpace.remove(pageIndex)
-        }
-
-        val cellsBySpace = HashMap<Pair<Int, StrokeCoordinateSpace>, MutableSet<Long>>()
-        val unindexed = HashSet<Pair<Int, StrokeCoordinateSpace>>()
-        removed.forEach { stroke ->
+        // Group the removed strokes (by their position in [removed], which is ascending order) per bucket.
+        val byPageId = LinkedHashMap<Long, MutableList<Int>>()
+        val byPage = LinkedHashMap<Int, MutableList<Int>>()
+        val byCell = LinkedHashMap<Pair<Int, StrokeCoordinateSpace>, LinkedHashMap<Long, MutableList<Int>>>()
+        val unindexed = LinkedHashMap<Pair<Int, StrokeCoordinateSpace>, MutableList<Int>>()
+        removed.forEachIndexed { position, stroke ->
+            if (stroke.pageId > 0L) byPageId.getOrPut(stroke.pageId) { ArrayList() } += position
+            byPage.getOrPut(stroke.pageIndex) { ArrayList() } += position
             val entry = strokeSpatialIndexEntryById.remove(stroke.id)
             if (entry == null || entry.cellKeys.isEmpty()) {
-                unindexed += stroke.pageIndex to stroke.coordinateSpace
+                unindexed.getOrPut(stroke.pageIndex to stroke.coordinateSpace) { ArrayList() } += position
             } else {
-                cellsBySpace.getOrPut(entry.pageIndex to entry.coordinateSpace) { HashSet() }.addAll(entry.cellKeys)
+                val cells = byCell.getOrPut(entry.pageIndex to entry.coordinateSpace) { LinkedHashMap() }
+                entry.cellKeys.forEach { cellKey -> cells.getOrPut(cellKey) { ArrayList() } += position }
             }
         }
-        cellsBySpace.forEach { (pageAndSpace, cellKeys) ->
+
+        byPageId.forEach { (pageId, members) ->
+            val bucket = strokesByPageId[pageId] ?: return@forEach
+            removeStrokes(bucket, ordersOf(members), removedIds)
+            if (bucket.isEmpty()) strokesByPageId.remove(pageId)
+        }
+        byPage.forEach pageLoop@{ (pageIndex, members) ->
+            val bucket = strokesByPage[pageIndex] ?: return@pageLoop
+            removeStrokes(bucket, ordersOf(members), removedIds)
+            if (bucket.isEmpty()) strokesByPage.remove(pageIndex)
+            val countsBySpace = strokeCountByPageAndSpace[pageIndex] ?: return@pageLoop
+            members.groupingBy { removed[it].coordinateSpace }.eachCount().forEach { (space, count) ->
+                val remaining = (countsBySpace[space] ?: 0) - count
+                if (remaining > 0) countsBySpace[space] = remaining else countsBySpace.remove(space)
+            }
+            if (countsBySpace.isEmpty()) strokeCountByPageAndSpace.remove(pageIndex)
+        }
+        byCell.forEach { (pageAndSpace, cells) ->
             val (pageIndex, space) = pageAndSpace
             val pageSpatialIndex = spatialIndexByPage[pageIndex]?.get(space) ?: return@forEach
-            cellKeys.forEach { cellKey ->
+            cells.forEach { (cellKey, members) ->
                 val bucket = pageSpatialIndex[cellKey] ?: return@forEach
-                bucket.removeAll { it.id in removedIds }
+                removeStrokes(bucket, ordersOf(members), removedIds)
                 if (bucket.isEmpty()) pageSpatialIndex.remove(cellKey)
             }
             if (pageSpatialIndex.isEmpty()) {
@@ -174,9 +209,10 @@ class PageIndexedStrokeList(
                 if (spatialIndexByPage[pageIndex].isNullOrEmpty()) spatialIndexByPage.remove(pageIndex)
             }
         }
-        unindexed.forEach { (pageIndex, space) ->
+        unindexed.forEach { (pageAndSpace, members) ->
+            val (pageIndex, space) = pageAndSpace
             val bucket = strokesWithoutSpatialIndexByPage[pageIndex]?.get(space) ?: return@forEach
-            bucket.removeAll { it.id in removedIds }
+            removeStrokes(bucket, ordersOf(members), removedIds)
             if (bucket.isEmpty()) {
                 strokesWithoutSpatialIndexByPage[pageIndex]?.remove(space)
                 if (strokesWithoutSpatialIndexByPage[pageIndex].isNullOrEmpty()) strokesWithoutSpatialIndexByPage.remove(pageIndex)
@@ -189,18 +225,81 @@ class PageIndexedStrokeList(
         return removed
     }
 
+    /**
+     * True when [backing] and every bucket are sorted by strictly increasing [strokeOrderById], so a stroke's position
+     * can be found by binary search on its order. Orders only grow on append ([recordStrokeOrder]), removal keeps the
+     * rest, and every non-append insertion rebuilds all indexes ([rebuildIndexes]); production only appends. The one
+     * case that breaks it is a duplicated stroke id (ids are document-unique, so this is a caller bug): two strokes
+     * share one order entry, the map is smaller than the list, and removal falls back to scanning.
+     */
+    private fun ordersArePositional(): Boolean = strokeOrderById.size == backing.size
+
+    /** Positions of [orders] (ascending) in [list], or null if one is missing, which means the invariant broke. */
+    private fun positionsOf(list: List<Stroke>, orders: LongArray): IntArray? {
+        val positions = IntArray(orders.size)
+        var low = 0
+        for (index in orders.indices) {
+            val target = orders[index]
+            var lo = low
+            var hi = list.size - 1
+            var found = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val order = strokeOrderById[list[mid].id] ?: return null
+                when {
+                    order < target -> lo = mid + 1
+                    order > target -> hi = mid - 1
+                    else -> {
+                        found = mid
+                        break
+                    }
+                }
+            }
+            if (found < 0) return null
+            positions[index] = found
+            low = found + 1
+        }
+        return positions
+    }
+
+    /** Removes the elements at [positions] (ascending, distinct) with one compaction of the tail. */
+    private fun removeSortedPositions(list: MutableList<Stroke>, positions: IntArray) {
+        if (positions.isEmpty()) return
+        if (positions.size == 1) {
+            list.removeAt(positions[0])
+            return
+        }
+        var write = positions[0]
+        var next = 0
+        for (read in positions[0] until list.size) {
+            if (next < positions.size && read == positions[next]) {
+                next += 1
+                continue
+            }
+            list[write++] = list[read]
+        }
+        list.subList(write, list.size).clear()
+    }
+
+    private fun removeScanning(list: MutableList<Stroke>, ids: Set<Int>): List<Stroke> {
+        val removed = ArrayList<Stroke>()
+        list.removeAll { stroke -> (stroke.id in ids).also { if (it) removed += stroke } }
+        return removed
+    }
+
+    /** Removes the strokes with [orders] (ascending) from a bucket by position, or by scanning for [ids] without them. */
+    private fun removeStrokes(bucket: MutableList<Stroke>, orders: LongArray?, ids: Set<Int>) {
+        val positions = orders?.let { positionsOf(bucket, it) }
+        if (positions != null) removeSortedPositions(bucket, positions) else bucket.removeAll { it.id in ids }
+    }
+
     override fun set(index: Int, element: Stroke): Stroke {
         val previous = backing[index]
         if (previous == element) {
             return previous
         }
         backing[index] = element
-        removeFromPageBucket(previous)
-        removeFromSpatialIndex(previous)
-        strokeOrderById.remove(previous.id)
-        rebuildStrokeOrder()
-        addToPageBucket(element)
-        addToSpatialIndex(element)
+        rebuildIndexes()
         if (previous.id != element.id || previous.pageIndex != element.pageIndex || previous !== element) {
             recordHistoryMutation(PageIndexedStrokeMutation.Full(nextHistoryMutationVersion()))
             onChanged()
@@ -224,9 +323,13 @@ class PageIndexedStrokeList(
         }
         val appended = index == backing.size
         backing.addAll(index, elements)
-        if (appended) elements.forEach { recordStrokeOrder(it) } else rebuildStrokeOrder()
-        elements.forEach { addToPageBucket(it) }
-        elements.forEach { addToSpatialIndex(it) }
+        if (appended) {
+            elements.forEach { recordStrokeOrder(it) }
+            elements.forEach { addToPageBucket(it) }
+            elements.forEach { addToSpatialIndex(it) }
+        } else {
+            rebuildIndexes()
+        }
         recordHistoryMutation(
             if (appended && elements.size <= HISTORY_MUTATION_JOURNAL_CAPACITY) {
                 PageIndexedStrokeMutation.Appended(
@@ -374,10 +477,14 @@ class PageIndexedStrokeList(
         strokeOrderById[stroke.id] = order
     }
 
-    private fun rebuildStrokeOrder() {
-        strokeOrderById.clear()
-        nextStrokeOrder = 0L
-        backing.forEach(::recordStrokeOrder)
+    /** A non-append insertion renumbers every order, so every bucket is rebuilt in list order (see [ordersArePositional]). */
+    private fun rebuildIndexes() {
+        clearIndexes()
+        backing.forEach { stroke ->
+            recordStrokeOrder(stroke)
+            addToPageBucket(stroke)
+            addToSpatialIndex(stroke)
+        }
     }
 
     private fun nextHistoryMutationVersion(): Long {
@@ -418,13 +525,13 @@ class PageIndexedStrokeList(
         countsBySpace[stroke.coordinateSpace] = (countsBySpace[stroke.coordinateSpace] ?: 0) + 1
     }
 
-    private fun removeFromPageBucket(stroke: Stroke) {
+    private fun removeFromPageBucket(stroke: Stroke, orders: LongArray?, ids: Set<Int>) {
         if (stroke.pageId > 0L) {
-            strokesByPageId[stroke.pageId]?.removeAll { it.id == stroke.id }
+            strokesByPageId[stroke.pageId]?.let { removeStrokes(it, orders, ids) }
             if (strokesByPageId[stroke.pageId].isNullOrEmpty()) strokesByPageId.remove(stroke.pageId)
         }
         val bucket = strokesByPage[stroke.pageIndex] ?: return
-        bucket.removeAll { it.id == stroke.id }
+        removeStrokes(bucket, orders, ids)
         if (bucket.isEmpty()) {
             strokesByPage.remove(stroke.pageIndex)
         }
@@ -464,22 +571,22 @@ class PageIndexedStrokeList(
         }
     }
 
-    private fun removeFromSpatialIndex(stroke: Stroke) {
+    private fun removeFromSpatialIndex(stroke: Stroke, orders: LongArray?, ids: Set<Int>) {
         val entry = strokeSpatialIndexEntryById.remove(stroke.id)
         if (entry == null) {
-            removeFromUnindexedBucket(stroke)
+            removeFromUnindexedBucket(stroke, orders, ids)
             return
         }
         val cellKeys = entry.cellKeys
         if (cellKeys.isEmpty()) {
-            removeFromUnindexedBucket(stroke)
+            removeFromUnindexedBucket(stroke, orders, ids)
             return
         }
 
         val pageSpatialIndex = spatialIndexByPage[entry.pageIndex]?.get(entry.coordinateSpace) ?: return
         cellKeys.forEach { cellKey ->
             val bucket = pageSpatialIndex[cellKey] ?: return@forEach
-            bucket.removeAll { it.id == stroke.id }
+            removeStrokes(bucket, orders, ids)
             if (bucket.isEmpty()) {
                 pageSpatialIndex.remove(cellKey)
             }
@@ -492,9 +599,9 @@ class PageIndexedStrokeList(
         }
     }
 
-    private fun removeFromUnindexedBucket(stroke: Stroke) {
+    private fun removeFromUnindexedBucket(stroke: Stroke, orders: LongArray?, ids: Set<Int>) {
         val bucket = strokesWithoutSpatialIndexByPage[stroke.pageIndex]?.get(stroke.coordinateSpace) ?: return
-        bucket.removeAll { it.id == stroke.id }
+        removeStrokes(bucket, orders, ids)
         if (bucket.isEmpty()) {
             strokesWithoutSpatialIndexByPage[stroke.pageIndex]?.remove(stroke.coordinateSpace)
             if (strokesWithoutSpatialIndexByPage[stroke.pageIndex].isNullOrEmpty()) {

@@ -93,10 +93,8 @@ internal class CanvasHistoryController(
     }
 
     fun removeStrokeById(id: Int) {
-        val idx = drawingData.strokes.indexOfFirst { it.id == id }
-        if (idx != -1) {
-            drawingData.strokes.removeAt(idx)
-        }
+        // Positional removal (Phase 8C), not a scan of the whole document for the index.
+        drawingData.strokes.removeAllById(setOf(id))
     }
 
     fun removeStrokesById(toRemove: List<Stroke>) {
