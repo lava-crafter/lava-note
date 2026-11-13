@@ -48,7 +48,6 @@ internal data class PdfMotionPlan(
     val retainPendingVisibleHigh: Boolean,
     val guardPolicy: PdfTileGuardPolicy,
     val holdStableScaleBucket: Boolean,
-    val prefetchAdjacentBase: Boolean,
 )
 
 /**
@@ -67,47 +66,40 @@ internal object PdfMotionPolicy {
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.ONE_RING,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = true,
         )
         PdfViewportMotionState.SMALL_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.DIRECTIONAL_ONE_RING,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.MEDIUM_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = true,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.FAR_OR_FAST_MOVE -> PdfMotionPlan(
             enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.ZOOM_UNSETTLED -> PdfMotionPlan(
             enqueueNewVisibleHigh = highRequiredWhileMoving,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = true,
-            prefetchAdjacentBase = false,
         )
         PdfViewportMotionState.REALTIME_INK -> PdfMotionPlan(
             enqueueNewVisibleHigh = false,
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
-            prefetchAdjacentBase = false,
         )
         }
         return if (speculativeWorkAllowed) plan else plan.copy(
             guardPolicy = PdfTileGuardPolicy.NONE,
-            prefetchAdjacentBase = false,
         )
     }
 
@@ -116,7 +108,7 @@ internal object PdfMotionPolicy {
         planned: List<PdfRasterRequest>,
         stateForKey: (PdfHighTileKey) -> PdfRasterState,
     ): List<PdfRasterRequest> = planned.filter { request ->
-        when (stateForKey(request.key as PdfHighTileKey)) {
+        when (stateForKey(request.key)) {
             PdfRasterState.QUEUED,
             PdfRasterState.RENDERING,
             -> true
@@ -160,6 +152,25 @@ internal object PdfMotionPolicy {
             PdfTileGuardDirection.TOP -> RectF(viewport.left, viewport.top - depth, viewport.right, viewport.top)
             PdfTileGuardDirection.BOTTOM -> RectF(viewport.left, viewport.bottom, viewport.right, viewport.bottom + depth)
         }
+    }
+
+    /**
+     * Settled, the bands of one HIGH tile edge ([tileEdgeDocument], document units) just above and below the
+     * viewport, planned as guard HIGH across page boundaries. The one-ring guard stops at the visible pages, so this
+     * is what prepares the facing edge of each adjacent page now that it has no BASE ("相邻也用有界瓦片", master
+     * plan Phase 9; record §12.36). Bounded by one tile row per side; none when speculative work is not allowed.
+     */
+    fun settledAdjacentBands(
+        viewport: RectF,
+        state: PdfViewportMotionState,
+        speculativeWorkAllowed: Boolean,
+        tileEdgeDocument: Float,
+    ): List<RectF> {
+        if (!speculativeWorkAllowed || state != PdfViewportMotionState.SETTLED || !(tileEdgeDocument > 0f)) return emptyList()
+        return listOf(
+            RectF(viewport.left, viewport.top - tileEdgeDocument, viewport.right, viewport.top),
+            RectF(viewport.left, viewport.bottom, viewport.right, viewport.bottom + tileEdgeDocument),
+        )
     }
 
     /**

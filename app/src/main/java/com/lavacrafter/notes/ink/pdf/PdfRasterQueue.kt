@@ -9,13 +9,13 @@ internal data class PdfRasterQueueJob(
     val demandRevision: Long,
     val sequence: Long,
 ) {
-    val key: PdfRasterKey get() = request.key
+    val key: PdfHighTileKey get() = request.key
 }
 
 /** One deduplicating priority queue. A key can have at most one queued job. */
 internal class PdfRasterQueue {
     private val sequence = AtomicLong(0L)
-    private val byKey = LinkedHashMap<PdfRasterKey, PdfRasterQueueJob>()
+    private val byKey = LinkedHashMap<PdfHighTileKey, PdfRasterQueueJob>()
     private val jobs = PriorityQueue<PdfRasterQueueJob>(
         compareBy<PdfRasterQueueJob> { it.priority.order }
             .thenByDescending { it.demandRevision }
@@ -50,9 +50,9 @@ internal class PdfRasterQueue {
         return null
     }
 
-    fun contains(key: PdfRasterKey): Boolean = key in byKey
+    fun contains(key: PdfHighTileKey): Boolean = key in byKey
 
-    fun remove(key: PdfRasterKey): PdfRasterQueueJob? {
+    fun remove(key: PdfHighTileKey): PdfRasterQueueJob? {
         val removed = byKey.remove(key) ?: return null
         jobs.remove(removed)
         return removed
@@ -68,7 +68,7 @@ internal class PdfRasterQueue {
     }
 
     fun any(predicate: (PdfRasterQueueJob) -> Boolean): Boolean = byKey.values.any(predicate)
-    fun keys(): Set<PdfRasterKey> = byKey.keys.toSet()
+    fun keys(): Set<PdfHighTileKey> = byKey.keys.toSet()
     fun size(): Int = byKey.size
 
     fun clear() {
@@ -79,9 +79,9 @@ internal class PdfRasterQueue {
 
 internal object PdfDemandScheduler {
     fun missing(
-        required: Set<PdfRasterKey>,
-        cached: Set<PdfRasterKey>,
-        queued: Set<PdfRasterKey>,
-        rendering: Set<PdfRasterKey>,
-    ): Set<PdfRasterKey> = required - cached - queued - rendering
+        required: Set<PdfHighTileKey>,
+        cached: Set<PdfHighTileKey>,
+        queued: Set<PdfHighTileKey>,
+        rendering: Set<PdfHighTileKey>,
+    ): Set<PdfHighTileKey> = required - cached - queued - rendering
 }

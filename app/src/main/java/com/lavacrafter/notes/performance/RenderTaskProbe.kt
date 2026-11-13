@@ -110,13 +110,11 @@ internal object NativeRasterProbe {
 
     private fun rasterRegion(key: Any): Map<String, Any?> {
         return when (key) {
-            is com.lavacrafter.notes.ink.pdf.PdfRasterKey -> {
-                val high = key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey
-                mapOf("kind" to if (high == null) "page-base" else "high-tile", "noteId" to key.identity.noteId,
+            is com.lavacrafter.notes.ink.pdf.PdfHighTileKey ->
+                mapOf("kind" to "high-tile", "noteId" to key.identity.noteId,
                     "pageIndex" to key.identity.pageIndex, "sourcePath" to key.sourceRevision.canonicalPath,
                     "sourceLength" to key.sourceRevision.fileLength, "sourceModified" to key.sourceRevision.lastModified,
-                    "tileX" to high?.tileX, "tileY" to high?.tileY, "rasterScale" to high?.scaleBucketId?.rasterScale)
-            }
+                    "tileX" to key.tileX, "tileY" to key.tileY, "rasterScale" to key.scaleBucketId.rasterScale)
             is com.lavacrafter.notes.ink.history.HistoryRasterKey -> {
                 val page = key.pageIdentity
                 val high = key as? com.lavacrafter.notes.ink.history.HistoryHighKey

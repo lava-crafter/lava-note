@@ -75,7 +75,7 @@ class HistoryCanvasViewTest {
             rasterizer = object : PdfRasterizer {
                 override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean) =
                     PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
-            }, baseCacheBytes = 8L * 1024L * 1024L, highCacheBytes = 8L * 1024L * 1024L,
+            }, highCacheBytes = 8L * 1024L * 1024L,
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
         val backgrounds = PageBackgroundRenderer(context) { _, _ -> coordinator }

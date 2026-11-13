@@ -75,7 +75,7 @@ class RenderMemoryMultiPaneRestoreSimTest {
                         return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx,
                             Bitmap.Config.ARGB_8888).also { synchronized(allocated) { allocated += it } })
                     }
-                }, cap, cap, scope = pdfScope, memoryAllocator = allocator,
+                }, cap, scope = pdfScope, memoryAllocator = allocator,
                     memoryOwnerId = "pane$i-pdf"),
                 HistoryRenderCoordinator(HistoryRasterizer { request, _ ->
                     HistoryRasterResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx,
@@ -117,7 +117,7 @@ class RenderMemoryMultiPaneRestoreSimTest {
             list.forEach { action(it); partial(6) }
         }
         fun missing(pdfReqs: List<PdfRasterRequest>, inkReqs: List<HistoryRasterRequest>) = panes.sumOf { p ->
-            pdfReqs.count { p.pdf.getHigh(it.key as PdfHighTileKey) == null } +
+            pdfReqs.count { p.pdf.getHigh(it.key) == null } +
                 inkReqs.count { p.ink.getHigh(it.key as HistoryHighKey) == null }
         }
         val log = StringBuilder()

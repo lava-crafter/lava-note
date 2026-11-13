@@ -46,8 +46,6 @@ data class PdfRenderDebugSnapshot(
     val coordinatorStaleHighCompletionCount: Long? = null,
     val coordinatorAdmissionFailureCount: Long? = null,
     val coordinatorLastAdmissionFailureReason: String? = null,
-    val baseCacheEntries: Int? = null,
-    val baseCacheBytes: Long? = null,
     val highCacheEntries: Int? = null,
     val highCacheBytes: Long? = null,
     val highCacheBudgetBytes: Long? = null,

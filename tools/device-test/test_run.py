@@ -569,11 +569,10 @@ class PdfPerformanceParserTest(unittest.TestCase):
             "durationMs=8 bytes=0 nativeCall=true canceledBeforeStart=false",
             "D/PdfRenderCoordinator(1): pdfRasterEvent quality=HIGH outcome=canceled "
             "durationMs=0 bytes=0 nativeCall=false canceledBeforeStart=true",
-            "D/PageBackgroundRenderer(1): pdfState baseCacheEntries=1 baseCacheBytes=100 "
-            "baseCacheHitCount=2 baseCacheMissCount=3 baseCacheEvictionCount=1 "
+            "D/PageBackgroundRenderer(1): pdfState "
             "highCacheEntries=2 highCacheBytes=1000 highCacheHitCount=4 highCacheMissCount=5 "
             "highCacheEvictionCount=6 protectedEvictionAttemptCount=0",
-            "D/PageBackgroundRenderer(1): pdfDrawResult baseDrawCount=1 highTileDrawCount=2 "
+            "D/PageBackgroundRenderer(1): pdfDrawResult highTileDrawCount=2 "
             "drawDurationMs=18 visibleTileCount=2 cachedVisibleTileCount=2 missingVisibleTileCount=0 guardTileCount=1",
             "I/Choreographer(1): Skipped 3 frames!",
         ))
@@ -589,11 +588,19 @@ class PdfPerformanceParserTest(unittest.TestCase):
         self.assertEqual(1, metrics["raster"]["rasterFailedCount"])
         self.assertEqual(1, metrics["raster"]["rasterCanceledBeforeStartCount"])
         self.assertEqual(100, metrics["raster"]["rasterBytes"])
-        self.assertEqual(6, metrics["cache"]["cacheHitCount"])
-        self.assertEqual(8, metrics["cache"]["cacheMissCount"])
-        self.assertEqual(7, metrics["cache"]["evictionCount"])
+        self.assertEqual(4, metrics["cache"]["cacheHitCount"])
+        self.assertEqual(5, metrics["cache"]["cacheMissCount"])
+        self.assertEqual(6, metrics["cache"]["evictionCount"])
         self.assertEqual(3, metrics["frame"]["skippedFrames"])
         self.assertEqual(18, metrics["draw"]["drawDurationP50Ms"])
+        self.assertNotIn("baseDrawCount", metrics["draw"])
+        self.assertNotIn("baseCacheEntries", metrics["cache"])
+
+    def test_pdf_log_from_a_build_with_canvas_base_is_refused_not_zero_filled(self):
+        old = ("D/PageBackgroundRenderer(1): pdfDrawResult baseDrawCount=1 highTileDrawCount=2 "
+               "drawDurationMs=18 visibleTileCount=2 cachedVisibleTileCount=2 missingVisibleTileCount=0 guardTileCount=1")
+        with self.assertRaises(ValueError):
+            run.parse_pdf_performance_log(old)
 
     def test_gfxinfo_and_meminfo_parsers_read_live_dump_formats(self):
         gfx = run.parse_gfxinfo("Total frames rendered: 372\nJanky frames: 197 (52.9%)\n")

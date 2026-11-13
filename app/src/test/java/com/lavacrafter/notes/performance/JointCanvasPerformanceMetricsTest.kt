@@ -554,6 +554,56 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.hasPendingMeasurements())
     }
 
+    @Test fun coldViewCompletesOnAFrameWhoseOnlyDifferenceIsAnOlderDemandRevision() {
+        // Phase 9 §5.1: the full-HIGH frame commits, then a demand revision moves on and the redraw that
+        // shows it changes no pixel, so it never commits. The view is visibly complete at the first commit.
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val shown = identity(); r.updateIdentity(shown)
+        r.recordPane(1, pane(shown, pdf = layer("pdf", complete = false)), 110); r.frameCommitted(1, 120)
+        val newer = shown.copy(inkDemandRevision = 2L)
+        r.recordPane(2, pane(shown), 130)
+        r.updateIdentity(newer)
+        r.frameCommitted(2, 140)
+        val cold = (r.snapshot()["coldViews"] as List<*>).single() as Map<*, *>
+        assertEquals("completed", cold["status"])
+        assertEquals("demand-revision-only", cold["completionBasis"])
+        assertEquals(120L, cold["firstContentFrameAtNanos"])
+        assertEquals(140L, cold["firstJointHighFrameAtNanos"])
+        assertEquals(shown.asMap(), cold["target"])
+        assertEquals(newer.asMap(), cold["registeredTarget"])
+    }
+
+    @Test fun coldViewDoesNotCompleteOnAFrameOfAnotherView() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val before = identity(); r.updateIdentity(before)
+        r.recordPane(1, pane(before), 110)
+        r.updateIdentity(before.copy(viewport = QualityRect(0.0, 5.0, 10.0, 15.0), viewportGeneration = 2))
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals(listOf("superseded", "pending"), cold.map { it["status"] })
+        assertNull(cold.last()["firstContentFrameAtNanos"])
+    }
+
+    /** Phase 9 record §12: a cold jump's view follows the jump to its destination, timed from the jump command. */
+    @Test fun coldJumpFollowsTheViewToWhereTheJumpLands() {
+        val r = CanvasMeasurementRecorder(clock)
+        val before = identity(); r.updateIdentity(before)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "cold-raster",
+            "trajectoryId" to "cold-jump-v1", "startedAtNanos" to 100L))
+        val landed = before.copy(viewport = QualityRect(0.0, 500.0, 10.0, 510.0), viewportGeneration = 2)
+        r.updateIdentity(landed)
+        r.recordPane(1, pane(landed), 110)
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals("completed", cold.last()["status"])
+        assertEquals(100L, cold.last()["requestedAtNanos"])
+        assertEquals(landed.asMap()["viewport"], (cold.last()["target"] as Map<*, *>)["viewport"])
+    }
+
     @Test fun geometryBeforeLayoutIsNotAColdViewOrExpectedPane() {
         val r = CanvasMeasurementRecorder(clock)
         r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open", "startedAtNanos" to 100L))
@@ -647,6 +697,19 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.jointHighSettled()); assertEquals("unsettled", r.jointHighSettleBasis())
         val moving = recorder(id); moving.recordPane(1, pane(id, ink = layer("ink", complete = false))); moving.frameCommitted(1, 110)
         assertFalse(moving.jointHighSettled())
+    }
+
+    @Test fun visualSettleSinceACacheClearIgnoresFramesDrawnBeforeIt() {
+        // Phase 9 §10.5 option A: after a measurement cache clear, the complete frame from before the clear
+        // must not count as the refilled current view.
+        val id = identity(); val r = recorder(id)
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        assertTrue(r.jointHighSettled())
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(2, pane(id, pdf = layer("pdf", complete = false)), 140); r.frameCommitted(2, 150)
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(3, pane(id), 160); r.frameCommitted(3, 170)
+        assertTrue(r.jointHighSettled(sinceNanos = 130))
     }
 
     @Test fun visualSettleNeedsEveryRegisteredPane() {

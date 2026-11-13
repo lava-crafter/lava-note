@@ -203,7 +203,6 @@ def empty_pdf_metrics() -> dict[str, dict[str, object]]:
             "rasterSampleCount": 0,
         },
         "draw": {
-            "baseDrawCount": 0,
             "highTileDrawCount": 0,
             "drawCount": 0,
             "drawDurationP50Ms": None,
@@ -213,8 +212,6 @@ def empty_pdf_metrics() -> dict[str, dict[str, object]]:
             "drawOver32Count": 0,
         },
         "cache": {
-            "baseCacheEntries": 0,
-            "baseCacheBytes": 0,
             "highCacheEntries": 0,
             "highCacheBytes": 0,
             "cacheHitCount": 0,
@@ -715,6 +712,10 @@ def _convergence_metrics(
     }
 
 
+PDF_BASE_LOG_FIELDS = ("baseDrawCount", "baseCacheEntries", "baseCacheBytes", "baseCacheHitCount",
+                       "baseCacheMissCount", "baseCacheEvictionCount")
+
+
 def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
     """Parse architecture-neutral demand/raster/draw/cache observations from logcat."""
     metrics = empty_pdf_metrics()
@@ -742,6 +743,10 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
             malformed_lines += 1
             malformed_required_lines += 1
             continue
+        if is_pdf_line and any(name in fields for name in PDF_BASE_LOG_FIELDS):
+            # Phase 9 deleted the canvas PDF BASE; a log with its fields comes from an older build and
+            # would be summed under the HIGH-only schema. Refuse it rather than mix or zero-fill.
+            raise ValueError("pre-Phase-9 PDF log with BASE fields; parse it with the run.py of that build")
 
         if "Skipped" in line:
             match = SKIPPED_FRAMES_RE.search(line)
@@ -834,7 +839,6 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                 draw_durations.append(max(0.0, duration))
             draw = metrics["draw"]
             draw["drawCount"] = int(draw["drawCount"]) + 1
-            draw["baseDrawCount"] = int(draw["baseDrawCount"]) + (_int_field(fields, "baseDrawCount") or 0)
             draw["highTileDrawCount"] = int(draw["highTileDrawCount"]) + (
                 _int_field(fields, "highTileDrawCount") or 0
             )
@@ -862,8 +866,6 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
         if "pdfState " in line:
             cache = metrics["cache"]
             for metric, field in (
-                ("baseCacheEntries", "baseCacheEntries"),
-                ("baseCacheBytes", "baseCacheBytes"),
                 ("highCacheEntries", "highCacheEntries"),
                 ("highCacheBytes", "highCacheBytes"),
             ):
@@ -871,9 +873,9 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
                 if value is not None:
                     cache[metric] = max(int(cache[metric]), value)
             for metric, fields_to_sum in (
-                ("cacheHitCount", ("baseCacheHitCount", "highCacheHitCount")),
-                ("cacheMissCount", ("baseCacheMissCount", "highCacheMissCount")),
-                ("evictionCount", ("baseCacheEvictionCount", "highCacheEvictionCount")),
+                ("cacheHitCount", ("highCacheHitCount",)),
+                ("cacheMissCount", ("highCacheMissCount",)),
+                ("evictionCount", ("highCacheEvictionCount",)),
                 ("protectedEvictionAttemptCount", ("protectedEvictionAttemptCount",)),
             ):
                 values = [_int_field(fields, field) for field in fields_to_sum]

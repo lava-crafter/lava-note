@@ -50,20 +50,6 @@ class PdfCacheAndQueueTest {
     }
 
     @Test
-    fun visibleHighTilesAreNotQueuedBehindTheirPageBase() {
-        val queue = PdfRasterQueue()
-        val source = File(identity.sourcePath)
-        val base = request(PdfBaseKey(identity, revision), source)
-        val high = request(highKey(0), source)
-
-        queue.offer(base, PdfRasterPriority.VISIBLE_BASE, demandRevision = 1L)
-        queue.offer(high, PdfRasterPriority.VISIBLE_HIGH, demandRevision = 1L)
-
-        assertEquals(high.key, queue.poll()?.key)
-        assertEquals(base.key, queue.poll()?.key)
-    }
-
-    @Test
     fun highCacheEvictsGuardBeforeOlderNonGuard() {
         val guard = PdfBitmapRecycleGuard()
         val cache = PdfHighTileCache(bitmapBytes(4) * 2L, guard)
@@ -106,8 +92,8 @@ class PdfCacheAndQueueTest {
     @Test
     fun trimRemovesEntryNowButDefersRecycleUntilDrawPassEnds() {
         val guard = PdfBitmapRecycleGuard()
-        val cache = PdfBaseCache(bitmapBytes(4), guard)
-        val snapshot = PdfBitmapSnapshot(PdfBaseKey(identity, revision), bitmap())
+        val cache = PdfHighTileCache(bitmapBytes(4), guard)
+        val snapshot = PdfBitmapSnapshot(highKey(0), bitmap())
         cache.put(snapshot, emptySet())
         val drawPass = guard.acquireDrawPass()
 
@@ -138,23 +124,14 @@ class PdfCacheAndQueueTest {
     }
 
     @Test
-    fun rasterRequestFactoriesUseFixedBaseAndPageAnchoredTileGeometry() {
+    fun rasterRequestFactoryUsesPageAnchoredTileGeometry() {
         val source = File(identity.sourcePath)
-        val base = PdfRasterRequest.base(
-            key = PdfBaseKey(identity, revision),
-            sourceFile = source,
-            pageWidthPoints = 612f,
-            pageHeightPoints = 792f,
-        )
         val edge = PdfRasterRequest.highTile(
             key = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 1, 1),
             sourceFile = source,
             pageRect = PdfPageTileRect(0f, 0f, 612f, 792f),
         )
 
-        assertEquals(459, base.widthPx)
-        assertEquals(594, base.heightPx)
-        assertEquals(PDF_BASE_RASTER_SCALE, base.renderScale)
         assertEquals(100, edge.widthPx)
         assertEquals(280, edge.heightPx)
         assertEquals(-512f, edge.offsetX)
@@ -226,19 +203,14 @@ class PdfCacheAndQueueTest {
     @Test
     fun demandFactoryKeepsEachSharedKeyOnceInItsHighestPriorityCategory() {
         val source = File(identity.sourcePath)
-        val base = PdfBaseKey(identity, revision)
         val demand = PdfTileDemand.of(
             revision = 3L,
-            visibleBase = listOf(request(base, source), request(base, source)),
             visibleHigh = listOf(request(highKey(0), source), request(highKey(0), source)),
             guardHigh = listOf(request(highKey(0), source), request(highKey(1), source)),
-            nearPageBase = listOf(request(base, source)),
         )
 
-        assertEquals(listOf<PdfRasterKey>(base), demand.visibleBase.map { it.key })
-        assertEquals(listOf<PdfRasterKey>(highKey(0)), demand.visibleHigh.map { it.key })
-        assertEquals(listOf<PdfRasterKey>(highKey(1)), demand.guardHigh.map { it.key })
-        assertTrue(demand.nearPageBase.isEmpty())
+        assertEquals(listOf<PdfHighTileKey>(highKey(0)), demand.visibleHigh.map { it.key })
+        assertEquals(listOf<PdfHighTileKey>(highKey(1)), demand.guardHigh.map { it.key })
     }
 
     @Test
@@ -260,7 +232,7 @@ class PdfCacheAndQueueTest {
 
     private fun highKey(x: Int) = PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), x, 0)
 
-    private fun request(key: PdfRasterKey, source: File) = PdfRasterRequest(
+    private fun request(key: PdfHighTileKey, source: File) = PdfRasterRequest(
         key = key,
         sourceFile = source,
         widthPx = 4,

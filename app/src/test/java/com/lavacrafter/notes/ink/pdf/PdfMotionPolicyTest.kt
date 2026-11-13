@@ -15,7 +15,6 @@ class PdfMotionPolicyTest {
         val realtimeInk = PdfMotionPolicy.planFor(PdfViewportMotionState.REALTIME_INK)
 
         assertEquals(PdfTileGuardPolicy.ONE_RING, settled.guardPolicy)
-        assertTrue(settled.prefetchAdjacentBase)
         assertTrue(small.enqueueNewVisibleHigh)
         assertEquals(PdfTileGuardPolicy.DIRECTIONAL_ONE_RING, small.guardPolicy)
         assertTrue(medium.enqueueNewVisibleHigh)
@@ -34,7 +33,6 @@ class PdfMotionPolicyTest {
             val plan = PdfMotionPolicy.planFor(state, highRequiredWhileMoving = true)
             assertTrue(plan.enqueueNewVisibleHigh)
             assertEquals(PdfTileGuardPolicy.NONE, plan.guardPolicy)
-            assertFalse(plan.prefetchAdjacentBase)
         }
         assertFalse(PdfMotionPolicy.planFor(PdfViewportMotionState.FAR_OR_FAST_MOVE).enqueueNewVisibleHigh)
         assertFalse(PdfMotionPolicy.planFor(PdfViewportMotionState.REALTIME_INK, highRequiredWhileMoving = true)
@@ -70,7 +68,6 @@ class PdfMotionPolicyTest {
 
         assertTrue(plan.enqueueNewVisibleHigh)
         assertEquals(PdfTileGuardPolicy.NONE, plan.guardPolicy)
-        assertFalse(plan.prefetchAdjacentBase)
     }
 
     @Test

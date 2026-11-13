@@ -211,9 +211,9 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         } finally { addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started) }
     }
     /** Why one page drew what it drew; observation only, bounded so a frame cannot grow unboundedly. */
-    fun pageOutcome(pageIndex: Int, outcome: String, baseDrawn: Boolean, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
+    fun pageOutcome(pageIndex: Int, outcome: String, highTilesDrawn: Int, planMatchesViewport: Boolean?) {
         if (pageOutcomes.size >= MAX_PAGE_OUTCOMES) return
-        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome, "baseDrawn" to baseDrawn,
+        pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome,
             "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
     }
     /** Target tiles this frame did not draw at target density, and where each one stands (Phase 7 §17.51). */
@@ -598,8 +598,11 @@ internal class CanvasMeasurementRecorder(
             // Initial layout/source/materialization can change before a note has its first useful
             // frame. Preserve those invalid targets, then observe the ready target from the SAME
             // open request time; do not reset the first-open clock or lose the load entirely.
+            // A programmatic cold jump (Phase 9 record §12) likewise follows the view to where the
+            // jump lands, timed from the jump command.
             if (currentWorkload["trajectoryId"] == "first-open-v1" ||
-                currentWorkload["cacheState"] == "first-open") beginColdView(identity)
+                currentWorkload["cacheState"] == "first-open" ||
+                currentWorkload["trajectoryId"] == "cold-jump-v1") beginColdView(identity)
             stops.values.filter { it.status == "pending" && identity.ownerId in it.expectedOwners }.forEach {
                 terminate(it, "superseded", "another-pane-viewport-or-content-changed", clock(), changed)
             }
@@ -765,14 +768,23 @@ internal class CanvasMeasurementRecorder(
         }
         committed.panes.forEach { pane ->
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
-            if (cold["status"] != "pending" || identities[pane.identity.ownerId] != pane.identity) return@forEach
-            if (cold["target"] != pane.identity.asMap() || frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
+            val registered = identities[pane.identity.ownerId] ?: return@forEach
+            // Same view and content as registered, which a pending cold view's target always is (updateIdentity
+            // sets it on every registration; Phase 9 §5): a demand revision that moved on after this frame
+            // republishes a demand and draws nothing when no pixel changes, so the frame that shows it never
+            // commits until the next real render (Phase 8B §8.3, Phase 9 §5.1).
+            if (cold["status"] != "pending" || !registered.sameViewAndContent(pane.identity)) return@forEach
+            if (frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
             if (cold["firstContentFrameAtNanos"] == null && pane.layers.any { it.contentValid && it.highArea + it.nearHighArea + it.lowArea > 0 }) {
                 cold["firstContentFrameAtNanos"] = atNanos
             }
             if (pane.layers.any { it.applicability == "unknown" || it.missingArea > 0 || !it.contentValid }) cold["missingUntilNanos"] = atNanos
             else if (cold["firstNoMissingFrameAtNanos"] == null && pane.layers.any { it.applicability == "applicable" }) cold["firstNoMissingFrameAtNanos"] = atNanos
             if (pane.complete) {
+                cold["completionBasis"] = if (pane.identity == registered) "exact" else "demand-revision-only"
+                cold["registeredTarget"] = registered.asMap()
+                // The target is the identity the completing frame showed, so the record stays self-consistent.
+                cold["target"] = pane.identity.asMap()
                 cold["firstJointHighFrameAtNanos"] = atNanos
                 cold["frameToken"] = frameToken
                 cold["status"] = "completed"
@@ -864,6 +876,11 @@ internal class CanvasMeasurementRecorder(
     @Synchronized fun stop(id: Long) = stops[id]?.let { it.copy(publicationStages = LinkedHashMap(it.publicationStages)) }
     @Synchronized fun hasPendingStops() = stops.values.any { it.status == "pending" }
     @Synchronized fun hasPendingMeasurements() = hasPendingStops() || coldViews.values.any { it["status"] == "pending" }
+    /** The newest cold view (link) this workload requested for [ownerId]: its id and status. */
+    @Synchronized fun latestColdView(workloadId: Long, ownerId: String): Pair<Long, String>? =
+        coldViews.values.lastOrNull { it["workloadId"] == workloadId && it["ownerId"] == ownerId }?.let {
+            (it["coldViewId"] as Long) to (it["status"] as String)
+        }
     @Synchronized fun ownerIdentities() = identities.values.toList()
     /** A previous traversal cannot satisfy a newly requested profile work window. */
     @Synchronized fun jointHighFrameAfter(atNanos: Long, owners: Set<String>): Map<String, Any?>? {
@@ -945,8 +962,10 @@ internal class CanvasMeasurementRecorder(
      * "demand-revision-only" (same view and content; only a demand revision moved on after the frame,
      * which republishes a demand and draws nothing when no pixel changes), or "unsettled".
      */
-    @Synchronized fun jointHighSettleBasis(): String {
+    @Synchronized fun jointHighSettleBasis(sinceNanos: Long? = null): String {
         val frame = frames.values.lastOrNull { it.committedAtNanos != null } ?: return "unsettled"
+        // With [sinceNanos], a frame drawn before it (e.g. before a measurement cache clear) proves nothing.
+        if (sinceNanos != null && frame.drawnAtNanos < sinceNanos) return "unsettled"
         if (identities.isEmpty()) return "unsettled"
         var exact = true
         for ((owner, identity) in identities) {
@@ -957,7 +976,7 @@ internal class CanvasMeasurementRecorder(
         return if (exact) "exact" else "demand-revision-only"
     }
     /** Visual settle for workloads that wait for an open or a repair: [jointHighComplete] without the demand-revision-only gap. */
-    @Synchronized fun jointHighSettled(): Boolean = jointHighSettleBasis() != "unsettled"
+    @Synchronized fun jointHighSettled(sinceNanos: Long? = null): Boolean = jointHighSettleBasis(sinceNanos) != "unsettled"
 
     /** First "transition-finished" task of [ownerId] stamped at or after [atNanos] (the bounded-mutation repair ended), or null. */
     /**
@@ -982,7 +1001,8 @@ internal class CanvasMeasurementRecorder(
         return linkedMapOf(
             "schemaVersion" to 2, "fixtureVersion" to "joint-v1", "trajectoryVersion" to "input-v1",
             "thresholdVersion" to "baseline-v1", "nearHighBoundary" to "exclusive-0.9", "clock" to "elapsedRealtimeNanos",
-            "completionSignal" to "frameCommit", "minimumStopSamples" to 20,
+            "completionSignal" to "frameCommit", "frameCommitBinding" to CanvasFrameCommitBinding.VERSION,
+            "minimumStopSamples" to 20,
             "thresholds" to mapOf("ordinaryHighFraction" to .995, "nearHighFraction" to .995,
                 "stopP95Nanos" to 100_000_000L, "stopMaxNanos" to 200_000_000L,
                 "coldFirstContentMaxNanos" to 1_000_000_000L, "coldJointHighMaxNanos" to 2_000_000_000L,
