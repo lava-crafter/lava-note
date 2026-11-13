@@ -250,6 +250,9 @@ data class MathEditorDraft(
     }
 }
 
+/** Same editor fields; the request derived from them (readiness, selection) is not compared. */
+internal fun MathEditorDraft.hasSameFieldsAs(other: MathEditorDraft): Boolean = copy(request = other.request) == other
+
 internal fun MathEditorDraft.hasValidNumericInputs(numbers: com.lavacrafter.notes.math.compute.MathNumericInputs): Boolean {
     fun optionalCoordinate(value: String) = value.isBlank() || numbers.coordinate(value) != null
     fun optionalScalar(value: String) = value.isBlank() || numbers.scalar(value) != null
@@ -608,7 +611,11 @@ fun MathEditorDialog(
         }
     }
     LaunchedEffect(currentRequest) {
-        if (currentRequest != request) emitRequest()
+        // A draft from the page (a canvas selection) that this editor has not applied yet wins: the
+        // effect below applies it, and this effect emits on the next composition. Emitting the
+        // editor's older fields now would undo it, and the two would keep overwriting each other.
+        val pendingFromPage = retainedDraft != null && !retainedDraft.hasSameFieldsAs(buildDraft())
+        if (currentRequest != request && !pendingFromPage) emitRequest()
     }
     val canCreate = previewWidgets.isNotEmpty() && currentRequest.numericInputsReady && !(
         currentRequest.operation == MathEditorOperation.POINT &&
@@ -616,7 +623,7 @@ fun MathEditorDialog(
 
     LaunchedEffect(request, retainedDraft) {
         if (retainedDraft != null) {
-            if (retainedDraft != buildDraft()) {
+            if (!retainedDraft.hasSameFieldsAs(buildDraft())) {
                 applyDraft(retainedDraft)
             }
         } else if (request != currentRequest) {
@@ -1533,30 +1540,30 @@ private fun definitionSummary(widget: MathWidget): String {
                     stringResource(
                         R.string.math_definition_point_constrained,
                         stringResource(R.string.math_operation_point),
-                        (dependency.pointX ?: 0f).toString(),
-                        (dependency.pointY ?: 0f).toString()
+                        widget.definitionText("pointX", dependency.pointX, "x"),
+                        widget.definitionText("pointY", dependency.pointY, "y")
                     )
                 } else {
                     stringResource(
                         R.string.math_definition_point,
                         stringResource(R.string.math_operation_point),
-                        (dependency.pointX ?: 0f).toString(),
-                        (dependency.pointY ?: 0f).toString()
+                        widget.definitionText("pointX", dependency.pointX, "x"),
+                        widget.definitionText("pointY", dependency.pointY, "y")
                     )
                 }
                 MathPointDefinitionMode.INTEGER -> if (dependency.pointConstraintWidgetId != null) {
                     stringResource(
                         R.string.math_definition_point_constrained,
                         stringResource(R.string.math_point_mode_integer),
-                        (dependency.pointX ?: 0f).toString(),
-                        (dependency.pointY ?: 0f).toString()
+                        widget.definitionText("pointX", dependency.pointX, "x"),
+                        widget.definitionText("pointY", dependency.pointY, "y")
                     )
                 } else {
                     stringResource(
                         R.string.math_definition_point,
                         stringResource(R.string.math_point_mode_integer),
-                        (dependency.pointX ?: 0f).toString(),
-                        (dependency.pointY ?: 0f).toString()
+                        widget.definitionText("pointX", dependency.pointX, "x"),
+                        widget.definitionText("pointY", dependency.pointY, "y")
                     )
                 }
                 MathPointDefinitionMode.INTERSECTION -> stringResource(R.string.math_definition_intersection)
@@ -1574,19 +1581,19 @@ private fun definitionSummary(widget: MathWidget): String {
             stringResource(
                 R.string.math_definition_line,
                 kind,
-                (dependency.lineStartX ?: 0f).toString(),
-                (dependency.lineStartY ?: 0f).toString(),
-                (dependency.lineEndX ?: 0f).toString(),
-                (dependency.lineEndY ?: 0f).toString()
+                widget.definitionText("lineStartX", dependency.lineStartX, "startX"),
+                widget.definitionText("lineStartY", dependency.lineStartY, "startY"),
+                widget.definitionText("lineEndX", dependency.lineEndX, "endX"),
+                widget.definitionText("lineEndY", dependency.lineEndY, "endY")
             )
         }
         MathEditorOperation.CIRCLE -> {
             when (dependency.circleMode) {
                 MathCircleDefinitionMode.RADIUS -> stringResource(
                     R.string.math_definition_circle_radius,
-                    (dependency.circleCenterX ?: 0f).toString(),
-                    (dependency.circleCenterY ?: 0f).toString(),
-                    (dependency.circleRadius ?: 0f).toString()
+                    widget.definitionText("circleCenterX", dependency.circleCenterX, "centerX"),
+                    widget.definitionText("circleCenterY", dependency.circleCenterY, "centerY"),
+                    widget.definitionText("circleRadius", dependency.circleRadius, "radius")
                 )
                 MathCircleDefinitionMode.THREE_POINT -> stringResource(R.string.math_definition_circle_three_point)
             }
@@ -1609,6 +1616,20 @@ private fun definitionSummary(widget: MathWidget): String {
         MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_definition_mirror_axis)
         MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_title_new_page)
     }
+}
+
+/**
+ * A definition value as the user typed it while it still holds, else the object's exact value for
+ * that field, else the decimal (marked ≈ when rounded), never a raw Double.toString().
+ */
+private fun MathWidget.definitionText(inputKey: String, value: Double?, shapeKey: String): String {
+    val current = value ?: 0.0
+    dependency?.scalarInputs?.get(inputKey)?.takeIf { it.projection.toBits() == current.toBits() }?.let { return it.raw }
+    val shape = geoObjects.singleOrNull()
+    if (shape != null && shape.exactFieldValue(shapeKey)?.toBits() == current.toBits()) {
+        return shape.fieldLabelText(shapeKey, current, MAX_MATH_DECIMAL_PLACES)
+    }
+    return approximateLabelText(current, MAX_MATH_DECIMAL_PLACES)
 }
 
 @Composable
@@ -1673,8 +1694,8 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
     return stringResource(
         R.string.math_point_selection_summary,
         label,
-        formatLength(point.x),
-        formatLength(point.y)
+        pointObject?.takeIf { widget.geoObjects.size == 1 }?.fieldLabelText("x", pointObject.x, MAX_MATH_DECIMAL_PLACES) ?: approximateLabelText(point.x, MAX_MATH_DECIMAL_PLACES),
+        pointObject?.takeIf { widget.geoObjects.size == 1 }?.fieldLabelText("y", pointObject.y, MAX_MATH_DECIMAL_PLACES) ?: approximateLabelText(point.y, MAX_MATH_DECIMAL_PLACES)
     )
 }
 
@@ -1682,10 +1703,5 @@ private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
     return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
 }
 
-private fun formatLength(value: Float): String {
-    return MathNumberFormatter.format(value.toDouble(), MAX_MATH_DECIMAL_PLACES)
-}
-
-private fun formatLength(value: Double): String {
-    return MathNumberFormatter.format(value, MAX_MATH_DECIMAL_PLACES)
-}
+/** The editor preview is not computed exactly (only placed objects are): a rounded decimal is marked ≈. */
+private fun formatLength(value: Double): String = approximateLabelText(value, MAX_MATH_DECIMAL_PLACES)

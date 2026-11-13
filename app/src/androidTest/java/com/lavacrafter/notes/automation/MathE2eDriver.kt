@@ -1,0 +1,260 @@
+package com.lavacrafter.notes.automation
+
+import android.graphics.Bitmap
+import android.graphics.RectF
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.ext.junit.rules.ActivityScenarioRule
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.SelectionHandle
+import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
+import com.lavacrafter.notes.math.MathOverlayView
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.contentToDocument
+import java.io.File
+
+/**
+ * Real input for the C3 production-entry tests on MainActivity: stylus and finger events injected
+ * through the system, taps at a node's on-screen position, and text committed through the focused
+ * view's input connection the way a soft keyboard commits it.
+ */
+class MathE2eDriver(
+    private val compose: AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>,
+    outDirName: String,
+) {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    val context get() = instrumentation.targetContext
+    val out by lazy { File(context.getExternalFilesDir(null), outDirName).apply { mkdirs() } }
+    fun label(id: Int) = context.getString(id)
+
+    fun keepScreenOn() = instrumentation.runOnMainSync {
+        compose.activity.setShowWhenLocked(true); compose.activity.setTurnScreenOn(true)
+        compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    fun screenBitmap(): Bitmap = instrumentation.uiAutomation.takeScreenshot()!!
+
+    fun screenshot(name: String) {
+        compose.waitForIdle()
+        val image = instrumentation.uiAutomation.takeScreenshot() ?: return
+        try { File(out, name).outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { image.recycle() }
+    }
+
+    private fun inject(action: Int, at: Offset, downTime: Long, toolType: Int) {
+        val properties = arrayOf(MotionEvent.PointerProperties().apply { id = 0; this.toolType = toolType })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = at.x; y = at.y; pressure = 1f; size = 1f })
+        val source = if (toolType == MotionEvent.TOOL_TYPE_STYLUS) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN
+        val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, properties, coords, 0, 0, 1f, 1f, 0, 0, source, 0)
+        try { instrumentation.uiAutomation.injectInputEvent(event, true) } finally { event.recycle() }
+    }
+
+    fun tap(at: Offset, toolType: Int = MotionEvent.TOOL_TYPE_STYLUS) {
+        val down = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_DOWN, at, down, toolType); SystemClock.sleep(50); inject(MotionEvent.ACTION_UP, at, down, toolType)
+        compose.waitForIdle()
+    }
+
+    /** A stylus (or finger) path through [points], sampled like a real stroke. */
+    fun drag(points: List<Offset>, toolType: Int = MotionEvent.TOOL_TYPE_STYLUS) {
+        require(points.size >= 2)
+        val down = SystemClock.uptimeMillis()
+        val sampled = buildList {
+            add(points.first())
+            points.zipWithNext().forEach { (a, b) -> for (step in 1..8) add(a + (b - a) * (step / 8f)) }
+        }
+        sampled.forEachIndexed { index, point ->
+            val action = when (index) { 0 -> MotionEvent.ACTION_DOWN; sampled.lastIndex -> MotionEvent.ACTION_UP; else -> MotionEvent.ACTION_MOVE }
+            inject(action, point, down, toolType)
+            SystemClock.sleep(12)
+        }
+        compose.waitForIdle()
+    }
+
+    /** Taps once the node has stopped moving (bars slide while the keyboard closes). */
+    fun tapNode(node: SemanticsNodeInteraction) {
+        var last = node.fetchSemanticsNode().layoutInfo.coordinates.positionOnScreen()
+        repeat(20) {
+            SystemClock.sleep(150)
+            compose.waitForIdle()
+            val now = node.fetchSemanticsNode().layoutInfo.coordinates.positionOnScreen()
+            if (now == last) return tapSemantics(node.fetchSemanticsNode())
+            last = now
+        }
+        tapSemantics(node.fetchSemanticsNode())
+    }
+
+    /** Screen coordinates, so nodes in popups (menus) are hit in their own window. */
+    fun tapSemantics(node: SemanticsNode) {
+        val coordinates = node.layoutInfo.coordinates
+        val topLeft = coordinates.positionOnScreen()
+        tap(Offset(topLeft.x + coordinates.size.width / 2f, topLeft.y + coordinates.size.height / 2f), MotionEvent.TOOL_TYPE_FINGER)
+    }
+
+    fun clickText(id: Int) = tapNode(compose.onNodeWithText(label(id)).scrolledIntoView())
+
+    /** Scrolls a node into view when it sits in a scrollable container (menus and bars may not). */
+    private fun SemanticsNodeInteraction.scrolledIntoView(): SemanticsNodeInteraction =
+        runCatching { performScrollTo() }.getOrDefault(this)
+
+    /** Focuses a field with a real tap, then replaces its text through the input connection. */
+    fun type(field: Int, text: String) {
+        tapNode(compose.onNodeWithText(label(field)).scrolledIntoView())
+        instrumentation.runOnMainSync {
+            val view = compose.activity.window.decorView.findFocus() ?: error("no focused view for ${label(field)}")
+            val connection = view.onCreateInputConnection(android.view.inputmethod.EditorInfo()) ?: error("no input connection")
+            connection.beginBatchEdit()
+            connection.performContextMenuAction(android.R.id.selectAll)
+            connection.commitText(text, 1)
+            connection.endBatchEdit()
+        }
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    fun waitText(id: Int, timeoutMs: Long = 20_000) = try {
+        compose.waitUntil(timeoutMs) { compose.onAllNodesWithText(label(id)).fetchSemanticsNodes().isNotEmpty() }
+    } catch (e: Throwable) { screenshot("stuck-text-${context.resources.getResourceEntryName(id)}.png"); throw e }
+
+    fun waitEnabled(id: Int) = try {
+        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false) }
+    } catch (e: Throwable) { screenshot("stuck-enabled-${context.resources.getResourceEntryName(id)}.png"); throw e }
+
+    fun waitTagEnabled(tag: String) = compose.waitUntil(20_000) {
+        runCatching { compose.onNodeWithTag(tag).assertIsEnabled(); true }.getOrDefault(false)
+    }
+
+    fun imeVisible(): Boolean {
+        var visible = false
+        instrumentation.runOnMainSync {
+            visible = androidx.core.view.ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+        }
+        return visible
+    }
+
+    fun waitKeyboardClosed() = compose.waitUntil(5_000) { !imeVisible() }
+
+    fun openNote(noteId: Long) {
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        tapNode(compose.onNodeWithTag("library-entry:note:$noteId"))
+        waitCanvas()
+    }
+
+    fun waitCanvas() = compose.waitUntil(30_000) {
+        compose.onAllNodesWithTag(AutomationTags.canvasSurface).fetchSemanticsNodes().isNotEmpty() &&
+            compose.onAllNodesWithText(label(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+    }
+
+    /** The canvas menu of the lowest pane (with one pane, its only menu). */
+    fun openMathWorkspaceFromCanvasMenu() {
+        val more = compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes()
+            .maxBy { it.layoutInfo.coordinates.positionOnScreen().y }
+        tapSemantics(more)
+        waitText(R.string.canvas_menu_math_workspace)
+        clickText(R.string.canvas_menu_math_workspace)
+        waitText(R.string.math_toolbar_point)
+    }
+
+    private fun <T : View> views(view: View, type: Class<T>): List<T> = when {
+        type.isInstance(view) -> listOf(type.cast(view)!!)
+        view is ViewGroup -> (0 until view.childCount).flatMap { views(view.getChildAt(it), type) }
+        else -> emptyList()
+    }
+
+    /** The shown math page overlay: the canvas keeps its own, hidden while the math page is shown. */
+    private fun mathOverlay(widgetId: Long? = null): MathOverlayView {
+        val shown = views(compose.activity.window.decorView, MathOverlayView::class.java).filter { it.isShown && it.width > 0 }
+        return (widgetId?.let { id -> shown.firstOrNull { overlay -> overlay.mathWidgets.any { it.id == id } } }
+            ?: shown.maxByOrNull { it.width.toLong() * it.height }) ?: error("no math overlay shown")
+    }
+
+    /** Screen position of a content-space point of [widget] on the math page. */
+    fun screenOf(widget: MathWidget, x: Double, y: Double): Offset {
+        var result = Offset.Zero
+        instrumentation.runOnMainSync {
+            val overlay = mathOverlay(widget.id)
+            val location = IntArray(2).also(overlay::getLocationOnScreen)
+            val screen = overlay.viewportTransform.documentToScreen(widget.contentToDocument(Offset(x.toFloat(), y.toFloat())))
+            result = Offset(screen.x + location[0], screen.y + location[1])
+        }
+        return result
+    }
+
+    /** Screen position of a math-page document point (the page's own coordinates). */
+    fun screenOfDocument(x: Float, y: Float): Offset {
+        var result = Offset.Zero
+        instrumentation.runOnMainSync {
+            val overlay = mathOverlay()
+            val location = IntArray(2).also(overlay::getLocationOnScreen)
+            val screen = overlay.viewportTransform.documentToScreen(Offset(x, y))
+            result = Offset(screen.x + location[0], screen.y + location[1])
+        }
+        return result
+    }
+
+    /** Shown canvas surfaces, top to bottom (one per pane showing a canvas). */
+    private fun canvasViews(): List<CanvasDocumentContentView> =
+        views(compose.activity.window.decorView, CanvasDocumentContentView::class.java).filter { it.isShown && it.width > 0 }
+            .sortedBy { IntArray(2).also(it::getLocationOnScreen)[1] }
+
+    fun shownCanvasCount(): Int { var n = 0; instrumentation.runOnMainSync { n = canvasViews().size }; return n }
+
+    /** On-screen bounds of a math widget drawn on the canvas of the [pane]-th pane from the top. */
+    fun canvasWidgetScreenBounds(widgetId: Long, pane: Int = 0): RectF {
+        var result: RectF? = null
+        instrumentation.runOnMainSync {
+            val view = canvasViews().getOrNull(pane) ?: error("CanvasDocumentContentView $pane is absent")
+            val local = view.mathWidgetScreenBounds(widgetId) ?: error("Math widget $widgetId is absent from the published scene")
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            result = RectF(local).apply { offset(location[0].toFloat(), location[1].toFloat()) }
+        }
+        return requireNotNull(result)
+    }
+
+    fun selectionHandle(handle: SelectionHandle): Offset {
+        var result: Offset? = null
+        instrumentation.runOnMainSync {
+            val view = views(compose.activity.window.decorView, SelectionOverlayView::class.java).firstOrNull { it.isShown }
+                ?: error("SelectionOverlayView is absent")
+            val local = view.selectionHandleScreenPoint(handle) ?: error("Selection handle $handle is absent")
+            val location = IntArray(2).also(view::getLocationOnScreen)
+            result = Offset(location[0] + local.x, location[1] + local.y)
+        }
+        return requireNotNull(result)
+    }
+
+    fun selectionShown(): Boolean {
+        var shown = false
+        instrumentation.runOnMainSync {
+            shown = views(compose.activity.window.decorView, SelectionOverlayView::class.java).any { it.isShown }
+        }
+        return shown
+    }
+
+    /** Lasso tool, then a stylus loop around [bounds]. */
+    fun lasso(bounds: RectF) {
+        tapNode(compose.onNodeWithTag(AutomationTags.canvasActionLasso))
+        compose.waitUntil(5_000) { selectionShown() }
+        val m = 80f
+        drag(listOf(Offset(bounds.left - m, bounds.top - m), Offset(bounds.right + m, bounds.top - m),
+            Offset(bounds.right + m, bounds.bottom + m), Offset(bounds.left - m, bounds.bottom + m), Offset(bounds.left - m, bounds.top - m)))
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(label(R.string.canvas_copy)).fetchSemanticsNodes().isNotEmpty() }
+    }
+}
