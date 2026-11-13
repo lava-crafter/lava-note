@@ -46,8 +46,9 @@ import java.nio.file.StandardOpenOption
  * record is checked against [MAX_RECORD_BYTES] (the reader's limit) and must not be empty (a zero
  * size marks an unwritten header) before it is written. A failure before the torn tail is cut leaves
  * the file as it was; a failure after it truncates back to where the batch started. A corrupt log
- * is not repaired here: the batch goes to EOF as before PR2, and reads keep failing until PR3's
- * isolation handles the file.
+ * is refused with [CorruptOperationLogException] before anything is written (PR3): a record placed
+ * after the corrupt one could never be read back, so accepting it would acknowledge a write that is
+ * already lost. The caller repairs the shard from its other copy instead.
  *
  * Finding the tail costs a pass over the log. [read] and [append] remember the length, mtime and
  * valid end they saw or left; an append whose file still matches skips the pass. Anything else
@@ -95,8 +96,6 @@ internal class OperationLog<T>(
 
     private data class Verified(val length: Long, val lastModified: Long, val validEnd: Long)
 
-    private class CorruptLogException(message: String, cause: Throwable?) : IOException(message, cause)
-
     private val verified = object : LinkedHashMap<String, Verified>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Verified>?) = size > VERIFIED_LIMIT
     }
@@ -114,9 +113,10 @@ internal class OperationLog<T>(
     /**
      * Appends [records] durably. Returns the bytes written; reported to [StorageWriteProbe] as one
      * APPEND with one fsync, three when a dropped tail had to be copied aside first (the copy and
-     * its directory).
+     * its directory). [droppedTailDirectory] gives the directory for that copy, created only when
+     * there is one; by default it is the log's own directory.
      */
-    fun append(file: File, records: List<T>): Long {
+    fun append(file: File, records: List<T>, droppedTailDirectory: (() -> File)? = null): Long {
         if (records.isEmpty()) return 0L
         file.parentFile?.mkdirs()
         StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.APPEND, StorageWritePhase.BEFORE, file) }
@@ -129,7 +129,7 @@ internal class OperationLog<T>(
             // only copy of damaged data when its copy failed (see [preserveDroppedTail]).
             var changed = false
             try {
-                if (length > start) fsyncs += preserveDroppedTail(file, raf, start, length)
+                if (length > start) fsyncs += preserveDroppedTail(file, raf, start, length, droppedTailDirectory)
                 changed = true
                 if (length > start) raf.setLength(start)
                 raf.seek(start)
@@ -184,19 +184,15 @@ internal class OperationLog<T>(
     private fun appendOffset(file: File, length: Long): Long {
         val known = synchronized(verified) { verified[file.absolutePath] }
         if (known != null && known.length == length && known.lastModified == file.lastModified()) return known.validEnd
-        val end = try {
-            walk(file, length) { }
-        } catch (corrupt: CorruptLogException) {
-            Log.w(TAG, "$name: corrupt log, appending at EOF: ${corrupt.message}")
-            return length
-        }
+        // A corrupt log throws here, before the caller's batch touches the file.
+        val end = walk(file, length) { }
         if (end < length) Log.w(TAG, "$name: dropping torn tail of ${length - end} bytes at offset=$end ${file.path}")
         return end
     }
 
     /**
      * Valid end of the first [length] bytes of [file], passing each readable record to [onRecord].
-     * Throws [CorruptLogException] where the rules in the class comment say corruption.
+     * Throws [CorruptOperationLogException] where the rules in the class comment say corruption.
      */
     private fun walk(file: File, length: Long, onRecord: (T) -> Unit): Long {
         var offset = 0L
@@ -251,17 +247,24 @@ internal class OperationLog<T>(
         }
 
     /**
-     * Copies [start, length) to `<log>.dropped-<start>` before the append truncates it, unless it is
+     * Copies [start, length) to `<log>.dropped-<start>` (in the quarantine entry the caller names)
+     * before the append truncates it, unless it is
      * all zeros. A torn tail is never acknowledged data, but without a checksum damage can look like
      * one (PR9); the copy keeps that case recoverable. The copy is streamed, fsynced, and its
      * directory entry fsynced before this returns, so a power cut after the truncation cannot leave
      * the cut bytes nowhere. On failure the partial copy is deleted and the exception propagates;
      * [append] then leaves the log untouched. Returns the fsyncs it made.
      */
-    private fun preserveDroppedTail(file: File, raf: RandomAccessFile, start: Long, length: Long): Int {
+    private fun preserveDroppedTail(
+        file: File,
+        raf: RandomAccessFile,
+        start: Long,
+        length: Long,
+        directory: (() -> File)?,
+    ): Int {
         val buffer = ByteArray(minOf(length - start, COPY_BUFFER_BYTES.toLong()).toInt())
         if (rangeIsZero(raf, start, length, buffer)) return 0
-        val parent = file.absoluteFile.parentFile
+        val parent = directory?.invoke()?.absoluteFile ?: file.absoluteFile.parentFile
         val target = generateSequence(0) { it + 1 }
             .map { index -> File(parent, "${file.name}.dropped-$start" + if (index == 0) "" else "-$index") }
             .first { !it.exists() }
@@ -309,7 +312,7 @@ internal class OperationLog<T>(
     }
 
     private fun corruption(file: File, offset: Long, reason: String, cause: Throwable? = null): IOException =
-        CorruptLogException("Corrupt $name log at offset=$offset ($reason): ${file.path}", cause)
+        CorruptOperationLogException(file, "Corrupt $name log at offset=$offset ($reason): ${file.path}", cause)
 }
 
 /**

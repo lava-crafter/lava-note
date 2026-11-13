@@ -127,6 +127,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
+import com.lavacrafter.notes.canvas.ui.UnreadablePagePlaceholders
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
@@ -2013,6 +2014,16 @@ internal fun CanvasScreen(
                         // Session eviction can win the frame against disposal of this LaunchedEffect.
                         demandProbe?.finish("session-closed")
                         return@LaunchedEffect
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        // Unreadable pages come back as Failed states; only the manifest throws. Keep
+                        // what is shown instead of taking the app down from a LaunchedEffect (A3).
+                        // Visible pages not loaded yet cannot be: they must not look empty and take ink.
+                        // Loaded ones stay shown, but nothing could save their ink now.
+                        android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
+                        documentState.markManifestUnreadable(visibleDemandPageIds)
+                        demandProbe?.finish("failed")
+                        return@LaunchedEffect
                     }
                     demandProbe?.stage("demand-returned")
                     val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
@@ -2146,6 +2157,7 @@ internal fun CanvasScreen(
             selectedToolTypeProvider = { selectedToolTypeState.value },
             palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
             twoFingerScrollOnlyEnabledProvider = { twoFingerScrollOnlyEnabledState.value },
+            pageWritableProvider = { pageId -> documentState.isPageWritable(pageId) },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
@@ -2783,6 +2795,11 @@ internal fun CanvasScreen(
             )
         },
         overlayLayer = {
+            UnreadablePagePlaceholders(
+                failedPageIds = documentState.failedPageIds,
+                pageLayout = pageLayout,
+                viewportTransform = viewportTransform,
+            )
             CanvasOverlayLayer(
                 state = CanvasRouteLayerStateFactory.overlay(
                     pageLayout = pageLayout,

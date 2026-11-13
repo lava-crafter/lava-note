@@ -4,16 +4,17 @@ import android.util.Log
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
-import java.io.IOException
 import java.util.LinkedHashMap
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
 @OptIn(ExperimentalSerializationApi::class)
-class StrokeBranchStore(
+class StrokeBranchStore internal constructor(
     private val fileStore: NoteContentFileStore,
     private val strokeManager: StrokeManager,
     private val proto: ProtoBuf,
+    /** Receives log tails an append drops; null keeps them beside the log. */
+    private val quarantine: NoteQuarantine? = null,
 ) {
     private companion object {
         const val TAG = "StrokeBranchStore"
@@ -33,7 +34,7 @@ class StrokeBranchStore(
     fun readOperations(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<NoteOperation> {
         val operationFile = branchFiles(noteId, branchId).operationFile
         if (!operationFile.exists()) {
-            throw IOException("Missing stroke operation log noteId=$noteId branchId=$branchId")
+            throw StorageCorruptionException(operationFile, "Missing stroke operation log noteId=$noteId branchId=$branchId")
         }
         val contents = operationLog.read(operationFile)
         val operations = contents.records
@@ -99,7 +100,13 @@ class StrokeBranchStore(
         ensureBranchParent(noteId, branchId)
         val operationFile = branchFiles(noteId, branchId).operationFile
         // Durable before the page store publishes the batch and the sync marker is cleared (A6).
-        val bytes = operationLog.append(operationFile, operations)
+        // A corrupt log refuses the batch (PR3).
+        val quarantine = quarantine
+        val bytes = operationLog.append(
+            operationFile,
+            operations,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
+        )
         Log.d(
             TAG,
             "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} bytes=$bytes opsBytesAfter=${operationFile.length()}"
@@ -181,9 +188,9 @@ class StrokeBranchStore(
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         return when (val result = snapshots.read(snapshotFile, NoteSnapshot.serializer(), NoteSnapshot::version, setOf(5))) {
             is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> throw IOException("Missing stroke snapshot noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
+            SnapshotReadResult.Missing -> throw StorageCorruptionException(snapshotFile, "Missing stroke snapshot noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(snapshotFile, "Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(snapshotFile, "Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
         }
     }
 

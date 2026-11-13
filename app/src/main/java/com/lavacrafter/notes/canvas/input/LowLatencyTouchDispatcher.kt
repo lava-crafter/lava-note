@@ -341,6 +341,12 @@ internal class LowLatencyTouchDispatcher(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (shouldStartDrawingInput(event.actionMasked, activePointerId)) {
+                    // A page shown as unreadable takes no ink: its stored strokes are not loaded,
+                    // so new ones would be saved next to content nobody can see (#141 A3).
+                    if (pageGeometry != null && !environment.isPageWritable(pageGeometry.pageId)) {
+                        logInputRoute(event, "blocked", "unreadable pageId=${pageGeometry.pageId}")
+                        return false
+                    }
                     val downDocumentPoint = requireNotNull(documentPoint)
                     logInputDown(rawEvent, actionIndex, downDocumentPoint, pageGeometry, viewport)
                     logInputRoute(

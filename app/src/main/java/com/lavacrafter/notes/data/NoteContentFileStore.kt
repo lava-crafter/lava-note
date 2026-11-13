@@ -94,6 +94,9 @@ class NoteContentFileStore(
     fun branchLegacyCompactionFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "legacy_compaction.pending")
 
+    /** Content that a repair or reconciliation would otherwise have deleted (#141 PR3). */
+    fun quarantineDir(noteId: Long): File = File(noteDir(noteId), "quarantine")
+
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
 
     /** Exists while saved content may be newer than [previewFile]; survives process restart. */

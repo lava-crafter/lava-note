@@ -78,6 +78,9 @@ notes/<noteId>/
   page_id_allocator.bin
   page_defaults.bin
   preview.png
+  quarantine/<epochMillis>-<reason>[-n]/
+    reason.txt
+    ...
   math/
     math_snapshot.bin
   pdf/
@@ -164,7 +167,21 @@ committed, and finally update the manifest/index. Opening the manifest repairs a
 transaction whose final manifest write was interrupted.
 
 Page-store compaction consumes one shard at a time. Snapshot publication precedes operation-log
-truncation, so replay after interruption remains idempotent.
+truncation, so replay after interruption remains idempotent. A shard that cannot be read is
+skipped; its log and the transaction files stay until the shard is rebuilt.
+
+Every published generation has `strokes.snapshot`, `objects.bin` and `math.bin` for every page; a
+missing one is damage, not an empty page. `strokes.ops` exists only once something was appended.
+An operation log with a corrupt record refuses appends.
+
+## Damage and quarantine
+
+Damaged page-store files are rebuilt from the legacy files (a new generation), damaged legacy
+stroke files from the page store. Before either rebuild deletes or overwrites anything, the
+damaged files are copied to `quarantine/`. Reconciliation also writes content whose page is not
+in the page list there (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
+`math.bin` = `MathSnapshot`, uncompressed protobuf), and log tails an append drops go there as
+`<log>.dropped-<offset>`. Nothing reads quarantine back or deletes it.
 
 ## Current Room metadata
 

@@ -24,6 +24,7 @@
     <string name="lava_menu_submenu_collapsed">Collapsed</string>
     <string name="canvas_pull_to_add_page">Pull up to add a page</string>
     <string name="canvas_release_to_add_page">Release to add a page</string>
+    <string name="canvas_page_unreadable">This page could not be read. Writing on it is disabled; the damaged files were kept in the note\'s quarantine folder.</string>
     <string name="trash_restore_to">Restore to…</string>
     <string name="trash_delete_folder_title">Delete folder permanently?</string>
     <string name="trash_delete_folder_message">Permanently delete %1$s and all contents, including items already in Trash?</string>

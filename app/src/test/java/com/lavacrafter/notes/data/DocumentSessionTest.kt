@@ -694,6 +694,80 @@ class DocumentSessionTest {
     }
 
     @Test
+    fun `one unreadable page fails alone and is retried only after a content change`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        var contentRevision = 1L
+        var broken = true
+        var generation = 0L
+        val session = PageBackedDocumentSession(9L, "main",
+            manifestLoader = { NoteManifest(9L, "main", contentRevision, pages, emptyList(), 0, contentRevision) },
+            pageLoader = { _, pageId ->
+                loads += pageId
+                if (pageId == 2L && broken) throw StorageCorruptionException(java.io.File("shard"), "damaged shard")
+                DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex)
+            },
+            writeGeneration = { generation },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L, 2L, 3L), adjacentPageCount = 0)
+
+        val first = session.updateDemand(demand)
+        assertEquals(setOf(1L, 3L), first.readyPages.mapTo(hashSetOf()) { it.pageId })
+        assertTrue((first.states[2L] as DocumentPageState.Failed).cause is StorageCorruptionException)
+
+        session.updateDemand(demand)
+        assertEquals("a failed page is not read again for the same content", listOf(1L, 2L, 3L), loads)
+
+        broken = false
+        contentRevision = 2L
+        generation += 1L
+        val repaired = session.updateDemand(demand)
+        assertEquals(setOf(1L, 2L, 3L), repaired.readyPages.mapTo(hashSetOf()) { it.pageId })
+    }
+
+    @Test
+    fun `a page that failed without damage is tried again by the next demand`() = runBlocking {
+        val loads = mutableListOf<Long>()
+        var failing = true
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, pageId ->
+                loads += pageId
+                if (pageId == 2L && failing) throw IOException("transient read error")
+                DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L, 2L), adjacentPageCount = 0)
+
+        val first = session.updateDemand(demand)
+        assertTrue(first.states[2L] is DocumentPageState.Failed)
+
+        failing = false
+        val second = session.updateDemand(demand)
+        assertEquals(listOf(1L, 2L, 2L), loads)
+        assertEquals(setOf(1L, 2L), second.readyPages.mapTo(hashSetOf()) { it.pageId })
+    }
+
+    @Test
+    fun `an error while loading a page propagates and leaves it unloaded`() = runBlocking {
+        var failing = true
+        val session = PageBackedDocumentSession(9L, "main",
+            { NoteManifest(9L, "main", 1L, pages, emptyList(), 0) },
+            { _, pageId ->
+                if (pageId == 2L && failing) throw OutOfMemoryError("building ink")
+                DocumentPageSnapshot(pageId = pageId, pageIndex = pages.single { it.pageId == pageId }.pageIndex)
+            },
+        )
+        val demand = DocumentPageDemand("pane", setOf(1L, 2L), adjacentPageCount = 0)
+
+        assertThrows(OutOfMemoryError::class.java) { runBlocking { session.updateDemand(demand) } }
+        assertEquals(DocumentPageState.Unloaded, session.pageStates()[2L])
+
+        failing = false
+        val retried = session.updateDemand(demand)
+        assertEquals(setOf(1L, 2L), retried.readyPages.mapTo(hashSetOf()) { it.pageId })
+    }
+
+    @Test
     fun `close during canceled page load does not republish unloaded state`() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

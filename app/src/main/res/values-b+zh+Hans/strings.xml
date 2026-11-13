@@ -25,6 +25,7 @@
     <string name="lava_menu_submenu_collapsed">已收起</string>
     <string name="canvas_pull_to_add_page">继续上拉以添加新页面</string>
     <string name="canvas_release_to_add_page">松手添加新页面</string>
+    <string name="canvas_page_unreadable">此页无法读取，已禁止在此页书写。损坏的文件已保留在笔记的隔离目录中。</string>
     <string name="trash_restore_to">恢复到…</string>
     <string name="trash_delete_folder_title">永久删除文件夹？</string>
     <string name="trash_delete_folder_message">永久删除“%1$s”及其所有内容（包括已在回收站中的项目）？</string>
