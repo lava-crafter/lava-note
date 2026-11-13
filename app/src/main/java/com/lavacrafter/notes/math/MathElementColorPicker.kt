@@ -60,6 +60,7 @@ fun MathElementColorPicker(
             parseMathColor(value)?.let(onColorChange)
         },
         label = { Text(stringResource(R.string.math_custom_color_hex)) },
+        keyboardOptions = MathInputKeyboardOptions,
         singleLine = true,
         isError = parseMathColor(hexText) == null,
     )

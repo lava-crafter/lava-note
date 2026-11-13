@@ -171,12 +171,12 @@ class MathOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
-    private val renderer = MathWidgetRenderer()
+    private val renderer = MathWidgetRenderer().apply { text = MathRenderText.of(context) }
     var preparedFunctions: MathPreparedFunctions? = null
         set(value) { field = value; renderer.preparedFunctions = value; postInvalidate() }
     var functionsStale: Boolean = false
         set(value) { field = value; renderer.functionsStale = value; postInvalidate() }
-    var functionStatusText: String = "计算待就绪"
+    var functionStatusText: String? = null
         set(value) { field = value; renderer.functionStatusText = value; postInvalidate() }
     var computedMathContent: Map<Long, MathComputedContent> = emptyMap()
         set(value) {

@@ -67,6 +67,7 @@ internal class NotePdfPagePainter(
     computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
 ) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
+    private val mathText = com.lavacrafter.notes.math.MathRenderText.of(context)
     private val inkRenderer by lazy(inkRendererFactory)
     private val imageObjectRenderer = FileImageObjectRenderer()
     private val computedMathContent = computedMathContent.toMap()
@@ -442,6 +443,7 @@ internal class NotePdfPagePainter(
         }
         val visibleRect = RectF(pageRect)
         val mathWidgetRenderer = MathWidgetRenderer(mathRenderConfig, computedMathContent, preparedFunctions, strictFunctions = preparedFunctions != null)
+            .apply { text = mathText }
         val saveCount = canvas.save()
         try {
             canvas.translate(-pageRect.left, -pageRect.top)

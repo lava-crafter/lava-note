@@ -76,14 +76,6 @@ data class MathCalculation(val revision: Long, val inputHash: String, val engine
         if (status == MathCalculationStatus.APPROXIMATE) require(approximation != null)
         if (value == null) require(approximation == null)
     }
-    fun label(): String = when (status) {
-        MathCalculationStatus.EXACT -> "精确"
-        MathCalculationStatus.APPROXIMATE -> "近似"
-        MathCalculationStatus.UNDEFINED -> "未定义"
-        MathCalculationStatus.UNSUPPORTED -> "未支持"
-        MathCalculationStatus.UNEVALUATED -> "未求值"
-        MathCalculationStatus.TIMEOUT -> "超时"
-    }
     fun json(): JSONObject = JSONObject().put("format", 1).put("revision", revision).put("inputHash", inputHash)
         .put("engine", engine).put("status", status.name).put("domain", domain).put("conditions", JSONArray(conditions))
         .put("message", message).put("value", value?.json() ?: JSONObject.NULL)

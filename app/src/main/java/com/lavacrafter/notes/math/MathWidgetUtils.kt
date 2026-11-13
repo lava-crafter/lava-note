@@ -23,6 +23,9 @@ fun rebuildDependentMathWidgets(
         previous?.let {
             rebuilt.copy(
                 id = it.id,
+                // The stored name stays: a rename, or a default name in another language, is not
+                // replaced by the builder's default when a source moves.
+                label = it.label,
                 measurementDisplayMode = it.measurementDisplayMode,
                 pageIndex = it.pageIndex,
             )

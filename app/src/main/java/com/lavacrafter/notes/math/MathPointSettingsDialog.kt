@@ -149,6 +149,7 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_x)) },
+                keyboardOptions = MathInputKeyboardOptions,
                 supportingText = { MathNumericSupportingText(xText, numbers, coordinate = true) },
                 singleLine = true,
                 isError = numbers.ready && !numbers.unavailable && numbers.coordinate(xText) == null,
@@ -161,6 +162,7 @@ fun MathPointSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_y)) },
+                keyboardOptions = MathInputKeyboardOptions,
                 supportingText = { MathNumericSupportingText(yText, numbers, coordinate = true) },
                 singleLine = true,
                 isError = numbers.ready && !numbers.unavailable && numbers.coordinate(yText) == null,

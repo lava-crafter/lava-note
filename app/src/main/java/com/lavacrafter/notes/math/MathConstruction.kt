@@ -239,6 +239,7 @@ fun buildMathWidgetsFromRequest(
     widgets: List<MathWidget>,
     pageIndex: Int = widgets.firstOrNull()?.pageIndex ?: 0,
     solver: MathGraphSolver,
+    labels: MathConstructionLabels = MathConstructionLabels.Fallback,
 ): List<MathWidget> {
     if (!request.numericInputsReady) return emptyList()
     val guess = request.guess ?: request.center
@@ -366,7 +367,7 @@ fun buildMathWidgetsFromRequest(
             listOf(
                 createMathPointWidgetAt(
                     point = constrainedPoint,
-                    label = request.label ?: if (request.pointMode == MathPointDefinitionMode.INTERSECTION) "交点" else null,
+                    label = request.label ?: if (request.pointMode == MathPointDefinitionMode.INTERSECTION) labels.intersection else null,
                     pageIndex = pageIndex,
                     interactionMode = mode,
                     dependency = dependencySpec,
@@ -513,7 +514,7 @@ fun buildMathWidgetsFromRequest(
             listOf(
                 createMathPointWidgetAt(
                     intersection,
-                    label = request.label ?: "交点",
+                    label = request.label ?: labels.intersection,
                     interactionMode = MathWidgetInteractionMode.LOCKED,
                     dependency = dependencySpec
                 ).withExactRecipes { listOfNotNull(intersectionRecipe(sourceObjects, intersection)) }
@@ -531,7 +532,7 @@ fun buildMathWidgetsFromRequest(
                 viewport = searchWidget.contentViewportOrDefault(),
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: "零点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: labels.zero, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MIN -> {
@@ -546,7 +547,7 @@ fun buildMathWidgetsFromRequest(
                 findMax = false,
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极小值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: labels.minimum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.EXTREMUM_MAX -> {
@@ -561,14 +562,14 @@ fun buildMathWidgetsFromRequest(
                 findMax = true,
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: "极大值", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: labels.maximum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
         }
 
         MathEditorOperation.MIDPOINT -> {
             val pair = selectedLine?.let { MathPoint(it.startX, it.startY) to MathPoint(it.endX, it.endY) }
                 ?: nearestPointPair(sourceObjects, guess)
                 ?: return emptyList()
-            listOf(createMathPointWidgetAt(midpoint(pair.first, pair.second), label = request.label ?: "中点", interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
+            listOf(createMathPointWidgetAt(midpoint(pair.first, pair.second), label = request.label ?: labels.midpoint, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.MIDPOINT, listOf(pair.first.x, pair.first.y, pair.second.x, pair.second.y), listOf("x", "y"))) })
         }
 
@@ -583,7 +584,7 @@ fun buildMathWidgetsFromRequest(
             val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
             val parallel = parallelLineThrough(line, MathPoint.from(through))
             val throughPoint = MathPoint.from(through)
-            listOf(widgetFromDocumentObject(parallel, request.label ?: "平行线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(parallel, request.label ?: labels.parallel, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.PARALLEL, listOf(line.startX, line.startY, line.endX, line.endY,
                     throughPoint.x, throughPoint.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
@@ -595,7 +596,7 @@ fun buildMathWidgetsFromRequest(
             val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
             val perpendicular = perpendicularLineThrough(line, MathPoint.from(through))
             val throughPoint = MathPoint.from(through)
-            listOf(widgetFromDocumentObject(perpendicular, request.label ?: "垂线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(perpendicular, request.label ?: labels.perpendicular, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.PERPENDICULAR, listOf(line.startX, line.startY, line.endX, line.endY,
                     throughPoint.x, throughPoint.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
@@ -605,7 +606,7 @@ fun buildMathWidgetsFromRequest(
                 GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
             } ?: return emptyList()
             val bisector = perpendicularBisector(line)
-            listOf(widgetFromDocumentObject(bisector, request.label ?: "中垂线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(bisector, request.label ?: labels.perpendicularBisector, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.PERPENDICULAR_BISECTOR, listOf(line.startX, line.startY, line.endX, line.endY, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
 
@@ -614,7 +615,7 @@ fun buildMathWidgetsFromRequest(
                 GeoObject.LineSegment(pair.first.x, pair.first.y, pair.second.x, pair.second.y, representation = LineRepresentation.LINE)
             } ?: return emptyList()
             val extended = extendedLine(line)
-            listOf(widgetFromDocumentObject(extended, request.label ?: "延长线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(extended, request.label ?: labels.extended, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.EXTEND, listOf(line.startX, line.startY, line.endX, line.endY, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
 
@@ -623,7 +624,7 @@ fun buildMathWidgetsFromRequest(
             val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
             val tangent = tangentLine(circle, MathPoint.from(through))
             val tangentThrough = MathPoint.from(through)
-            listOf(widgetFromDocumentObject(tangent, request.label ?: "切线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(tangent, request.label ?: labels.tangent, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.TANGENT, listOf(circle.centerX, circle.centerY, circle.radius,
                     tangentThrough.x, tangentThrough.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
@@ -635,7 +636,7 @@ fun buildMathWidgetsFromRequest(
             }
             val (first, vertex, second) = nearestAnchorTriple(anchors, guess)
             val bisector = angleBisector(first, vertex, second)
-            listOf(widgetFromDocumentObject(bisector, request.label ?: "角平分线", selectedWidget, dependencySpec)
+            listOf(widgetFromDocumentObject(bisector, request.label ?: labels.angleBisector, selectedWidget, dependencySpec)
                 .withExactRecipes { listOf(recipe(MathExactKind.ANGLE_BISECTOR, listOf(first.x, first.y, vertex.x, vertex.y,
                     second.x, second.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
         }
@@ -646,7 +647,7 @@ fun buildMathWidgetsFromRequest(
             val degrees = if (request.useRadians) Math.toDegrees(request.angle) else request.angle
             val pivot = MathPoint.from(localPivot)
             val rotatedObjects = sourceWidget.geoObjects.map { rotateObject(it, pivot, degrees) }
-            listOf(widgetFromLocalObjects(rotatedObjects, request.label ?: sourceWidget.label ?: "旋转", sourceWidget, dependencySpec)
+            listOf(widgetFromLocalObjects(rotatedObjects, request.label ?: sourceWidget.label ?: labels.rotation, sourceWidget, dependencySpec)
                 .withTransformRecipes(sourceWidget.geoObjects) { x, y, keys -> recipe(MathExactKind.ROTATE, listOf(x, y, pivot.x, pivot.y, degrees), keys) })
         }
 
@@ -655,7 +656,7 @@ fun buildMathWidgetsFromRequest(
             val localCenter = request.guess?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: sourceWidget.contentViewportOrDefault().safeCenter()
             val center = MathPoint.from(localCenter)
             val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossPoint(it, center) }
-            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "中心对称", sourceWidget, dependencySpec)
+            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: labels.pointReflection, sourceWidget, dependencySpec)
                 .withTransformRecipes(sourceWidget.geoObjects) { x, y, keys -> recipe(MathExactKind.ROTATE, listOf(x, y, center.x, center.y, 180.0), keys) })
         }
 
@@ -665,7 +666,7 @@ fun buildMathWidgetsFromRequest(
             val axisEnd = request.axisEnd?.toOffset()?.let { sourceWidget.documentToContent(it) } ?: Offset(sourceWidget.contentViewportOrDefault().right, sourceWidget.contentViewportOrDefault().top)
             val (start, end) = MathPoint.from(axisStart) to MathPoint.from(axisEnd)
             val mirroredObjects = sourceWidget.geoObjects.map { mirrorObjectAcrossLine(it, start, end) }
-            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: "轴对称", sourceWidget, dependencySpec)
+            listOf(widgetFromLocalObjects(mirroredObjects, request.label ?: sourceWidget.label ?: labels.axisReflection, sourceWidget, dependencySpec)
                 .withTransformRecipes(sourceWidget.geoObjects) { x, y, keys -> recipe(MathExactKind.MIRROR_LINE, listOf(x, y, start.x, start.y, end.x, end.y), keys) })
         }
     }
@@ -1051,4 +1052,49 @@ private fun MathWidget.withTransformRecipes(sources: List<GeoObject>, transform:
     }
     var index = 0
     return withExactRecipes { recipes.getOrElse(index++) { emptyList() } }
+}
+
+/**
+ * Default names given to constructed objects when the user gave none. They are stored with the
+ * object, so they are taken from the creating screen's language once; a dependency rebuild keeps
+ * the stored name ([rebuildDependentMathWidgets]).
+ */
+data class MathConstructionLabels(
+    val intersection: String,
+    val zero: String,
+    val minimum: String,
+    val maximum: String,
+    val midpoint: String,
+    val parallel: String,
+    val perpendicular: String,
+    val perpendicularBisector: String,
+    val extended: String,
+    val tangent: String,
+    val angleBisector: String,
+    val rotation: String,
+    val pointReflection: String,
+    val axisReflection: String,
+) {
+    companion object {
+        val Fallback = MathConstructionLabels("Intersection", "Zero", "Minimum", "Maximum", "Midpoint", "Parallel line",
+            "Perpendicular", "Perpendicular bisector", "Extended line", "Tangent", "Angle bisector", "Rotation",
+            "Point reflection", "Axis reflection")
+
+        fun of(context: android.content.Context): MathConstructionLabels = MathConstructionLabels(
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_intersection),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_zero),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_minimum),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_maximum),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_midpoint),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_parallel),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_perpendicular),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_perpendicular_bisector),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_extended),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_tangent),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_angle_bisector),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_rotation),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_point_reflection),
+            context.getString(com.lavacrafter.notes.R.string.math_default_label_axis_reflection),
+        )
+    }
 }

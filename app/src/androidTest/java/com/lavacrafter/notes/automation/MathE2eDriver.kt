@@ -146,6 +146,27 @@ class MathE2eDriver(
 
     fun clickText(id: Int) = tapNode(compose.onNodeWithText(label(id)).scrolledIntoView())
 
+    /**
+     * Taps a button while the keyboard stays shown, as a user would; fails when the keyboard covers
+     * the button even after its panel is scrolled (C4-3).
+     */
+    fun clickTextWithKeyboardShown(id: Int) {
+        check(imeVisible()) { "the keyboard is not shown" }
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (true) {
+            val node = compose.onNodeWithText(label(id)).scrolledIntoView()
+            compose.waitForIdle()
+            if (!underKeyboard(node.fetchSemanticsNode())) break
+            if (SystemClock.uptimeMillis() > deadline) {
+                val (top, center) = keyboardTopAndCenter(node.fetchSemanticsNode())
+                throw AssertionError("${label(id)} is under the keyboard: centre y=$center, keyboard top=$top")
+            }
+            SystemClock.sleep(150)
+        }
+        check(imeVisible()) { "the keyboard closed before the tap" }
+        tapNode(compose.onNodeWithText(label(id)))
+    }
+
     /** Scrolls a node into view when it sits in a scrollable container (menus and bars may not). */
     private fun SemanticsNodeInteraction.scrolledIntoView(): SemanticsNodeInteraction =
         runCatching { performScrollTo() }.getOrDefault(this)
@@ -193,15 +214,22 @@ class MathE2eDriver(
         waitKeyboardClosed()
     }
 
-    private fun underKeyboard(node: SemanticsNode): Boolean {
-        var keyboardTop = Int.MAX_VALUE
-        instrumentation.runOnMainSync {
-            val decor = compose.activity.window.decorView
-            val ime = androidx.core.view.ViewCompat.getRootWindowInsets(decor)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
-            if (ime != null && ime.bottom > 0) keyboardTop = IntArray(2).also(decor::getLocationOnScreen)[1] + decor.height - ime.bottom
+    private fun underKeyboard(node: SemanticsNode): Boolean = keyboardTopAndCenter(node).let { (top, center) -> center > top }
+
+    /**
+     * The keyboard's top edge on screen (MAX_VALUE when hidden), from the input method window's own
+     * bounds (the activity's insets do not give screen positions in a split workspace), and the
+     * node's vertical centre.
+     */
+    private fun keyboardTopAndCenter(node: SemanticsNode): Pair<Int, Float> {
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
+        val keyboard = automation.windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val keyboardTop = keyboard?.let { android.graphics.Rect().also(it::getBoundsInScreen).top } ?: Int.MAX_VALUE
         val center = node.layoutInfo.coordinates.positionOnScreen().y + node.layoutInfo.coordinates.size.height / 2f
-        return center > keyboardTop
+        return keyboardTop to center
     }
 
     fun openNote(noteId: Long) {

@@ -58,10 +58,10 @@ class MathExactGeometryTest {
             MathExactOutcome(MathSolveStatus.READY, listOf(listOf(exact(rat(2, 3), 2.0 / 3), exact(int(0), 0.0))))
         }
         val point = exactGeometryPass(listOf(a, b, mid), plugin)[2]
-        assertEquals("2/3", labels(point)["中点.x"])
+        assertEquals("2/3", labels(point)["Midpoint.x"])
         // A candidate that is not the drawn point is never attached.
         val wrong = FakePlugin { MathExactOutcome(MathSolveStatus.READY, listOf(listOf(exact(rat(1, 2), 0.5), exact(int(0), 0.0)))) }
-        assertEquals("≈0.6667", labels(exactGeometryPass(listOf(a, b, mid), wrong)[2])["中点.x"])
+        assertEquals("≈0.6667", labels(exactGeometryPass(listOf(a, b, mid), wrong)[2])["Midpoint.x"])
     }
 
     @Test fun circleMeasurementsChainFromAnExactRadiusAndGoStaleWithTheGeometry() {

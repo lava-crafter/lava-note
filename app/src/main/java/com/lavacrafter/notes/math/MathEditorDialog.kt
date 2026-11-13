@@ -63,6 +63,17 @@ import com.lavacrafter.notes.data.math.MathCalculationStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Math fields ask the IME for plain ASCII: a Chinese-mode keyboard otherwise turns letters into pinyin
+ * candidates and brackets into full-width ones, which Core does not read. Name fields keep the default.
+ */
+internal val MathInputKeyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+    keyboardType = androidx.compose.ui.text.input.KeyboardType.Ascii,
+    autoCorrectEnabled = false,
+    // Some keyboards (Gboard) keep a pinyin layout for the ASCII flag alone; the hint switches them.
+    hintLocales = androidx.compose.ui.text.intl.LocaleList("en"),
+)
+
 @Composable
 internal fun MathNumericSupportingText(text: String, numbers: MathNumericInputs, positive: Boolean = false, coordinate: Boolean = false) {
     if (text.isBlank()) return
@@ -601,12 +612,13 @@ fun MathEditorDialog(
     var previewWidgets by remember(currentRequest, widgets, pageIndex) { mutableStateOf(emptyList<MathWidget>()) }
     val solverContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val constructionSolver = remember(solverContext) { com.lavacrafter.notes.math.compute.MathConstructionSolver.from(solverContext) }
+    val constructionLabels = androidx.compose.ui.platform.LocalContext.current.let { remember(it) { MathConstructionLabels.of(it) } }
     LaunchedEffect(currentRequest, widgets, pageIndex) {
         // Function zeros/extrema/crossings come from the math plugin; creation stays disabled until
         // the preview for exactly this request has been built.
         if (currentRequest.numericInputsReady) previewWidgets = withContext(Dispatchers.Default) {
             constructionSolver.build(debounceMillis = 120) { solver ->
-                buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex, solver = solver)
+                buildMathWidgetsFromRequest(currentRequest, widgets, pageIndex = pageIndex, solver = solver, labels = constructionLabels)
             }
         }
     }
@@ -804,6 +816,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_x)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(pointX, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (pointX.isNotBlank() && numbers.coordinate(pointX) == null),
                     singleLine = true,
@@ -816,6 +829,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_y)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(pointY, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (pointY.isNotBlank() && numbers.coordinate(pointY) == null),
                     singleLine = true,
@@ -880,6 +894,7 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_angle)) },
+                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(lineAngleDegrees, numbers) },
                         isError = numbers.ready && !numbers.unavailable && (lineAngleDegrees.isNotBlank() && numbers.scalar(lineAngleDegrees) == null),
                         singleLine = true,
@@ -892,6 +907,7 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_length)) },
+                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(lineLengthInput, numbers, positive = true) },
                         isError = numbers.ready && !numbers.unavailable && (lineLengthInput.isNotBlank() &&
                             (numbers.scalar(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
@@ -939,6 +955,7 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_radius_value)) },
+                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(circleRadius, numbers, positive = true) },
                         isError = numbers.ready && !numbers.unavailable && (circleRadius.isNotBlank() &&
                             (numbers.scalar(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
@@ -956,6 +973,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_width)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(frameWidth, numbers, positive = true) },
                     isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
@@ -968,6 +986,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_height)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(frameHeight, numbers, positive = true) },
                     isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
@@ -1002,6 +1021,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_latex_equation)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = false,
                     supportingText = { MathFunctionSupportingText(functionInput) },
                     isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE),
@@ -1014,6 +1034,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_variable_name)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1070,6 +1091,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_start_value)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(searchStartValue, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (searchStartValue.isNotBlank() && numbers.coordinate(searchStartValue) == null),
                     singleLine = true,
@@ -1082,6 +1104,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_end_value)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(searchEndValue, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (searchEndValue.isNotBlank() && numbers.coordinate(searchEndValue) == null),
                     singleLine = true,
@@ -1094,6 +1117,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_x)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(guessX, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (guessX.isNotBlank() && numbers.coordinate(guessX) == null),
                     singleLine = true,
@@ -1106,6 +1130,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_y)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(guessY, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (guessY.isNotBlank() && numbers.coordinate(guessY) == null),
                     singleLine = true,
@@ -1121,6 +1146,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_angle)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(angleValue, numbers) },
                     isError = numbers.ready && !numbers.unavailable && (angleValue.isNotBlank() && numbers.scalar(angleValue) == null),
                     singleLine = true,
@@ -1143,6 +1169,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_start_x)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1153,6 +1180,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_start_y)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1163,6 +1191,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_end_x)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1173,6 +1202,7 @@ fun MathEditorDialog(
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_end_y)) },
+                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1327,6 +1357,7 @@ fun MathFunctionSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_latex_equation)) },
+                keyboardOptions = MathInputKeyboardOptions,
                 singleLine = false,
                 isError = !hasValidFunction,
                 supportingText = { MathFunctionSupportingText(functionInput) },
@@ -1339,6 +1370,7 @@ fun MathFunctionSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_variable_name)) },
+                keyboardOptions = MathInputKeyboardOptions,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

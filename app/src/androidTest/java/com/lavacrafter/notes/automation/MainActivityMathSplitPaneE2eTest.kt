@@ -37,7 +37,8 @@ import java.io.File
 /**
  * C3-1: two panes of one note. The top pane shows the canvas with an embed (made through the math
  * page's Embed selection); the bottom pane opens the same note's math page and edits the embed's
- * source. The top pane's embed redraws with the edited source and keeps its frame.
+ * source with the keyboard shown (C4-3: the editor panel stays above it). The top pane's embed redraws
+ * with the edited source and keeps its frame.
  */
 @LargeTest
 class MainActivityMathSplitPaneE2eTest {
@@ -114,7 +115,9 @@ class MainActivityMathSplitPaneE2eTest {
         type(R.string.math_x, "1/5")
         waitEnabled(R.string.math_confirm_changes)
         screenshot("3-editing.png")
-        clickText(R.string.math_confirm_changes)
+        // The editor sits low in the bottom pane; with the keyboard shown its panel is kept above the
+        // keyboard, so Confirm is reached without closing the keyboard first.
+        clickTextWithKeyboardShown(R.string.math_confirm_changes)
         compose.waitUntil(30_000) { runCatching { source().getValue(1).geoObjects.single().text("x") == "1/5" }.getOrDefault(false) }
         waitKeyboardClosed()
 

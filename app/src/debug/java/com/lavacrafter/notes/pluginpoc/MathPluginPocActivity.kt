@@ -98,7 +98,7 @@ class MathPluginPocActivity : ComponentActivity() {
                 model.state.collect {
                     status.text = "${it.status} · revision ${it.revision} · ${if (it.dirty) "未保存" else "源未修改"}\n宿主 PID ${Process.myPid()} · 插件 PID ${it.pluginPid} · 计算 ${it.evaluationCount}\n缓存 ${it.cacheHits}/${it.cacheEntries} · ${if (it.stale) "旧结果" else "当前结果"}"
                     exact.text = it.document.calculation?.let { result ->
-                        "${if (it.exactStale) "旧结果 · " else ""}${result.label()}：${result.value?.plainText().orEmpty()}" +
+                        "${if (it.exactStale) "旧结果 · " else ""}${com.lavacrafter.notes.math.MathRenderText.of(this@MathPluginPocActivity).status(result.status)}：${result.value?.plainText().orEmpty()}" +
                             (result.approximation?.let { value -> "\n近似 ≈ $value" } ?: "")
                     } ?: if (it.exactComputing) "正在计算精确结果" else "暂无精确结果"
                     formula.isEnabled = it.hasDocument

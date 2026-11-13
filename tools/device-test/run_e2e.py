@@ -49,7 +49,7 @@ PLUGIN_ROOT = runner.ROOT.parent / "lava_math_plugin"
 PLUGIN_APK = PLUGIN_ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 N = "com.lavacrafter.notes."
 GROUPS = {
-    # Math device tests that need the plugin (the C2 joint group plus the C3 production tests).
+    # Math device tests that need the plugin (the C2 joint group plus the C3/C4 production tests).
     "math": [N + f"math.{c}" for c in (
         "MathConstructionSolveDeviceTest", "MathEditorSelectionSyncDeviceTest", "MathExactConstraintsDeviceTest",
         "MathExactGeometryDeviceTest", "MathExactLabelsScreenDeviceTest", "MathExactSixExamplesDeviceTest",
@@ -59,9 +59,10 @@ GROUPS = {
         [N + f"pluginpoc.{c}" for c in (
             "MathPluginComputeDeviceTest", "MathPluginExactDeviceTest", "MathPluginPocDeviceTest", "MathPluginRenderingDeviceTest")] +
         [N + f"automation.{c}" for c in ("MainActivityMathEmbedSelectionE2eTest", "MainActivityMathExactCanvasE2eTest")] +
-        [":c3"],
+        [":c3", ":c4"],
     "c3": [f"MainActivityMath{c}E2eTest" for c in (
         "ProductionEntry", "EmbedProduction", "SplitPane", "CanvasEditor", "UndoRedo", "Lifecycle", "DataLifecycle", "HighFrequency")],
+    "c4": ["MainActivityMathInputE2eTest"],
     # Without the plugin installed; it is reinstalled afterwards.
     "absent": ["@uninstall-plugin"] + [N + c for c in (
         "pluginpoc.MathPluginAbsentDeviceTest", "math.MathFunctionOfflineDeviceTest", "math.MathNumericEditorOfflineDeviceTest",
@@ -205,7 +206,9 @@ def run_class(adb: str, serial: str, test: str, out: Path, run_id: str, timeout:
         capture_hang(adb, serial, out)
     (out / "instrument.txt").write_text(transcript, encoding="utf-8")
     # Collecting evidence never fails a run: a slow (wireless) adb only leaves that file out.
-    logcat_text = collect(lambda: runner.command(adb, serial, "logcat", "-d", check=False, timeout=120).stdout, "")
+    # Logcat can hold bytes that are not UTF-8 (other apps' output); read it as bytes and replace them.
+    logcat_text = collect(lambda: subprocess.run([adb, "-s", serial, "logcat", "-d"], capture_output=True,
+                                                 timeout=120).stdout.decode("utf-8", errors="replace"), "")
     (out / "logcat.txt").write_text(logcat_text, encoding="utf-8")
     collect(lambda: runner.command(adb, serial, "pull", REMOTE_E2E, str(out), check=False, timeout=180), None)
     passed, summary = summarize(transcript)

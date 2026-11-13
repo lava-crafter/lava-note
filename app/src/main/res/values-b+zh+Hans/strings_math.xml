@@ -206,4 +206,24 @@
     <string name="math_result_unsupported">暂不支持此计算</string>
     <string name="math_result_timeout">计算超时</string>
     <string name="math_result_unevaluated">未求值</string>
+    <string name="math_result_stale">旧结果 · %1$s</string>
+    <string name="math_result_approximation">近似 ≈ %1$s</string>
+    <string name="math_render_pending">计算待就绪</string>
+    <string name="math_render_stale">结果已过期</string>
+    <string name="math_render_source_missing">数学源缺失</string>
+    <string name="math_latex_preview">LaTeX 预览</string>
+    <string name="math_default_label_intersection">交点</string>
+    <string name="math_default_label_zero">零点</string>
+    <string name="math_default_label_minimum">极小值</string>
+    <string name="math_default_label_maximum">极大值</string>
+    <string name="math_default_label_midpoint">中点</string>
+    <string name="math_default_label_parallel">平行线</string>
+    <string name="math_default_label_perpendicular">垂线</string>
+    <string name="math_default_label_perpendicular_bisector">中垂线</string>
+    <string name="math_default_label_extended">延长线</string>
+    <string name="math_default_label_tangent">切线</string>
+    <string name="math_default_label_angle_bisector">角平分线</string>
+    <string name="math_default_label_rotation">旋转</string>
+    <string name="math_default_label_point_reflection">中心对称</string>
+    <string name="math_default_label_axis_reflection">轴对称</string>
 </resources>

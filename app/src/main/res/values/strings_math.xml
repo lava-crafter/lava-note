@@ -206,4 +206,24 @@
     <string name="math_result_unsupported">Unsupported calculation</string>
     <string name="math_result_timeout">Calculation timed out</string>
     <string name="math_result_unevaluated">Unevaluated</string>
+    <string name="math_result_stale">Old result · %1$s</string>
+    <string name="math_result_approximation">Approx. ≈ %1$s</string>
+    <string name="math_render_pending">Calculation pending</string>
+    <string name="math_render_stale">Result out of date</string>
+    <string name="math_render_source_missing">Math source missing</string>
+    <string name="math_latex_preview">LaTeX preview</string>
+    <string name="math_default_label_intersection">Intersection</string>
+    <string name="math_default_label_zero">Zero</string>
+    <string name="math_default_label_minimum">Minimum</string>
+    <string name="math_default_label_maximum">Maximum</string>
+    <string name="math_default_label_midpoint">Midpoint</string>
+    <string name="math_default_label_parallel">Parallel line</string>
+    <string name="math_default_label_perpendicular">Perpendicular</string>
+    <string name="math_default_label_perpendicular_bisector">Perpendicular bisector</string>
+    <string name="math_default_label_extended">Extended line</string>
+    <string name="math_default_label_tangent">Tangent</string>
+    <string name="math_default_label_angle_bisector">Angle bisector</string>
+    <string name="math_default_label_rotation">Rotation</string>
+    <string name="math_default_label_point_reflection">Point reflection</string>
+    <string name="math_default_label_axis_reflection">Axis reflection</string>
 </resources>

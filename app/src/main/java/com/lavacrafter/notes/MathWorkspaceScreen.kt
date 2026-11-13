@@ -291,7 +291,8 @@ private fun MathPaperPreview(
     val liveRect = RectF(corner1.x, corner2.y, corner2.x, corner1.y)
     val functions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(widgets, liveRect, liveScale, previewSize.width > 0)
     val message = functions.message(androidx.compose.ui.platform.LocalContext.current)
-    val renderer = remember(config) { MathWidgetRenderer(config) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val renderer = remember(config, context) { MathWidgetRenderer(config).apply { text = com.lavacrafter.notes.math.MathRenderText.of(context) } }
     if (failed) Text(stringResource(R.string.math_load_failed))
     Canvas(Modifier.fillMaxWidth().aspectRatio(viewport?.let { it.width / it.height } ?: 1.4f)
         .onSizeChanged { previewSize = it }.background(Color(0xFFF5F2EA)).testTag("math_page_preview_image_${page.workspacePageId}")) {

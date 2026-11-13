@@ -153,6 +153,7 @@ fun MathCircleSettingsDialog(
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_radius_value)) },
+                keyboardOptions = MathInputKeyboardOptions,
                 supportingText = { MathNumericSupportingText(radiusText, numbers, positive = true) },
                 singleLine = true,
                 enabled = isRadiusCircle,

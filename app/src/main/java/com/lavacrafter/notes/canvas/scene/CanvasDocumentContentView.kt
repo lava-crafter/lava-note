@@ -32,7 +32,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
-    private val mathRenderer = MathWidgetRenderer()
+    private val mathRenderer = MathWidgetRenderer().apply { text = com.lavacrafter.notes.math.MathRenderText.of(context) }
     var preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null
         private set
 

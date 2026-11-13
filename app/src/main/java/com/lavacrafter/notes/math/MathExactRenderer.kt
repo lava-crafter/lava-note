@@ -16,12 +16,14 @@ internal class MathExactRenderer {
     private data class Box(val width: Float, val height: Float, val baseline: Float,
         val draw: (Canvas, Float, Float) -> Unit)
 
-    fun draw(canvas: Canvas, result: MathCalculation, stale: Boolean, bounds: RectF, zoom: Float, rotation: Float) {
+    fun draw(canvas: Canvas, result: MathCalculation, stale: Boolean, bounds: RectF, zoom: Float, rotation: Float,
+        words: MathRenderText) {
         val viewZoom = zoom.coerceAtLeast(.001f)
         val size = 26f
         val value = result.value?.let { layout(it, size) }
-        val heading = text("${if (stale) "旧结果 · " else ""}${result.label()}", size * .55f)
-        val approximation = result.approximation?.let { text("近似 ≈ $it", size * .5f) }
+        val status = words.status(result.status)
+        val heading = text(if (stale) words.staleResult(status) else status, size * .55f)
+        val approximation = result.approximation?.let { text(words.approximation(it), size * .5f) }
         val gap = size * .25f
         val width = max(heading.width, max(value?.width ?: 0f, approximation?.width ?: 0f))
         val height = heading.height + gap + (value?.height ?: 0f) +

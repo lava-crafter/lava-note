@@ -166,6 +166,7 @@ internal class CanvasSelectionOverlayController(
                     }
                     selectedOverlayMath.forEach { widget ->
                         mathWidgetRenderer.preparedFunctions = functionGeometryProvider()
+                        mathWidgetRenderer.text = com.lavacrafter.notes.math.MathRenderText.of(overlayView.context)
                         mathWidgetRenderer.drawBody(canvas, widget, displayScale)
                     }
                 }

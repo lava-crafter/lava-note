@@ -55,7 +55,9 @@ class MathWidgetRenderer(
         textAlign = Paint.Align.CENTER
     }
     var functionsStale: Boolean = false
-    var functionStatusText: String = "计算待就绪"
+    /** Words drawn on math content; owners set it from their context ([MathRenderText.of]). */
+    var text: MathRenderText = MathRenderText.Fallback
+    var functionStatusText: String? = null
 
     fun draw(
         canvas: Canvas,
@@ -139,7 +141,7 @@ class MathWidgetRenderer(
                 if (computed.stale || computed.geometry == null) {
                     embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
                     embedPlaceholderPaint.textSize = 12f / renderZoom
-                    canvas.drawText(if (computed.geometry == null) "计算待就绪" else "结果已过期",
+                    canvas.drawText(if (computed.geometry == null) text.pending else text.stale,
                         renderViewport.centerX(), renderViewport.top + 18f / renderZoom, embedPlaceholderPaint)
                 }
             }
@@ -162,7 +164,7 @@ class MathWidgetRenderer(
             }
             if (computed?.calculation != null && documentToContent != null) {
                 canvas.concat(documentToContent)
-                exactRenderer.draw(canvas, computed.calculation, computed.calculationStale, widget.bounds, zoom, widget.rotationDegrees)
+                exactRenderer.draw(canvas, computed.calculation, computed.calculationStale, widget.bounds, zoom, widget.rotationDegrees, text)
             }
         } finally {
             canvas.restoreToCount(bodySaveCount)
@@ -227,7 +229,7 @@ class MathWidgetRenderer(
         embedPlaceholderPaint.textSize = textSize.coerceIn(12f * strokeScale, 48f * strokeScale)
         embedPlaceholderPaint.color = widget.axisColor
         embedPlaceholderPaint.alpha = 220
-        canvas.drawText("数学源缺失", viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
+        canvas.drawText(text.sourceMissing, viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
         embedPlaceholderPaint.alpha = 255
     }
 
@@ -429,7 +431,7 @@ class MathWidgetRenderer(
         if (geometry == null || functionsStale) {
             embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
             embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
-            canvas.drawText(functionStatusText, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
+            canvas.drawText(functionStatusText ?: text.pending, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
         }
     }
 

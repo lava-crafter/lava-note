@@ -36,6 +36,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -976,13 +980,14 @@ internal fun MathPaperEditor(
     }
 
     val previewSourceWidgets = mathWidgets.toList()
+    val constructionLabels = androidx.compose.ui.platform.LocalContext.current.let { remember(it) { com.lavacrafter.notes.math.MathConstructionLabels.of(it) } }
     LaunchedEffect(showMathEditor, mathEditorRequest, previewSourceWidgets) {
         editorPreviewWidgets = if (!showMathEditor || !mathEditorRequest.numericInputsReady) {
             emptyList()
         } else {
             withContext(Dispatchers.Default) {
                 constructionSolver.build(debounceMillis = MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS) { solver ->
-                    buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets, solver = solver)
+                    buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets, solver = solver, labels = constructionLabels)
                 }.map { it.asPreview() }
             }
         }
@@ -1099,9 +1104,19 @@ internal fun MathPaperEditor(
         refreshOverlay()
     }
 
+    // In a split workspace this pane may sit low on the screen, where the keyboard covers part of
+    // it; editor panels are kept to the uncovered part so their fields and buttons stay reachable.
+    val imeDensity = androidx.compose.ui.platform.LocalDensity.current
+    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(imeDensity)
+    val windowHeight = androidx.compose.ui.platform.LocalView.current.rootView.height
+    var paneBottomInWindow by remember { mutableIntStateOf(0) }
+    val keyboardOverlap = with(imeDensity) {
+        if (imeBottom == 0) 0.dp else (paneBottomInWindow - (windowHeight - imeBottom)).coerceAtLeast(0).toDp()
+    }
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { paneBottomInWindow = it.boundsInWindow().bottom.roundToInt() }
             .background(ComposeColor(0xFFF5F2EA))
     ) {
         val viewportWidth = canvasSize.width.coerceAtLeast(1f)
@@ -1842,6 +1857,7 @@ internal fun MathPaperEditor(
 
         if (showMathEditor) {
             MathEditorDialog(
+                modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap),
                 visible = showMathEditor,
                 request = mathEditorRequest,
                 widgets = mathWidgets.toList(),
@@ -1952,7 +1968,7 @@ internal fun MathPaperEditor(
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
         MathLineSettingsDialog(
@@ -1993,7 +2009,7 @@ internal fun MathPaperEditor(
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
         MathCircleSettingsDialog(
@@ -2034,7 +2050,7 @@ internal fun MathPaperEditor(
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
         MathFunctionSettingsDialog(
@@ -2075,7 +2091,7 @@ internal fun MathPaperEditor(
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
     }
 }

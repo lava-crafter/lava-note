@@ -34,7 +34,7 @@ fun LatexFormulaPreview(rawInput: String) {
     val width = with(density) { (layout.width + 32f).toDp() }.coerceIn(150.dp, 340.dp)
     val height = with(density) { (layout.height + 26f).toDp() }.coerceIn(56.dp, 150.dp)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("LaTeX 预览", style = MaterialTheme.typography.labelLarge)
+        Text(androidx.compose.ui.res.stringResource(com.lavacrafter.notes.R.string.math_latex_preview), style = MaterialTheme.typography.labelLarge)
         Canvas(Modifier.width(width).height(height)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .34f), RoundedCornerShape(8.dp))
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)).padding(12.dp)) {
