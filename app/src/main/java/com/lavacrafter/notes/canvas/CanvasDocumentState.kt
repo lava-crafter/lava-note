@@ -76,6 +76,13 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
      */
     var failedPageIds by mutableStateOf<Set<Long>>(emptySet())
         private set
+
+    /**
+     * The session's last manifest read failed, so no page can be saved right now: every write
+     * reads that manifest first. Loaded pages stay shown but take no input until a demand succeeds.
+     */
+    var manifestUnreadable by mutableStateOf(false)
+        private set
     private var lastMaterializedManifest: NoteManifest? = null
     private var lastMaterializedSnapshots: List<DocumentPageSnapshot> = emptyList()
 
@@ -106,6 +113,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         noteBranches.clear()
         loadedPageIds.clear()
         failedPageIds = emptySet()
+        manifestUnreadable = false
         activeNoteBranchId = DEFAULT_NOTE_BRANCH_ID
         bumpLayoutRevision("clear-for-reload")
     }
@@ -126,6 +134,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         loadedPageIds.clear()
         loadedPageIds.addAll(result.pageContents.map(PageContentData::pageId))
         failedPageIds = emptySet()
+        manifestUnreadable = false
         activeNoteBranchId = result.activeNoteBranchId
         bumpLayoutRevision("apply-load-result")
     }
@@ -149,6 +158,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         loadedPageIds.clear()
         loadedPageIds.addAll(content.pageContents.map(PageContentData::pageId))
         failedPageIds = emptySet()
+        manifestUnreadable = false
         activeNoteBranchId = content.branchId
         bumpLayoutRevision("apply-note-branch-content")
     }
@@ -171,6 +181,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         // Not scene content: a page turning Failed changes no ink, only the placeholder and input.
         val nextFailed = materialization.states.filterValues { it is DocumentPageState.Failed }.keys
         if (failedPageIds != nextFailed) failedPageIds = nextFailed.toSet()
+        if (manifestUnreadable) manifestUnreadable = false
         if (lastMaterializedManifest == manifest &&
             lastMaterializedSnapshots.size == materialization.readyPages.size &&
             lastMaterializedSnapshots.indices.all { index ->
@@ -232,14 +243,19 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
     /**
-     * The session could not read its manifest, so none of [pageIds] that is not loaded yet can be
-     * (#141 A3). They get the placeholder and refuse input like Failed pages until a demand
-     * succeeds again and [applyMaterialization] replaces the set.
+     * The session could not read its manifest (#141 A3). None of the visible [pageIds] that is not
+     * loaded yet can be read: they get the placeholder like Failed pages. No page can be saved
+     * either, so loaded ones keep their content but refuse input too. Both last until a demand
+     * succeeds again and [applyMaterialization] replaces them.
      */
-    fun markUnloadedPagesUnreadable(pageIds: Set<Long>) {
+    fun markManifestUnreadable(pageIds: Set<Long>) {
         val next = failedPageIds + (pageIds - loadedPageIds)
         if (next != failedPageIds) failedPageIds = next
+        manifestUnreadable = true
     }
+
+    /** Whether ink may start on [pageId]: its content is shown and could be saved. */
+    fun isPageWritable(pageId: Long): Boolean = !manifestUnreadable && pageId !in failedPageIds
 
     /** Do not write an untouched neighbor (possibly edited in another pane) with this pane's copy. */
     fun changedMathPageIds(): Set<Long> {
@@ -261,6 +277,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         imageObjects.clear()
         loadedPageIds.clear()
         failedPageIds = emptySet()
+        manifestUnreadable = false
         bumpLayoutRevision("clear-heavyweight-state")
     }
 

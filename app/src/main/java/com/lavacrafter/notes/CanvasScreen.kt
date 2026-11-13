@@ -2019,8 +2019,9 @@ internal fun CanvasScreen(
                         // Unreadable pages come back as Failed states; only the manifest throws. Keep
                         // what is shown instead of taking the app down from a LaunchedEffect (A3).
                         // Visible pages not loaded yet cannot be: they must not look empty and take ink.
+                        // Loaded ones stay shown, but nothing could save their ink now.
                         android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
-                        documentState.markUnloadedPagesUnreadable(visibleDemandPageIds)
+                        documentState.markManifestUnreadable(visibleDemandPageIds)
                         demandProbe?.finish("failed")
                         return@LaunchedEffect
                     }
@@ -2156,7 +2157,7 @@ internal fun CanvasScreen(
             selectedToolTypeProvider = { selectedToolTypeState.value },
             palmRejectionEnabledProvider = { palmRejectionEnabledState.value },
             twoFingerScrollOnlyEnabledProvider = { twoFingerScrollOnlyEnabledState.value },
-            pageWritableProvider = { pageId -> pageId !in documentState.failedPageIds },
+            pageWritableProvider = { pageId -> documentState.isPageWritable(pageId) },
         )
 
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
