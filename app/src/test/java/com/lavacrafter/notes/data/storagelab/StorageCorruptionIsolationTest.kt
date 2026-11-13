@@ -192,6 +192,33 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
+    fun a3_strokeIdsOfABatchThePendingReplayCouldNotPublishAreReserved() {
+        val (_, second) = twoPages()
+        // The page-store half of this write fails: the batch is only in the legacy log, under a
+        // pending marker. The page directory stays read-only, so the replay on open fails too.
+        val pageDir = File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.pageId.toString())
+        val pageLog = shardFile(second.pageId, "strokes.ops")
+        assertTrue(pageDir.setWritable(false))
+        assertTrue(pageLog.setWritable(false))
+        try {
+            assertThrows(java.io.IOException::class.java) {
+                runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(7, second))) }
+            }
+            assertTrue(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+
+            val strokeManager = StrokeManager()
+            val repository = NoteContentRepository(RuntimeEnvironment.getApplication(), strokeManager)
+            repository.openDocumentSession(noteId, branchId).use { runBlocking { it.manifest(refresh = true) } }
+
+            // A writer's replay publishes stroke 7 later; a new stroke must not take its ID first.
+            assertTrue(strokeManager.allocateStrokeId() > 7)
+        } finally {
+            pageLog.setWritable(true)
+            pageDir.setWritable(true)
+        }
+    }
+
+    @Test
     fun a3_damagedManifestIsRebuiltWithARevisionAboveTheOldOne() {
         twoPages()
         val before = pageStore().readManifest(noteId, branchId).revision

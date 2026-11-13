@@ -1254,9 +1254,9 @@ class NoteContentRepository(
         val reserved = strokeIdsReservedForBranches.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
         val pending = branches.map(NoteBranchMeta::branchId).filterNot(reserved::contains)
         if (pending.isEmpty()) return
-        val maximumByBranch = pending.mapNotNull { branchId ->
+        val reservations = pending.mapNotNull { branchId ->
             try {
-                branchId to persistedStrokeIdMaximumLocked(noteId, branchId)
+                persistedStrokeIdReservationLocked(noteId, branchId)
             } catch (damage: StorageCorruptionException) {
                 // An unreadable branch must not keep the others from opening (A3). It is left
                 // unreserved: opening it, or any later reservation, reads it again first.
@@ -1264,26 +1264,48 @@ class NoteContentRepository(
                 null
             }
         }
-        strokeManager.ensureNextIdAtLeast((maximumByBranch.maxOfOrNull { it.second } ?: 0) + 1)
-        maximumByBranch.forEach { (branchId, _) -> reserved += branchId }
+        strokeManager.ensureNextIdAtLeast((reservations.maxOfOrNull(StrokeIdReservation::maximum) ?: 0) + 1)
+        reservations.filter(StrokeIdReservation::complete).forEach { reserved += it.branchId }
     }
 
+    /** [complete] is false when IDs may exist above [maximum] that could not be read. */
+    private class StrokeIdReservation(val branchId: String, val maximum: Int, val complete: Boolean)
+
     /** The page store when it can be read or rebuilt, else the legacy strokes: both hold every ID. */
-    private fun persistedStrokeIdMaximumLocked(noteId: Long, branchId: String): Int {
+    private fun persistedStrokeIdReservationLocked(noteId: Long, branchId: String): StrokeIdReservation {
         if (!pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-            return strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+            val legacyMaximum = strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+            return StrokeIdReservation(branchId, legacyMaximum, complete = true)
         }
-        return try {
+        val maximum = try {
             withPageStoreRecoveryLocked(noteId, branchId) {
                 branchPageStore.readManifest(noteId, branchId).strokePageIndex.keys.maxOrNull() ?: 0
             }
         } catch (damage: StorageCorruptionException) {
             try {
-                strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+                return StrokeIdReservation(
+                    branchId,
+                    strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0,
+                    complete = true,
+                )
             } catch (legacyDamage: StorageCorruptionException) {
                 damage.addSuppressed(legacyDamage)
                 throw damage
             }
+        }
+        // A pending marker still there means its replay failed and the page store was served
+        // without the last batch. That batch, with the newest IDs, is only in the legacy log; a
+        // writer's replay publishes it later, and a new stroke must not have taken its IDs by then.
+        if (!fileStore.branchPageLegacySyncFile(noteId, branchId).exists()) {
+            return StrokeIdReservation(branchId, maximum, complete = true)
+        }
+        return try {
+            val legacyMaximum = strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
+            StrokeIdReservation(branchId, maxOf(maximum, legacyMaximum), complete = true)
+        } catch (failure: IOException) {
+            // Left unreserved, so the next reservation reads the legacy log again.
+            android.util.Log.e(TAG, "Pending batch IDs unreadable noteId=$noteId branchId=$branchId", failure)
+            StrokeIdReservation(branchId, maximum, complete = false)
         }
     }
 
