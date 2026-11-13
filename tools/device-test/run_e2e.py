@@ -174,14 +174,22 @@ def install(adb: str, serial: str) -> None:
             raise RuntimeError(f"install {apk.name} failed:\n{result.stdout}{result.stderr}")
 
 
+def collect(action, fallback):
+    try:
+        return action()
+    except subprocess.TimeoutExpired:
+        print("  (adb timed out while collecting evidence)", flush=True)
+        return fallback
+
+
 def expected_death(transcript: str) -> bool:
     return "Process crashed" in transcript
 
 
 def run_class(adb: str, serial: str, test: str, out: Path, run_id: str, timeout: float, expect_death: bool = False) -> dict:
     out.mkdir(parents=True, exist_ok=True)
-    runner.command(adb, serial, "shell", "rm", "-rf", REMOTE_E2E, check=False, timeout=30)
-    runner.command(adb, serial, "logcat", "-c", check=False, timeout=30)
+    collect(lambda: runner.command(adb, serial, "shell", "rm", "-rf", REMOTE_E2E, check=False, timeout=60), None)
+    collect(lambda: runner.command(adb, serial, "logcat", "-c", check=False, timeout=60), None)
     args = ["shell", "am", "instrument", "-w", "-e", "runId", run_id, "-e", "class", test,
             f"{runner.TEST_PACKAGE}/{runner.RUNNER}"]
     started = time.monotonic()
@@ -196,13 +204,14 @@ def run_class(adb: str, serial: str, test: str, out: Path, run_id: str, timeout:
             f"\n[run_e2e] timed out after {timeout:.0f}s\n"
         capture_hang(adb, serial, out)
     (out / "instrument.txt").write_text(transcript, encoding="utf-8")
-    logcat = runner.command(adb, serial, "logcat", "-d", check=False, timeout=60)
-    (out / "logcat.txt").write_text(logcat.stdout, encoding="utf-8")
-    runner.command(adb, serial, "pull", REMOTE_E2E, str(out), check=False, timeout=120)
+    # Collecting evidence never fails a run: a slow (wireless) adb only leaves that file out.
+    logcat_text = collect(lambda: runner.command(adb, serial, "logcat", "-d", check=False, timeout=120).stdout, "")
+    (out / "logcat.txt").write_text(logcat_text, encoding="utf-8")
+    collect(lambda: runner.command(adb, serial, "pull", REMOTE_E2E, str(out), check=False, timeout=180), None)
     passed, summary = summarize(transcript)
     if expect_death:
         passed, summary = expected_death(transcript), ("app process died as expected" if expected_death(transcript) else summary)
-    crash = [line for line in logcat.stdout.splitlines() if "FATAL EXCEPTION" in line or "ANR in" in line]
+    crash = [line for line in logcat_text.splitlines() if "FATAL EXCEPTION" in line or "ANR in" in line]
     files = sorted(str(p.relative_to(out)) for p in (out / "e2e").rglob("*") if p.is_file()) if (out / "e2e").is_dir() else []
     return {"test": test, "passed": passed and not timed_out, "timedOut": timed_out,
             "seconds": round(time.monotonic() - started, 1), "summary": summary, "crashLines": crash[:10], "files": files}
