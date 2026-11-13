@@ -8,6 +8,7 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.BranchPageStore
+import com.lavacrafter.notes.data.FrozenNoteFiles
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteEntity
@@ -83,6 +84,11 @@ class NoteFileFreezeTest {
 
     private fun add(id: Int, page: PageContentData) =
         BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
+
+    /** Every file of a capture by relative path, with its captured bytes. */
+    private fun contents(frozen: FrozenNoteFiles): Map<String, List<Byte>> =
+        frozen.entries.filterNot { it is FrozenNoteFiles.Entry.EmptyDirectory }
+            .associate { entry -> entry.path to frozen.open(entry).use { it.readBytes() }.toList() }
 
     /** Every file below [root] by relative path, with its bytes. */
     private fun contents(root: File): Map<String, List<Byte>> =
@@ -217,10 +223,13 @@ class NoteFileFreezeTest {
         val repository = lab.newRepository()
         val page = firstPage()
         repository.appendMutations(noteId, listOf(add(1, page)))
+        val asset = File(lab.fileStore.ensurePdfAssetsDir(noteId), "doc.pdf").apply { writeText("pdf") }
 
         repository.readFrozenNoteFiles(noteId) { frozen ->
             val captured = contents(frozen)
             assertEquals(contents(lab.noteDir), captured)
+            // Garbage collection unlinks an asset; the held descriptor keeps its bytes.
+            assertTrue(asset.delete())
             // Appends grow both logs in place; page-store compaction installs a new snapshot and
             // truncates the page log in place.
             repository.appendMutations(noteId, listOf(add(2, page)))
@@ -232,139 +241,125 @@ class NoteFileFreezeTest {
         Unit
     }
 
-    @Test
-    fun snapshotsAndAssetsAreLinkedEverythingElseIsCopied() {
+    private val classifiedFiles = listOf(
+        "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "preview.stale",
+        "math/math_snapshot.bin",
+        "branches/main/snapshot.bin", "branches/main/snapshot.bin.new", "branches/main/operation.bin",
+        "branches/main/page_content.bin", "branches/main/page_content.bin.bak", "branches/main/image_objects.bin",
+        "branches/main/note_math_embeds.bin", "branches/main/manifest.bin", "branches/main/page_legacy_sync.pending",
+        "branches/main/legacy_compaction.pending",
+        "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/strokes.ops",
+        "branches/main/pages/5/g2/objects.bin", "branches/main/pages/5/g2/math.bin",
+        "branches/main/global/g2/strokes.snapshot", "branches/main/global/g2/strokes.ops",
+        "branches/main/page_transactions/12.bin", "branches/main/page_transactions/12.bin.new",
+        "pdf/doc.pdf", "pdf/doc.pdf.tmp", "images/a.webp",
+        "quarantine/1-orphans/math.bin", "quarantine/1-orphans/reason.txt",
+        "unknown.dat",
+    )
+    private val heldFiles = setOf(
+        "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "math/math_snapshot.bin",
+        "branches/main/snapshot.bin", "branches/main/page_content.bin", "branches/main/image_objects.bin",
+        "branches/main/note_math_embeds.bin", "branches/main/manifest.bin",
+        "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/objects.bin",
+        "branches/main/pages/5/g2/math.bin", "branches/main/global/g2/strokes.snapshot",
+        "branches/main/page_transactions/12.bin", "pdf/doc.pdf", "images/a.webp",
+    )
+
+    private fun classifiedNote(): NoteContentFileStore {
         val root = Files.createTempDirectory("freeze-classes").toFile().also { cleanup += it }
         val fileStore = NoteContentFileStore(context, File(root, "notes"))
         val note = fileStore.ensureNoteDir(7L)
-        val files = listOf(
-            "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "preview.stale",
-            "math/math_snapshot.bin",
-            "branches/main/snapshot.bin", "branches/main/snapshot.bin.new", "branches/main/operation.bin",
-            "branches/main/page_content.bin", "branches/main/page_content.bin.bak", "branches/main/image_objects.bin",
-            "branches/main/note_math_embeds.bin", "branches/main/manifest.bin", "branches/main/page_legacy_sync.pending",
-            "branches/main/legacy_compaction.pending",
-            "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/strokes.ops",
-            "branches/main/pages/5/g2/objects.bin", "branches/main/pages/5/g2/math.bin",
-            "branches/main/global/g2/strokes.snapshot", "branches/main/global/g2/strokes.ops",
-            "branches/main/page_transactions/12.bin", "branches/main/page_transactions/12.bin.new",
-            "pdf/doc.pdf", "pdf/doc.pdf.tmp", "images/a.webp",
-            "quarantine/1-orphans/math.bin", "quarantine/1-orphans/reason.txt",
-            "unknown.dat",
-        )
-        files.forEach { path -> File(note, path).apply { parentFile?.mkdirs() }.writeText(path) }
-        val linked = mutableListOf<String>()
-        val freezer = NoteFileFreezer(fileStore) { source, target ->
-            linked += source.relativeTo(note).invariantSeparatorsPath
-            source.copyTo(target)
-            AssetCopyMode.HARD_LINK
-        }
-
-        val backup = freezer.newFrozenDir()
-        val stats = freezer.freeze(7L, backup, NoteFileFreezer.Scope.BACKUP)!!
-        assertEquals(
-            setOf(
-                "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "math/math_snapshot.bin",
-                "branches/main/snapshot.bin", "branches/main/page_content.bin", "branches/main/image_objects.bin",
-                "branches/main/note_math_embeds.bin", "branches/main/manifest.bin",
-                "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/objects.bin",
-                "branches/main/pages/5/g2/math.bin", "branches/main/global/g2/strokes.snapshot",
-                "branches/main/page_transactions/12.bin", "pdf/doc.pdf", "images/a.webp",
-            ),
-            linked.toSet(),
-        )
-        assertEquals(linked.size, stats.linked)
-        assertEquals(files.size - linked.size, stats.copied)
-        assertEquals(files.toSet(), contents(backup).keys)
-        contents(backup).forEach { (path, bytes) -> assertEquals(path, String(bytes.toByteArray())) }
-        freezer.discard(backup)
-        assertFalse(backup.exists())
-
-        val copy = freezer.newFrozenDir()
-        freezer.freeze(7L, copy, NoteFileFreezer.Scope.COPY)
-        assertEquals(files.filterNot { it.startsWith("quarantine/") }.toSet(), contents(copy).keys)
-        freezer.discard(copy)
-
-        assertNull(freezer.freeze(8L, freezer.newFrozenDir(), NoteFileFreezer.Scope.BACKUP))
+        classifiedFiles.forEach { path -> File(note, path).apply { parentFile?.mkdirs() }.writeText(path) }
+        File(note, "images/empty").mkdirs()
+        return fileStore
     }
 
     @Test
-    fun aRealHardLinkSharesTheSourceFileAndALoggedFallbackDoesNot() {
-        ShadowLog.clear()
-        val note = lab.noteDir
-        val freezer = NoteFileFreezer(lab.fileStore) { source, target ->
-            Files.createLink(target.toPath(), source.toPath())
-            AssetCopyMode.HARD_LINK
-        }
-        val frozen = freezer.newFrozenDir()
-        freezer.freeze(noteId, frozen, NoteFileFreezer.Scope.BACKUP)
-        val snapshot = File(lab.fileStore.branchDir(noteId, branchId), "snapshot.bin")
-        assertTrue(Files.isSameFile(snapshot.toPath(), File(frozen, snapshot.relativeTo(note).path).toPath()))
-        val log = File(lab.fileStore.branchDir(noteId, branchId), "operation.bin")
-        assertFalse(Files.isSameFile(log.toPath(), File(frozen, log.relativeTo(note).path).toPath()))
-        freezer.discard(frozen)
+    fun snapshotsAndAssetsAreHeldEverythingElseIsCopied() {
+        val fileStore = classifiedNote()
+        val freezer = NoteFileFreezer(fileStore)
 
-        // D6: falling back to copies is a warning, so release builds keep it.
-        val fallingBack = NoteFileFreezer(lab.fileStore) { source, target ->
+        freezer.freeze(7L, NoteFileFreezer.Scope.BACKUP)!!.use { backup ->
+            assertEquals(heldFiles, backup.entries.filterIsInstance<FrozenNoteFiles.Entry.Held>().map { it.path }.toSet())
+            assertEquals(
+                classifiedFiles.toSet() - heldFiles,
+                backup.entries.filterIsInstance<FrozenNoteFiles.Entry.Copied>().map { it.path }.toSet(),
+            )
+            assertEquals(listOf("images/empty"), backup.entries.filterIsInstance<FrozenNoteFiles.Entry.EmptyDirectory>().map { it.path })
+            contents(backup).forEach { (path, bytes) -> assertEquals(path, String(bytes.toByteArray())) }
+            // Held files can be read again, as the backup and a copy each may.
+            val held = backup.entries.first { it is FrozenNoteFiles.Entry.Held }
+            assertEquals(held.path, backup.open(held).use { String(it.readBytes()) })
+        }
+        assertEquals(emptyList<File>(), fileStore.frozenNotesRoot().listFiles().orEmpty().toList())
+
+        freezer.freeze(7L, NoteFileFreezer.Scope.COPY)!!.use { copy ->
+            assertEquals(classifiedFiles.filterNot { it.startsWith("quarantine/") }.toSet(), contents(copy).keys)
+        }
+        assertNull(freezer.freeze(8L, NoteFileFreezer.Scope.BACKUP))
+    }
+
+    @Test
+    fun beyondTheHeldFileLimitTheRestIsCopied() {
+        val fileStore = classifiedNote()
+        NoteFileFreezer(fileStore, maxHeldFiles = 3).freeze(7L, NoteFileFreezer.Scope.BACKUP)!!.use { frozen ->
+            assertEquals(3, frozen.entries.count { it is FrozenNoteFiles.Entry.Held })
+            assertEquals(classifiedFiles.toSet(), contents(frozen).keys)
+            contents(frozen).forEach { (path, bytes) -> assertEquals(path, String(bytes.toByteArray())) }
+        }
+    }
+
+    @Test
+    fun d6_aCopyWhoseAssetLinksFallBackIsAWarning() {
+        ShadowLog.clear()
+        val root = Files.createTempDirectory("freeze-d6").toFile().also { cleanup += it }
+        val fileStore = NoteContentFileStore(context, File(root, "notes")) { source, target ->
             source.copyTo(target)
             AssetCopyMode.COPY
         }
-        val copied = fallingBack.newFrozenDir()
-        val stats = fallingBack.freeze(noteId, copied, NoteFileFreezer.Scope.BACKUP)!!
-        fallingBack.discard(copied)
-        assertEquals(0, stats.linked)
-        assertTrue(stats.linkFallbacks > 0)
+        File(fileStore.ensurePdfAssetsDir(1L), "doc.pdf").writeText("pdf")
+        File(fileStore.ensureImageAssetsDir(1L), "a.webp").writeText("image")
+        fileStore.copyNoteFiles(1L, 2L)
+
+        assertEquals("pdf", File(fileStore.pdfAssetsDir(2L), "doc.pdf").readText())
         val warning = ShadowLog.getLogsForTag("NoteAssets").single { it.type == Log.WARN }
-        assertTrue(warning.msg, warning.msg.contains("noteFreeze noteId=$noteId") && warning.msg.contains("linkFallbacks=${stats.linkFallbacks}"))
+        assertTrue(warning.msg, warning.msg.contains("noteCopy noteId=2") && warning.msg.contains("linkFallbacks=2"))
     }
 
     @Test
     fun aNoteDeletedWhileItIsCapturedIsAbsentButAnUnreadableDirectoryFails() {
         // Permanent deletion does not take the note's lock: the backup skips the note, as it would
         // one deleted just before.
-        val deleting = NoteFileFreezer(lab.fileStore) { _, _ ->
-            lab.noteDir.deleteRecursively()
-            throw java.io.IOException("source gone")
-        }
-        val gone = deleting.newFrozenDir()
-        assertNull(deleting.freeze(noteId, gone, NoteFileFreezer.Scope.BACKUP))
-        deleting.discard(gone)
+        val deleting = NoteFileFreezer(lab.fileStore, beforeCapture = { lab.noteDir.deleteRecursively() })
+        assertNull(deleting.freeze(noteId, NoteFileFreezer.Scope.BACKUP))
 
         lab.initializeNote()
         val unreadable = lab.fileStore.branchDir(noteId, branchId)
         assertTrue(unreadable.setReadable(false))
         try {
-            val freezer = NoteFileFreezer(lab.fileStore)
-            val frozen = freezer.newFrozenDir()
-            try {
-                val failure = runCatching { freezer.freeze(noteId, frozen, NoteFileFreezer.Scope.BACKUP) }.exceptionOrNull()
-                assertTrue("an unlistable directory was captured as empty: $failure", failure is java.io.IOException)
-            } finally {
-                freezer.discard(frozen)
-            }
+            val failure = runCatching { NoteFileFreezer(lab.fileStore).freeze(noteId, NoteFileFreezer.Scope.BACKUP) }.exceptionOrNull()
+            assertTrue("an unlistable directory was captured as empty: $failure", failure is java.io.IOException)
         } finally {
             unreadable.setReadable(true)
         }
+        assertEquals(emptyList<File>(), lab.fileStore.frozenNotesRoot().listFiles().orEmpty().toList())
     }
 
     @Test
-    fun staleCapturesAreRemovedButRecentOnesAreLeftAlone() {
+    fun staleScratchDirectoriesAreRemovedButRecentOnesAreLeftAlone() {
         val root = lab.fileStore.frozenNotesRoot()
         val stale = File(root, "stale-${UUID.randomUUID()}").apply { mkdirs(); File(this, "x").writeText("x") }
         stale.setLastModified(System.currentTimeMillis() - 2L * 24 * 60 * 60 * 1000)
         val recent = File(root, "recent-${UUID.randomUUID()}").apply { mkdirs() }
         cleanup += recent
         val freezer = NoteFileFreezer(lab.fileStore)
-        val frozen = freezer.newFrozenDir()
-        try {
+        freezer.freeze(noteId, NoteFileFreezer.Scope.BACKUP)!!.use { first ->
             assertFalse(stale.exists())
             assertTrue(recent.exists())
             // A capture this process is using is never removed, however old.
-            frozen.setLastModified(0L)
-            freezer.newFrozenDir().also(freezer::discard)
-            assertTrue(frozen.exists())
-        } finally {
-            freezer.discard(frozen)
+            first.scratch.setLastModified(0L)
+            freezer.freeze(noteId, NoteFileFreezer.Scope.BACKUP)!!.close()
+            assertTrue(first.scratch.exists())
         }
     }
 

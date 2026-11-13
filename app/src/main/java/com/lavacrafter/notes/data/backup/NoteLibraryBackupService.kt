@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.FrozenNoteFiles
 import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.WorkspaceEntity
@@ -24,7 +25,6 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -123,10 +123,10 @@ class NoteLibraryBackupService(
             // A7: each note is captured under its lock, then packed without holding it. Notes are
             // independent, so one at a time keeps the scratch space to a single note.
             manifest.notes.forEach { note ->
-                noteFiles.readFrozenNoteFiles(note.id) { frozenDir ->
-                    addFileTreeToZip(
+                noteFiles.readFrozenNoteFiles(note.id) { frozen ->
+                    addFrozenNoteToZip(
                         zipOutputStream = zipOutputStream,
-                        source = frozenDir,
+                        frozen = frozen,
                         relativePath = "$NOTE_LIBRARY_BACKUP_NOTES_ROOT/${note.id}",
                     )
                 }
@@ -375,33 +375,26 @@ class NoteLibraryBackupService(
         }
     }
 
-    private fun addFileTreeToZip(
+    /** Same entries as the directory tree had: files, plus a `dir/` entry for each empty directory. */
+    private fun addFrozenNoteToZip(
         zipOutputStream: ZipOutputStream,
-        source: File,
+        frozen: FrozenNoteFiles,
         relativePath: String,
     ) {
-        if (source.isDirectory) {
-            val children = source.listFiles().orEmpty()
-            if (children.isEmpty()) {
-                zipOutputStream.putNextEntry(ZipEntry("${relativePath.trimEnd('/')}/"))
-                zipOutputStream.closeEntry()
-                return
-            }
-            children.sortedBy { it.name }.forEach { child ->
-                addFileTreeToZip(
-                    zipOutputStream = zipOutputStream,
-                    source = child,
-                    relativePath = "$relativePath/${child.name}",
-                )
-            }
+        if (frozen.entries.isEmpty()) {
+            zipOutputStream.putNextEntry(ZipEntry("${relativePath.trimEnd('/')}/"))
+            zipOutputStream.closeEntry()
             return
         }
-
-        zipOutputStream.putNextEntry(ZipEntry(relativePath))
-        FileInputStream(source).use { fileInputStream ->
-            fileInputStream.copyTo(zipOutputStream)
+        frozen.entries.sortedBy { it.path }.forEach { entry ->
+            if (entry is FrozenNoteFiles.Entry.EmptyDirectory) {
+                zipOutputStream.putNextEntry(ZipEntry("$relativePath/${entry.path}/"))
+            } else {
+                zipOutputStream.putNextEntry(ZipEntry("$relativePath/${entry.path}"))
+                frozen.open(entry).use { input -> input.copyTo(zipOutputStream) }
+            }
+            zipOutputStream.closeEntry()
         }
-        zipOutputStream.closeEntry()
     }
 
     private fun copyDirectoryContents(sourceDir: File, targetDir: File) {

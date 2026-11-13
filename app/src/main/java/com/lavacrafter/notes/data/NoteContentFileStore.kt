@@ -18,6 +18,7 @@ limitations under the License.
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 
 class NoteContentFileStore(
@@ -150,9 +151,8 @@ class NoteContentFileStore(
     }
 
     /**
-     * Scratch space for captured note files. `noBackupFilesDir` keeps leftovers of a killed export
-     * out of Android Auto Backup and is on the same file system as `filesDir`, so hard links work;
-     * with an overridden root (tests) it sits beside that root instead.
+     * Scratch space for files a capture copies. `noBackupFilesDir` keeps leftovers of a killed
+     * export out of Android Auto Backup; with an overridden root (tests) it sits beside that root.
      */
     fun frozenNotesRoot(): File =
         if (notesRootOverride == null) File(context.noBackupFilesDir, "note-freeze")
@@ -165,13 +165,8 @@ class NoteContentFileStore(
      */
     internal fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
         requireDistinctNotes(sourceNoteId, targetNoteId)
-        val freezer = NoteFileFreezer(this)
-        val frozen = freezer.newFrozenDir()
-        try {
-            if (freezer.freeze(sourceNoteId, frozen, NoteFileFreezer.Scope.COPY) == null) return
+        NoteFileFreezer(this).freeze(sourceNoteId, NoteFileFreezer.Scope.COPY)?.use { frozen ->
             copyFrozenNoteFiles(frozen, targetNoteId)
-        } finally {
-            freezer.discard(frozen)
         }
     }
 
@@ -182,26 +177,46 @@ class NoteContentFileStore(
     }
 
     /**
-     * Fills [targetNoteId]'s directory from a capture made by [NoteFileFreezer]. PDF and image
-     * assets go through [immutableAssetCopier] (hard links where possible); everything else is
-     * copied, so the new note owns its snapshots and logs.
+     * Fills [targetNoteId]'s directory from a capture. PDF and image assets that are still in place
+     * go through [immutableAssetCopier] (a hard link where the platform allows one; they never
+     * change, so the file in place has the captured bytes); everything else is written from the
+     * capture, so the new note owns its snapshots and logs.
      */
-    internal fun copyFrozenNoteFiles(frozen: File, targetNoteId: Long) {
+    internal fun copyFrozenNoteFiles(frozen: FrozenNoteFiles, targetNoteId: Long) {
         val targetDir = noteDir(targetNoteId)
-        preflightImmutableAssetTargets(frozen, targetDir)
+        fun isAsset(entry: FrozenNoteFiles.Entry): Boolean =
+            entry.path.substringBefore('/') in IMMUTABLE_ASSET_DIRECTORY_NAMES
+        frozen.entries.filter { it !is FrozenNoteFiles.Entry.EmptyDirectory && isAsset(it) }.forEach { entry ->
+            val target = File(targetDir, entry.path)
+            if (target.exists()) throw IOException("Refusing to overwrite immutable asset: ${target.absolutePath}")
+        }
         targetDir.mkdirs()
-        val modes = mutableListOf<Pair<File, AssetCopyMode>>()
-        frozen.listFiles().orEmpty().sortedBy { it.name }.forEach { source ->
-            val target = File(targetDir, source.name)
-            if (source.isDirectory && source.name in IMMUTABLE_ASSET_DIRECTORY_NAMES) {
-                copyImmutableAssetTree(source, target, modes)
-            } else if (source.isDirectory) {
-                if (!source.copyRecursively(target = target, overwrite = true)) {
-                    throw IOException("Unable to copy note directory: ${source.absolutePath}")
-                }
-            } else if (source.isFile) {
-                source.copyTo(target, overwrite = true)
+        val modes = mutableListOf<Pair<String, AssetCopyMode>>()
+        var files = 0
+        frozen.entries.forEach { entry ->
+            val target = File(targetDir, entry.path)
+            if (entry is FrozenNoteFiles.Entry.EmptyDirectory) {
+                target.mkdirs()
+                return@forEach
             }
+            files += 1
+            target.parentFile?.mkdirs()
+            if (entry is FrozenNoteFiles.Entry.Held && isAsset(entry) && entry.original.isFile) {
+                val mode = try {
+                    immutableAssetCopier(entry.original, target)
+                } catch (error: IOException) {
+                    // Collected since the capture: the held descriptor still has the bytes. Any
+                    // other failure (no space, say) is the copy's failure.
+                    if (entry.original.isFile) throw error
+                    target.delete()
+                    null
+                }
+                if (mode != null) {
+                    modes += entry.path to mode
+                    return@forEach
+                }
+            }
+            frozen.open(entry).use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
         }
         val fallbacks = modes.filter { it.second == AssetCopyMode.COPY }
         val linked = modes.size - fallbacks.size
@@ -209,38 +224,10 @@ class NoteContentFileStore(
             operation = "noteCopy",
             noteId = targetNoteId,
             linked = linked,
-            copied = frozen.walkTopDown().count { it.isFile } - linked,
+            copied = files - linked,
             fallbacks = fallbacks.size,
-            firstFallback = fallbacks.firstOrNull()?.first?.relativeTo(frozen)?.invariantSeparatorsPath,
+            firstFallback = fallbacks.firstOrNull()?.first,
         )
-    }
-
-    private fun preflightImmutableAssetTargets(sourceDir: File, targetDir: File) {
-        IMMUTABLE_ASSET_DIRECTORY_NAMES.forEach { directoryName ->
-            val sourceAssetDir = File(sourceDir, directoryName)
-            if (!sourceAssetDir.isDirectory) return@forEach
-            sourceAssetDir.walkTopDown().filter { it.isFile }.forEach { sourceAsset ->
-                val relativePath = sourceAsset.relativeTo(sourceAssetDir)
-                val targetAsset = File(File(targetDir, directoryName), relativePath.path)
-                if (targetAsset.exists()) {
-                    throw IOException("Refusing to overwrite immutable asset: ${targetAsset.absolutePath}")
-                }
-            }
-        }
-    }
-
-    private fun copyImmutableAssetTree(sourceDir: File, targetDir: File, modes: MutableList<Pair<File, AssetCopyMode>>) {
-        targetDir.mkdirs()
-        sourceDir.listFiles().orEmpty().sortedBy { it.name }.forEach { source ->
-            val target = File(targetDir, source.name)
-            if (source.isDirectory) {
-                copyImmutableAssetTree(source, target, modes)
-            } else if (source.isFile && source.isImmutableNoteAssetFile()) {
-                modes += source to immutableAssetCopier(source, target)
-            } else if (source.isFile) {
-                source.copyTo(target, overwrite = false)
-            }
-        }
     }
 
     internal companion object {

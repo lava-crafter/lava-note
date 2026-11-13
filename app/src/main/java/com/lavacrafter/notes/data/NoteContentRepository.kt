@@ -967,35 +967,28 @@ class NoteContentRepository(
      */
     override suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = withContext(Dispatchers.IO) {
         fileStore.requireDistinctNotes(sourceNoteId, targetNoteId)
-        val frozen = noteFileFreezer.newFrozenDir()
-        try {
-            val captured = mutexFor(sourceNoteId).readLocked {
-                noteFileFreezer.freeze(sourceNoteId, frozen, NoteFileFreezer.Scope.COPY)
-            }
-            if (captured != null) {
-                mutexFor(targetNoteId).withLock { fileStore.copyFrozenNoteFiles(frozen, targetNoteId) }
-            }
-        } finally {
-            noteFileFreezer.discard(frozen)
+        val frozen = mutexFor(sourceNoteId).readLocked {
+            noteFileFreezer.freeze(sourceNoteId, NoteFileFreezer.Scope.COPY)
+        }
+        frozen?.use {
+            mutexFor(targetNoteId).withLock { fileStore.copyFrozenNoteFiles(it, targetNoteId) }
         }
         strokeIdsReservedForBranches.remove(targetNoteId)
         Unit
     }
 
     /** A7: captured under the note's lock; [read] (packing a backup) runs after it is released. */
-    override suspend fun <T> readFrozenNoteFiles(noteId: Long, read: suspend (File) -> T): T? {
-        var frozen: File? = null
+    override suspend fun <T> readFrozenNoteFiles(noteId: Long, read: suspend (FrozenNoteFiles) -> T): T? {
+        // Captured and handed over in one block: a cancellation on the way out of withContext
+        // would otherwise leave open files nobody closes.
+        var frozen: FrozenNoteFiles? = null
         try {
-            // Created and captured in one block, so a cancellation cannot leave a directory the
-            // finally below does not know about.
-            val captured = withContext(Dispatchers.IO) {
-                val directory = noteFileFreezer.newFrozenDir().also { frozen = it }
-                mutexFor(noteId).readLocked { noteFileFreezer.freeze(noteId, directory, NoteFileFreezer.Scope.BACKUP) }
-                    ?.let { directory }
+            withContext(Dispatchers.IO) {
+                frozen = mutexFor(noteId).readLocked { noteFileFreezer.freeze(noteId, NoteFileFreezer.Scope.BACKUP) }
             }
-            return if (captured == null) null else read(captured)
+            return frozen?.let { read(it) }
         } finally {
-            frozen?.let { withContext(NonCancellable + Dispatchers.IO) { noteFileFreezer.discard(it) } }
+            frozen?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } }
         }
     }
 

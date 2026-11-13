@@ -334,6 +334,29 @@ class StorageBaselineDeviceTest {
                     assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
                 )
             }
+            // #141 PR4: a backup or a note copy holds the note's lock only for the capture. Keep a
+            // 100-page PDF in the note so its largest file is an asset.
+            repository.importPdf(noteId, branch, Uri.fromFile(pdf(100)), insertAtPageIndex = null)
+            val captureIds = current().map { it.pageId }
+            measure("capture-note", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.readFrozenNoteFiles(noteId) { }
+            }
+            measure("capture-and-pack", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.readFrozenNoteFiles(noteId) { frozen ->
+                    val sink = object : java.io.OutputStream() {
+                        override fun write(b: Int) = Unit
+                        override fun write(b: ByteArray, off: Int, len: Int) = Unit
+                    }
+                    frozen.entries.filterNot { it is FrozenNoteFiles.Entry.EmptyDirectory }
+                        .forEach { entry -> frozen.open(entry).use { it.copyTo(sink) } }
+                }
+            }
+            measure("copy-note", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                val target = System.nanoTime() and Long.MAX_VALUE
+                noteIds += target
+                repository.copyNoteFiles(noteId, target)
+            }
+            emit("note-size", "pages" to pageCount, "bytes" to fileStore.noteDir(noteId).walkTopDown().filter { it.isFile }.sumOf { it.length() })
         }
     }
 

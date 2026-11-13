@@ -138,8 +138,13 @@ class StorageSmokeRestartTest {
         waitPages(noteId, "move ${beforeMove[0]} below ${beforeMove[1]}") { it[0] == beforeMove[1] && it[1] == beforeMove[0] }
         composeRule.waitForIdle()
 
+        // The app's repository, as AppContainer wires it: each note is captured under its lock (#141 PR4).
+        val appRepository = (fixture.context.applicationContext as com.lavacrafter.notes.LavaNoteApplication)
+            .appContainer.noteContentRepository
         val bytes = runBlocking {
-            ByteArrayOutputStream().also { NoteLibraryBackupService(fixture.context).exportTo(it) }.toByteArray()
+            ByteArrayOutputStream().also {
+                NoteLibraryBackupService(fixture.context, noteFiles = appRepository).exportTo(it)
+            }.toByteArray()
         }
         val imported = runBlocking {
             NoteLibraryBackupService(fixture.context).importFrom(ByteArrayInputStream(bytes))
