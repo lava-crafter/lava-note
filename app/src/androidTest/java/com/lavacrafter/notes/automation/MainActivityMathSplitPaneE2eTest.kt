@@ -2,7 +2,6 @@ package com.lavacrafter.notes.automation
 
 import android.graphics.Bitmap
 import android.graphics.RectF
-import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.lifecycle.ViewModelProvider
@@ -31,7 +30,6 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -43,11 +41,9 @@ import java.io.File
  */
 @LargeTest
 class MainActivityMathSplitPaneE2eTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
-    private val driver by lazy { MathE2eDriver(compose, "math-c3-split") }
+    @get:Rule(order = 0) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-c3-split")
     private val context get() = driver.context
-
-    @Before fun keepScreenOn() = driver.keepScreenOn()
 
     private fun GeoObject.text(key: String) = exactValue(key)?.takeIf { it.status == MathCalculationStatus.EXACT }?.exactDisplayText()
 
@@ -98,20 +94,14 @@ class MainActivityMathSplitPaneE2eTest {
         val topBounds = canvasWidgetScreenBounds(embed.id, pane = 0)
         val before = crop(screenBitmap(), topBounds)
 
-        // The bottom pane is focused with a finger tap on an empty spot of it, opens the math page
-        // through its own menu, and A is edited there with a real tap and typing.
-        val bottom = canvasWidgetScreenBounds(embed.id, pane = 1)
-        tap(androidx.compose.ui.geometry.Offset(120f, bottom.top - 200f), android.view.MotionEvent.TOOL_TYPE_FINGER)
-        android.os.SystemClock.sleep(1_000)
-        File(out, "focus.txt").writeText("new=$newPane focused=${workspace.state.value.focusedPaneId} panes=${workspace.state.value.panes.keys} tap=${bottom.top - 200f}")
-        compose.waitUntil(15_000) { runCatching { workspace.state.value.focusedPaneId == newPane }.getOrDefault(false) }
-        compose.waitUntil(15_000) {
-            compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes()
-                .any { it.layoutInfo.coordinates.positionOnScreen().y > topBounds.bottom }
-        }
+        // The new pane takes focus, and the workspace's single toolbar (drawn at the top, not inside
+        // a pane) now belongs to it: its menu opens the bottom pane's math page, where A is edited
+        // with a real tap and typing.
+        compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == newPane }
+        assertEquals(1, compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes().size)
         screenshot("2-bottom-focused.png")
         openMathWorkspaceFromCanvasMenu()
-        try { compose.waitUntil(30_000) { shownCanvasCount() == 1 } } catch (e: Throwable) { screenshot("stuck-bottom-math.png"); throw e }
+        compose.waitUntil(30_000) { mathPageShows(a) }
         var last = screenOf(a, a.firstPoint().x, a.firstPoint().y)
         for (i in 0 until 30) {
             android.os.SystemClock.sleep(200)
@@ -123,6 +113,7 @@ class MainActivityMathSplitPaneE2eTest {
         waitText(R.string.math_confirm_changes)
         type(R.string.math_x, "1/5")
         waitEnabled(R.string.math_confirm_changes)
+        screenshot("3-editing.png")
         clickText(R.string.math_confirm_changes)
         compose.waitUntil(30_000) { runCatching { source().getValue(1).geoObjects.single().text("x") == "1/5" }.getOrDefault(false) }
         waitKeyboardClosed()
@@ -133,7 +124,7 @@ class MainActivityMathSplitPaneE2eTest {
         }
         assertEquals(topBounds, canvasWidgetScreenBounds(embed.id, pane = 0))
         assertEquals(embed.bounds, fixture.mathWidgets(noteId).single().bounds)
-        screenshot("3-edited-in-other-pane.png")
+        screenshot("4-edited-in-other-pane.png")
         File(out, "result.txt").writeText("embed=${embed.id} topBounds=$topBounds source.x=${source().getValue(1).geoObjects.single().text("x")}")
     }
 

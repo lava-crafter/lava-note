@@ -29,7 +29,6 @@ import com.lavacrafter.notes.math.normalizeMathWorkspaceWidget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import kotlin.math.abs
@@ -44,11 +43,9 @@ import kotlin.math.sqrt
  */
 @LargeTest
 class MainActivityMathEmbedProductionE2eTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
-    private val driver by lazy { MathE2eDriver(compose, "math-c3-embed") }
+    @get:Rule(order = 0) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-c3-embed")
     private val context get() = driver.context
-
-    @Before fun keepScreenOn() = driver.keepScreenOn()
 
     private fun GeoObject.text(key: String) = exactValue(key)?.takeIf { it.status == MathCalculationStatus.EXACT }?.exactDisplayText()
 

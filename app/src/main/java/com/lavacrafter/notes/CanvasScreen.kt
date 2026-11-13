@@ -2137,6 +2137,15 @@ internal fun CanvasScreen(
                 val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
                 onPreviewPathUpdated(previewResult)
                 documentState.replaceMathWidgets(upsertResult.widgets)
+                documentState.recordMathPersisted(documentState.materializedPageIds(), upsertResult.widgets)
+                // Placing an embed (or re-placing the one being edited) is undoable like a paste or a transform.
+                val placed = upsertResult.widgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                val previous = latestWidgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                when {
+                    placed == null || placed == previous -> Unit
+                    previous == null -> historyController.addUndoAction(HistoryAction.AddMathWidgets(listOf(placed)))
+                    else -> historyController.addUndoAction(HistoryAction.ReplaceMathWidgets(listOf(previous), listOf(placed)))
+                }
                 val insertedWidgets = mathController.currentMainNoteWidgets()
                 selectedMathWidgetIndex = insertedWidgets
                     .indexOfFirst { it.id == upsertResult.selectedWidgetId }
@@ -3366,14 +3375,14 @@ internal fun CanvasScreen(
                 },
                 onCreateMathWidgets = { newWidgets ->
                     val storedPageIndex = notePageIndexToStoredMathPageIndex(currentPageIndex)
-                    mathController.addMathWidgets(
-                        newWidgets.map { widget ->
-                            widget.copy(
-                                pageIndex = storedPageIndex,
-                                storageRole = MathWidgetStorageRole.NOTE_PAGE,
-                            )
-                        },
-                    )
+                    val added = newWidgets.map { widget ->
+                        widget.copy(
+                            pageIndex = storedPageIndex,
+                            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+                        )
+                    }
+                    mathController.addMathWidgets(added)
+                    if (added.isNotEmpty()) historyController.addUndoAction(HistoryAction.AddMathWidgets(added))
                     setMathSelectionPreview(null)
                     mathOverlayBridge.onWidgetsChanged()
                     persistMathWidgets()

@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Runs androidTest classes on a real device and collects what each run leaves behind.
+
+    tools/device-test/run_e2e.py MainActivityMathSplitPaneE2eTest
+    tools/device-test/run_e2e.py --no-build A#prepare @force-stop A#verify
+    tools/device-test/run_e2e.py :math :absent :recovery
+
+Each argument is one step, run in order:
+
+    Class[#method]   simple names are taken from com.lavacrafter.notes.automation
+    !Class#method    a test whose expected outcome is the death of the app process
+    @force-stop      stop the app (host process death between two tests)
+    @uninstall-plugin / @install-plugin   remove or reinstall the debug math plugin
+    :group           a named list of steps (see GROUPS)
+
+Each test step runs on its own, under a time limit, with the device kept awake in portrait and
+its settings restored afterwards (the plugin is reinstalled if a run removed it). Per test step,
+the artifacts directory gets:
+
+    <Step>/instrument.txt  runner output         <Step>/logcat.txt  logcat of that run
+    <Step>/e2e/...         files the test wrote under files/e2e/ (MathE2eDriver writes
+                           failure-<test>.png/.txt/-semantics.txt there when a test fails)
+    <Step>/timeout.png     screen, and a thread dump in logcat, when the time limit hit
+
+plus results.json. The device is probed first, so a dropped (wireless) adb link fails fast.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+
+spec = importlib.util.spec_from_file_location("device_run", Path(__file__).with_name("run.py"))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+DEFAULT_PACKAGE = "com.lavacrafter.notes.automation"
+PLUGIN_PACKAGE = "com.lavacrafter.math.plugin.debug"
+PLUGIN_ROOT = runner.ROOT.parent / "lava_math_plugin"
+PLUGIN_APK = PLUGIN_ROOT / "app/build/outputs/apk/debug/app-debug.apk"
+N = "com.lavacrafter.notes."
+GROUPS = {
+    # Math device tests that need the plugin (the C2 joint group plus the C3 production tests).
+    "math": [N + f"math.{c}" for c in (
+        "MathConstructionSolveDeviceTest", "MathEditorSelectionSyncDeviceTest", "MathExactConstraintsDeviceTest",
+        "MathExactGeometryDeviceTest", "MathExactLabelsScreenDeviceTest", "MathExactSixExamplesDeviceTest",
+        "MathFunctionColdExportDeviceTest", "MathFunctionInputDeviceTest", "MathInputClientDeviceTest",
+        "MathLiveFunctionDeviceTest", "MathMigrationBaselineDeviceTest", "MathNumericEditorDeviceTest",
+        "MathPageNavigationDeviceTest", "MathPaperDeviceIntegrationTest")] +
+        [N + f"pluginpoc.{c}" for c in (
+            "MathPluginComputeDeviceTest", "MathPluginExactDeviceTest", "MathPluginPocDeviceTest", "MathPluginRenderingDeviceTest")] +
+        [N + f"automation.{c}" for c in ("MainActivityMathEmbedSelectionE2eTest", "MainActivityMathExactCanvasE2eTest")] +
+        [":c3"],
+    "c3": [f"MainActivityMath{c}E2eTest" for c in (
+        "ProductionEntry", "EmbedProduction", "SplitPane", "CanvasEditor", "UndoRedo", "Lifecycle", "DataLifecycle", "HighFrequency")],
+    # Without the plugin installed; it is reinstalled afterwards.
+    "absent": ["@uninstall-plugin"] + [N + c for c in (
+        "pluginpoc.MathPluginAbsentDeviceTest", "math.MathFunctionOfflineDeviceTest", "math.MathNumericEditorOfflineDeviceTest",
+        "math.MathFunctionExportOfflineDeviceTest", "math.MathConstructionOfflineDeviceTest",
+        "automation.MainActivityMathPluginAbsentE2eTest")] + ["@install-plugin"],
+    # The app process dies inside a document commit, then a new process recovers.
+    "recovery": [f"!{N}pluginpoc.PluginDocumentRecoveryDeviceTest#killBeforeCommit",
+                 f"{N}pluginpoc.PluginDocumentRecoveryDeviceTest#verifyBeforeCommit",
+                 f"!{N}pluginpoc.PluginDocumentRecoveryDeviceTest#killAfterCommit",
+                 f"{N}pluginpoc.PluginDocumentRecoveryDeviceTest#verifyAfterCommit",
+                 "!MainActivityMathProcessDeathE2eTest#killWhileSaving",
+                 "MainActivityMathProcessDeathE2eTest#reopenAfterProcessDeath"],
+}
+REMOTE_E2E = f"/sdcard/Android/data/{runner.APP_PACKAGE}/files/e2e"
+# Frames from the framework and libraries add nothing when reading why a test failed.
+NOISE_FRAME = re.compile(r"^\s+at (androidx\.|org\.junit\.|java\.|android\.|kotlin\.|kotlinx\.|dalvik\.|com\.android\.)")
+
+
+def qualify(test: str) -> str:
+    """`Name` or `Name#method` gets the automation package unless already qualified."""
+    name = test.split("#", 1)[0]
+    return test if "." in name else f"{DEFAULT_PACKAGE}.{test}"
+
+
+def expand(steps: list[str], seen: tuple[str, ...] = ()) -> list[str]:
+    """Named groups replaced by their steps (recursively); test names qualified."""
+    out = []
+    for step in steps:
+        if step.startswith(":"):
+            name = step[1:]
+            if name not in GROUPS or name in seen:
+                raise SystemExit(f"unknown or recursive group {step}")
+            out += expand(GROUPS[name], seen + (name,))
+        elif step.startswith("@"):
+            out.append(step)
+        elif step.startswith("!"):
+            out.append("!" + qualify(step[1:]))
+        else:
+            out.append(qualify(step))
+    return out
+
+
+def summarize(transcript: str) -> tuple[bool, str]:
+    """(passed, short text): the OK line, or the failures without framework frames."""
+    ok = re.search(r"^OK \(.*\)$", transcript, re.MULTILINE)
+    if ok and "FAILURES!!!" not in transcript:
+        return True, ok.group(0)
+    start = transcript.find("There w")
+    body = transcript[start:] if start >= 0 else transcript[-3000:]
+    lines = [line for line in body.splitlines() if not NOISE_FRAME.match(line)]
+    return False, "\n".join(lines[:60]).strip() or "(no runner output)"
+
+
+def responsive(adb: str, serial: str, timeout: float = 15) -> bool:
+    try:
+        return runner.command(adb, serial, "shell", "echo", "ok", check=False, timeout=timeout).stdout.strip() == "ok"
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def default_serial(adb: str) -> str:
+    serial = os.environ.get("ANDROID_SERIAL")
+    if serial:
+        return serial
+    listed = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=15).stdout.splitlines()[1:]
+    devices = [line.split()[0] for line in listed if line.strip().endswith("device")]
+    if len(devices) != 1:
+        raise SystemExit(f"pass --serial: adb lists {len(devices)} devices")
+    return devices[0]
+
+
+def build(plugin: bool) -> None:
+    """Builds without a device, so a missing device never stalls inside Gradle's installer."""
+    subprocess.run(["./gradlew", "-q", ":app:assembleDebug", ":app:assembleDebugAndroidTest"], cwd=runner.ROOT, check=True)
+    if plugin:
+        subprocess.run(["./gradlew", "-q", ":app:assembleDebug"], cwd=PLUGIN_ROOT, check=True)
+
+
+def plugin_installed(adb: str, serial: str) -> bool:
+    listed = runner.command(adb, serial, "shell", "pm", "list", "packages", "--user", "0", PLUGIN_PACKAGE, check=False, timeout=30).stdout
+    return f"package:{PLUGIN_PACKAGE}" in listed.split()
+
+
+def install_plugin(adb: str, serial: str) -> None:
+    result = runner.command(adb, serial, "install", "-r", "-t", str(PLUGIN_APK), check=False, timeout=300)
+    if result.returncode != 0 or "Success" not in result.stdout:
+        raise RuntimeError(f"install {PLUGIN_APK} failed:\n{result.stdout}{result.stderr}")
+
+
+def run_action(adb: str, serial: str, step: str) -> dict:
+    started = time.monotonic()
+    if step == "@force-stop":
+        ok = runner.command(adb, serial, "shell", "am", "force-stop", runner.APP_PACKAGE, check=False, timeout=30).returncode == 0
+    elif step == "@uninstall-plugin":
+        runner.command(adb, serial, "uninstall", PLUGIN_PACKAGE, check=False, timeout=120)
+        ok = not plugin_installed(adb, serial)
+    elif step == "@install-plugin":
+        install_plugin(adb, serial)
+        ok = plugin_installed(adb, serial)
+    else:
+        raise SystemExit(f"unknown step {step}")
+    return {"test": step, "passed": ok, "timedOut": False, "seconds": round(time.monotonic() - started, 1),
+            "summary": "" if ok else f"{step} failed", "crashLines": [], "files": []}
+
+
+def install(adb: str, serial: str) -> None:
+    for apk in (runner.APP_APK, runner.TEST_APK):
+        result = runner.command(adb, serial, "install", "-r", "-t", str(apk), check=False, timeout=300)
+        if result.returncode != 0 or "Success" not in result.stdout:
+            raise RuntimeError(f"install {apk.name} failed:\n{result.stdout}{result.stderr}")
+
+
+def expected_death(transcript: str) -> bool:
+    return "Process crashed" in transcript
+
+
+def run_class(adb: str, serial: str, test: str, out: Path, run_id: str, timeout: float, expect_death: bool = False) -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    runner.command(adb, serial, "shell", "rm", "-rf", REMOTE_E2E, check=False, timeout=30)
+    runner.command(adb, serial, "logcat", "-c", check=False, timeout=30)
+    args = ["shell", "am", "instrument", "-w", "-e", "runId", run_id, "-e", "class", test,
+            f"{runner.TEST_PACKAGE}/{runner.RUNNER}"]
+    started = time.monotonic()
+    timed_out = False
+    try:
+        result = runner.command(adb, serial, *args, check=False, timeout=timeout)
+        transcript = result.stdout + result.stderr
+    except subprocess.TimeoutExpired as expired:
+        timed_out = True
+        partial = expired.stdout or b""
+        transcript = (partial.decode(errors="replace") if isinstance(partial, bytes) else partial) + \
+            f"\n[run_e2e] timed out after {timeout:.0f}s\n"
+        capture_hang(adb, serial, out)
+    (out / "instrument.txt").write_text(transcript, encoding="utf-8")
+    logcat = runner.command(adb, serial, "logcat", "-d", check=False, timeout=60)
+    (out / "logcat.txt").write_text(logcat.stdout, encoding="utf-8")
+    runner.command(adb, serial, "pull", REMOTE_E2E, str(out), check=False, timeout=120)
+    passed, summary = summarize(transcript)
+    if expect_death:
+        passed, summary = expected_death(transcript), ("app process died as expected" if expected_death(transcript) else summary)
+    crash = [line for line in logcat.stdout.splitlines() if "FATAL EXCEPTION" in line or "ANR in" in line]
+    files = sorted(str(p.relative_to(out)) for p in (out / "e2e").rglob("*") if p.is_file()) if (out / "e2e").is_dir() else []
+    return {"test": test, "passed": passed and not timed_out, "timedOut": timed_out,
+            "seconds": round(time.monotonic() - started, 1), "summary": summary, "crashLines": crash[:10], "files": files}
+
+
+def capture_hang(adb: str, serial: str, out: Path) -> None:
+    """What the screen and the app's threads look like when a run never finishes."""
+    with (out / "timeout.png").open("wb") as image:
+        subprocess.run([adb, "-s", serial, "exec-out", "screencap", "-p"], stdout=image, timeout=60, check=False)
+    pid = runner.command(adb, serial, "shell", "pidof", runner.APP_PACKAGE, check=False, timeout=30).stdout.strip()
+    if pid:
+        runner.command(adb, serial, "shell", "kill", "-3", pid, check=False, timeout=30)
+        time.sleep(3)
+    runner.command(adb, serial, "shell", "am", "force-stop", runner.APP_PACKAGE, check=False, timeout=30)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("steps", nargs="+", help="tests, @actions and :groups, in order (see above)")
+    parser.add_argument("--serial")
+    parser.add_argument("--artifacts", type=Path)
+    parser.add_argument("--no-build", action="store_true", help="install the APKs already built")
+    parser.add_argument("--no-install", action="store_true", help="use the APKs already on the device")
+    parser.add_argument("--timeout", type=float, default=600, help="seconds per class")
+    parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    args = parser.parse_args()
+
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    root = args.artifacts or runner.ROOT / "build/device-test" / stamp
+    root.mkdir(parents=True, exist_ok=True)
+    latest = runner.ROOT / "build/device-test/latest"
+    if args.artifacts is None:
+        latest.unlink(missing_ok=True)
+        latest.symlink_to(root.name)
+
+    steps = expand(args.steps)
+    adb, serial = args.adb, args.serial or default_serial(args.adb)
+    if not args.no_build and not args.no_install:
+        build(plugin="@install-plugin" in steps)
+    if not responsive(adb, serial):
+        print(f"device {serial} does not answer adb shell; reconnect it (wireless debugging may need re-pairing)", file=sys.stderr)
+        return 2
+    if not args.no_install:
+        install(adb, serial)
+
+    original = runner.snapshot_device_settings(adb, serial)
+    (root / "original-settings.json").write_text(json.dumps(original, indent=2), encoding="utf-8")
+    stop = threading.Event()
+
+    def awake():
+        while not stop.wait(15):
+            runner.command(adb, serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP", check=False, timeout=15)
+
+    results = []
+    plugin_present = plugin_installed(adb, serial)
+    try:
+        runner.prepare_device(adb, serial, keep_screen_awake=True, orientation="portrait", settings=original)
+        threading.Thread(target=awake, daemon=True).start()
+        for index, step in enumerate(steps, 1):
+            if step.startswith("@"):
+                result = run_action(adb, serial, step)
+                name = step
+            else:
+                test = step.removeprefix("!")
+                name = f"{index:02d}-" + test.rsplit(".", 1)[-1].replace("#", "-")
+                result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout, expect_death=step.startswith("!"))
+            results.append(result)
+            print(f"{'PASS' if result['passed'] else 'FAIL'} {name} ({result['seconds']}s)", flush=True)
+            if not result["passed"]:
+                print(result["summary"])
+            for line in result["crashLines"]:
+                print("  logcat:", line)
+            for file in result["files"]:
+                print("  ", root / name / file)
+    finally:
+        stop.set()
+        if plugin_present and not plugin_installed(adb, serial):
+            install_plugin(adb, serial)
+        restored = runner.restore_device_settings(adb, serial, original)
+        (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored}, indent=2), encoding="utf-8")
+    passed = sum(r["passed"] for r in results if not r["test"].startswith("@"))
+    tests = sum(not r["test"].startswith("@") for r in results)
+    print(f"{passed}/{tests} test steps passed; artifacts: {root}")
+    return 0 if results and all(r["passed"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -230,6 +230,21 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             .mapTo(linkedSetOf(), PageContentData::pageId)
     }
 
+    /**
+     * The math of [pageIds] has been handed to storage as [widgets]. Later edits are compared with
+     * what is saved, not with what was loaded: otherwise undoing an addition (or redoing a deletion)
+     * returns the page to its loaded state, it is no longer "changed", and the removal is never saved.
+     */
+    fun recordMathPersisted(pageIds: Set<Long>, widgets: List<MathWidget>) {
+        if (lastMaterializedManifest == null || pageIds.isEmpty()) return
+        val pagesById = pageContents.associateBy(PageContentData::pageId)
+        lastMaterializedSnapshots = lastMaterializedSnapshots.map { snapshot ->
+            val page = pagesById[snapshot.pageId]
+            if (snapshot.pageId !in pageIds || page == null) snapshot
+            else snapshot.copy(mathWidgets = widgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) })
+        }
+    }
+
     fun clearHeavyweightState() {
         invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) { drawingData.strokes.clear() }

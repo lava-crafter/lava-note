@@ -12,12 +12,14 @@ import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.printToString
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
@@ -28,23 +30,47 @@ import com.lavacrafter.notes.canvas.scene.CanvasDocumentContentView
 import com.lavacrafter.notes.math.MathOverlayView
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.contentToDocument
+import kotlinx.coroutines.flow.first
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import java.io.File
 
 /**
  * Real input for the C3 production-entry tests on MainActivity: stylus and finger events injected
  * through the system, taps at a node's on-screen position, and text committed through the focused
  * view's input connection the way a soft keyboard commits it.
+ *
+ * Also a rule, ordered inside the compose rule (`@get:Rule(order = 1)`), so it runs while the
+ * activity is still up: it keeps the screen on, and on a failure saves a screenshot, the semantics
+ * trees and the stack trace to `files/e2e/<outDirName>/`, which `scripts/device-test.sh` pulls.
  */
 class MathE2eDriver(
     private val compose: AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>,
     outDirName: String,
-) {
+) : TestWatcher() {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     val context get() = instrumentation.targetContext
-    val out by lazy { File(context.getExternalFilesDir(null), outDirName).apply { mkdirs() } }
+    val out by lazy { File(context.getExternalFilesDir(null), "e2e/$outDirName").apply { mkdirs() } }
     fun label(id: Int) = context.getString(id)
+    val composeRule get() = compose
 
-    fun keepScreenOn() = instrumentation.runOnMainSync {
+    override fun starting(description: Description) = keepScreenOn()
+
+    override fun failed(e: Throwable, description: Description) {
+        val name = "failure-${description.methodName}"
+        runCatching { File(out, "$name.txt").writeText(e.stackTraceToString()) }
+        runCatching {
+            val image = instrumentation.uiAutomation.takeScreenshot() ?: return@runCatching
+            try { File(out, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { image.recycle() }
+        }
+        runCatching {
+            val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true)
+            val count = roots.fetchSemanticsNodes().size
+            File(out, "$name-semantics.txt").writeText((0 until count).joinToString("\n\n") { roots[it].printToString(Int.MAX_VALUE) })
+        }
+    }
+
+    private fun keepScreenOn() = instrumentation.runOnMainSync {
         compose.activity.setShowWhenLocked(true); compose.activity.setTurnScreenOn(true)
         compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -71,6 +97,13 @@ class MathE2eDriver(
         compose.waitForIdle()
     }
 
+    /** A press held for [millis] without moving (long press). */
+    fun hold(at: Offset, millis: Long, toolType: Int = MotionEvent.TOOL_TYPE_FINGER) {
+        val down = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_DOWN, at, down, toolType); SystemClock.sleep(millis); inject(MotionEvent.ACTION_UP, at, down, toolType)
+        compose.waitForIdle()
+    }
+
     /** A stylus (or finger) path through [points], sampled like a real stroke. */
     fun drag(points: List<Offset>, toolType: Int = MotionEvent.TOOL_TYPE_STYLUS) {
         require(points.size >= 2)
@@ -87,8 +120,12 @@ class MathE2eDriver(
         compose.waitForIdle()
     }
 
-    /** Taps once the node has stopped moving (bars slide while the keyboard closes). */
+    /**
+     * Taps once the node has stopped moving (bars slide while the keyboard closes). A node under
+     * the keyboard is reached the way a user reaches it: the keyboard is closed first.
+     */
     fun tapNode(node: SemanticsNodeInteraction) {
+        if (underKeyboard(node.fetchSemanticsNode())) hideKeyboard()
         var last = node.fetchSemanticsNode().layoutInfo.coordinates.positionOnScreen()
         repeat(20) {
             SystemClock.sleep(150)
@@ -128,13 +165,11 @@ class MathE2eDriver(
         compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    fun waitText(id: Int, timeoutMs: Long = 20_000) = try {
+    fun waitText(id: Int, timeoutMs: Long = 20_000) =
         compose.waitUntil(timeoutMs) { compose.onAllNodesWithText(label(id)).fetchSemanticsNodes().isNotEmpty() }
-    } catch (e: Throwable) { screenshot("stuck-text-${context.resources.getResourceEntryName(id)}.png"); throw e }
 
-    fun waitEnabled(id: Int) = try {
+    fun waitEnabled(id: Int) =
         compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false) }
-    } catch (e: Throwable) { screenshot("stuck-enabled-${context.resources.getResourceEntryName(id)}.png"); throw e }
 
     fun waitTagEnabled(tag: String) = compose.waitUntil(20_000) {
         runCatching { compose.onNodeWithTag(tag).assertIsEnabled(); true }.getOrDefault(false)
@@ -151,6 +186,24 @@ class MathE2eDriver(
 
     fun waitKeyboardClosed() = compose.waitUntil(5_000) { !imeVisible() }
 
+    /** System Back, which closes a shown keyboard (and only that while it is shown). */
+    fun hideKeyboard() {
+        if (!imeVisible()) return
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        waitKeyboardClosed()
+    }
+
+    private fun underKeyboard(node: SemanticsNode): Boolean {
+        var keyboardTop = Int.MAX_VALUE
+        instrumentation.runOnMainSync {
+            val decor = compose.activity.window.decorView
+            val ime = androidx.core.view.ViewCompat.getRootWindowInsets(decor)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
+            if (ime != null && ime.bottom > 0) keyboardTop = IntArray(2).also(decor::getLocationOnScreen)[1] + decor.height - ime.bottom
+        }
+        val center = node.layoutInfo.coordinates.positionOnScreen().y + node.layoutInfo.coordinates.size.height / 2f
+        return center > keyboardTop
+    }
+
     fun openNote(noteId: Long) {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
         tapNode(compose.onNodeWithTag("library-entry:note:$noteId"))
@@ -162,14 +215,69 @@ class MathE2eDriver(
             compose.onAllNodesWithText(label(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
     }
 
-    /** The canvas menu of the lowest pane (with one pane, its only menu). */
+    /** The canvas menu, which belongs to the focused pane (the workspace draws one toolbar for it). */
     fun openMathWorkspaceFromCanvasMenu() {
-        val more = compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes()
-            .maxBy { it.layoutInfo.coordinates.positionOnScreen().y }
-        tapSemantics(more)
+        tapSemantics(compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes().single())
         waitText(R.string.canvas_menu_math_workspace)
         clickText(R.string.canvas_menu_math_workspace)
         waitText(R.string.math_toolbar_point)
+    }
+
+    /** The menu entry for [id] (an open dropdown shows it last, above the button showing the current choice). */
+    fun clickMenuItem(id: Int) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(id)).fetchSemanticsNodes().isNotEmpty() }
+        tapSemantics(compose.onAllNodesWithText(label(id)).fetchSemanticsNodes().last())
+    }
+
+    /**
+     * Puts the canvas "math editor" on the toolbar (it is not a default action), keeping the toolbar
+     * narrow enough for a phone; returns the previous configuration for [restoreToolbar].
+     */
+    fun showMathEditorOnToolbar(): com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig = kotlinx.coroutines.runBlocking {
+        val preferences = com.lavacrafter.notes.data.AppPreferences(context)
+        val previous = preferences.toolbarConfig.first()
+        preferences.setToolbarConfig(previous.copy(schemaVersion = com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig.CURRENT_SCHEMA_VERSION,
+            visibleActions = listOf("PEN", "ERASER", "LASSO", "MATH_EDITOR", "UNDO", "REDO").map(com.lavacrafter.notes.ui.toolbar.ToolbarAction::valueOf)))
+        previous
+    }
+
+    fun restoreToolbar(config: com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig) = kotlinx.coroutines.runBlocking {
+        com.lavacrafter.notes.data.AppPreferences(context).setToolbarConfig(config)
+    }
+
+    /**
+     * The canvas math editor (toolbar), which places functions on the note page: the equation is
+     * typed, Add to page waits until the plugin has validated it, then the editor closes.
+     */
+    fun addFunctionWithCanvasEditor(raw: String) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(AutomationTags.canvasActionMathEditor).fetchSemanticsNodes().isNotEmpty() }
+        // A tap while the canvas is still settling can be dropped; the editor is then tapped open again.
+        repeat(3) {
+            if (compose.onAllNodesWithText(label(R.string.math_add_to_page)).fetchSemanticsNodes().isNotEmpty()) return@repeat
+            tapNode(compose.onNodeWithTag(AutomationTags.canvasActionMathEditor))
+            runCatching { waitText(R.string.math_add_to_page, 5_000) }
+        }
+        waitText(R.string.math_add_to_page)
+        type(R.string.math_latex_equation, raw)
+        hideKeyboard()
+        waitEnabled(R.string.math_add_to_page)
+        clickText(R.string.math_add_to_page)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.math_add_to_page)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    fun undo() = tapNode(compose.onNodeWithTag(AutomationTags.canvasActionUndo))
+    fun redo() = tapNode(compose.onNodeWithTag(AutomationTags.canvasActionRedo))
+
+    /** Saved math of the note's default branch: page objects and embeds (workspace sources excluded). */
+    fun savedCanvasMath(noteId: Long): List<MathWidget> = kotlinx.coroutines.runBlocking {
+        com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager())
+            .loadMathWidgets(noteId, com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID)
+    }.filter { it.storageRole == com.lavacrafter.notes.math.MathWidgetStorageRole.NOTE_PAGE || it.isEmbedWidget() }
+
+    /** Runs a shell command as the shell user (force-stop, am start, ...). */
+    fun shell(command: String): String {
+        val fd = instrumentation.uiAutomation.executeShellCommand(command)
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use { it.readText() }
     }
 
     private fun <T : View> views(view: View, type: Class<T>): List<T> = when {
@@ -178,18 +286,33 @@ class MathE2eDriver(
         else -> emptyList()
     }
 
-    /** The shown math page overlay: the canvas keeps its own, hidden while the math page is shown. */
-    private fun mathOverlay(widgetId: Long? = null): MathOverlayView {
+    private fun MathOverlayView.holds(widget: MathWidget) =
+        mathWidgets.any { it.id == widget.id && it.workspacePageId == widget.workspacePageId }
+
+    /**
+     * The shown math page overlay. Canvases keep their own overlays (one per pane), so with a
+     * [widget] the overlay holding that math page widget is chosen; ids alone can repeat across them.
+     */
+    private fun mathOverlay(widget: MathWidget? = null): MathOverlayView {
         val shown = views(compose.activity.window.decorView, MathOverlayView::class.java).filter { it.isShown && it.width > 0 }
-        return (widgetId?.let { id -> shown.firstOrNull { overlay -> overlay.mathWidgets.any { it.id == id } } }
+        return (widget?.let { w -> shown.firstOrNull { it.holds(w) } }
             ?: shown.maxByOrNull { it.width.toLong() * it.height }) ?: error("no math overlay shown")
+    }
+
+    /** Whether a shown math page holds [widget] (the page is open in some pane). */
+    fun mathPageShows(widget: MathWidget): Boolean {
+        var result = false
+        instrumentation.runOnMainSync {
+            result = views(compose.activity.window.decorView, MathOverlayView::class.java).any { it.isShown && it.width > 0 && it.holds(widget) }
+        }
+        return result
     }
 
     /** Screen position of a content-space point of [widget] on the math page. */
     fun screenOf(widget: MathWidget, x: Double, y: Double): Offset {
         var result = Offset.Zero
         instrumentation.runOnMainSync {
-            val overlay = mathOverlay(widget.id)
+            val overlay = mathOverlay(widget)
             val location = IntArray(2).also(overlay::getLocationOnScreen)
             val screen = overlay.viewportTransform.documentToScreen(widget.contentToDocument(Offset(x.toFloat(), y.toFloat())))
             result = Offset(screen.x + location[0], screen.y + location[1])
@@ -213,6 +336,29 @@ class MathE2eDriver(
     private fun canvasViews(): List<CanvasDocumentContentView> =
         views(compose.activity.window.decorView, CanvasDocumentContentView::class.java).filter { it.isShown && it.width > 0 }
             .sortedBy { IntArray(2).also(it::getLocationOnScreen)[1] }
+
+    /** Prepared (Core-sampled) functions handed to each shown canvas, top to bottom. */
+    fun canvasPreparedFunctionCounts(): List<Int?> {
+        var counts = emptyList<Int?>()
+        instrumentation.runOnMainSync { counts = canvasViews().map { it.preparedFunctions?.functionCount } }
+        return counts
+    }
+
+    /**
+     * Dark (ink-coloured) pixels on the screen inside [left, top, right, bottom], sampled every
+     * second pixel: curves and strokes count, the page grid and background do not.
+     */
+    fun darkPixels(left: Int, top: Int, right: Int, bottom: Int): Int {
+        val screen = screenBitmap()
+        try {
+            var dark = 0
+            for (y in top until bottom.coerceAtMost(screen.height) step 2) for (x in left until right.coerceAtMost(screen.width) step 2) {
+                val p = screen.getPixel(x, y)
+                if (android.graphics.Color.red(p) < 90 && android.graphics.Color.green(p) < 90 && android.graphics.Color.blue(p) < 90) dark++
+            }
+            return dark
+        } finally { screen.recycle() }
+    }
 
     fun shownCanvasCount(): Int { var n = 0; instrumentation.runOnMainSync { n = canvasViews().size }; return n }
 
