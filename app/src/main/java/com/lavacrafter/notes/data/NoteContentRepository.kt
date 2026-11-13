@@ -33,6 +33,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -45,7 +46,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 class NoteContentRepository(
     private val context: Context,
     private val strokeManager: StrokeManager
-) : DocumentSource {
+) : DocumentSource, NoteFileSnapshots {
     /**
      * The repository uses a hybrid persistence strategy:
      * 1. Full Snapshot: Periodically saved as a compressed binary file (`snapshot.bin`).
@@ -94,6 +95,7 @@ class NoteContentRepository(
      */
     private val strokeIdsReservedForBranches = ConcurrentHashMap<Long, MutableSet<String>>()
     private val previewGenerator = NotePreviewGenerator(context, fileStore)
+    private val noteFileFreezer = NoteFileFreezer(fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
     private val liveDocumentSessions = ConcurrentHashMap<Long, MutableSet<PageBackedDocumentSession>>()
     private val retainedPageModels = RetainedPageModelPool()
@@ -161,7 +163,9 @@ class NoteContentRepository(
 
     /**
      * Every holder of a note's lock may write, so releasing it moves the note's write generation.
-     * Only document-session reads use [readLocked]; a session re-reads its manifest after a move.
+     * Only holders that cannot write use [readLocked]: document-session reads (a session re-reads
+     * its manifest after a move) and capturing the note's files, which decodes nothing and so
+     * never runs a snapshot recovery.
      */
     private class NoteLock(private val noteId: Long) {
         private val mutex = Mutex()
@@ -957,13 +961,42 @@ class NoteContentRepository(
         strokeIdsReservedForBranches.remove(noteId)
     }
 
-    override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
+    /**
+     * A7: the source is captured while its lock is held, so the copy never has half of a write;
+     * the copy itself runs after the lock is released, under the target's lock.
+     */
+    override suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = withContext(Dispatchers.IO) {
+        fileStore.requireDistinctNotes(sourceNoteId, targetNoteId)
+        val frozen = noteFileFreezer.newFrozenDir()
         try {
-            fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
+            val captured = mutexFor(sourceNoteId).readLocked {
+                noteFileFreezer.freeze(sourceNoteId, frozen, NoteFileFreezer.Scope.COPY)
+            }
+            if (captured != null) {
+                mutexFor(targetNoteId).withLock { fileStore.copyFrozenNoteFiles(frozen, targetNoteId) }
+            }
         } finally {
-            mutexFor(targetNoteId).markWritten()
+            noteFileFreezer.discard(frozen)
         }
         strokeIdsReservedForBranches.remove(targetNoteId)
+        Unit
+    }
+
+    /** A7: captured under the note's lock; [read] (packing a backup) runs after it is released. */
+    override suspend fun <T> readFrozenNoteFiles(noteId: Long, read: suspend (File) -> T): T? {
+        var frozen: File? = null
+        try {
+            // Created and captured in one block, so a cancellation cannot leave a directory the
+            // finally below does not know about.
+            val captured = withContext(Dispatchers.IO) {
+                val directory = noteFileFreezer.newFrozenDir().also { frozen = it }
+                mutexFor(noteId).readLocked { noteFileFreezer.freeze(noteId, directory, NoteFileFreezer.Scope.BACKUP) }
+                    ?.let { directory }
+            }
+            return if (captured == null) null else read(captured)
+        } finally {
+            frozen?.let { withContext(NonCancellable + Dispatchers.IO) { noteFileFreezer.discard(it) } }
+        }
     }
 
     /** The marker is installed before any legacy append and removed only after page publication. */

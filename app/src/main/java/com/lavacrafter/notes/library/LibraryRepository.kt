@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.PaperStyle
@@ -39,6 +40,8 @@ class LibraryRepository(
     private val clearPdfOverviewCache: (Long) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val newBatchId: () -> String = { UUID.randomUUID().toString() },
+    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so a copy is captured under the source's lock (A7). */
+    private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(contentFileStore),
 ) : LibraryPdfImportStore {
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val trashFolders: Flow<List<FolderEntity>> = noteDao.getTrashFolders()
@@ -506,7 +509,7 @@ class LibraryRepository(
         try {
             onTargetCreated(newId)
             val previewPath = withContext(ioDispatcher) {
-                contentFileStore.copyNoteFiles(note.id, newId)
+                noteFiles.copyNoteFiles(note.id, newId)
                 contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
             }
             database.withTransaction {

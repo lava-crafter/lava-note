@@ -305,8 +305,6 @@ enum class ImageImportAssetPolicy {
 interface NoteFileOperations {
     fun deleteNoteFiles(noteId: Long)
 
-    fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long)
-
     fun noteContentFileStore(): NoteContentFileStore? = null
 }
 

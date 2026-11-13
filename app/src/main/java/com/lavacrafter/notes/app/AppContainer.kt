@@ -54,10 +54,14 @@ class AppContainer(context: Context) {
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
     internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
+    val strokeManager = StrokeManager()
+    /** The only instance in the process: its per-note locks are what backups and copies wait for (A7). */
+    val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,
         fileStore = contentFileStore,
+        noteFiles = noteContentRepository,
     )
     private val libraryRepository = LibraryRepository(
         noteDao = noteDao,
@@ -65,10 +69,8 @@ class AppContainer(context: Context) {
         appPreferences = appPreferences,
         database = database,
         targetLifecycle = targetLifecycle,
+        noteFiles = noteContentRepository,
     )
-
-    val strokeManager = StrokeManager()
-    val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     val mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(noteContentRepository, workspaceRepository)
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,

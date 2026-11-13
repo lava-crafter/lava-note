@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
@@ -42,6 +43,8 @@ class NoteLibraryBackupService(
     private val fileStore: NoteContentFileStore = NoteContentFileStore(context),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so notes are captured under their lock (A7). */
+    private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(fileStore),
 ) {
     private val noteDao = database.noteDao()
     private val workspaceDao = database.workspaceDao()
@@ -117,12 +120,13 @@ class NoteLibraryBackupService(
             zipOutputStream.write(ProtoBuf.encodeToByteArray(NoteLibraryBackupManifest.serializer(), manifest))
             zipOutputStream.closeEntry()
 
+            // A7: each note is captured under its lock, then packed without holding it. Notes are
+            // independent, so one at a time keeps the scratch space to a single note.
             manifest.notes.forEach { note ->
-                val sourceDir = fileStore.noteDir(note.id)
-                if (sourceDir.exists()) {
+                noteFiles.readFrozenNoteFiles(note.id) { frozenDir ->
                     addFileTreeToZip(
                         zipOutputStream = zipOutputStream,
-                        source = sourceDir,
+                        source = frozenDir,
                         relativePath = "$NOTE_LIBRARY_BACKUP_NOTES_ROOT/${note.id}",
                     )
                 }
