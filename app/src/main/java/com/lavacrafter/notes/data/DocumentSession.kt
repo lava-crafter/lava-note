@@ -35,8 +35,10 @@ sealed interface DocumentPageState {
         val lastAccessSequence: Long,
     ) : DocumentPageState
     /**
-     * The page could not be loaded. Other pages are unaffected (A3). It is not retried until the
-     * manifest's content revision changes, e.g. after the repository rebuilt the damaged shard.
+     * The page could not be loaded. Other pages are unaffected (A3). A [StorageCorruptionException]
+     * is not retried until the manifest's content revision changes, e.g. after the repository
+     * rebuilt the damaged shard; any other exception is retried by the next demand. An [Error]
+     * is never recorded here: it propagates and leaves the page unloaded.
      */
     data class Failed(val cause: Throwable, val demandRevision: Long) : DocumentPageState
 }
@@ -351,8 +353,9 @@ internal class PageBackedDocumentSession(
                 } != null
             }
             if (alreadyReady) return@forEach
-            // Reading it again would fail the same way, on every demand, until something is written.
-            if (states[pageId] is DocumentPageState.Failed) return@forEach
+            // Damage reads the same way on every demand until something is written; anything else
+            // (an I/O error, a race with a write) may not, so the next demand tries it again.
+            if ((states[pageId] as? DocumentPageState.Failed)?.cause is StorageCorruptionException) return@forEach
             val loadStartedAt = probe?.now()
             val warm = publishIfOpen {
                 warmPages.remove(pageId)?.also { warm ->
@@ -390,7 +393,8 @@ internal class PageBackedDocumentSession(
                     )
                 }
             } catch (failure: Throwable) {
-                if (failure is CancellationException) {
+                // Out of memory and the like say nothing about the page: it is not marked Failed.
+                if (failure is CancellationException || failure is Error) {
                     synchronized(retirementLock) {
                         if (!closed) {
                             states[pageId] = DocumentPageState.Unloaded
