@@ -14,6 +14,8 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.PageStoreManifestSnapshot
+import com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore
 import com.lavacrafter.notes.data.PdfSourceInspector
 import com.lavacrafter.notes.data.PdfSourcePageSize
 import com.lavacrafter.notes.data.StorageWriteEvent
@@ -454,6 +456,19 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
             copyDir.deleteRecursively()
         }
         return differences
+    }
+
+    /** Replaces the page manifest with [transform] of it, as a different writer would have left it. */
+    fun rewriteManifest(transform: (PageStoreManifestSnapshot) -> PageStoreManifestSnapshot) {
+        val file = fileStore.branchPageManifestFile(noteId, branchId)
+        val manifest = BranchPageStore(fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, branchId)
+        RecoverableCompressedSnapshotStore(ProtoBuf).write(file, PageStoreManifestSnapshot.serializer(), transform(manifest))
+    }
+
+    /** The page's directory of shard files in the current generation. */
+    fun pageDir(pageId: Long): File {
+        val manifest = BranchPageStore(fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, branchId)
+        return File(File(fileStore.branchPageShardsDir(noteId, branchId), pageId.toString()), "g${manifest.storageGeneration}")
     }
 
     fun assertPageStoreMatchesLegacy(context: String = "") {
