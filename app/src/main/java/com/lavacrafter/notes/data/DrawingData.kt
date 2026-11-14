@@ -428,6 +428,11 @@ class PageIndexedStrokeList(
      * is not clipped to [pageRect] (a stroke may overhang the page), strokes are de-duplicated by id instead of by
      * data-class equality (no content hashing of ink and points), and a page with page-local strokes but no
      * [pageRect] returns the whole page. Strokes without usable bounds are always returned.
+     *
+     * A cell holds every stroke that touches it, thousands on a dense page, while the eraser square touches a few.
+     * Indexed strokes whose own bounds miss [queryRect] (compared in the bucket's space, inclusive edges) are skipped
+     * before de-duplication and sorting, so the result stays the same superset at a fraction of the cost (Phase 8C
+     * record §7.4, direction ③b). Strokes without finite [Stroke.bounds] are kept as before.
      */
     fun strokesNear(pageIndex: Int, queryRect: RectF, pageRect: RectF?): List<Stroke> {
         val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()
@@ -435,10 +440,10 @@ class PageIndexedStrokeList(
         if (hasPageLocal && pageRect == null) return pageStrokes
         val candidatesById = HashMap<Int, Stroke>()
         val collect: (Stroke) -> Unit = { candidatesById[it.id] = it }
-        collectSpatialCandidates(pageIndex, StrokeCoordinateSpace.DocumentGlobal, queryRect, collect)
+        collectSpatialCandidates(pageIndex, StrokeCoordinateSpace.DocumentGlobal, queryRect, collect, skipBoundsMissing = true)
         if (hasPageLocal && pageRect != null) {
-            collectSpatialCandidates(
-                pageIndex, StrokeCoordinateSpace.PageLocal, documentRectToPageLocal(queryRect, pageRect), collect)
+            collectSpatialCandidates(pageIndex, StrokeCoordinateSpace.PageLocal, documentRectToPageLocal(queryRect, pageRect),
+                collect, skipBoundsMissing = true)
         }
         if (candidatesById.isEmpty()) return emptyList()
         return candidatesById.values.sortedBy { strokeOrderById[it.id] ?: Long.MAX_VALUE }
@@ -637,12 +642,33 @@ class PageIndexedStrokeList(
         coordinateSpace: StrokeCoordinateSpace,
         queryRect: RectF,
         collect: (Stroke) -> Unit,
+        skipBoundsMissing: Boolean = false,
     ) {
         val pageSpatialIndex = spatialIndexByPage[pageIndex]?.get(coordinateSpace)
         cellKeysForBounds(queryRect).forEach { cellKey ->
-            pageSpatialIndex?.get(cellKey)?.forEach(collect)
+            val bucket = pageSpatialIndex?.get(cellKey) ?: return@forEach
+            if (!skipBoundsMissing) {
+                bucket.forEach(collect)
+                return@forEach
+            }
+            for (index in bucket.indices) {
+                val stroke = bucket[index]
+                if (!boundsMiss(stroke.bounds, queryRect)) collect(stroke)
+            }
         }
+        // Unindexed strokes have no usable bounds: always candidates.
         strokesWithoutSpatialIndexByPage[pageIndex]?.get(coordinateSpace)?.forEach(collect)
+    }
+
+    /** True only when [bounds] is finite and lies wholly outside [query]; touching edges do not miss. */
+    private fun boundsMiss(bounds: RectF?, query: RectF): Boolean {
+        if (bounds == null) return false
+        val left = bounds.left
+        val top = bounds.top
+        val right = bounds.right
+        val bottom = bounds.bottom
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return false
+        return right < query.left || left > query.right || bottom < query.top || top > query.bottom
     }
 
     /**

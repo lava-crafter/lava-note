@@ -118,9 +118,76 @@ class EraserCandidateStrokesTest {
             }
         }
         val candidates = eraserCandidateStrokes(data, 0, 300f, 300f, 12f, pageRects[0])
-        assertTrue("candidates ${candidates.size} of ${data.strokes.size}", candidates.size < data.strokes.size / 3)
+        // Phase 8C ③b: only the strokes whose bounds touch the 26-unit query square, not the whole cell.
+        assertTrue("candidates ${candidates.size} of ${data.strokes.size}", candidates.size < 100)
         assertTrue(candidates.any { reachesShapeTest(it, 300f, 300f, 12f) })
     }
+
+    /**
+     * Phase 8C §7.4 (③b): a stroke with finite bounds is a candidate exactly when those bounds touch the query square
+     * (the circle's square widened by one unit, edges inclusive). Strokes without bounds stay candidates as before:
+     * with no points they are in every result; with points they come from the cells their points reach.
+     */
+    @Test
+    fun candidatesAreTheStrokesWhoseBoundsTouchTheQuerySquareInPageOrder() {
+        val random = Random(8_003L)
+        val data = DrawingData()
+        var nextId = 1
+        repeat(1_800) { data.strokes.add(randomStroke(random, nextId++)) }
+        data.strokes.filter { random.nextInt(5) == 0 }.forEach { data.strokes.remove(it) }
+        repeat(300) { data.strokes.add(randomStroke(random, nextId++)) }
+
+        for (pageIndex in 0..1) {
+            val pageRect = pageRects.getValue(pageIndex)
+            val page = data.strokesInPage(pageIndex).toList()
+            repeat(400) {
+                val onCellBorder = random.nextInt(3) == 0
+                val x = if (onCellBorder) 256f * random.nextInt(3) else random.nextFloat() * 620f - 10f
+                val y = pageRect.top + if (onCellBorder) 256f * random.nextInt(4) else random.nextFloat() * 860f - 10f
+                val radius = listOf(0f, 0.5f, 6f, 24f, 60f, 300f)[random.nextInt(6)]
+                val margin = radius + 1f
+                val query = RectF(x - margin, y - margin, x + margin, y + margin)
+                val actual = eraserCandidateStrokes(data, pageIndex, x, y, radius, pageRect)
+                val required = page.filter { stroke ->
+                    val own = stroke.bounds ?: return@filter stroke.points.isEmpty()
+                    val document = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal)
+                        RectF(own).apply { offset(pageRect.left, pageRect.top) } else own
+                    !(document.right < query.left || document.left > query.right ||
+                        document.bottom < query.top || document.top > query.bottom)
+                }
+                val actualIds = actual.map { it.id }
+                assertEquals("page order", page.map { it.id }.filter { it in actualIds.toSet() }, actualIds)
+                assertTrue("every touching stroke ($x,$y,r=$radius)", actualIds.containsAll(required.map { it.id }))
+                val extra = actual.filter { it.id !in required.map(Stroke::id).toSet() }
+                assertTrue("only point-bounded or unindexed strokes may be extra: ${extra.map { "${it.id}:${it.bounds}" }}",
+                    extra.all { (it.bounds == null && it.points.isNotEmpty()) || isUnindexed(it.bounds!!) })
+            }
+        }
+    }
+
+    @Test
+    fun strokesWithNonFiniteBoundsAreCandidatesEverywhere() {
+        val data = DrawingData()
+        data.strokes.add(stroke(1, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(Float.NaN, 10f, 20f, 20f)))
+        data.strokes.add(stroke(2, 0, StrokeCoordinateSpace.PageLocal, RectF(0f, 0f, Float.POSITIVE_INFINITY, 5f)))
+        data.strokes.add(stroke(3, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(500f, 500f, 510f, 510f)))
+        assertEquals(listOf(1, 2), eraserCandidateStrokes(data, 0, 300f, 700f, 5f, pageRects[0]).map { it.id })
+    }
+
+    @Test
+    fun touchingTheQuerySquareAtAnEdgeIsACandidate() {
+        val data = DrawingData()
+        // The eraser at (100, 100), r 9: the query square is 90..110.
+        data.strokes.add(stroke(1, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(110f, 95f, 120f, 100f)))
+        data.strokes.add(stroke(2, 0, StrokeCoordinateSpace.DocumentGlobal, RectF(110.01f, 100f, 120f, 105f)))
+        data.strokes.add(stroke(3, 0, StrokeCoordinateSpace.PageLocal, RectF(80f, 110f, 90f, 120f)))
+        assertEquals(listOf(1, 3), eraserCandidateStrokes(data, 0, 100f, 100f, 9f, pageRects[0]).map { it.id })
+    }
+
+    /** Mirrors PageIndexedStrokeList.cellKeysForBounds: a zero-size box on a cell edge reaches no cell and goes unindexed. */
+    private fun isUnindexed(bounds: RectF): Boolean =
+        kotlin.math.floor((bounds.right - 0.0001f) / 256f) < kotlin.math.floor(bounds.left / 256f) ||
+            kotlin.math.floor((bounds.bottom - 0.0001f) / 256f) < kotlin.math.floor(bounds.top / 256f)
 
     private fun randomStroke(random: Random, id: Int): Stroke {
         val pageIndex = random.nextInt(2)
