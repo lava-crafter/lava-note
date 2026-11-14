@@ -254,7 +254,7 @@ internal fun rememberCanvasSession(
             onViewportMotionCancelled = { onViewportMotionStopped("motion_cancelled") },
         )
     }
-    val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController) {
+    val pageController = remember(noteId, documentState, viewportController, contentRepository, persistenceController, documentSession) {
         CanvasPageController(
             noteId = noteId,
             documentState = documentState,
@@ -263,6 +263,7 @@ internal fun rememberCanvasSession(
             currentBranchId = { documentState.activeNoteBranchId },
             persistChanges = persistenceController::persistChangesAfterAndroidxInkCompletion,
             refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
+            pageSessionActive = { documentSession != null },
         )
     }
     val noteBranchController = remember(noteId, contentRepository, documentState, historyController, historyRedrawScheduler, selectionController, strokeSelectionState, persistenceController, historyCanvasViewProvider, branchDocumentSessionProvider, documentDemandOwnerId) {
