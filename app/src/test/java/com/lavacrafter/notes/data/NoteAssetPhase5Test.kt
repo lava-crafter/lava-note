@@ -102,7 +102,8 @@ class NoteAssetPhase5Test {
             context = context,
             notesRootOverride = notesRoot,
             immutableAssetCopier = { source, target ->
-                copiedAssets += source.relativeTo(notesRoot).invariantSeparatorsPath
+                // The source is the capture taken under the note's lock (#141 PR4), so record targets.
+                copiedAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = false)
                 AssetCopyMode.COPY
@@ -122,7 +123,7 @@ class NoteAssetPhase5Test {
         copyingStore.copyNoteFiles(sourceNoteId, targetNoteId)
 
         assertEquals(
-            setOf("10/pdf/document.pdf", "10/images/image.png"),
+            setOf("20/pdf/document.pdf", "20/images/image.png"),
             copiedAssets.toSet(),
         )
         assertEquals("pdf", File(copyingStore.pdfAssetsDir(targetNoteId), "document.pdf").readText())

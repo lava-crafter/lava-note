@@ -369,8 +369,6 @@ class NoteBranchControllerTest {
             branchesAfterDelete
 
         override fun deleteNoteFiles(noteId: Long) = Unit
-
-        override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
     }
 
     private class PreviewBranchDocumentSource : DocumentSource {
@@ -409,8 +407,6 @@ class NoteBranchControllerTest {
             NotePreviewGenerationResult.Empty
 
         override fun deleteNoteFiles(noteId: Long) = Unit
-
-        override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
     }
 
     private object NoOpHistoryRedrawScheduler : HistoryRedrawScheduler {
