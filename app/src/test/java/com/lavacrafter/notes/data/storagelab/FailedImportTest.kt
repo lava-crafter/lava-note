@@ -50,16 +50,7 @@ class FailedImportTest {
         lab.close()
     }
 
-    /** Writes into the page store: its manifest, shards or transactions. */
-    private fun pageStoreWrites(stats: WriteStats): List<String> {
-        val prefixes = listOf(
-            lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId),
-            lab.fileStore.branchPageShardsDir(lab.noteId, lab.branchId),
-            lab.fileStore.branchGlobalShardDir(lab.noteId, lab.branchId),
-            lab.fileStore.branchPageTransactionsDir(lab.noteId, lab.branchId),
-        ).map { "/" + it.relativeTo(lab.noteDir).path }
-        return stats.files.filter { file -> prefixes.any(file::startsWith) }
-    }
+    private fun pageStoreWrites(stats: WriteStats): List<String> = lab.pageStoreFiles(stats)
 
     private fun assertUnchanged(stats: WriteStats, label: String) {
         assertEquals("$label wrote to the page store", emptyList<String>(), pageStoreWrites(stats))

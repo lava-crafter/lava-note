@@ -526,7 +526,7 @@ class NoteContentRepository internal constructor(
 
     override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) }) {
                 notePageService.addStandardPage(noteId, branchId, insertAtPageIndex)
             }
         }
@@ -537,7 +537,11 @@ class NoteContentRepository internal constructor(
 
     override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
+            ) {
                 notePageService.movePage(noteId, branchId, pageId, targetPageIndex)
             }
         }
@@ -731,6 +735,7 @@ class NoteContentRepository internal constructor(
             withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
                 shouldMirror = { result -> result != null || branchPageContentStore.loadPageContents(noteId, branchId) != pagesBefore },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
             ) {
                 pagesBefore = branchPageContentStore.loadPageContents(noteId, branchId)
                 pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
@@ -1276,6 +1281,16 @@ class NoteContentRepository internal constructor(
             clearPendingPageSyncLocked(noteId, branchId)
         }
         return result
+    }
+
+    /**
+     * 5b-2: an insert, a move or a PDF import changes only the page list. The page store takes the
+     * legacy list as a rebuild would read it; new pages have no shard files until written.
+     */
+    private fun mirrorPageListLocked(noteId: Long, branchId: String) {
+        mirrorOrRebuildLocked(noteId, branchId) {
+            branchPageStore.applyPageList(noteId, branchId, branchContentMutationCoordinator.readPages(noteId, branchId))
+        }
     }
 
     /**

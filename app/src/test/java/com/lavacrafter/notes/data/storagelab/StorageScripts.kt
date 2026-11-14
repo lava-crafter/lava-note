@@ -24,6 +24,9 @@ internal object StorageScripts {
         setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), AddStrokes(2, listOf(4, 5))),
         ops = listOf(
             AddPage(1),
+            // The new page has no shard files yet: its first stroke materializes it.
+            AddStrokes(1, listOf(21)),
+            AddPage(null),
             MovePage(0, 3),
             CopyPage(2),
             DeletePage(1),
@@ -69,6 +72,9 @@ internal object StorageScripts {
             SaveMath(1, listOf("b", "c")),
             SaveMath(0, listOf("d"), full = true),
             ImportPdf(1, pageCount = 2),
+            // First content on each new PDF page: an image on one, math on the other.
+            ImportImage(1),
+            SaveMath(2, listOf("p")),
             ImportPdf(null, pageCount = 1, unreadable = true),
             CopyPage(0),
             DeletePage(3),

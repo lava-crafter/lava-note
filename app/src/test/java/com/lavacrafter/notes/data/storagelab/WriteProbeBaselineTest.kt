@@ -74,6 +74,18 @@ class WriteProbeBaselineTest {
 
     @Test fun insertPageInMiddle() = measure("insert-page", "P1-insert", 8, emptySet()) { AddPage(4) }
     @Test fun movePage() = measure("move-page", "P1-move", 8, setOf(0, 6)) { MovePage(0, 6) }
+
+    /** 5b-2: a page-list change writes one page-store file, the manifest. */
+    @Test fun insertAndMoveWriteOnlyTheManifest() {
+        val (lab, repository, start) = noteWithPages(8)
+        var state = start
+        listOf(AddPage(4), MovePage(0, 6)).forEach { op ->
+            val (result, stats) = lab.recording { runBlocking { op.run(repository, lab, state) } }
+            state = op.expected(state, result)
+            assertEquals(op.label, listOf("/" + lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId).relativeTo(lab.noteDir).path), lab.pageStoreFiles(stats))
+            lab.assertPageStoreMatchesLegacy(op.label)
+        }
+    }
     @Test fun deletePage() = measure("delete-page", "P1-delete", 8, setOf(3)) { DeletePage(3) }
     @Test fun copyPage() = measure("copy-page", "P1-copy", 8, setOf(3)) { CopyPage(3) }
 
@@ -144,6 +156,7 @@ class WriteProbeBaselineTest {
         val untouched = state.pages.sumOf { stats.shardWrites(it) }
         println("BASELINE append-20-pdf-pages pages=8: $stats untouchedPageShardWrites=$untouched")
         assertEquals(28, lab.observe().pages.size)
+        assertEquals(0, stats.writesTo { "/pages/" in it || "/global/" in it })
         lab.assertPageStoreMatchesLegacy("append-20-pdf-pages")
         expectInvariant("P1-import", untouched == 0) { "appending PDF pages rewrote $untouched shard files of existing pages" }
     }

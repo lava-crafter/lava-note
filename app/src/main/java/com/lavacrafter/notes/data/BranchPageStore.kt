@@ -399,9 +399,14 @@ internal class BranchPageStore(
                     records.clear()
                 }
                 OpType.ADD -> mutation.stroke?.let { stroke ->
-                    val data = strokeManager.toStrokeData(stroke)
-                    if (data.points.isEmpty()) return@let
-                    val targetPageId = routePageId(manifest, data)
+                    val raw = strokeManager.toStrokeData(stroke)
+                    if (raw.points.isEmpty()) return@let
+                    val data = withResolvedPage(manifest, raw) ?: run {
+                        // The legacy log keeps it as an orphan, which a rebuild drops.
+                        Log.w(TAG, "append skipped stroke ${raw.id} of an absent page pageId=${raw.pageId} pageIndex=${raw.pageIndex} noteId=$noteId branchId=$branchId")
+                        return@let
+                    }
+                    val targetPageId = if (data.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) GLOBAL_PAGE_ID else data.pageId
                     simulatedIndex[data.id]?.takeIf { it != targetPageId }?.let { oldPageId ->
                         records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(data.id))
                     }
@@ -522,6 +527,26 @@ internal class BranchPageStore(
         } else {
             writeMath(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration), widgets)
         }
+    }
+
+    /**
+     * Publishes [pages], the page list a legacy page operation produced (D1), with one manifest
+     * write. Pages new to the list have no content and become unwritten (D3). Pages may not leave
+     * the list here.
+     */
+    fun applyPageList(noteId: Long, branchId: String, pages: List<PageContentData>) {
+        val ordered = pages.sortedBy(PageContentData::pageIndex)
+        val ids = ordered.map(PageContentData::pageId)
+        require(ids.isNotEmpty() && ids.all { it > 0L } && ids.toSet().size == ids.size) { "Invalid page list $ids" }
+        val manifest = readManifest(noteId, branchId)
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        require(ids.containsAll(previous)) { "Pages ${previous - ids.toSet()} left the page list" }
+        if (ordered == manifest.pages) return
+        writeManifest(
+            noteId,
+            branchId,
+            manifest.withContentChange().copy(pages = ordered, unwrittenPageIds = manifest.unwrittenPageIds + (ids.toSet() - previous)),
+        )
     }
 
     /**
@@ -662,11 +687,15 @@ internal class BranchPageStore(
         return map.values.toList()
     }
 
-    private fun routePageId(manifest: PageStoreManifestSnapshot, stroke: StrokeData): Long {
-        if (stroke.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) return GLOBAL_PAGE_ID
-        return stroke.pageId.takeIf { id -> manifest.pages.any { it.pageId == id } }
-            ?: manifest.pages.getOrNull(stroke.pageIndex)?.pageId
-            ?: GLOBAL_PAGE_ID
+    /**
+     * The stroke with its page resolved as the legacy append resolves it (a positive page ID, else
+     * the page at its index) and as a rebuild keeps it; null when a rebuild would drop it. Stored
+     * resolved, a record stays on its page when page indexes change without a rebuild (5b).
+     */
+    private fun withResolvedPage(manifest: PageStoreManifestSnapshot, stroke: StrokeData): StrokeData? {
+        val page = if (stroke.pageId > 0L) manifest.pages.firstOrNull { it.pageId == stroke.pageId }
+        else manifest.pages.getOrNull(stroke.pageIndex)
+        return page?.let { stroke.copy(pageId = it.pageId, pageIndex = it.pageIndex) }
     }
 
     private fun routedRemove(sequence: Long, nonce: Long, epoch: Long, pageId: Long, ids: List<Int>) =

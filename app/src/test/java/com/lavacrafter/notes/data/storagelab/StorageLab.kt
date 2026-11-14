@@ -465,6 +465,17 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         RecoverableCompressedSnapshotStore(ProtoBuf).write(file, PageStoreManifestSnapshot.serializer(), transform(manifest))
     }
 
+    /** Files [stats] wrote into the page store (manifest, shards, transactions), relative to the note. */
+    fun pageStoreFiles(stats: WriteStats): List<String> {
+        val prefixes = listOf(
+            fileStore.branchPageManifestFile(noteId, branchId),
+            fileStore.branchPageShardsDir(noteId, branchId),
+            fileStore.branchGlobalShardDir(noteId, branchId),
+            fileStore.branchPageTransactionsDir(noteId, branchId),
+        ).map { "/" + it.relativeTo(noteDir).path }
+        return stats.files.filter { file -> prefixes.any(file::startsWith) }
+    }
+
     /** The page's directory of shard files in the current generation. */
     fun pageDir(pageId: Long): File {
         val manifest = BranchPageStore(fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, branchId)

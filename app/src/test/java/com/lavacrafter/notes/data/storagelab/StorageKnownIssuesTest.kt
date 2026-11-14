@@ -264,6 +264,8 @@ class StorageKnownIssuesTest {
     fun a3_oneUnreadableShardDoesNotFailTheWholeDocument() = runBlocking {
         val repository = lab.newRepository()
         val second = repository.addStandardPage(lab.noteId, branchId, null).affectedPageId!!
+        // A new page has no shard files until written (D3); write it so it has one to damage.
+        pageStore().replaceImagePages(noteId, branchId, setOf(second), emptyList())
         val first = lab.observe().pages.first()
         lab.activatePageStore()
         val manifest = pageStore().readManifest(noteId, branchId)

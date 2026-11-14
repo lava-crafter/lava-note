@@ -54,6 +54,13 @@ internal class BranchContentMutationCoordinator(
         return Snapshot(normalizedPages, normalizedStrokes, normalizedImages, normalizedMath)
     }
 
+    /** [branchId]'s page list as [loadAndReconcile] hands it to the page store. Reads only. */
+    fun readPages(noteId: Long, branchId: String): List<PageContentData> =
+        pages.refreshPdfPageDimensionsIfNeeded(
+            noteId,
+            pages.readPageContentsStrict(noteId, branchId).mapIndexed { index, page -> page.copy(pageIndex = index) },
+        )
+
     /**
      * [branchId]'s images by page, as [loadAndReconcile] hands them to the page store, in the same
      * order. Reads only: an incremental mirror writes exactly what a rebuild would.
