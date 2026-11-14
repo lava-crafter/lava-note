@@ -1,13 +1,21 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.RectF
+import android.net.Uri
 import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.PdfSourceInspector
+import com.lavacrafter.notes.data.PdfSourcePageSize
 import com.lavacrafter.notes.data.StorageWriteEvent
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
@@ -18,12 +26,18 @@ import com.lavacrafter.notes.data.isDeletion
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -255,11 +269,20 @@ internal data class Observation(
     val strokes: Map<Int, Long>,
     /** stroke id -> page, as the legacy log+snapshot report it; null when unreadable. */
     val legacyStrokes: Map<Int, Long>?,
+    /** image id -> page, as the page store reports it. */
+    val images: Map<Long, Long> = emptyMap(),
+    /** page -> labels of its math widgets (sorted), as the page store reports them. */
+    val math: Map<Long, List<String>> = emptyMap(),
+    /** As [images] and [math], from the legacy files; null when unreadable. */
+    val legacyImages: Map<Long, Long>? = emptyMap(),
+    val legacyMath: Map<Long, List<String>>? = emptyMap(),
 ) {
     val openable: Boolean get() = openError == null
     override fun toString(): String =
         "Observation(open=${openError ?: "ok"} pages=$pages strokes=${strokes.entries.sortedBy { it.key }.map { "${it.key}@${it.value}" }}" +
-            " legacy=${legacyStrokes?.entries?.sortedBy { it.key }?.map { "${it.key}@${it.value}" }})"
+            " legacy=${legacyStrokes?.entries?.sortedBy { it.key }?.map { "${it.key}@${it.value}" }}" +
+            (if (images.isEmpty() && legacyImages.isNullOrEmpty()) "" else " images=$images legacyImages=$legacyImages") +
+            (if (math.isEmpty() && legacyMath.isNullOrEmpty()) "" else " math=$math legacyMath=$legacyMath") + ")"
 }
 
 /** One note in a throwaway app files directory plus the tools to crash, reboot and look at it. */
@@ -275,7 +298,29 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     }
 
     /** A new process: fresh repository, fresh stroke-id counter, no in-memory caches. */
-    fun newRepository(): NoteContentRepository = NoteContentRepository(context, StrokeManager())
+    fun newRepository(): NoteContentRepository = NoteContentRepository(context, StrokeManager(), FakePdfInspector)
+
+    /** A PDF source the lab's inspector reads as [pageCount] A4 pages (Pdfium is device-only). */
+    fun pdfSource(pageCount: Int): Uri =
+        Uri.fromFile(File(scratch, "source-$pageCount.pdf").apply { if (!exists()) writeText("pages=$pageCount") })
+
+    /** A small PNG to import. */
+    fun imageSource(): Uri {
+        val file = File(scratch, "source.png")
+        if (!file.exists()) {
+            val bitmap = Bitmap.createBitmap(40, 20, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(Color.BLUE)
+                FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        return Uri.fromFile(file)
+    }
+
+    /** A source whose bytes cannot be read: the import fails after it started. */
+    fun unreadableSource(extension: String): Uri = Uri.fromFile(File(scratch, "missing.$extension"))
 
     fun capture(): DiskImage {
         val target = Files.createTempDirectory(scratch.toPath(), "image").toFile()
@@ -341,12 +386,17 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
         var pages = emptyList<Long>()
         val strokes = mutableMapOf<Int, Long>()
+        val images = mutableMapOf<Long, Long>()
+        val math = mutableMapOf<Long, List<String>>()
         if (openError == null) {
             try {
                 val manifest = store.readManifest(noteId, branchId)
                 pages = manifest.pages.sortedBy { it.pageIndex }.map { it.pageId }
                 pages.forEach { pageId ->
                     store.readPageStrokeData(noteId, branchId, pageId).forEach { strokes[it.id] = pageId }
+                    store.readPageImages(noteId, branchId, manifest, pageId).forEach { images[it.id] = pageId }
+                    store.readPageMathWidgets(noteId, branchId, manifest, pageId).map(::mathLabel).sorted()
+                        .takeIf { it.isNotEmpty() }?.let { math[pageId] = it }
                 }
             } catch (failure: Throwable) {
                 openError = "${failure::class.simpleName}: ${failure.message}"
@@ -356,7 +406,92 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
             StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId)
                 .values.associate { it.id to it.pageId }
         }.getOrNull()
-        return Observation(openError, pages, strokes, legacy)
+        val legacyImages = runCatching {
+            ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, branchId).associate { it.id to it.pageId }
+        }.getOrNull()
+        val legacyMath = runCatching {
+            BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, branchId)
+                .groupBy { it.notePageId ?: 0L }
+                .mapValues { (_, widgets) -> widgets.map(::mathLabel).sorted() }
+        }.getOrNull()
+        return Observation(openError, pages, strokes, legacy, images, math, legacyImages, legacyMath)
+    }
+
+    /**
+     * D2's safety net. Copies the note, rebuilds the copy's page store from its legacy files the way
+     * the app does when it opens a note with a pending marker, and compares the two page stores item
+     * by item: page list with metadata, stroke index, and each page's strokes, images and math as
+     * the read paths return them. Empty when the page store is what a rebuild would have produced.
+     */
+    fun pageStoreDifferencesFromRebuild(): List<String> {
+        val differences = mutableListOf<String>()
+        val copyId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        val copyDir = fileStore.noteDir(copyId)
+        try {
+            noteDir.copyRecursively(copyDir, overwrite = true)
+            val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+            fileStore.existingBranchIds(noteId).filter { store.isActive(noteId, it) }.forEach { branch ->
+                if (fileStore.branchPageLegacySyncFile(noteId, branch).exists()) {
+                    differences += "branch=$branch: pending-sync marker left behind"
+                }
+                fileStore.branchPageManifestFile(copyId, branch).delete()
+                fileStore.branchPageShardsDir(copyId, branch).deleteRecursively()
+                fileStore.branchGlobalShardDir(copyId, branch).deleteRecursively()
+                fileStore.branchPageTransactionsDir(copyId, branch).deleteRecursively()
+                fileStore.branchPageLegacySyncFile(copyId, branch).delete()
+                val session = newRepository().openDocumentSession(copyId, branch)
+                try {
+                    runBlocking { session.manifest(refresh = true) }
+                } finally {
+                    session.close()
+                }
+                differences += comparePageStores(store, branch, copyId)
+            }
+        } catch (failure: Throwable) {
+            if (failure is SimulatedCrash) throw failure
+            differences += "comparison failed: ${failure::class.simpleName}: ${failure.message}"
+        } finally {
+            copyDir.deleteRecursively()
+        }
+        return differences
+    }
+
+    fun assertPageStoreMatchesLegacy(context: String = "") {
+        val differences = pageStoreDifferencesFromRebuild()
+        if (differences.isNotEmpty()) {
+            throw AssertionError("$context page store differs from a rebuild from the legacy files:\n  " + differences.joinToString("\n  "))
+        }
+    }
+
+    private fun comparePageStores(store: BranchPageStore, branch: String, rebuiltId: Long): List<String> {
+        val out = mutableListOf<String>()
+        val actual = store.readManifest(noteId, branch)
+        val rebuilt = store.readManifest(rebuiltId, branch)
+        fun differ(what: String, mine: Any?, theirs: Any?) {
+            if (mine != theirs) out += "branch=$branch $what: page store=$mine rebuilt=$theirs"
+        }
+        differ("pages", actual.pages, rebuilt.pages)
+        differ("strokePageIndex", actual.strokePageIndex.toSortedMap(), rebuilt.strokePageIndex.toSortedMap())
+        if (actual.pages.map { it.pageId } != rebuilt.pages.map { it.pageId }) return out
+        rebuilt.pages.forEach { page ->
+            val id = page.pageId
+            differ(
+                "strokes of page $id",
+                store.readPageStrokeData(noteId, branch, id),
+                store.readPageStrokeData(rebuiltId, branch, id),
+            )
+            differ(
+                "images of page $id",
+                store.readPageImages(noteId, branch, actual, id),
+                store.readPageImages(rebuiltId, branch, rebuilt, id),
+            )
+            differ(
+                "math of page $id",
+                store.readPageMathWidgets(noteId, branch, actual, id).map(MathWidget::toSnapshot),
+                store.readPageMathWidgets(rebuiltId, branch, rebuilt, id).map(MathWidget::toSnapshot),
+            )
+        }
+        return out
     }
 
     fun close() {
@@ -365,6 +500,24 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     }
 
     companion object {
+        /** Reads `pages=N` written by [pdfSource]; anything else is not a PDF. */
+        private val FakePdfInspector = PdfSourceInspector { file ->
+            file.readText().removePrefix("pages=").toIntOrNull()?.takeIf { it > 0 }
+                ?.let { count -> List(count) { PdfSourcePageSize(595f, 842f) } }
+        }
+
+        /** Copies keep the label and get a new ID, so the model follows math by label. */
+        fun mathLabel(widget: MathWidget): String = widget.label ?: "id${widget.id}"
+
+        fun mathWidget(id: Long, label: String, pageId: Long, pageIndex: Int): MathWidget = MathWidget(
+            id = id,
+            bounds = RectF(10f, 10f, 90f, 60f),
+            label = label,
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            notePageId = pageId,
+            pageIndex = notePageIndexToStoredMathPageIndex(pageIndex),
+        )
+
         fun stroke(id: Int, pageId: Long, pageIndex: Int, space: StrokeCoordinateSpace = StrokeCoordinateSpace.PageLocal): Stroke =
             Stroke(
                 id = id,

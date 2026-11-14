@@ -261,13 +261,10 @@ internal class BranchPageStore(
     ): DocumentPageSnapshot {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
-        val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
         // Missing or damaged math and images fail the page (A4); find that before building ink
         // that would only be thrown away and built again after the rebuild.
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
-        val images = readImages(directory).map { image ->
-            image.copy(pageId = pageId, pageIndex = page.pageIndex)
-        }
+        val images = readPageImages(noteId, branchId, manifest, pageId)
         val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
         val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
         val strokes = mutableListOf<Stroke>()
@@ -316,6 +313,20 @@ internal class BranchPageStore(
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull(MathWidget::id) ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
         return widgets
+    }
+
+    /** The page's images as [readPage] returns them, without building its ink. */
+    internal fun readPageImages(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+    ): List<ImageObjectData> {
+        val page = manifest.pages.firstOrNull { it.pageId == pageId }
+            ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
+        return readImages(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)).map { image ->
+            image.copy(pageId = pageId, pageIndex = page.pageIndex)
+        }
     }
 
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =

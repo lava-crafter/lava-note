@@ -43,10 +43,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
 @OptIn(ExperimentalSerializationApi::class)
-class NoteContentRepository(
+class NoteContentRepository internal constructor(
     private val context: Context,
-    private val strokeManager: StrokeManager
+    private val strokeManager: StrokeManager,
+    /** Null reads PDFs with Pdfium, which is device-only; host tests pass their own. */
+    pdfSourceInspector: PdfSourceInspector?,
 ) : DocumentSource, NoteFileSnapshots {
+    constructor(context: Context, strokeManager: StrokeManager) : this(context, strokeManager, null)
+
     /**
      * The repository uses a hybrid persistence strategy:
      * 1. Full Snapshot: Periodically saved as a compressed binary file (`snapshot.bin`).
@@ -130,6 +134,7 @@ class NoteContentRepository(
         fileStore = fileStore,
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
+        sourceInspector = pdfSourceInspector ?: PdfiumSourceInspector(context),
     )
     private val notePageService = NotePageService(
         branchStore = branchStore,

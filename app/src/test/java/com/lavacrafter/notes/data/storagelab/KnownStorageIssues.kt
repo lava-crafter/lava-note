@@ -15,7 +15,14 @@ import org.junit.Assert.fail
 internal object KnownStorageIssues {
     /** Plan IDs (A1, P1, ...) whose defect is still present. Fix PRs delete entries. */
     val OPEN: Set<String> = linkedSetOf(
-        "P1", // page list changes rewrite every page's shards
+        // P1, one entry per entry point: the mirror rewrites every page's shards.
+        "P1-insert",
+        "P1-move",
+        "P1-delete",
+        "P1-copy",
+        "P1-import", // PDF import
+        "P1-image", // image import
+        "P1-math", // whole-branch and multi-page math saves, math workspace deletes
     )
 
     fun isOpen(id: String): Boolean = id in OPEN

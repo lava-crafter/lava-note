@@ -27,9 +27,11 @@ class RandomSequenceCrashTest {
         var state = ModelState(listOf(1L), emptyMap())
         var fakePageId = 1000L
         var nextStroke = 1
+        var fakeImageId = 0L
+        var nextMath = 1
         val ops = mutableListOf<Op>()
         repeat(length) {
-            val op: Op = when (random.nextInt(10)) {
+            val op: Op = when (random.nextInt(14)) {
                 0, 1, 2, 3 -> AddStrokes(random.nextInt(state.pages.size), (0 until random.nextInt(1, 5)).map { nextStroke++ })
                 4 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else RemoveStrokes(state.strokes.keys.shuffled(random).take(random.nextInt(1, 4)))
                 5 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else {
@@ -39,10 +41,24 @@ class RandomSequenceCrashTest {
                 6 -> AddPage(if (random.nextBoolean()) null else random.nextInt(state.pages.size + 1))
                 7 -> MovePage(random.nextInt(state.pages.size), random.nextInt(state.pages.size))
                 8 -> if (state.pages.size > 1) DeletePage(random.nextInt(state.pages.size)) else AddPage(null)
-                else -> if (random.nextBoolean()) CopyPage(random.nextInt(state.pages.size)) else Compact
+                9 -> if (random.nextBoolean()) CopyPage(random.nextInt(state.pages.size)) else Compact
+                10 -> ImportImage(random.nextInt(state.pages.size), unreadable = random.nextInt(4) == 0)
+                11 -> SaveMath(
+                    random.nextInt(state.pages.size),
+                    (0 until random.nextInt(0, 3)).map { "m${nextMath++}" },
+                    full = random.nextBoolean(),
+                )
+                12 -> ImportPdf(
+                    if (random.nextBoolean()) null else random.nextInt(state.pages.size + 1),
+                    pageCount = random.nextInt(1, 4),
+                    unreadable = random.nextInt(4) == 0,
+                )
+                else -> if (random.nextBoolean()) Compact else AddStrokes(random.nextInt(state.pages.size), listOf(nextStroke++))
             }
             val result = when (op) {
                 is AddPage, is CopyPage -> OpResult(++fakePageId)
+                is ImportImage -> if (op.unreadable) OpResult() else OpResult(imageId = ++fakeImageId)
+                is ImportPdf -> if (op.unreadable) OpResult() else OpResult(addedPageIds = List(op.pageCount) { ++fakePageId })
                 else -> OpResult()
             }
             state = op.expected(state, result)

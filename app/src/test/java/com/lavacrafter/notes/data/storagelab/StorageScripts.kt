@@ -56,5 +56,23 @@ internal object StorageScripts {
         ),
     )
 
-    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction)
+    /** Images, math and PDF pages around page changes, and imports that fail. */
+    val content = Script(
+        name = "content",
+        setup = seeded(AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), ImportImage(1), SaveMath(0, listOf("a"))),
+        ops = listOf(
+            ImportImage(0),
+            ImportImage(1, unreadable = true),
+            SaveMath(1, listOf("b", "c")),
+            SaveMath(0, listOf("d"), full = true),
+            ImportPdf(1, pageCount = 2),
+            ImportPdf(null, pageCount = 1, unreadable = true),
+            CopyPage(0),
+            DeletePage(3),
+            SaveMath(1, emptyList()),
+            AddStrokes(1, listOf(10)),
+        ),
+    )
+
+    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content)
 }
