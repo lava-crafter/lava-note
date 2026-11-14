@@ -83,5 +83,25 @@ internal object StorageScripts {
         ),
     )
 
-    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content)
+    /**
+     * Document-global strokes (kept in the global shard) and logged, uncompacted strokes on pages
+     * that are copied and deleted, and a copy of a page that was never written.
+     */
+    val globalStrokes = Script(
+        name = "global-strokes",
+        setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(0, listOf(3), global = true), Compact),
+        ops = listOf(
+            AddStrokes(0, listOf(4)),
+            AddStrokes(1, listOf(5), global = true),
+            CopyPage(0),
+            RemoveStrokes(listOf(3, 6)),
+            CopyPage(3),
+            DeletePage(0),
+            CopyPage(2),
+            DeletePage(1),
+            AddStrokes(0, listOf(30), global = true),
+        ),
+    )
+
+    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content, globalStrokes)
 }

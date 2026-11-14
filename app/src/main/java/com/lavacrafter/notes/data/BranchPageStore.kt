@@ -531,22 +531,126 @@ internal class BranchPageStore(
 
     /**
      * Publishes [pages], the page list a legacy page operation produced (D1), with one manifest
-     * write. Pages new to the list have no content and become unwritten (D3). Pages may not leave
-     * the list here.
+     * write. Pages new to the list have no content and become unwritten (D3). Pages that left it
+     * are deleted (D6): their strokes in the global shard by one transaction before the manifest,
+     * their page-local strokes from the stroke index in the manifest, their directory after it.
      */
     fun applyPageList(noteId: Long, branchId: String, pages: List<PageContentData>) {
         val ordered = pages.sortedBy(PageContentData::pageIndex)
-        val ids = ordered.map(PageContentData::pageId)
-        require(ids.isNotEmpty() && ids.all { it > 0L } && ids.toSet().size == ids.size) { "Invalid page list $ids" }
+        val ids = ordered.map(PageContentData::pageId).toSet()
+        requireValidPageList(ordered)
         val manifest = readManifest(noteId, branchId)
-        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
-        require(ids.containsAll(previous)) { "Pages ${previous - ids.toSet()} left the page list" }
         if (ordered == manifest.pages) return
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        val removed = previous - ids
+        var next = manifest
+        val globalIds = globalStrokeIdsOf(noteId, branchId, manifest, removed)
+        if (globalIds.isNotEmpty()) {
+            val sequence = manifest.nextTransactionSequence
+            val nonce = newTransactionNonce()
+            val committed = commitTransaction(
+                noteId, branchId, manifest, sequence, nonce, manifest.clearEpoch,
+                records = listOf(routedRemove(sequence, nonce, manifest.clearEpoch, GLOBAL_PAGE_ID, globalIds)),
+                updates = globalIds.associateWith { null },
+                // Not a user operation: the pending count stays what the legacy log implies (plan 7.1).
+                pendingOperationDelta = 0,
+            )
+            next = applyTransaction(next, committed)
+        }
         writeManifest(
             noteId,
             branchId,
-            manifest.withContentChange().copy(pages = ordered, unwrittenPageIds = manifest.unwrittenPageIds + (ids.toSet() - previous)),
+            next.withContentChange().copy(
+                pages = ordered,
+                strokePageIndex = next.strokePageIndex.filterValues { it !in removed },
+                unwrittenPageIds = next.unwrittenPageIds - removed + (ids - previous),
+            ),
         )
+        removed.forEach { pageId -> deletePageDirectory(noteId, File(fileStore.branchPageShardsDir(noteId, branchId), pageId.toString())) }
+    }
+
+    /**
+     * D4: publishes [pages], in which [targetPageId] is a copy of [sourcePageId] whose strokes have
+     * the IDs [strokeIds] maps them to, and whose [images] and [math] are given as a rebuild would
+     * write them. Returns false, writing nothing, when the source page's strokes here are not the
+     * mapped ones or the page list differs by more than the copy; the caller then rebuilds.
+     */
+    fun copyPage(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        sourcePageId: Long,
+        targetPageId: Long,
+        strokeIds: Map<Int, Int>,
+        images: List<ImageObjectData>,
+        math: List<MathWidget>,
+    ): Boolean {
+        val ordered = pages.sortedBy(PageContentData::pageIndex)
+        requireValidPageList(ordered)
+        val manifest = readManifest(noteId, branchId)
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        val target = ordered.firstOrNull { it.pageId == targetPageId } ?: return false
+        if (ordered.map(PageContentData::pageId).toSet() != previous + targetPageId || targetPageId in previous) return false
+        if (sourcePageId !in previous) return false
+        val sourceStrokes = readPageStrokeData(noteId, branchId, manifest, sourcePageId)
+        if (sourceStrokes.mapTo(hashSetOf(), StrokeData::id) != strokeIds.keys || sourceStrokes.size != strokeIds.size) return false
+        val sourceUnwritten = sourcePageId in manifest.unwrittenPageIds
+        val copies = sourceStrokes.map { it.copy(id = strokeIds.getValue(it.id), pageId = targetPageId, pageIndex = target.pageIndex) }
+        val (globalCopies, localCopies) = copies.partition { it.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal }
+        if (sourceUnwritten && (localCopies.isNotEmpty() || images.isNotEmpty() || math.isNotEmpty())) return false
+
+        if (!sourceUnwritten) {
+            val directory = pageGenerationDir(noteId, branchId, targetPageId, manifest.storageGeneration)
+            writeStrokeSnapshot(directory, manifest.clearEpoch, localCopies)
+            writeImages(directory, images)
+            writeMath(directory, math)
+        }
+        var next = manifest
+        if (globalCopies.isNotEmpty()) {
+            val sequence = manifest.nextTransactionSequence
+            val nonce = newTransactionNonce()
+            val committed = commitTransaction(
+                noteId, branchId, manifest, sequence, nonce, manifest.clearEpoch,
+                records = globalCopies.map { stroke ->
+                    RoutedPageOperation(
+                        GLOBAL_PAGE_ID,
+                        PageStrokeOperationRecord(
+                            transactionSequence = sequence,
+                            clearEpoch = manifest.clearEpoch,
+                            operation = NoteOperation(OpType.ADD, stroke = stroke),
+                            transactionNonce = nonce,
+                        ),
+                    )
+                },
+                updates = globalCopies.associate { it.id to GLOBAL_PAGE_ID },
+                pendingOperationDelta = 0,
+            )
+            next = applyTransaction(next, committed)
+        }
+        writeManifest(
+            noteId,
+            branchId,
+            next.withContentChange().copy(
+                pages = ordered,
+                strokePageIndex = next.strokePageIndex + localCopies.associate { it.id to targetPageId },
+                unwrittenPageIds = if (sourceUnwritten) next.unwrittenPageIds + targetPageId else next.unwrittenPageIds,
+            ),
+        )
+        return true
+    }
+
+    private fun requireValidPageList(ordered: List<PageContentData>) {
+        val ids = ordered.map(PageContentData::pageId)
+        require(ids.isNotEmpty() && ids.all { it > 0L } && ids.toSet().size == ids.size) { "Invalid page list $ids" }
+    }
+
+    /** IDs of global-shard strokes that belong to [pageIds], by the rule [readPageStrokeData] reads them with. */
+    private fun globalStrokeIdsOf(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageIds: Set<Long>): List<Int> {
+        if (pageIds.isEmpty() || manifest.strokePageIndex.values.none { it == GLOBAL_PAGE_ID }) return emptyList()
+        val indexes = manifest.pages.filter { it.pageId in pageIds }.mapTo(hashSetOf(), PageContentData::pageIndex)
+        return readMergedStrokeData(noteId, branchId, globalGenerationDir(noteId, branchId, manifest.storageGeneration), manifest)
+            .filter { it.pageId in pageIds || (it.pageId <= 0L && it.pageIndex in indexes) }
+            .map(StrokeData::id)
     }
 
     /**
@@ -833,9 +937,19 @@ internal class BranchPageStore(
         }
     }
 
+    /**
+     * A page's images are kept in ID order, the order the legacy list has within a page once its
+     * page indexes are current (it sorts by index, then ID). The legacy list's own order within a
+     * page depends on indexes left stale by page moves, and any legacy page operation that
+     * reconciles it reorders it; a page-store order taken from it would then change on a rebuild.
+     */
     private fun writeImages(directory: File, images: List<ImageObjectData>) {
         directory.mkdirs()
-        snapshots.write(File(directory, "objects.bin"), ImageObjectSnapshot.serializer(), ImageObjectSnapshot(objects = images))
+        snapshots.write(
+            File(directory, "objects.bin"),
+            ImageObjectSnapshot.serializer(),
+            ImageObjectSnapshot(objects = images.sortedBy(ImageObjectData::id)),
+        )
     }
 
     private fun readImages(directory: File): List<ImageObjectData> {

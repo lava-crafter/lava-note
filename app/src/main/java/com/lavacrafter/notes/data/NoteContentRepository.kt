@@ -552,7 +552,11 @@ class NoteContentRepository internal constructor(
 
     override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
+            ) {
                 notePageService.deletePage(noteId, branchId, pageId)
             }
         }
@@ -563,9 +567,13 @@ class NoteContentRepository internal constructor(
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, copied -> mirrorCopiedPageLocked(noteId, branch, requireNotNull(copied)) },
+            ) {
                 notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex)
-            }
+            }?.result
         }
     }
 
@@ -1284,12 +1292,37 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * 5b-2: an insert, a move or a PDF import changes only the page list. The page store takes the
-     * legacy list as a rebuild would read it; new pages have no shard files until written.
+     * An insert, a move, a PDF import (5b-2) or a delete (5b-3, D6) changes only the page list. The
+     * page store takes the legacy list as a rebuild would read it; new pages have no shard files
+     * until written, and a deleted page's strokes, index entries and directory go.
      */
     private fun mirrorPageListLocked(noteId: Long, branchId: String) {
         mirrorOrRebuildLocked(noteId, branchId) {
             branchPageStore.applyPageList(noteId, branchId, branchContentMutationCoordinator.readPages(noteId, branchId))
+        }
+    }
+
+    /**
+     * D4: the copy gets the legacy copy's stroke IDs. Its images and math are read from the legacy
+     * files by page, exactly as a rebuild writes them. When the page store's strokes on the source
+     * page are not the ones the legacy copy mapped, the whole store is rebuilt instead.
+     */
+    private fun mirrorCopiedPageLocked(noteId: Long, branchId: String, copied: CopiedPage) {
+        mirrorOrRebuildLocked(noteId, branchId) {
+            val target = copied.result.affectedPageId
+            val copiedIncrementally = branchPageStore.copyPage(
+                noteId, branchId,
+                pages = branchContentMutationCoordinator.readPages(noteId, branchId),
+                sourcePageId = copied.sourcePageId,
+                targetPageId = target,
+                strokeIds = copied.strokeIds,
+                images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[target].orEmpty(),
+                math = branchContentMutationCoordinator.readPageMath(noteId, branchId)[target].orEmpty(),
+            )
+            if (!copiedIncrementally) {
+                android.util.Log.w(TAG, "Page copy differs from the page store; rebuilding noteId=$noteId branchId=$branchId")
+                syncPageStoreFromLegacyLocked(noteId, branchId)
+            }
         }
     }
 

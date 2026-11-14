@@ -143,14 +143,16 @@ internal class BranchContentMutationCoordinator(
         }
     }
 
+    /** Returns each copied stroke's new ID by its source ID (D4: the page store copies with the same IDs). */
     fun copyPage(
         noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
         targetPages: List<PageContentData>, nextStrokeId: () -> Int, nextImageId: () -> Long,
-    ) {
+    ): Map<Int, Int> {
         val source = loadAndReconcile(noteId, branchId)
         if (source.pages.none { it.pageId == sourcePageId }) throw IOException("Source page is absent: $sourcePageId")
+        val strokeIds = linkedMapOf<Int, Int>()
         val copiedStrokes = source.strokes.filter { it.pageId == sourcePageId }.map {
-            it.copy(id = nextStrokeId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+            it.copy(id = nextStrokeId().also { copy -> strokeIds[it.id] = copy }, pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
         }
         val copiedImages = source.images.filter { it.pageId == sourcePageId }.map {
             it.copy(id = nextImageId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
@@ -171,6 +173,7 @@ internal class BranchContentMutationCoordinator(
             runCatching { math.writeWidgets(noteId, branchId, source.mathWidgets) }
             throw failure
         }
+        return strokeIds
     }
 
     fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>) {

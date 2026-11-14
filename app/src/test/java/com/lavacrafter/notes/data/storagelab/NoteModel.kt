@@ -5,6 +5,7 @@ import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 
 /**
  * The reference the real storage is compared against: an ordered page list, stroke->page,
@@ -39,7 +40,8 @@ internal data class ModelState(
 
 /** One stroke-level change inside a batch; a crash may leave any prefix of a batch applied. */
 internal sealed interface Change {
-    data class Add(val id: Int, val pageId: Long) : Change
+    /** [global]: a DocumentGlobal stroke, stored in the global shard but still on its page. */
+    data class Add(val id: Int, val pageId: Long, val global: Boolean = false) : Change
     data class Remove(val ids: List<Int>) : Change
     data object Clear : Change
 }
@@ -72,7 +74,10 @@ internal sealed interface Op {
 private fun mutation(lab: StorageLab, change: Change, before: ModelState): BranchNoteMutation = when (change) {
     is Change.Add -> BranchNoteMutation(
         lab.branchId, OpType.ADD,
-        StorageLab.stroke(change.id, change.pageId, before.indexOf(change.pageId).coerceAtLeast(0)),
+        StorageLab.stroke(
+            change.id, change.pageId, before.indexOf(change.pageId).coerceAtLeast(0),
+            if (change.global) StrokeCoordinateSpace.DocumentGlobal else StrokeCoordinateSpace.PageLocal,
+        ),
     )
     is Change.Remove -> BranchNoteMutation(lab.branchId, OpType.REMOVE_MANY, targetIds = change.ids)
     Change.Clear -> BranchNoteMutation(lab.branchId, OpType.CLEAR)
@@ -93,9 +98,9 @@ internal abstract class BatchOp : Op {
     }
 }
 
-internal class AddStrokes(private val pageIndex: Int, private val ids: List<Int>) : BatchOp() {
-    override val label get() = "add ${ids.size} strokes p$pageIndex"
-    override fun changes(before: ModelState) = before.pageAt(pageIndex).let { page -> ids.map { Change.Add(it, page) } }
+internal class AddStrokes(private val pageIndex: Int, private val ids: List<Int>, private val global: Boolean = false) : BatchOp() {
+    override val label get() = "add ${ids.size} ${if (global) "global " else ""}strokes p$pageIndex"
+    override fun changes(before: ModelState) = before.pageAt(pageIndex).let { page -> ids.map { Change.Add(it, page, global) } }
 }
 
 internal class RemoveStrokes(private val ids: List<Int>) : BatchOp() {

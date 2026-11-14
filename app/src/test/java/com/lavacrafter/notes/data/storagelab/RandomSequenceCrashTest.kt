@@ -53,7 +53,7 @@ class RandomSequenceCrashTest {
                     pageCount = random.nextInt(1, 4),
                     unreadable = random.nextInt(4) == 0,
                 )
-                else -> if (random.nextBoolean()) Compact else AddStrokes(random.nextInt(state.pages.size), listOf(nextStroke++))
+                else -> if (random.nextBoolean()) Compact else AddStrokes(random.nextInt(state.pages.size), listOf(nextStroke++), global = true)
             }
             val result = when (op) {
                 is AddPage, is CopyPage -> OpResult(++fakePageId)
