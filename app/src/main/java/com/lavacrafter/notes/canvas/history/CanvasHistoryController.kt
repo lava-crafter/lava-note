@@ -21,6 +21,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.performance.MeasurementTrace
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -50,6 +51,9 @@ internal class CanvasHistoryController(
 
     private class EraseGestureUndo {
         var action: HistoryAction.RemoveStrokes? = null
+
+        /** The stroke order ([com.lavacrafter.notes.data.PageIndexedStrokeList.historyOrderFor]) of each of [action]'s strokes, ascending. */
+        var orders: LongArray = LongArray(0)
     }
 
     /** Everything the eraser removes until [endEraseGesture] is one undo step (Phase 8C record §3.6). */
@@ -62,30 +66,73 @@ internal class CanvasHistoryController(
     }
 
     /**
-     * Records strokes the eraser just removed. Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes]
-     * and later ones replace it with the union, as long as it is still the top of the undo stack; anything pushed or
-     * undone in between starts a new entry. Outside a gesture each call is its own step.
+     * Removes strokes the eraser hit and records the removal for undo. Caller holds [DrawingData.lock].
+     *
+     * Each stroke's order is read before the removal drops it, so the undo entry keeps the erased strokes in their
+     * original stacking order however the gesture crossed them, and undo (which appends) restores them in that order.
      */
-    fun recordErasedStrokes(removed: List<Stroke>) {
+    fun eraseStrokes(removed: List<Stroke>) {
         if (removed.isEmpty()) return
+        val orders = LongArray(removed.size) { drawingData.strokes.historyOrderFor(removed[it]) ?: Long.MAX_VALUE }
+        MeasurementTrace.section("p8c:eraser-remove") { removeStrokesById(removed) }
+        recordErasedStrokes(removed, orders)
+    }
+
+    /**
+     * Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes] and later ones replace it with the
+     * union merged by stroke order, as long as it is still the top of the undo stack; anything pushed or undone in
+     * between starts a new entry. Outside a gesture each call is its own step.
+     */
+    private fun recordErasedStrokes(removed: List<Stroke>, removedOrders: LongArray) {
+        val byOrder = removed.indices.sortedBy { removedOrders[it] }
+        val batch = byOrder.map { removed[it] }
+        val batchOrders = LongArray(byOrder.size) { removedOrders[byOrder[it]] }
         val gesture = eraseGesture
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
         synchronized(state.mutationLock) {
             val open = gesture?.action
             val undoStack = state.undoStack
-            if (open != null && undoStack.lastOrNull() === open) {
-                val merged = HistoryAction.RemoveStrokes(open.strokes + removed)
+            if (gesture != null && open != null && undoStack.lastOrNull() === open) {
+                val (mergedStrokes, mergedOrders) = mergeByOrder(open.strokes, gesture.orders, batch, batchOrders)
+                val merged = HistoryAction.RemoveStrokes(mergedStrokes)
                 undoStack[undoStack.lastIndex] = merged
-                gesture?.action = merged
+                gesture.action = merged
+                gesture.orders = mergedOrders
             } else {
-                val action = HistoryAction.RemoveStrokes(removed)
+                val action = HistoryAction.RemoveStrokes(batch)
                 appendUndo(action, state)
                 gesture?.action = action
+                gesture?.orders = batchOrders
             }
         }
         coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
     }
+
+    /** Merges two lists already sorted by their orders; on a tie the earlier list's stroke comes first. */
+    private fun mergeByOrder(
+        first: List<Stroke>,
+        firstOrders: LongArray,
+        second: List<Stroke>,
+        secondOrders: LongArray,
+    ): Pair<List<Stroke>, LongArray> {
+        val strokes = ArrayList<Stroke>(first.size + second.size)
+        val orders = LongArray(first.size + second.size)
+        var i = 0
+        var j = 0
+        while (i < first.size || j < second.size) {
+            val takeFirst = j >= second.size || (i < first.size && firstOrders[i] <= secondOrders[j])
+            if (takeFirst) {
+                orders[strokes.size] = firstOrders[i]
+                strokes += first[i++]
+            } else {
+                orders[strokes.size] = secondOrders[j]
+                strokes += second[j++]
+            }
+        }
+        return strokes to orders
+    }
+
     fun addUndoAction(action: HistoryAction) {
         coordinator.clearRedo(currentBranchId())
         val state = historyState()

@@ -38,10 +38,10 @@ class CanvasHistoryEraseGestureTest {
         (1..20).forEach { drawing.strokes.add(stroke(it)) }
     }
 
-    /** What eraseStrokesAt does on a hit: remove, then record. */
+    /** What eraseStrokesAt does on a hit. */
     private fun erase(vararg ids: Int) {
-        val removed = drawing.strokes.removeAllById(ids.toSet())
-        controller.recordErasedStrokes(removed)
+        val wanted = ids.toSet()
+        controller.eraseStrokes(drawing.strokes.filter { it.id in wanted })
     }
 
     private fun ids() = drawing.strokes.map { it.id }.toSet()
@@ -64,6 +64,20 @@ class CanvasHistoryEraseGestureTest {
     }
 
     @Test
+    fun undoRestoresAGestureInTheOriginalStackingOrderWhateverOrderItErasedIn() {
+        controller.beginEraseGesture()
+        erase(16, 15)
+        erase(9)
+        erase(17)
+        erase(3, 4)
+        controller.endEraseGesture()
+
+        assertEquals(listOf(3, 4, 9, 15, 16, 17), (history.undoStack.single() as HistoryAction.RemoveStrokes).strokes.map { it.id })
+        controller.performUndo()
+        assertEquals("restored strokes keep their relative stacking order", listOf(3, 4, 9, 15, 16, 17), drawing.strokes.map { it.id }.takeLast(6))
+    }
+
+    @Test
     fun twoGesturesAreTwoStepsAndUndoRestoresTheLastOneFirst() {
         controller.beginEraseGesture(); erase(1); erase(2); controller.endEraseGesture()
         controller.beginEraseGesture(); erase(5); erase(6); controller.endEraseGesture()
@@ -78,7 +92,7 @@ class CanvasHistoryEraseGestureTest {
     @Test
     fun aGestureThatErasesNothingLeavesNoUndoStep() {
         controller.beginEraseGesture()
-        controller.recordErasedStrokes(emptyList())
+        controller.eraseStrokes(emptyList())
         controller.endEraseGesture()
         assertTrue(history.undoStack.isEmpty())
     }

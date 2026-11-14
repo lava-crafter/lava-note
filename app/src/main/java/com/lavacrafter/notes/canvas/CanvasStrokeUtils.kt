@@ -56,8 +56,7 @@ internal fun eraseStrokesAt(
         }
         if (removedStrokes.isNotEmpty()) {
             // One pass per index for all hits instead of one linear removal per stroke (Phase 8B C3b).
-            MeasurementTrace.section("p8c:eraser-remove") { historyController.removeStrokesById(removedStrokes) }
-            historyController.recordErasedStrokes(removedStrokes)
+            historyController.eraseStrokes(removedStrokes)
         }
         return removedStrokes
     }
