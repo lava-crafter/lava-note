@@ -52,6 +52,20 @@ class MathFunctionAnalysisTest {
         assertNotNull(without.geometryFor(first, first.geoObjects.single() as GeoObject.FunctionGraph))
     }
 
+    /** P6-4: analyses (exact lane) run beside the sampling (graph lane), so a cold page does not wait for them in turn. */
+    @Test fun analysesDoNotHoldBackTheNextFunctionsGeometry() = runBlocking {
+        val evaluated = mutableListOf<String>()
+        val allSampled = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val widgets = listOf(widget(graph(raw = "y=x+1")), widget(graph(raw = "y=x+2"), id = 22))
+        val preparer = MathFunctionPreparer(analyze = { _, _ -> allSampled.await(); holeAt01 }) { query ->
+            synchronized(evaluated) { evaluated += query.input; if (evaluated.size == widgets.size) allSampled.complete(Unit) }
+            line(query)
+        }
+        val prepared = kotlinx.coroutines.withTimeout(5_000) { preparer.prepare(widgets) }
+        assertEquals(listOf("y=x+1", "y=x+2"), evaluated)
+        widgets.forEach { assertEquals(holeAt01, prepared.analysisFor(it, it.geoObjects.single() as GeoObject.FunctionGraph)) }
+    }
+
     @Test fun conditionsAndHoleCoordinatesReadAsWritten() {
         val analysis = MathFunctionAnalysis("x", false, listOf(
             MathFunctionCondition(MathConditionRelation.GREATER_EQUAL, int(-2), -2.0),

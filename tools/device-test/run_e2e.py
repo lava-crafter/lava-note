@@ -11,6 +11,7 @@ Each argument is one step, run in order:
     !Class#method    a test whose expected outcome is the death of the app process
     @force-stop      stop the app (host process death between two tests)
     @uninstall-plugin / @install-plugin   remove or reinstall the debug math plugin
+    @install-plugin=<apk>                 install another build of it (an A/B baseline)
     :group           a named list of steps (see GROUPS)
 
 Each test step runs on its own, under a time limit, with the device kept awake in portrait and
@@ -148,10 +149,10 @@ def plugin_installed(adb: str, serial: str) -> bool:
     return f"package:{PLUGIN_PACKAGE}" in listed.split()
 
 
-def install_plugin(adb: str, serial: str) -> None:
-    result = runner.command(adb, serial, "install", "-r", "-t", str(PLUGIN_APK), check=False, timeout=300)
+def install_plugin(adb: str, serial: str, apk: Path = PLUGIN_APK) -> None:
+    result = runner.command(adb, serial, "install", "-r", "-t", str(apk), check=False, timeout=300)
     if result.returncode != 0 or "Success" not in result.stdout:
-        raise RuntimeError(f"install {PLUGIN_APK} failed:\n{result.stdout}{result.stderr}")
+        raise RuntimeError(f"install {apk} failed:\n{result.stdout}{result.stderr}")
 
 
 def run_action(adb: str, serial: str, step: str) -> dict:
@@ -161,8 +162,9 @@ def run_action(adb: str, serial: str, step: str) -> dict:
     elif step == "@uninstall-plugin":
         runner.command(adb, serial, "uninstall", PLUGIN_PACKAGE, check=False, timeout=120)
         ok = not plugin_installed(adb, serial)
-    elif step == "@install-plugin":
-        install_plugin(adb, serial)
+    elif step == "@install-plugin" or step.startswith("@install-plugin="):
+        apk = Path(step.split("=", 1)[1]).expanduser() if "=" in step else PLUGIN_APK
+        install_plugin(adb, serial, apk)
         ok = plugin_installed(adb, serial)
     else:
         raise SystemExit(f"unknown step {step}")

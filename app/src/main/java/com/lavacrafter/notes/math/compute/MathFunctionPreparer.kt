@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.RectF
 import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.math.*
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -52,8 +54,10 @@ internal class MathFunctionPreparer(
             val prepared = linkedMapOf<MathFunctionGeometryKey, MathPreparedFunction>()
             val byQuery = mutableMapOf<MathGraphQuery, MathFunctionResult>()
             val geometryByQuery = mutableMapOf<MathGraphQuery, MathComputedGeometry>()
-            val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
-            val analysisByInput = mutableMapOf<Pair<String, String>, MathFunctionAnalysis?>()
+            // Analyses use the exact lane and sampling the graph lane: started beside the sampling, a cold
+            // page waits for the slower of the two rather than for both in turn (P6-4).
+            val analysisKeys = linkedMapOf<MathFunctionGeometryKey, Pair<String, String>>()
+            val analysisByInput = mutableMapOf<Pair<String, String>, Deferred<MathFunctionAnalysis?>>()
             var engine: String? = null
             for (demand in demands) {
                 currentCoroutineContext().ensureActive()
@@ -79,9 +83,11 @@ internal class MathFunctionPreparer(
                 }
                 prepared[key] = MathPreparedFunction(geometry, demand.viewport)
                 val input = query.input to query.defaultVariable
-                (if (input in analysisByInput) analysisByInput[input] else analyze(input.first, input.second).also { analysisByInput[input] = it })
-                    ?.let { analyses[key] = it }
+                analysisByInput.getOrPut(input) { async { analyze(input.first, input.second) } }
+                analysisKeys[key] = input
             }
+            val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
+            for ((key, input) in analysisKeys) analysisByInput.getValue(input).await()?.let { analyses[key] = it }
             currentCoroutineContext().ensureActive()
             MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap())
         }
