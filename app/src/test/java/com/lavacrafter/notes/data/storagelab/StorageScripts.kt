@@ -63,6 +63,9 @@ internal object StorageScripts {
         ops = listOf(
             ImportImage(0),
             ImportImage(1, unreadable = true),
+            // The page with the setup's image moves; a second image lands on it at its new index.
+            MovePage(1, 0),
+            ImportImage(0),
             SaveMath(1, listOf("b", "c")),
             SaveMath(0, listOf("d"), full = true),
             ImportPdf(1, pageCount = 2),

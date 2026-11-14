@@ -21,7 +21,6 @@ internal object KnownStorageIssues {
         "P1-delete",
         "P1-copy",
         "P1-import", // PDF import
-        "P1-image", // image import
         "P1-math", // whole-branch and multi-page math saves, math workspace deletes
     )
 

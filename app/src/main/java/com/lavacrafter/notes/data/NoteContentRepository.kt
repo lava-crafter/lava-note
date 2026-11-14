@@ -586,7 +586,7 @@ class NoteContentRepository internal constructor(
             mutexFor(noteId).withLock {
                 withMirroredLegacyMutationLocked(
                     noteId, listOf(branchId),
-                    mirror = { branch ->
+                    mirror = { branch, _ ->
                         mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceImagePages(noteId, branch, pageIds, imageObjects) }
                     },
                 ) {
@@ -697,8 +697,12 @@ class NoteContentRepository internal constructor(
         placement: ImageObjectData?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            // A failed import wrote nothing the page store holds (I2).
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            // A failed import wrote nothing the page store holds (I2); a placement changes one page (I1).
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, result -> mirrorImportedImageLocked(noteId, branch, requireNotNull(result)) },
+            ) {
                 imageImportService.import(
                     noteId = noteId,
                     branchId = branchId,
@@ -741,7 +745,7 @@ class NoteContentRepository internal constructor(
         mutexFor(noteId).withLock {
             val previewContent = withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
-                mirror = { branch ->
+                mirror = { branch, _ ->
                     mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceMathPage(noteId, branch, pageIndex, widgets) }
                 },
             ) {
@@ -1252,22 +1256,40 @@ class NoteContentRepository internal constructor(
         }
     }
 
-    /** Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open. */
+    /**
+     * Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open.
+     * [mirror] gets the mutation's result (D1): the legacy side computes the outcome, the page store
+     * applies it. Any exception leaves the marker, so the next open rebuilds (D2).
+     */
     private suspend fun <T> withMirroredLegacyMutationLocked(
         noteId: Long,
         branchIds: List<String>,
         shouldMirror: (T) -> Boolean = { true },
-        mirror: (String) -> Unit = { branchId -> syncPageStoreFromLegacyLocked(noteId, branchId) },
+        mirror: (String, T) -> Unit = { branchId, _ -> syncPageStoreFromLegacyLocked(noteId, branchId) },
         mutation: suspend () -> T,
     ): T {
         val activeBranches = branchIds.distinct().filter { pageStoreReadyLocked(noteId, it) }
         activeBranches.forEach { writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, it)) }
         val result = mutation()
         activeBranches.forEach { branchId ->
-            if (shouldMirror(result)) mirror(branchId)
+            if (shouldMirror(result)) mirror(branchId, result)
             clearPendingPageSyncLocked(noteId, branchId)
         }
         return result
+    }
+
+    /**
+     * I1: an import adds one placement, so only its page's images are rewritten, as a rebuild would
+     * write them. The placement's page is the one the legacy side resolved; without one the legacy
+     * write kept nothing it could place, and the whole store is rebuilt as before.
+     */
+    private fun mirrorImportedImageLocked(noteId: Long, branchId: String, result: ImageImportResult) {
+        val pageId = result.imageObject.pageId
+        if (pageId <= 0L) return syncPageStoreFromLegacyLocked(noteId, branchId)
+        mirrorOrRebuildLocked(noteId, branchId) {
+            val images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[pageId].orEmpty()
+            branchPageStore.replaceImagePages(noteId, branchId, setOf(pageId), images)
+        }
     }
 
     private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {
