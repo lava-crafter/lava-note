@@ -157,6 +157,8 @@ internal class CanvasStrokeSession(
         currentBranchIdProvider = currentBranchIdProvider,
         persistRemovedStrokeIds = persistRemovedStrokeIds,
         discardErasedStrokeHandoffs = strokeController::discardErasedStrokes,
+        onEraseGestureStarted = historyController::beginEraseGesture,
+        onEraseGestureEnded = historyController::endEraseGesture,
     )
 
     init {

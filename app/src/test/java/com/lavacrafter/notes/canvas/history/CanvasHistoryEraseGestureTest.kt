@@ -1,0 +1,164 @@
+package com.lavacrafter.notes.canvas.history
+
+import android.graphics.Color
+import android.graphics.RectF
+import androidx.ink.strokes.Stroke as InkStroke
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.data.HistoryAction
+import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Phase 8C record §3.6: one eraser gesture (DOWN to UP or CANCEL) is one undo step. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class CanvasHistoryEraseGestureTest {
+    private val ink: InkStroke = allocateWithoutConstructor(InkStroke::class.java)
+    private val drawing = DrawingData()
+    private val history = CanvasHistoryState()
+    private val coordinator = CanvasHistoryCoordinator().also { it.register("main", history) }
+    private val controller = CanvasHistoryController(
+        drawingData = drawing,
+        imageObjects = mutableListOf<ImageObjectData>(),
+        historyStateProvider = { history },
+        currentBranchId = { "main" },
+        coordinator = coordinator,
+    )
+
+    init {
+        (1..20).forEach { drawing.strokes.add(stroke(it)) }
+    }
+
+    /** What eraseStrokesAt does on a hit. */
+    private fun erase(vararg ids: Int) {
+        val wanted = ids.toSet()
+        controller.eraseStrokes(drawing.strokes.filter { it.id in wanted })
+    }
+
+    private fun ids() = drawing.strokes.map { it.id }.toSet()
+
+    @Test
+    fun everyHitOfOneGestureIsOneUndoStep() {
+        controller.beginEraseGesture()
+        erase(3, 4)
+        erase(9)
+        erase(15, 16, 17)
+        controller.endEraseGesture()
+
+        assertEquals(1, history.undoStack.size)
+        assertEquals(listOf(3, 4, 9, 15, 16, 17), (history.undoStack.single() as HistoryAction.RemoveStrokes).strokes.map { it.id })
+        controller.performUndo()
+        assertEquals((1..20).toSet(), ids())
+        assertTrue(history.undoStack.isEmpty())
+        controller.performRedo()
+        assertEquals((1..20).toSet() - setOf(3, 4, 9, 15, 16, 17), ids())
+    }
+
+    @Test
+    fun undoRestoresAGestureInTheOriginalStackingOrderWhateverOrderItErasedIn() {
+        controller.beginEraseGesture()
+        erase(16, 15)
+        erase(9)
+        erase(17)
+        erase(3, 4)
+        controller.endEraseGesture()
+
+        assertEquals(listOf(3, 4, 9, 15, 16, 17), (history.undoStack.single() as HistoryAction.RemoveStrokes).strokes.map { it.id })
+        controller.performUndo()
+        assertEquals("restored strokes keep their relative stacking order", listOf(3, 4, 9, 15, 16, 17), drawing.strokes.map { it.id }.takeLast(6))
+    }
+
+    @Test
+    fun twoGesturesAreTwoStepsAndUndoRestoresTheLastOneFirst() {
+        controller.beginEraseGesture(); erase(1); erase(2); controller.endEraseGesture()
+        controller.beginEraseGesture(); erase(5); erase(6); controller.endEraseGesture()
+
+        assertEquals(2, history.undoStack.size)
+        controller.performUndo()
+        assertEquals((1..20).toSet() - setOf(1, 2), ids())
+        controller.performUndo()
+        assertEquals((1..20).toSet(), ids())
+    }
+
+    @Test
+    fun aGestureThatErasesNothingLeavesNoUndoStep() {
+        controller.beginEraseGesture()
+        controller.eraseStrokes(emptyList())
+        controller.endEraseGesture()
+        assertTrue(history.undoStack.isEmpty())
+    }
+
+    @Test
+    fun anotherActionPushedDuringTheGestureStartsANewStepInsteadOfMergingIntoIt() {
+        controller.beginEraseGesture()
+        erase(1)
+        controller.addUndoAction(HistoryAction.AddImageObject(image()))
+        erase(2)
+        controller.endEraseGesture()
+
+        assertEquals(listOf(listOf(1), null, listOf(2)), history.undoStack.map { (it as? HistoryAction.RemoveStrokes)?.strokes?.map(Stroke::id) })
+    }
+
+    @Test
+    fun undoDuringTheGestureIsNotUndoneAgainByLaterHits() {
+        controller.beginEraseGesture()
+        erase(1, 2)
+        controller.performUndo()
+        erase(7)
+        controller.endEraseGesture()
+
+        assertEquals(1, history.undoStack.size)
+        assertEquals(listOf(7), (history.undoStack.single() as HistoryAction.RemoveStrokes).strokes.map { it.id })
+        assertTrue("a new erase clears redo", history.redoStack.isEmpty())
+        assertEquals((1..20).toSet() - 7, ids())
+    }
+
+    @Test
+    fun erasingOutsideAGestureIsOneStepPerCall() {
+        erase(1)
+        erase(2)
+        assertEquals(2, history.undoStack.size)
+    }
+
+    @Test
+    fun aGroupedStepCountsOnceAgainstTheUndoLimit() {
+        controller.addUndoAction(HistoryAction.AddImageObject(image()))
+        controller.beginEraseGesture()
+        (1..20).forEach { erase(it) }
+        controller.endEraseGesture()
+        assertEquals("the earlier action survives a long erase", 2, history.undoStack.size)
+    }
+
+    private fun stroke(id: Int): Stroke {
+        val bounds = RectF(id * 10f, 10f, id * 10f + 4f, 16f)
+        return Stroke(
+            id = id,
+            brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
+            inkStroke = ink,
+            bounds = bounds,
+            points = listOf(StrokePoint(bounds.left, bounds.top, 1f, 0L)),
+            pageIndex = 0,
+            coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            pageId = 1L,
+        )
+    }
+
+    private fun image() = ImageObjectData(id = 1L, pageIndex = 0, sourcePath = "images/1.png", xOnPage = 0f, yOnPage = 0f,
+        width = 10f, height = 10f)
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+}

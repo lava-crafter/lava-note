@@ -33,6 +33,9 @@ internal class CanvasEraserController(
     private val currentBranchIdProvider: () -> String,
     private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
     private val discardErasedStrokeHandoffs: (Set<Int>) -> Unit = {},
+    /** A gesture (DOWN to UP or CANCEL) is one undo step, Phase 8C record §3.6. */
+    private val onEraseGestureStarted: () -> Unit = {},
+    private val onEraseGestureEnded: () -> Unit = {},
 ) {
     fun handleDown(
         pointerId: Int,
@@ -48,13 +51,16 @@ internal class CanvasEraserController(
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
         updateCursor(documentPoint)
-        val removedStrokes = MeasurementTrace.section("p8b:eraser-hit-test") {
-            eraseStrokesAt(
-                documentPoint.x,
-                documentPoint.y,
-                EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
-                pageGeometry.pageIndex,
-            )
+        onEraseGestureStarted()
+        val removedStrokes = MeasurementTrace.section("p8c:eraser-down") {
+            MeasurementTrace.section("p8b:eraser-hit-test") {
+                eraseStrokesAt(
+                    documentPoint.x,
+                    documentPoint.y,
+                    EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+                    pageGeometry.pageIndex,
+                )
+            }
         }
         handleRemovedStrokes(removedStrokes)
         return true
@@ -66,19 +72,22 @@ internal class CanvasEraserController(
         documentPoint: Offset,
     ): Boolean {
         updateCursor(documentPoint)
-        val removedStrokes = MeasurementTrace.section("p8b:eraser-hit-test") {
-            eraseStrokesAt(
-                documentPoint.x,
-                documentPoint.y,
-                EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
-                eraserPageIndex,
-            )
+        val removedStrokes = MeasurementTrace.section("p8c:eraser-move") {
+            MeasurementTrace.section("p8b:eraser-hit-test") {
+                eraseStrokesAt(
+                    documentPoint.x,
+                    documentPoint.y,
+                    EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
+                    eraserPageIndex,
+                )
+            }
         }
         handleRemovedStrokes(removedStrokes)
         return true
     }
 
     fun handleUpOrCancel() {
+        onEraseGestureEnded()
         clearActiveEraserState()
     }
 

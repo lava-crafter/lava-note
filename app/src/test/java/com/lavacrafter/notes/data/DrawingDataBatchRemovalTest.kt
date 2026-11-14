@@ -98,6 +98,131 @@ class DrawingDataBatchRemovalTest {
         }
     }
 
+    /**
+     * Phase 8C: removal finds strokes by binary search on their order, which needs the list and every bucket sorted
+     * by order. Any edit sequence, including the non-append insertions that renumber orders and undo's re-append of
+     * removed strokes, must leave the same answers as a list built fresh from the same strokes.
+     */
+    @Test
+    fun randomEditSequencesLeaveWhatAFreshlyBuiltListHolds() {
+        val random = Random(8_101L)
+        repeat(4) { round ->
+            var nextId = 1
+            val model = ArrayList<Stroke>()
+            val data = DrawingData()
+            repeat(300) { model += stroke(nextId++, random) }
+            data.strokes.addAll(model)
+            repeat(120) { step ->
+                val op = random.nextInt(20)
+                when (op) {
+                    in 0..3 -> stroke(nextId++, random).let { model += it; data.strokes.add(it) }
+                    in 4..5 -> (0 until 1 + random.nextInt(15)).map { stroke(nextId++, random) }
+                        .let { model += it; data.strokes.addAll(it) }
+                    in 6..10 -> {
+                        val ids = model.filter { random.nextInt(9) == 0 }.map { it.id }.toSet() + (90_000 + step)
+                        val expected = model.filter { it.id in ids }
+                        model.removeAll { it.id in ids }
+                        assertEquals("round $round step $step removed", expected.map { it.id },
+                            data.strokes.removeAllById(ids).map { it.id })
+                    }
+                    in 11..12 -> if (model.isNotEmpty()) {
+                        val index = random.nextInt(model.size)
+                        assertEquals(model.removeAt(index).id, data.strokes.removeAt(index).id)
+                    }
+                    13 -> { // undo of an erase: the removed strokes come back at the end
+                        val ids = model.filter { random.nextInt(6) == 0 }.map { it.id }.toSet()
+                        val back = data.strokes.removeAllById(ids)
+                        model.removeAll { it.id in ids }
+                        model += back
+                        data.strokes.addAll(back)
+                    }
+                    14 -> { // iterator removal through AbstractMutableList
+                        val predicate = { s: Stroke -> s.id % 17 == step % 17 }
+                        model.removeAll(predicate)
+                        data.strokes.removeAll(predicate)
+                    }
+                    15 -> { // non-append insertion renumbers every order
+                        val index = random.nextInt(model.size + 1)
+                        val inserted = stroke(nextId++, random)
+                        model.add(index, inserted)
+                        data.strokes.add(index, inserted)
+                    }
+                    16 -> if (model.isNotEmpty()) {
+                        val index = random.nextInt(model.size)
+                        val replacement = stroke(nextId++, random)
+                        model[index] = replacement
+                        data.strokes[index] = replacement
+                    }
+                    17 -> {
+                        val index = random.nextInt(model.size + 1)
+                        val batch = (0 until 1 + random.nextInt(5)).map { stroke(nextId++, random) }
+                        model.addAll(index, batch)
+                        data.strokes.addAll(index, batch)
+                    }
+                    else -> if (model.isNotEmpty()) { // the single removal undo uses
+                        val victim = model[random.nextInt(model.size)]
+                        model.remove(victim)
+                        data.strokes.removeAllById(setOf(victim.id))
+                    }
+                }
+                if (step % 10 == 9 || op in 15..17) {
+                    val fresh = DrawingData().apply { strokes.addAll(model) }
+                    assertSameAnswers("round $round step $step op $op", fresh, data, Random(step.toLong()), nextId)
+                }
+            }
+        }
+    }
+
+    /**
+     * Ids are document-unique; if a caller breaks that, removal falls back to scanning and removes every copy from the
+     * list and the page buckets, as before 8C. (The spatial index keys its entries by id, so a duplicate's cells were
+     * never cleaned, before or after; that is not checked here.)
+     */
+    @Test
+    fun duplicatedIdsFallBackToScanningRemoval() {
+        val random = Random(8_102L)
+        val data = DrawingData()
+        val strokes = (1..40).map { stroke(it, random) }
+        data.strokes.addAll(strokes)
+        data.strokes.add(stroke(7, random))
+        assertEquals("list order", listOf(7, 9, 7), data.strokes.removeAllById(setOf(7, 9)).map { it.id })
+        val fresh = DrawingData().apply { this.strokes.addAll(strokes.filter { it.id != 7 && it.id != 9 }) }
+        assertEquals(fresh.strokes.map { it.id }, data.strokes.map { it.id })
+        for (pageIndex in 0..3) {
+            assertEquals(fresh.strokesInPage(pageIndex).map { it.id }, data.strokesInPage(pageIndex).map { it.id })
+        }
+        for (pageId in 1L..4L) {
+            assertEquals(fresh.strokesInPage(pageId, 0).map { it.id }, data.strokesInPage(pageId, 0).map { it.id })
+        }
+    }
+
+    /** [assertSameState] without absolute order values, which a fresh list numbers differently. */
+    private fun assertSameAnswers(label: String, a: DrawingData, b: DrawingData, random: Random, idLimit: Int) {
+        assertEquals("$label list", a.strokes.map { it.id }, b.strokes.map { it.id })
+        assertEquals("$label maxPageIndex", a.maxPageIndex(), b.maxPageIndex())
+        for (pageIndex in 0..3) {
+            assertEquals("$label page $pageIndex", a.strokesInPage(pageIndex).map { it.id }, b.strokesInPage(pageIndex).map { it.id })
+            repeat(12) {
+                val x = random.nextFloat() * 600f; val y = random.nextFloat() * 2700f
+                val viewport = RectF(x, y, x + 20f + random.nextFloat() * 400f, y + 20f + random.nextFloat() * 400f)
+                val pageRect = pageRects[pageIndex]
+                assertEquals("$label viewport $pageIndex", a.strokesInPage(pageIndex, viewport, pageRect).map { it.id },
+                    b.strokesInPage(pageIndex, viewport, pageRect).map { it.id })
+                assertEquals("$label near $pageIndex", a.strokesNear(pageIndex, viewport, pageRect).map { it.id },
+                    b.strokesNear(pageIndex, viewport, pageRect).map { it.id })
+            }
+        }
+        for (pageId in 1L..4L) {
+            assertEquals("$label pageId $pageId", a.strokesInPage(pageId, 0).map { it.id }, b.strokesInPage(pageId, 0).map { it.id })
+        }
+        for (id in 1..idLimit) {
+            assertEquals("$label has $id", a.strokes.containsHistoryStrokeId(id), b.strokes.containsHistoryStrokeId(id))
+        }
+        val orders = b.strokes.map { requireNotNull(b.strokes.historyOrderFor(it)) }
+        assertEquals("$label orders increase along the list", orders.sorted(), orders)
+        assertEquals("$label orders unique", orders.size, orders.toSet().size)
+    }
+
     /** A stroke with non-finite bounds has no usable cell; it is unindexed, so every query (the eraser's) still returns it. */
     @Test
     fun strokesWithNonFiniteBoundsAreReturnedByEveryQuery() {

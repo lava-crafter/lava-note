@@ -558,6 +558,23 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     "jointFixture" to requested, "firstEditSessions" to sessions, "warmEditsPerSession" to warmEdits))
                 return
             }
+            if (intent.getStringExtra("focusedKind") == "continuous-erase") {
+                // Phase 8C continuous-erase-v1 (8C record §3.3): one open, then repeated eraser gestures.
+                val requested = intent.getStringExtra("jointFixture") ?: "fine:dense"
+                val fixture = when (requested) {
+                    "fine:dense" -> fixtures.jointNotes.first()
+                    "fine:dense-pages" -> requireNotNull(fixtures.densePagesNote) { "dense-pages fixture was not prepared" }
+                    else -> error("Unknown jointFixture $requested")
+                }
+                val gestures = intent.getIntExtra("continuousEraseGestures", 10)
+                check(gestures in 1..20) { "continuousEraseGestures must be 1..20" }
+                runContinuousEraseScenario(fixture, gestures)
+                awaitTerminalMeasurements()
+                writeMeasurementCheckpoint()
+                event("measurement-focused-complete", mapOf("baselineEligible" to false, "focusedKind" to "continuous-erase",
+                    "jointFixture" to requested, "continuousEraseGestures" to gestures))
+                return
+            }
             if (intent.getStringExtra("focusedKind") == "cold-view") {
                 // Phase 9 record §5–§6: first-open-v2 and cold-jump-v1 cold views.
                 val requested = intent.getStringExtra("jointFixture") ?: "fine:dense-pages"
@@ -1295,6 +1312,55 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     /**
+     * Phase 8C continuous-erase-v1 (8C record §3.3): one open settled to HIGH, then [gestures] eraser gestures.
+     * After each gesture every erased stroke is restored with undo, so later gestures see the same stroke count,
+     * and the repair settles before the next one. Only the gestures' slices are judged (perfetto, on the host).
+     */
+    private suspend fun runContinuousEraseScenario(fixture: JointFixture, gestures: Int) {
+        val open = beginMeasurementWorkload(fixture.noteId, "first-open-v1", "first-open")
+        val session = switchToSingleNote(fixture.noteId, requireLoadedStrokes = true)
+        val opened = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+            CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
+        }
+        if (!opened) open["failureReason"] = "open-high-not-settled"
+        finishMeasurementWorkload(open, session)
+        delay(FIRST_EDIT_DELAY_AFTER_OPEN_MS)
+        repeat(gestures) { gestureIndex ->
+            val workload = beginMeasurementWorkload(fixture.noteId, CONTINUOUS_ERASE_TRAJECTORY, "continuous-erase")
+            workload["gestureIndex"] = gestureIndex
+            val beforeCount = session.strokeCountOnMain()
+            val input = eraseContinuously(session, gestureIndex)
+            val afterGestureCount = session.strokeCountOnMain()
+            // Restore: one undo step per gesture once gestures group their erasures (8C §3.6), one per hit MOVE before.
+            var undoSteps = 0
+            while (session.strokeCountOnMain() < beforeCount && undoSteps < CONTINUOUS_ERASE_MAX_UNDO_STEPS) {
+                withContext(Dispatchers.Main) { session.undo() }
+                undoSteps += 1
+            }
+            val restoredCount = session.strokeCountOnMain()
+            withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
+            val settled = awaitCondition(PDF_CONVERGENCE_TIMEOUT_MS) {
+                CanvasPerformanceMetrics.measurement?.jointHighSettled() == true
+            }
+            workload["input"] = input + mapOf("erasedStrokeCount" to beforeCount - afterGestureCount,
+                "undoSteps" to undoSteps, "strokeCountBefore" to beforeCount, "strokeCountRestored" to restoredCount)
+            workload["repairSettledBeforeNext"] = settled
+            if (workload["failureReason"] == null && input["failureReason"] == null) {
+                workload["failureReason"] = when {
+                    beforeCount == afterGestureCount -> "erase-did-not-remove-content"
+                    restoredCount != beforeCount -> "undo-did-not-restore-erased-strokes"
+                    else -> null
+                }
+            }
+            finishMeasurementWorkload(workload, session)
+            event("continuous-erase-result", mapOf("gestureIndex" to gestureIndex,
+                "inputAccepted" to input["inputAccepted"], "erasedStrokeCount" to beforeCount - afterGestureCount,
+                "undoSteps" to undoSteps, "failureReason" to (workload["failureReason"] ?: input["failureReason"])))
+        }
+        writeMeasurementCheckpoint()
+    }
+
+    /**
      * Phase 9 cold views (record §5): [opens] `first-open-v2` opens, then [jumps] `cold-jump-v1` jumps in the last session.
      *
      * Each open starts with every tab closed, the old session gone, and the process told UI_HIDDEN through the same
@@ -1401,6 +1467,83 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         workload["coldViewQuiet"] = settled
         workload["coldViewQuietMs"] = COLD_VIEW_QUIET_MS
         return latest?.second ?: "missing"
+    }
+
+    /**
+     * One continuous-erase-v1 gesture: DOWN on a visible stroke (moved down by [gestureIndex] rows of the writable
+     * page), [CONTINUOUS_ERASE_HALF_MOVES] MOVEs to the right, as many back along the same line (mostly no hit: the
+     * strokes are gone, the candidates are not), then UP. Real eraser input arrives batched, at most one MOVE per
+     * frame (the eraser never requests unbuffered dispatch, 8C record §3.1), but harness events skip that batching,
+     * so the MOVEs are paced at the display's refresh period instead.
+     */
+    private suspend fun eraseContinuously(session: ProfileCanvasAutomationSession, gestureIndex: Int): Map<String, Any?> {
+        withContext(Dispatchers.Main) { session.selectTool(ToolType.ERASER) }
+        val toolReady = awaitCondition(1_000L) {
+            withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
+        }
+        if (!toolReady) return mapOf("inputAccepted" to false, "failureReason" to "eraser-tool-not-ready")
+        val noTarget = mapOf("inputAccepted" to false, "failureReason" to "no-visible-erase-target")
+        val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() } ?: return noTarget
+        val bounds = withContext(Dispatchers.Main) { session.writablePageBoundsInWindow() } ?: return noTarget
+        val margin = PROFILE_CHROME_MARGIN_PX * 2f
+        val startX = target.pointInWindow.x
+        val y = (target.pointInWindow.y + gestureIndex * bounds.height() * CONTINUOUS_ERASE_ROW_STEP)
+            .coerceIn(bounds.top + margin, bounds.bottom - margin)
+        val farX = (startX + bounds.width() * CONTINUOUS_ERASE_SPAN).coerceAtMost(bounds.right - margin)
+        val refreshHz = display?.refreshRate?.takeIf { it > 0f } ?: 120f
+        val periodNanos = (1_000_000_000.0 / refreshHz).toLong()
+        val lastStep = CONTINUOUS_ERASE_HALF_MOVES * 2 + 1
+        val events = ArrayList<Map<String, Any?>>(lastStep + 1)
+        var accepted = true
+        var admissionObserved = false
+        val started = SystemClock.elapsedRealtimeNanos()
+        withContext(Dispatchers.Main) {
+            val downTime = SystemClock.uptimeMillis()
+            val origin = System.nanoTime()
+            var revision = session.contentRevision()
+            for (step in 0..lastStep) {
+                val waitNanos = origin + step * periodNanos - System.nanoTime()
+                if (step > 0 && waitNanos > 0) delay(waitNanos / 1_000_000L)
+                val action = when (step) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    lastStep -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val out = step.coerceAtMost(CONTINUOUS_ERASE_HALF_MOVES)
+                val back = (step - CONTINUOUS_ERASE_HALF_MOVES).coerceIn(0, CONTINUOUS_ERASE_HALF_MOVES)
+                val x = startX + (farX - startX) * (out - back) / CONTINUOUS_ERASE_HALF_MOVES.toFloat()
+                val event = stylusEvent(downTime, SystemClock.uptimeMillis(), action, x, y, eraser = true)
+                try {
+                    val dispatchedAt = SystemClock.elapsedRealtimeNanos()
+                    val handled = dispatchHarnessTouchEvent(event)
+                    val returnedAt = SystemClock.elapsedRealtimeNanos()
+                    accepted = accepted && handled
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        admissionObserved = profileStylusAdmissionObserved(true, event.getPointerId(0), session.inputStateSnapshot())
+                    }
+                    val after = session.contentRevision()
+                    events += mapOf("step" to step, "action" to action, "x" to x, "y" to y,
+                        "dispatchedAtElapsedNanos" to dispatchedAt, "returnedAtElapsedNanos" to returnedAt,
+                        "handled" to handled, "removedContent" to (after != revision))
+                    revision = after
+                } finally {
+                    event.recycle()
+                }
+            }
+        }
+        delay(18L)
+        return mapOf("inputAccepted" to (accepted && admissionObserved), "admissionObserved" to admissionObserved,
+            "admissionSource" to "production-eraser-state", "inputDispatchCount" to events.size,
+            "startedAtNanos" to started, "finishedAtNanos" to SystemClock.elapsedRealtimeNanos(),
+            "refreshRateHz" to refreshHz, "movePeriodNanos" to periodNanos, "coordinateSpace" to "window",
+            "start" to listOf(startX, y), "far" to listOf(farX, y), "targetStrokeId" to target.strokeId,
+            "hitMoveCount" to events.count { it["action"] == MotionEvent.ACTION_MOVE && it["removedContent"] == true },
+            "events" to events,
+            "failureReason" to when {
+                !accepted -> "stylus-event-not-handled"
+                !admissionObserved -> "eraser-admission-not-observed"
+                else -> null
+            })
     }
 
     private suspend fun eraseOnce(session: ProfileCanvasAutomationSession, index: Int): Map<String, Any?> {
@@ -3696,6 +3839,15 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         const val IDLE_HOLD_MS = 11_500L
         // Phase 8B first-edit: fixed gap after the open's HIGH settles (registered in the 8B record).
         const val FIRST_EDIT_DELAY_AFTER_OPEN_MS = 500L
+        // Phase 8C continuous-erase-v1 (8C record §3.3).
+        const val CONTINUOUS_ERASE_TRAJECTORY = "input-v1:continuous-erase-v1"
+        const val CONTINUOUS_ERASE_HALF_MOVES = 30
+        /** Fraction of the writable page width the gesture travels before turning back. */
+        const val CONTINUOUS_ERASE_SPAN = 0.5f
+        /** Each gesture's line moves down by this fraction of the writable page height. */
+        const val CONTINUOUS_ERASE_ROW_STEP = 0.05f
+        /** Before 8C §3.6 one gesture is one undo step per hit event: DOWN plus every MOVE. */
+        const val CONTINUOUS_ERASE_MAX_UNDO_STEPS = 2 * CONTINUOUS_ERASE_HALF_MOVES + 2
         /** Phase 9 cold-jump-v1: two pages 19 apart in the 24-page joint fixtures; each jump lands on a cold page. */
         val COLD_JUMP_PAGES = 2 to 21
         /** Fixed quiet time after the UI_HIDDEN dispatch so its launched evictions run before the next open. */
