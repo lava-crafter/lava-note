@@ -697,7 +697,8 @@ class NoteContentRepository internal constructor(
         placement: ImageObjectData?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            // A failed import wrote nothing the page store holds (I2).
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
                 imageImportService.import(
                     noteId = noteId,
                     branchId = branchId,
@@ -720,7 +721,14 @@ class NoteContentRepository internal constructor(
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            // A failed import wrote nothing the page store holds (I2). The service also reports a
+            // page-list write that failed after its rename as null, so that case is checked.
+            var pagesBefore: List<PageContentData>? = null
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { result -> result != null || branchPageContentStore.loadPageContents(noteId, branchId) != pagesBefore },
+            ) {
+                pagesBefore = branchPageContentStore.loadPageContents(noteId, branchId)
                 pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
             }
         }
