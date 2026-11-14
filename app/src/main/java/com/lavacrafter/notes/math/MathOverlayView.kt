@@ -1,4 +1,6 @@
 package com.lavacrafter.notes.math
+
+import com.lavacrafter.notes.math.compute.coordinateText
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -171,7 +173,11 @@ class MathOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
-    private val renderer = MathWidgetRenderer().apply { text = MathRenderText.of(context) }
+    private val renderer = MathWidgetRenderer().apply {
+        text = MathRenderText.of(context)
+        conditionScreenTextPx = 12f * context.resources.displayMetrics.density
+        holeScreenRadiusPx = 5f * context.resources.displayMetrics.density
+    }
     var preparedFunctions: MathPreparedFunctions? = null
         set(value) { field = value; renderer.preparedFunctions = value; postInvalidate() }
     var functionsStale: Boolean = false
@@ -356,6 +362,38 @@ class MathOverlayView @JvmOverloads constructor(
         return false
     }
 
+    /** P6-3: a removable hole under a hovering pen: its document position and exact coordinates. */
+    var hoveredHole: Pair<Offset, String>? = null
+        set(value) { if (field != value) { field = value; postInvalidate() } }
+
+    /** The removable hole nearest to [screenPoint] within [radiusPx], from the current function analyses. */
+    fun holeNear(screenPoint: Offset, radiusPx: Float): Pair<Offset, String>? {
+        val functions = preparedFunctions ?: return null
+        var best: Pair<Offset, String>? = null
+        var bestDistance = radiusPx
+        mathWidgets.forEach { widget ->
+            if (widget.id in hiddenWidgetIds) return@forEach
+            widget.geoObjects.forEach { geoObject ->
+                val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
+                val analysis = functions.analysisFor(widget, graph) ?: return@forEach
+                val low = listOfNotNull(graph.domainStart, graph.domainEnd).minOrNull()
+                val high = listOfNotNull(graph.domainStart, graph.domainEnd).maxOrNull()
+                analysis.holes.forEach { hole ->
+                    if ((low != null && hole.axisApproximate < low) || (high != null && hole.axisApproximate > high)) return@forEach
+                    val (x, y) = hole.contentPoint(graph.orientation)
+                    val document = widget.contentToDocument(Offset(x, y))
+                    val screen = viewportTransform.documentToScreen(document)
+                    val distance = kotlin.math.hypot(screen.x - screenPoint.x, screen.y - screenPoint.y)
+                    if (distance <= bestDistance) {
+                        bestDistance = distance
+                        best = document to hole.coordinateText(graph.orientation == GraphOrientation.X_OF_Y)
+                    }
+                }
+            }
+        }
+        return best
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
@@ -392,6 +430,9 @@ class MathOverlayView @JvmOverloads constructor(
             canvas.restore()
         }
 
+        hoveredHole?.let { (document, text) ->
+            screenPointLabels += ScreenPointCoordinateLabel(screenPoint = viewportTransform.documentToScreen(document), text = text)
+        }
         drawScreenPointCoordinateLabels(canvas, screenPointLabels)
     }
 

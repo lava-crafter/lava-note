@@ -13,14 +13,29 @@ import kotlin.math.ceil
 import kotlin.math.min
 
 /** Prepares one immutable render snapshot before any Canvas/PDF drawing starts. */
-internal class MathFunctionPreparer(private val evaluate: suspend (MathGraphQuery) -> MathFunctionResult) {
-    constructor(context: Context) : this(clientEvaluator(context.applicationContext))
+internal class MathFunctionPreparer(
+    /** P6-3 analysis by (input, default variable); null when unavailable, which never blocks drawing. */
+    private val analyze: suspend (String, String) -> MathFunctionAnalysis? = { _, _ -> null },
+    private val evaluate: suspend (MathGraphQuery) -> MathFunctionResult,
+) {
+    constructor(context: Context) : this(clientAnalyzer(context.applicationContext), clientEvaluator(context.applicationContext))
 
     private companion object {
-        private fun clientEvaluator(context: Context): suspend (MathGraphQuery) -> MathFunctionResult {
+        private fun client(context: Context) =
             // NoteContentRepository creates its preview generator during AppContainer construction.
-            val client by lazy { (context as? LavaNoteApplication)?.appContainer?.mathInputClient ?: MathInputClient(context) }
+            (context as? LavaNoteApplication)?.appContainer?.mathInputClient ?: MathInputClient(context)
+
+        private fun clientEvaluator(context: Context): suspend (MathGraphQuery) -> MathFunctionResult {
+            val client by lazy { client(context) }
             return { query -> client.evaluateGraph(query) }
+        }
+
+        @Volatile private var analyses: MathFunctionAnalysisCache? = null
+        private fun clientAnalyzer(context: Context): suspend (String, String) -> MathFunctionAnalysis? {
+            val cache = analyses ?: synchronized(this) {
+                analyses ?: MathFunctionAnalysisCache { input, variable -> client(context).analyzeGraph(input, variable) }.also { analyses = it }
+            }
+            return cache::get
         }
     }
 
@@ -37,6 +52,8 @@ internal class MathFunctionPreparer(private val evaluate: suspend (MathGraphQuer
             val prepared = linkedMapOf<MathFunctionGeometryKey, MathPreparedFunction>()
             val byQuery = mutableMapOf<MathGraphQuery, MathFunctionResult>()
             val geometryByQuery = mutableMapOf<MathGraphQuery, MathComputedGeometry>()
+            val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
+            val analysisByInput = mutableMapOf<Pair<String, String>, MathFunctionAnalysis?>()
             var engine: String? = null
             for (demand in demands) {
                 currentCoroutineContext().ensureActive()
@@ -61,9 +78,12 @@ internal class MathFunctionPreparer(private val evaluate: suspend (MathGraphQuer
                     })
                 }
                 prepared[key] = MathPreparedFunction(geometry, demand.viewport)
+                val input = query.input to query.defaultVariable
+                (if (input in analysisByInput) analysisByInput[input] else analyze(input.first, input.second).also { analysisByInput[input] = it })
+                    ?.let { analyses[key] = it }
             }
             currentCoroutineContext().ensureActive()
-            MathPreparedFunctions(prepared.toMap(), revision, engine)
+            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap())
         }
     }
 }

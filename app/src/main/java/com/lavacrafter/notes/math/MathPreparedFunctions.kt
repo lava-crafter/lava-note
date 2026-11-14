@@ -40,6 +40,8 @@ class MathPreparedFunctions internal constructor(
     private val geometries: Map<MathFunctionGeometryKey, MathPreparedFunction>,
     val renderRevision: Long,
     val engine: String?,
+    /** P6-3: conditions and holes per function, when the plugin offers math2/6. */
+    private val analyses: Map<MathFunctionGeometryKey, com.lavacrafter.notes.math.compute.MathFunctionAnalysis> = emptyMap(),
 ) {
     val functionCount: Int get() = geometries.size
     internal fun geometryFor(widget: MathWidget, graph: GeoObject.FunctionGraph): MathComputedGeometry? =
@@ -49,6 +51,9 @@ class MathPreparedFunctions internal constructor(
         val entry = geometries[widget.functionGeometryKey(graph)] ?: return false
         return entry.geometry.hitTest(widget, point.x, point.y, tolerance, entry.viewport)
     }
+
+    internal fun analysisFor(widget: MathWidget, graph: GeoObject.FunctionGraph): com.lavacrafter.notes.math.compute.MathFunctionAnalysis? =
+        analyses[widget.functionGeometryKey(graph)]
 
     internal fun labelPoint(widget: MathWidget, graph: GeoObject.FunctionGraph, viewport: RectF): androidx.compose.ui.geometry.Offset? =
         geometryFor(widget, graph)?.visiblePoint(viewport)

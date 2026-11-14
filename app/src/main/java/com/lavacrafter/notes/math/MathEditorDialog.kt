@@ -57,6 +57,7 @@ import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.math.compute.MathNumericInputs
 import com.lavacrafter.notes.math.compute.rememberMathNumericInputs
 import com.lavacrafter.notes.math.compute.MathFunctionInput
+import com.lavacrafter.notes.math.compute.coordinateText
 import com.lavacrafter.notes.math.compute.MathFunctionStatus
 import com.lavacrafter.notes.math.compute.rememberMathFunctionInput
 import com.lavacrafter.notes.data.math.MathCalculationStatus
@@ -99,6 +100,23 @@ internal fun MathNumericSupportingText(text: String, numbers: MathNumericInputs,
     } else {
         Text(if (result != null) "${stringResource(statusLabel)} ${result.value!!.plainText()}" else
             stringResource(R.string.math_native_projection, MathNumberFormatter.format(value.doubleValue, MAX_MATH_DECIMAL_PLACES)))
+    }
+}
+
+/** P6-3: "Domain: x ≠ 1" and "Holes: (1, 2)" for the saved function. */
+@Composable
+internal fun MathFunctionAnalysisText(analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis, xOfY: Boolean) {
+    val conditions = analysis.conditionsText()
+    val domain = when {
+        conditions.isNotEmpty() && analysis.complete -> stringResource(R.string.math_function_domain, conditions)
+        conditions.isNotEmpty() -> stringResource(R.string.math_function_domain_partial, conditions)
+        !analysis.complete -> stringResource(R.string.math_function_domain_unknown)
+        else -> null
+    }
+    domain?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (analysis.holes.isNotEmpty()) {
+        Text(stringResource(R.string.math_function_holes, analysis.holes.joinToString(", ") { it.coordinateText(xOfY) }),
+            style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -1262,9 +1280,11 @@ data class MathFunctionSettingsDraft(
 }
 
 @Composable
-fun MathFunctionSettingsDialog(
+internal fun MathFunctionSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
+    /** P6-3: conditions and holes of the saved function, when the plugin offers them. */
+    analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis? = null,
     onPreviewChange: (MathWidget?) -> Unit,
     onDraftChange: (MathWidget?) -> Unit = {},
     onDismiss: () -> Unit,
@@ -1363,6 +1383,7 @@ fun MathFunctionSettingsDialog(
                 supportingText = { MathFunctionSupportingText(functionInput) },
                 modifier = Modifier.fillMaxWidth()
             )
+            analysis?.let { MathFunctionAnalysisText(it, graph.orientation == GraphOrientation.X_OF_Y) }
             OutlinedTextField(
                 value = variableText,
                 onValueChange = {

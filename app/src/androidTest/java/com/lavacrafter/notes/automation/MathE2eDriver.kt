@@ -327,6 +327,39 @@ class MathE2eDriver(
             ?: shown.maxByOrNull { it.width.toLong() * it.height }) ?: error("no math overlay shown")
     }
 
+    /** P6-3: the plugin's conditions and holes for [widget]'s function on the shown math page. */
+    internal fun functionAnalysis(widget: MathWidget): com.lavacrafter.notes.math.compute.MathFunctionAnalysis? {
+        var result: com.lavacrafter.notes.math.compute.MathFunctionAnalysis? = null
+        instrumentation.runOnMainSync {
+            val overlay = mathOverlay(widget)
+            // The page's own copy: a saved widget can differ in frame/transform, which keys the analysis.
+            val live = overlay.mathWidgets.firstOrNull { it.id == widget.id } ?: widget
+            val graph = live.geoObjects.firstNotNullOfOrNull { it as? com.lavacrafter.notes.math.GeoObject.FunctionGraph }
+            result = graph?.let { overlay.preparedFunctions?.analysisFor(live, it) }
+        }
+        return result
+    }
+
+    /** The hole coordinates the math page previews under a hovering pen, if any. */
+    fun hoveredHoleText(): String? {
+        var result: String? = null
+        instrumentation.runOnMainSync { result = mathOverlay().hoveredHole?.second }
+        return result
+    }
+
+    /** A stylus hovering (not touching) at [at]: enter, a few moves, no exit. */
+    fun hover(at: Offset) {
+        val down = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_HOVER_ENTER, at, down, MotionEvent.TOOL_TYPE_STYLUS)
+        repeat(3) { SystemClock.sleep(30); inject(MotionEvent.ACTION_HOVER_MOVE, at + Offset(it.toFloat(), 0f), down, MotionEvent.TOOL_TYPE_STYLUS) }
+        compose.waitForIdle()
+    }
+
+    fun hoverExit(at: Offset) {
+        inject(MotionEvent.ACTION_HOVER_EXIT, at, SystemClock.uptimeMillis(), MotionEvent.TOOL_TYPE_STYLUS)
+        compose.waitForIdle()
+    }
+
     /** Whether a shown math page holds [widget] (the page is open in some pane). */
     fun mathPageShows(widget: MathWidget): Boolean {
         var result = false

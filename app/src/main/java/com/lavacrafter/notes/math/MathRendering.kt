@@ -58,6 +58,16 @@ class MathWidgetRenderer(
     /** Words drawn on math content; owners set it from their context ([MathRenderText.of]). */
     var text: MathRenderText = MathRenderText.Fallback
     var functionStatusText: String? = null
+    /**
+     * P6-3: size of each function's conditions text ("x ≠ 1", drawn below its label point): screen px
+     * when set (the math page), else 12 document px like the other document labels (canvas, PDF).
+     */
+    var conditionScreenTextPx: Float? = null
+    /** P6-3: open-circle radius in screen px when set (the math page), else 5 document px. */
+    var holeScreenRadiusPx: Float? = null
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val conditionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
+    private val conditionLabels = mutableListOf<Triple<Float, Float, Pair<String, Int>>>()
 
     fun draw(
         canvas: Canvas,
@@ -133,6 +143,7 @@ class MathWidgetRenderer(
                 return
             }
             val pointCenter = FloatArray(2)
+            conditionLabels.clear()
             val computed = computedContent[widget.id]
             if (computed != null) {
                 configurePaint(graphPaint, computed.color, if (computed.stale) 0.45f else 1f,
@@ -159,8 +170,38 @@ class MathWidgetRenderer(
                         zoom = renderZoom,
                         viewport = renderViewport,
                         widget = widget,
+                        // Where the overlay puts the function's label: the visible part of the widget.
+                        labelViewport = visibleDocumentRect?.let { widget.visibleLabelContentRect(it) } ?: renderViewport,
+                        documentZoom = zoom,
                     )
                 }
+            }
+            if (conditionLabels.isNotEmpty() && documentToContent != null) {
+                // Text in document space: drawn in the y-up math plane it would be mirrored.
+                val saved = canvas.save()
+                canvas.concat(documentToContent)
+                val screenPx = conditionScreenTextPx
+                val point = FloatArray(2)
+                // On a zoomed screen (the math page) a tiny text size under a large scale renders squashed;
+                // there the text is drawn in view pixels at the mapped point instead.
+                @Suppress("DEPRECATION") val toView = if (screenPx != null) android.graphics.Matrix().also(canvas::getMatrix) else null
+                conditionLabels.forEach { (x, y, label) ->
+                    point[0] = x; point[1] = y
+                    contentToDocument.mapPoints(point)
+                    conditionPaint.color = label.second
+                    if (toView != null && screenPx != null) {
+                        toView.mapPoints(point)
+                        val inner = canvas.save()
+                        canvas.setMatrix(android.graphics.Matrix())
+                        conditionPaint.textSize = screenPx
+                        canvas.drawText(label.first, point[0] + screenPx * .5f, point[1] + screenPx * 1.4f, conditionPaint)
+                        canvas.restoreToCount(inner)
+                    } else {
+                        conditionPaint.textSize = 12f
+                        canvas.drawText(label.first, point[0] + 6f, point[1] + 16.8f, conditionPaint)
+                    }
+                }
+                canvas.restoreToCount(saved)
             }
             if (computed?.calculation != null && documentToContent != null) {
                 canvas.concat(documentToContent)
@@ -417,7 +458,8 @@ class MathWidgetRenderer(
         }
     }
 
-    private fun drawFunctionGraph(canvas: Canvas, graph: GeoObject.FunctionGraph, zoom: Float, viewport: RectF, widget: MathWidget) {
+    private fun drawFunctionGraph(canvas: Canvas, graph: GeoObject.FunctionGraph, zoom: Float, viewport: RectF, widget: MathWidget,
+        labelViewport: RectF = viewport, documentZoom: Float = zoom) {
         val geometry = preparedFunctions?.geometryFor(widget, graph)
         if (strictFunctions) requireNotNull(geometry) { "Current function geometry is required for rendering" }
         if (geometry != null) {
@@ -427,12 +469,36 @@ class MathWidgetRenderer(
             graphPaint.strokeCap = Paint.Cap.ROUND
             graphPaint.strokeJoin = Paint.Join.ROUND
             geometry.draw(canvas, graphPaint)
+            preparedFunctions?.analysisFor(widget, graph)?.let {
+                // Radius in content units: screen px through the document zoom, or document px.
+                val radius = (holeScreenRadiusPx?.div(documentZoom.coerceAtLeast(.001f)) ?: 5f) * (documentZoom / zoom.coerceAtLeast(.001f))
+                drawFunctionAnalysis(canvas, graph, it, strokeScale, radius, labelViewport, widget)
+            }
         }
         if (geometry == null || functionsStale) {
             embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
             embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
             canvas.drawText(functionStatusText ?: text.pending, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
         }
+    }
+
+    /** Removable holes as open circles on the curve; the conditions as text beside the function. */
+    private fun drawFunctionAnalysis(canvas: Canvas, graph: GeoObject.FunctionGraph,
+        analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis, strokeScale: Float, radius: Float, viewport: RectF, widget: MathWidget) {
+        val low = listOfNotNull(graph.domainStart, graph.domainEnd).minOrNull()
+        val high = listOfNotNull(graph.domainStart, graph.domainEnd).maxOrNull()
+        analysis.holes.forEach { hole ->
+            if ((low != null && hole.axisApproximate < low) || (high != null && hole.axisApproximate > high)) return@forEach
+            val (x, y) = hole.contentPoint(graph.orientation)
+            holePaint.style = Paint.Style.FILL
+            holePaint.color = widget.backgroundColor.takeIf { android.graphics.Color.alpha(it) == 255 } ?: android.graphics.Color.WHITE
+            canvas.drawCircle(x, y, radius, holePaint)
+            configurePaint(holePaint, graph.color, graph.alpha, Paint.Style.STROKE, max(1.5f, graph.strokeWidth * .6f) * strokeScale)
+            canvas.drawCircle(x, y, radius, holePaint)
+        }
+        if (analysis.conditions.isEmpty()) return
+        val anchor = preparedFunctions?.labelPoint(widget, graph, viewport) ?: return
+        conditionLabels += Triple(anchor.x, anchor.y, analysis.conditionsText() to graph.color)
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {
@@ -785,3 +851,8 @@ fun Canvas.drawMathWidget(
         showDocumentLabels = showDocumentLabels,
     )
 }
+
+/** A hole's position in the widget's content (math) plane, whatever the function's direction. */
+internal fun com.lavacrafter.notes.math.compute.MathFunctionHole.contentPoint(orientation: GraphOrientation): Pair<Float, Float> =
+    if (orientation == GraphOrientation.X_OF_Y) valueApproximate.toFloat() to axisApproximate.toFloat()
+    else axisApproximate.toFloat() to valueApproximate.toFloat()

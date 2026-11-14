@@ -60,6 +60,20 @@ internal class MathInputClient(context: Context) {
             decode = { output, engine -> output.inputStream().use { GeometryEval.Result.read(it) }.toHostOutcomes(request, revision, engine) })
     }
 
+    /** math2/6 on the exact lane: the function's real-domain conditions and removable holes. */
+    suspend fun analyzeGraph(input: String, defaultVariable: String, budgetMillis: Int = 2000): MathFunctionAnalysis? {
+        require(input.isNotEmpty() && input.length <= MathProtocol.MAX_INPUT_CHARS && budgetMillis in 0..2000)
+        val revision = nextSolveRevision()
+        return compute(requiredMinor = 6, exact = true,
+            send = { remote, id, fd -> remote.analyzeGraph(id, 1, revision, input, defaultVariable, budgetMillis, fd) },
+            decode = { output, engine ->
+                output.inputStream().use { com.lavacrafter.plugin.math.GraphAnalysis.read(it) }.also {
+                    it.requireMatches(input, defaultVariable, revision)
+                    require(it.engine == engine) { "Analysis engine mismatch" }
+                }.toHostAnalysis()
+            })
+    }
+
     private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
         send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
         withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }

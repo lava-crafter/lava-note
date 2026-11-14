@@ -226,4 +226,8 @@
     <string name="math_default_label_rotation">旋转</string>
     <string name="math_default_label_point_reflection">中心对称</string>
     <string name="math_default_label_axis_reflection">轴对称</string>
+    <string name="math_function_domain">定义域：%1$s</string>
+    <string name="math_function_domain_partial">定义域（未找全限制）：%1$s</string>
+    <string name="math_function_domain_unknown">未能确定定义域限制</string>
+    <string name="math_function_holes">空洞：%1$s</string>
 </resources>

@@ -226,4 +226,8 @@
     <string name="math_default_label_rotation">Rotation</string>
     <string name="math_default_label_point_reflection">Point reflection</string>
     <string name="math_default_label_axis_reflection">Axis reflection</string>
+    <string name="math_function_domain">Domain: %1$s</string>
+    <string name="math_function_domain_partial">Domain (not every restriction found): %1$s</string>
+    <string name="math_function_domain_unknown">Domain restrictions could not be determined</string>
+    <string name="math_function_holes">Holes: %1$s</string>
 </resources>

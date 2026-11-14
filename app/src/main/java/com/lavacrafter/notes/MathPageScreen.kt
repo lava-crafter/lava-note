@@ -239,6 +239,8 @@ internal fun MathPaperEditor(
     }
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    // P6-3: the latest prepared functions, for the function settings' conditions and holes.
+    val latestPreparedFunctions = remember { mutableStateOf(com.lavacrafter.notes.math.MathPreparedFunctions.Empty) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
     var mathSelectionPreviewWidgetIndex by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<Int?>(null) }
     val rememberedViewportState = remember(noteId, workspaceId, workspacePageId) {
@@ -1241,9 +1243,12 @@ internal fun MathPaperEditor(
             ) {
                 if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
                     setMathSelectionPreview(null)
+                    mathOverlayViewRef.value?.hoveredHole = null
                     return true
                 }
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                // P6-3: a pen over a removable hole previews its exact coordinates.
+                mathOverlayViewRef.value?.let { overlay -> overlay.hoveredHole = overlay.holeNear(screenPoint, with(density) { 24.dp.toPx() }) }
                 val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
                 val targetIndex = mathInputHandler.pickTargetAt(documentPoint).widgetIndexOrNull(mathWidgets)
                 setMathSelectionPreview(targetIndex?.takeIf {
@@ -1697,6 +1702,7 @@ internal fun MathPaperEditor(
                 }
                 val liveFunctions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(
                     mathWidgets.toList() + functionPreviewWidgets, viewportRect, viewportTransformState.value.safeScale)
+                SideEffect { latestPreparedFunctions.value = liveFunctions.functions }
                 val functionMessage = liveFunctions.message(androidx.compose.ui.platform.LocalContext.current)
 
                 AndroidView(
@@ -2056,6 +2062,9 @@ internal fun MathPaperEditor(
         MathFunctionSettingsDialog(
             visible = functionSettingsVisible,
             widget = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
+            analysis = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) }?.let { widget ->
+                widget.geoObjects.firstNotNullOfOrNull { it as? GeoObject.FunctionGraph }?.let { latestPreparedFunctions.value.analysisFor(widget, it) }
+            },
             retainedDraft = functionSettingsDraft,
             colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
