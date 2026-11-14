@@ -350,10 +350,7 @@ class NoteContentRepository(
             val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
                 mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
             }
-            android.util.Log.d(
-                TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}"
-            )
+            android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId incoming=${widgets.size}")
             generatePreviewSafely(noteId, branchId, "full math save", previewContent)
         }
     }
@@ -737,10 +734,7 @@ class NoteContentRepository(
             ) {
                 mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
             }
-            android.util.Log.d(
-                TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size} pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}",
-            )
+            android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size}")
             generatePreviewSafely(noteId, branchId, "math", previewContent)
         }
     }
@@ -750,12 +744,20 @@ class NoteContentRepository(
         branchId: String,
         operation: String,
         previewContent: NotePreviewContent,
+    ): NotePreviewGenerationResult = generatePreviewSafely(noteId, branchId, operation) { previewContent }
+
+    /** [previewContent] runs inside the guard: failing to build preview input fails only the preview. */
+    private suspend fun generatePreviewSafely(
+        noteId: Long,
+        branchId: String,
+        operation: String,
+        previewContent: () -> NotePreviewContent,
     ): NotePreviewGenerationResult {
         val diagnostic = com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer
         diagnostic?.invoke(noteId, "started")
         var outcome = "cancelled"
         return try {
-            previewGenerator.generate(noteId, previewContent).also { result ->
+            previewGenerator.generate(noteId, previewContent()).also { result ->
                 when (result) {
                     is NotePreviewGenerationResult.Generated,
                     NotePreviewGenerationResult.Empty -> {
