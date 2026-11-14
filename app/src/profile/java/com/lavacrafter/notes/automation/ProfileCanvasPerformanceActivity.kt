@@ -3847,7 +3847,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         /** Each gesture's line moves down by this fraction of the writable page height. */
         const val CONTINUOUS_ERASE_ROW_STEP = 0.05f
         /** Before 8C §3.6 one gesture is one undo step per hit event: DOWN plus every MOVE. */
-        const val CONTINUOUS_ERASE_MAX_UNDO_STEPS = 2 * 30 + 2
+        const val CONTINUOUS_ERASE_MAX_UNDO_STEPS = 2 * CONTINUOUS_ERASE_HALF_MOVES + 2
         /** Phase 9 cold-jump-v1: two pages 19 apart in the 24-page joint fixtures; each jump lands on a cold page. */
         val COLD_JUMP_PAGES = 2 to 21
         /** Fixed quiet time after the UI_HIDDEN dispatch so its launched evictions run before the next open. */
