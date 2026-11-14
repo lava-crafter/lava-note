@@ -31,8 +31,9 @@ fun LatexFormulaPreview(rawInput: String) {
     val typeface = remember { Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
     val formula = remember(rawInput) { LatexPreviewParser(stripPreviewDelimiters(rawInput.ifBlank { "0" })).parse() }
     val layout = remember(formula, textColor, density.density) { buildPreviewFormulaLayout(formula, 22f * density.density, textColor, typeface) }
-    val width = with(density) { (layout.width + 32f).toDp() }.coerceIn(150.dp, 340.dp)
-    val height = with(density) { (layout.height + 26f).toDp() }.coerceIn(56.dp, 150.dp)
+    // The 12dp padding on each side is in dp: adding it as pixels clipped wide formulas (cases rows).
+    val width = (with(density) { layout.width.toDp() } + 32.dp).coerceIn(150.dp, 340.dp)
+    val height = (with(density) { layout.height.toDp() } + 30.dp).coerceIn(56.dp, 150.dp)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(androidx.compose.ui.res.stringResource(com.lavacrafter.notes.R.string.math_latex_preview), style = MaterialTheme.typography.labelLarge)
         Canvas(Modifier.width(width).height(height)
@@ -59,6 +60,8 @@ internal sealed class PreviewLatexPart {
     data class Fraction(val numerator: PreviewLatexPart, val denominator: PreviewLatexPart) : PreviewLatexPart()
     data class SquareRoot(val body: PreviewLatexPart) : PreviewLatexPart()
     data class Script(val base: PreviewLatexPart, val superscript: PreviewLatexPart?, val subscript: PreviewLatexPart?) : PreviewLatexPart()
+    /** P7-A piecewise: value and condition per row. */
+    data class Cases(val rows: List<Pair<PreviewLatexPart, PreviewLatexPart>>) : PreviewLatexPart()
 }
 
 internal class LatexPreviewParser(private val input: String) {
@@ -115,8 +118,32 @@ internal class LatexPreviewParser(private val input: String) {
             "frac" -> PreviewLatexPart.Fraction(requiredGroup(), requiredGroup())
             "sqrt" -> PreviewLatexPart.SquareRoot(requiredGroup())
             "left", "right" -> PreviewLatexPart.TextValue("")
+            "begin" -> environment()
+            "text", "mathrm", "textrm" -> PreviewLatexPart.TextValue(rawGroup().let { " $it " })
             else -> PreviewLatexPart.TextValue(previewCommandText(command))
         }
+    }
+    /** The text of a `{…}` group as typed (balanced), or "" without one. */
+    private fun rawGroup(): String {
+        while (index < input.length && input[index].isWhitespace()) index++
+        if (index >= input.length || input[index] != '{') return ""
+        val start = ++index; var depth = 1
+        while (index < input.length && depth > 0) { if (input[index] == '{') depth++ else if (input[index] == '}') depth--; index++ }
+        return input.substring(start, (index - 1).coerceAtLeast(start))
+    }
+    /** `\begin{cases} … \end{cases}`: rows split at `\\`, cells at `&`; other environments as text. */
+    private fun environment(): PreviewLatexPart {
+        val name = rawGroup()
+        val end = "\\end{$name}"
+        val close = input.indexOf(end, index).takeIf { it >= 0 } ?: input.length
+        val body = input.substring(index, close)
+        index = (close + end.length).coerceAtMost(input.length)
+        if (name != "cases") return PreviewLatexPart.TextValue(body)
+        val rows = body.split("\\\\").map { it.trim() }.filter { it.isNotEmpty() }.map { row ->
+            val cells = row.split('&', limit = 2)
+            LatexPreviewParser(cells[0].trim()).parse() to LatexPreviewParser(cells.getOrElse(1) { "" }.trim()).parse()
+        }
+        return PreviewLatexPart.Cases(rows.ifEmpty { listOf(PreviewLatexPart.TextValue("") to PreviewLatexPart.TextValue("")) })
     }
     private fun requiredGroup(): PreviewLatexPart { while (index < input.length && input[index].isWhitespace()) index++; return if (index < input.length && input[index] == '{') { index++; row(true) } else atom() }
     private fun text(first: Char): PreviewLatexPart {
@@ -133,6 +160,29 @@ private fun buildPreviewFormulaLayout(part: PreviewLatexPart, size: Float, color
     is PreviewLatexPart.Fraction -> previewFraction(part, size, color, typeface)
     is PreviewLatexPart.SquareRoot -> previewRoot(part, size, color, typeface)
     is PreviewLatexPart.Script -> previewScript(part, size, color, typeface)
+    is PreviewLatexPart.Cases -> previewCases(part, size, color, typeface)
+}
+private fun previewCases(part: PreviewLatexPart.Cases, size: Float, color: Int, face: Typeface): PreviewFormulaLayout {
+    val rows = part.rows.map { (value, condition) -> buildPreviewFormulaLayout(value, size * .86f, color, face) to buildPreviewFormulaLayout(condition, size * .86f, color, face) }
+    val gap = size * .5f; val rowGap = size * .18f
+    val valueWidth = rows.maxOf { it.first.width }; val conditionWidth = rows.maxOf { it.second.width }
+    val heights = rows.map { max(it.first.height, it.second.height) }
+    val total = heights.sum() + rowGap * (rows.size - 1)
+    val brace = previewText("{", total * .9f, color, face)
+    val width = brace.width + gap * .4f + valueWidth + gap + conditionWidth
+    // Centred on the math axis, about a third of the font size above the baseline.
+    val axis = size * .3f
+    return PreviewFormulaLayout(width, total / 2 + axis, total / 2 - axis) { canvas, x, baseline, paint ->
+        val top = baseline - axis - total / 2
+        brace.draw(canvas, x, top + brace.ascent + (total - brace.height) / 2, paint)
+        var y = top
+        rows.forEachIndexed { i, (value, condition) ->
+            val ascent = max(value.ascent, condition.ascent)
+            value.draw(canvas, x + brace.width + gap * .4f, y + ascent, paint)
+            condition.draw(canvas, x + brace.width + gap * .4f + valueWidth + gap, y + ascent, paint)
+            y += heights[i] + rowGap
+        }
+    }
 }
 private fun previewRow(parts: List<PreviewLatexPart>, size: Float, color: Int, face: Typeface): PreviewFormulaLayout {
     val children = parts.map { buildPreviewFormulaLayout(it, size, color, face) }
@@ -155,5 +205,5 @@ private fun previewScript(part: PreviewLatexPart.Script, size: Float, color: Int
     return PreviewFormulaLayout(base.width + width, max(base.ascent, base.ascent * .72f + (sup?.height ?: 0f)), max(base.descent, base.descent + (sub?.height ?: 0f) * .72f)) { canvas, x, baseline, paint -> base.draw(canvas, x, baseline, paint); sup?.draw(canvas, x + base.width, baseline - base.ascent * .52f, paint); sub?.draw(canvas, x + base.width, baseline + base.descent + sub.ascent * .55f, paint) }
 }
 private fun configurePreviewPaint(paint: Paint, size: Float, color: Int, face: Typeface, style: Paint.Style) { paint.isAntiAlias = true; paint.textSize = size; paint.color = color; paint.typeface = face; paint.style = style }
-private fun previewCommandText(command: String): String = when (command) { "pi" -> "π"; "theta" -> "θ"; "alpha" -> "α"; "beta" -> "β"; "gamma" -> "γ"; "delta" -> "δ"; "lambda" -> "λ"; "mu" -> "μ"; "sigma" -> "σ"; "omega" -> "ω"; "cdot" -> "·"; "times" -> "×"; "div" -> "÷"; else -> command }
+private fun previewCommandText(command: String): String = when (command) { "le", "leq", "leqslant" -> "≤"; "ge", "geq", "geqslant" -> "≥"; "lt" -> "<"; "gt" -> ">"; "ne", "neq" -> "≠"; "land", "wedge" -> "∧"; "pi" -> "π"; "theta" -> "θ"; "alpha" -> "α"; "beta" -> "β"; "gamma" -> "γ"; "delta" -> "δ"; "lambda" -> "λ"; "mu" -> "μ"; "sigma" -> "σ"; "omega" -> "ω"; "cdot" -> "·"; "times" -> "×"; "div" -> "÷"; else -> command }
 private fun previewPlainText(text: String): String = text.replace("\\cdot", "·").replace("\\times", "×").replace("\\div", "÷")

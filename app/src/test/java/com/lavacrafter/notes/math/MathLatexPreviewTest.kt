@@ -29,4 +29,18 @@ class MathLatexPreviewTest {
             assertEquals(input, PreviewLatexPart.TextValue(following), row.parts.last())
         }
     }
+
+    /** P7-A: a piecewise function previews as rows of value and condition, with comparison symbols. */
+    @Test fun casesPreviewAsRowsOfValueAndCondition() {
+        val row = LatexPreviewParser("y=\\begin{cases} x^2 & x \\le 0 \\\\ \\frac{1}{x} & \\text{otherwise} \\end{cases}+1").parse() as PreviewLatexPart.Row
+        val cases = row.parts.filterIsInstance<PreviewLatexPart.Cases>().single()
+        assertEquals(2, cases.rows.size)
+        assertTrue((cases.rows[0].first as PreviewLatexPart.Row).parts.single() is PreviewLatexPart.Script)
+        assertEquals(listOf(PreviewLatexPart.TextValue("x "), PreviewLatexPart.TextValue("≤"), PreviewLatexPart.TextValue(" 0")),
+            (cases.rows[0].second as PreviewLatexPart.Row).parts)
+        assertTrue((cases.rows[1].first as PreviewLatexPart.Row).parts.single() is PreviewLatexPart.Fraction)
+        assertEquals(PreviewLatexPart.TextValue(" otherwise "), (cases.rows[1].second as PreviewLatexPart.Row).parts.single())
+        // Text after the environment continues the row.
+        assertEquals(PreviewLatexPart.TextValue("+1"), row.parts.last())
+    }
 }
