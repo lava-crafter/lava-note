@@ -467,6 +467,21 @@ internal class BranchPageStore(
     }
 
     /**
+     * Replaces the math of each page in [widgetsByPage] with its list, written as given, with one
+     * manifest write. Pages not in the manifest are skipped; when none is left nothing is written.
+     */
+    fun replaceMathPages(noteId: Long, branchId: String, widgetsByPage: Map<Long, List<MathWidget>>) {
+        val manifest = readManifest(noteId, branchId)
+        val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
+        val pages = widgetsByPage.filterKeys(validIds::contains)
+        if (pages.isEmpty()) return
+        pages.forEach { (pageId, widgets) ->
+            writeMath(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration), widgets)
+        }
+        writeManifest(noteId, branchId, manifest.withContentChange())
+    }
+
+    /**
      * Compacts one shard at a time; no aggregate stroke list is materialized. A shard without
      * operation records is left as is: a stale-epoch snapshot already reads as empty, and each
      * rewrite is an fsynced AtomicFile, so rewriting every page made the cost scale with page count.

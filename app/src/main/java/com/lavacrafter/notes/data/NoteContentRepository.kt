@@ -352,7 +352,7 @@ class NoteContentRepository internal constructor(
 
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
                 mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
             }
             android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId incoming=${widgets.size}")
@@ -368,7 +368,7 @@ class NoteContentRepository internal constructor(
     ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             if (pageIds.isEmpty()) return@withLock NotePreviewGenerationResult.Empty
-            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
                 mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
             }
             generatePreviewSafely(noteId, branchId, "materialized math pages save", previewContent)
@@ -461,7 +461,7 @@ class NoteContentRepository internal constructor(
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
+            withMathMirrorLocked(
                 noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
                 shouldMirror = MathWorkspaceDeleteResult::deleted,
             ) {
@@ -477,7 +477,7 @@ class NoteContentRepository internal constructor(
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
+            withMathMirrorLocked(
                 noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
                 shouldMirror = MathWorkspaceDeleteResult::deleted,
             ) {
@@ -1276,6 +1276,46 @@ class NoteContentRepository internal constructor(
             clearPendingPageSyncLocked(noteId, branchId)
         }
         return result
+    }
+
+    /**
+     * D5: a mutation that changes only branch math. Each branch's math by page is read before and
+     * after it, as a rebuild would assign it, and only pages whose math differs are written, with
+     * one manifest write per branch. A branch whose math could not be read beforehand is rebuilt.
+     */
+    private suspend fun <T> withMathMirrorLocked(
+        noteId: Long,
+        branchIds: List<String>,
+        shouldMirror: (T) -> Boolean = { true },
+        mutation: suspend () -> T,
+    ): T {
+        var before: Map<String, Map<Long, List<MathWidget>>?> = emptyMap()
+        return withMirroredLegacyMutationLocked(
+            noteId, branchIds, shouldMirror,
+            mirror = { branchId, _ -> mirrorMathLocked(noteId, branchId, before[branchId]) },
+        ) {
+            before = branchIds.distinct().filter { branchPageStore.isActive(noteId, it) }.associateWith { branchId ->
+                try {
+                    branchContentMutationCoordinator.readPageMath(noteId, branchId)
+                } catch (failure: IOException) {
+                    android.util.Log.w(TAG, "Math before a save unreadable; rebuilding after it noteId=$noteId branchId=$branchId", failure)
+                    null
+                }
+            }
+            mutation()
+        }
+    }
+
+    private fun mirrorMathLocked(noteId: Long, branchId: String, before: Map<Long, List<MathWidget>>?) {
+        if (before == null) return syncPageStoreFromLegacyLocked(noteId, branchId)
+        val after = branchContentMutationCoordinator.readPageMath(noteId, branchId)
+        val changed = (before.keys + after.keys).filter { pageId ->
+            before[pageId].orEmpty().map(MathWidget::toSnapshot) != after[pageId].orEmpty().map(MathWidget::toSnapshot)
+        }
+        if (changed.isEmpty()) return
+        mirrorOrRebuildLocked(noteId, branchId) {
+            branchPageStore.replaceMathPages(noteId, branchId, changed.associateWith { after[it].orEmpty() })
+        }
     }
 
     /**
