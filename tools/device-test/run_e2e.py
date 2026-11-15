@@ -63,10 +63,10 @@ GROUPS = {
         [N + f"automation.{c}" for c in ("MainActivityMathEmbedSelectionE2eTest", "MainActivityMathExactCanvasE2eTest")] +
         [":c3", ":c4", ":p6", ":p7"],
     "c3": [f"MainActivityMath{c}E2eTest" for c in (
-        "ProductionEntry", "EmbedProduction", "SplitPane", "CanvasEditor", "UndoRedo", "Lifecycle", "DataLifecycle", "HighFrequency")],
+        "ProductionEntry", "EmbedProduction", "SplitPane", "UndoRedo", "Lifecycle", "DataLifecycle", "HighFrequency")],
     "c4": ["MainActivityMathInputE2eTest"],
     "p6": ["MainActivityMathFunctionHoleE2eTest"],
-    "p7": ["MainActivityMathPiecewiseE2eTest"],
+    "p7": ["MainActivityMathPiecewiseE2eTest", "MainActivityNotePageMathE2eTest"],
     # Without the plugin installed; it is reinstalled afterwards.
     "absent": ["@uninstall-plugin"] + [N + c for c in (
         "pluginpoc.MathPluginAbsentDeviceTest", "math.MathFunctionOfflineDeviceTest", "math.MathNumericEditorOfflineDeviceTest",

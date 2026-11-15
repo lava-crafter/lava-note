@@ -12,7 +12,7 @@ import org.junit.Test
 
 /**
  * C3-5: high-frequency editing on the production entry. Twenty inputs are committed into the point
- * form and into the canvas function form one after another without waiting for results; what is
+ * form and into the workspace function form one after another without waiting for results; what is
  * confirmed and saved is the last input with its own exact value, never an earlier (late) result.
  */
 @LargeTest
@@ -43,28 +43,30 @@ class MainActivityMathHighFrequencyE2eTest {
     }
 
     @Test fun aBurstOfFunctionInputsPlacesOnlyTheLastFunction() = with(driver) {
+        // P7-B1: functions are entered in the math workspace (the note page has no math editor).
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, "MATH-C3-BURST-02")
         val noteId = fixture.seedNote(TestRun.runId, "MATH-C3-BURST-02", "Math burst function")
-        val toolbar = showMathEditorOnToolbar()
-        try {
-            openNote(noteId)
-            compose.waitUntil(10_000) {
-                compose.onAllNodesWithTag(AutomationTags.canvasActionMathEditor).fetchSemanticsNodes().isNotEmpty()
-            }
-            tapNode(compose.onNodeWithTag(AutomationTags.canvasActionMathEditor))
-            waitText(R.string.math_add_to_page)
-            for (n in 1..19) type(R.string.math_latex_equation, "y=\\frac{x}{$n}+$n")
-            type(R.string.math_latex_equation, CANVAS_FUNCTION)
-            hideKeyboard()
-            waitEnabled(R.string.math_add_to_page)
-            clickText(R.string.math_add_to_page)
-            compose.waitUntil(30_000) { runCatching { savedCanvasMath(noteId).size == 1 }.getOrDefault(false) }
-            assertEquals(CANVAS_FUNCTION, savedCanvasMath(noteId).single().function().rawInput)
-            waitCanvasCurveShown()
-            screenshot("function.png")
-        } finally {
-            restoreToolbar(toolbar)
-        }
+        val repository = com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager())
+        openNote(noteId)
+        openMathWorkspaceFromCanvasMenu()
+        val pageId = kotlinx.coroutines.runBlocking {
+            repository.loadMathWorkspacePages(noteId, com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID)
+        }.first().workspacePageId
+        fun saved() = kotlinx.coroutines.runBlocking {
+            repository.loadMathWorkspaceWidgets(noteId, com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID, pageId)
+        }.filter { it.geoObjects.any { o -> o is com.lavacrafter.notes.math.GeoObject.FunctionGraph } }
+        val last = "y=\\frac{x}{20}+1"
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        for (n in 1..19) type(R.string.math_latex_equation, "y=\\frac{x}{$n}+$n")
+        type(R.string.math_latex_equation, last)
+        hideKeyboard()
+        waitEnabled(R.string.math_add_to_page)
+        clickText(R.string.math_add_to_page)
+        compose.waitUntil(30_000) { runCatching { saved().size == 1 }.getOrDefault(false) }
+        android.os.SystemClock.sleep(2_000)
+        assertEquals(last, saved().single().function().rawInput)
+        screenshot("function.png")
     }
 }

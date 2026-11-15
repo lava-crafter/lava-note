@@ -99,9 +99,6 @@ internal data class CanvasSurfaceContentState(
 internal data class CanvasSurfaceMathState(
     val currentMathPageWidgets: List<MathWidget>,
     val selectedMathWidgetIndex: Int?,
-    val mathSelectionPreviewWidgetIndex: Int?,
-    val mathModeEnabled: Boolean,
-    val showMathEditor: Boolean,
     val renderConfig: MathRenderConfig,
 ) {
     companion object {
@@ -113,9 +110,6 @@ internal data class CanvasSurfaceMathState(
             return CanvasSurfaceMathState(
                 currentMathPageWidgets = currentMathPageWidgets,
                 selectedMathWidgetIndex = mathState.selectedMathWidgetIndex,
-                mathSelectionPreviewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex,
-                mathModeEnabled = mathState.mathModeEnabled,
-                showMathEditor = mathState.showMathEditor,
                 renderConfig = renderConfig,
             )
         }
@@ -376,14 +370,10 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 mathWidgets = mathState.currentMathPageWidgets
                 renderConfig = mathState.renderConfig
                 selectedWidgetIndex = mathState.selectedMathWidgetIndex
-                previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
-                showAnchors = mathState.mathModeEnabled
-                visibility = if (
-                    mathState.mathModeEnabled ||
-                    mathState.showMathEditor ||
-                    mathState.currentMathPageWidgets.isNotEmpty() ||
-                    mathState.mathSelectionPreviewWidgetIndex != null
-                ) {
+                // P7-B1: the note page has no math editor, so no anchors or editor previews here.
+                previewWidgetIndex = null
+                showAnchors = false
+                visibility = if (mathState.currentMathPageWidgets.isNotEmpty()) {
                     android.view.View.VISIBLE
                 } else {
                     android.view.View.INVISIBLE
@@ -400,8 +390,8 @@ internal fun BoxScope.CanvasSurfaceLayer(
             view.mathWidgets = mathState.currentMathPageWidgets
             view.renderConfig = mathState.renderConfig
             view.selectedWidgetIndex = mathState.selectedMathWidgetIndex
-            view.previewWidgetIndex = mathState.mathSelectionPreviewWidgetIndex
-            view.showAnchors = mathState.mathModeEnabled
+            view.previewWidgetIndex = null
+            view.showAnchors = false
             if (sharedPresentationTransform != null) {
                 view.setViewportTransformPresentation(sharedPresentationTransform)
                 CanvasSceneDiagnostics.record("math-interactive", renderState.sceneSnapshot)
@@ -410,10 +400,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
             }
 
             view.setViewportTransformPresentation(null)
-            val mathOverlayVisible = mathState.mathModeEnabled ||
-                mathState.showMathEditor ||
-                mathState.currentMathPageWidgets.isNotEmpty() ||
-                mathState.mathSelectionPreviewWidgetIndex != null
+            val mathOverlayVisible = mathState.currentMathPageWidgets.isNotEmpty()
             view.visibility = if (mathOverlayVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
             view.scaleX = 1f
             view.scaleY = 1f

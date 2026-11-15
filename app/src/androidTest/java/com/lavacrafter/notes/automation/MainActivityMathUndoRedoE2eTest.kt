@@ -22,9 +22,9 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 /**
- * C3-2: canvas Undo/Redo with the toolbar buttons for math placed on a note page. Adding a page
- * function (canvas math editor) and placing an embed (math page Embed selection) are undoable;
- * an embed's move, rotation, resize and deletion (lasso) undo and redo exactly, and the embed keeps
+ * C3-2: canvas Undo/Redo with the toolbar buttons for math placed on a note page. Placing an embed
+ * (math page Embed selection) is undoable (P7-B1: the note page has no math editor, so page
+ * functions are no longer added there); an embed's move, rotation, resize and deletion (lasso) undo and redo exactly, and the embed keeps
  * following its source's exact values. History belongs to the focused pane's note.
  */
 @LargeTest
@@ -35,33 +35,6 @@ class MainActivityMathUndoRedoE2eTest {
     private fun MathE2eDriver.endSelection() {
         tapNode(compose.onNodeWithTag(AutomationTags.canvasActionPen))
         compose.waitUntil(5_000) { !selectionShown() }
-    }
-
-    @Test fun addingAPageFunctionUndoesAndRedoes() = with(driver) {
-        val fixture = DeviceTestFixture()
-        fixture.reset(TestRun.runId, "MATH-C3-UNDO-01")
-        val noteId = fixture.seedNote(TestRun.runId, "MATH-C3-UNDO-01", "Math undo function")
-        val toolbar = showMathEditorOnToolbar()
-        try {
-            openNote(noteId)
-            addFunctionWithCanvasEditor(CANVAS_FUNCTION)
-            compose.waitUntil(30_000) { runCatching { savedCanvasMath(noteId).size == 1 }.getOrDefault(false) }
-            val added = savedCanvasMath(noteId).single()
-            waitCanvasCurveShown()
-
-            undo()
-            compose.waitUntil(15_000) { runCatching { savedCanvasMath(noteId).isEmpty() }.getOrDefault(false) }
-            waitCanvasCurveShown(false)
-            screenshot("1-undone.png")
-
-            redo()
-            compose.waitUntil(15_000) { runCatching { savedCanvasMath(noteId).singleOrNull()?.id == added.id }.getOrDefault(false) }
-            assertEquals(added.function().rawInput, savedCanvasMath(noteId).single().function().rawInput)
-            waitCanvasCurveShown()
-            screenshot("2-redone.png")
-        } finally {
-            restoreToolbar(toolbar)
-        }
     }
 
     @Test fun embedPlacementTransformsAndDeletionUndoAndRedo() = with(driver) {

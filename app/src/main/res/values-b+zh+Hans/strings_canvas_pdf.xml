@@ -78,7 +78,6 @@
     <string name="canvas_tool_add_page">添加页面</string>
     <string name="canvas_tool_import_pdf">导入 PDF</string>
     <string name="canvas_tool_math_page">数学页面</string>
-    <string name="canvas_tool_math_editor">数学编辑器</string>
     <string name="canvas_tool_undo">撤销</string>
     <string name="canvas_tool_redo">重做</string>
     <string name="canvas_add_next_page">添加下一页</string>

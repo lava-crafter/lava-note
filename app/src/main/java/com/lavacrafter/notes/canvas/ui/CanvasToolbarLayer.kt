@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Hexagon
@@ -85,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.R
-import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -221,7 +219,6 @@ internal fun BoxScope.CanvasToolbarLayer(
     pdfImportInFlight: Boolean,
     onOpenPdfImport: () -> Unit,
     onNavigateToMathPage: () -> Unit,
-    onOpenMathEditor: (MathEditorOperation) -> Unit,
     selectedShapeMode: ShapeToolMode,
     regularShapeEnabled: Boolean,
     onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
@@ -347,7 +344,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.ADD_PAGE -> onAddPage()
             ToolbarAction.PDF_IMPORT -> if (!pdfImportInFlight) onOpenPdfImport()
             ToolbarAction.MATH_PAGE -> onNavigateToMathPage()
-            ToolbarAction.MATH_EDITOR -> onOpenMathEditor(MathEditorOperation.FUNCTION)
+            ToolbarAction.MATH_EDITOR -> Unit // retired; never in a sanitized layout
             ToolbarAction.UNDO -> onUndo()
             ToolbarAction.REDO -> onRedo()
             ToolbarAction.TWO_FINGER_SCROLL -> onTwoFingerScrollOnlyChange(!twoFingerScrollOnlyEnabled)
@@ -607,16 +604,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 )
             }
 
-            ToolbarAction.MATH_EDITOR -> {
-                ToolbarActionIconButton(
-                    icon = Icons.Default.Calculate,
-                    contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_editor),
-                    onClick = { performToolbarAction(ToolbarAction.MATH_EDITOR) },
-                    modifier = Modifier.automationTag(AutomationTags.canvasActionMathEditor),
-                    buttonSize = metrics.actionSlotSize,
-                    iconSize = metrics.glyphSize(),
-                )
-            }
+            ToolbarAction.MATH_EDITOR -> Unit // retired: no math editor on the note page
 
             ToolbarAction.SHAPES -> {
                 ToolButtonWithMenu(

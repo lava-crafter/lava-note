@@ -27,6 +27,11 @@ enum class ToolbarAction {
     ADD_PAGE,
     PDF_IMPORT,
     MATH_PAGE,
+    /**
+     * Retired (P7-B1): the note page has no math editor; math is edited in the math workspace only.
+     * Kept so the ProtoBuf ordinals of the actions after it stay valid in saved layouts; removed by
+     * [ToolbarLayoutConfig.sanitized] and never offered.
+     */
     MATH_EDITOR,
     SHAPES,
     UNDO,
@@ -78,7 +83,10 @@ data class ToolbarLayoutConfig(
     val schemaVersion: Int = 0,
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
+
+        /** Actions no longer offered; dropped from saved layouts. */
+        val retiredActions = setOf(ToolbarAction.MATH_EDITOR)
 
         val defaultActions = listOf(
             ToolbarAction.PEN,
@@ -98,7 +106,7 @@ data class ToolbarLayoutConfig(
     }
 
     fun sanitized(): ToolbarLayoutConfig {
-        val deduped = visibleActions.distinct()
+        val deduped = visibleActions.distinct().filterNot { it in retiredActions }
         val withEssentials = deduped + essentialActions.filterNot { it in deduped }
         val migrated = if (
             schemaVersion == 0 && ToolbarAction.TWO_FINGER_SCROLL !in withEssentials
@@ -115,7 +123,7 @@ data class ToolbarLayoutConfig(
                 ?.coerceIn(MIN_TOOLBAR_SCALE, MAX_TOOLBAR_SCALE) ?: DEFAULT_TOOLBAR_SCALE,
             iconScale = iconScale.takeIf(Float::isFinite)
                 ?.coerceIn(MIN_TOOLBAR_ICON_SCALE, MAX_TOOLBAR_ICON_SCALE) ?: DEFAULT_TOOLBAR_ICON_SCALE,
-            schemaVersion = if (schemaVersion == 0) CURRENT_SCHEMA_VERSION else schemaVersion,
+            schemaVersion = CURRENT_SCHEMA_VERSION,
         )
     }
 

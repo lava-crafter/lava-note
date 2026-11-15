@@ -9,8 +9,6 @@ import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.canvas.scene.CanvasSceneInput
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.math.MathEditorOperation
-import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -46,9 +44,7 @@ class CanvasRouteLayerStateFactoryTest {
 
         val result = CanvasRouteLayerStateFactory.surface(
             sceneSnapshot = scene,
-            mathState = CanvasMathState(
-                initialMathEditorRequest = MathEditorRequest(MathEditorOperation.FUNCTION, com.lavacrafter.notes.math.MathPoint(0.0, 0.0)),
-            ),
+            mathState = CanvasMathState(),
             mathRenderConfig = MathRenderConfig.fromDecimalPlaces(5),
             loadVersion = 0,
             appliedLoadVersion = 0,

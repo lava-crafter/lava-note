@@ -18,8 +18,6 @@ limitations under the License.
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,8 +30,6 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.math.MathEditorDialog
-import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
@@ -68,14 +64,6 @@ internal fun BoxScope.CanvasDialogs(
     onDismissImageImportError: () -> Unit,
     pdfExportErrorMessage: String?,
     onDismissPdfExportError: () -> Unit,
-    showMathEditor: Boolean,
-    mathEditorRequest: MathEditorRequest,
-    currentMathPageWidgets: List<MathWidget>,
-    activeMathPageIndex: Int,
-    onDismissMathEditor: () -> Unit,
-    onMathEditorRequestChange: (MathEditorRequest) -> Unit,
-    onCreateMathWidgets: (List<MathWidget>) -> Unit,
-    onRenameSelectedWidget: (String?) -> Unit,
 ) {
     if (showPdfImportDialog) {
         PdfImportDialog(
@@ -148,17 +136,4 @@ internal fun BoxScope.CanvasDialogs(
         )
     }
 
-    if (showMathEditor) {
-        MathEditorDialog(
-            visible = showMathEditor,
-            request = mathEditorRequest,
-            widgets = currentMathPageWidgets,
-            pageIndex = activeMathPageIndex,
-            onDismiss = onDismissMathEditor,
-            onRequestChange = onMathEditorRequestChange,
-            onCreateWidgets = onCreateMathWidgets,
-            onRenameSelectedWidget = onRenameSelectedWidget,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
-    }
 }

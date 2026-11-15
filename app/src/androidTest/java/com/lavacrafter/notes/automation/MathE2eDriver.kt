@@ -258,39 +258,19 @@ class MathE2eDriver(
     }
 
     /**
-     * Puts the canvas "math editor" on the toolbar (it is not a default action), keeping the toolbar
+     * Puts the math-page action on the toolbar (it is not a default action), keeping the toolbar
      * narrow enough for a phone; returns the previous configuration for [restoreToolbar].
      */
-    fun showMathEditorOnToolbar(): com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig = kotlinx.coroutines.runBlocking {
+    fun showMathPageOnToolbar(): com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig = kotlinx.coroutines.runBlocking {
         val preferences = com.lavacrafter.notes.data.AppPreferences(context)
         val previous = preferences.toolbarConfig.first()
         preferences.setToolbarConfig(previous.copy(schemaVersion = com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig.CURRENT_SCHEMA_VERSION,
-            visibleActions = listOf("PEN", "ERASER", "LASSO", "MATH_EDITOR", "UNDO", "REDO").map(com.lavacrafter.notes.ui.toolbar.ToolbarAction::valueOf)))
+            visibleActions = listOf("PEN", "ERASER", "LASSO", "MATH_PAGE", "UNDO", "REDO").map(com.lavacrafter.notes.ui.toolbar.ToolbarAction::valueOf)))
         previous
     }
 
     fun restoreToolbar(config: com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig) = kotlinx.coroutines.runBlocking {
         com.lavacrafter.notes.data.AppPreferences(context).setToolbarConfig(config)
-    }
-
-    /**
-     * The canvas math editor (toolbar), which places functions on the note page: the equation is
-     * typed, Add to page waits until the plugin has validated it, then the editor closes.
-     */
-    fun addFunctionWithCanvasEditor(raw: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag(AutomationTags.canvasActionMathEditor).fetchSemanticsNodes().isNotEmpty() }
-        // A tap while the canvas is still settling can be dropped; the editor is then tapped open again.
-        repeat(3) {
-            if (compose.onAllNodesWithText(label(R.string.math_add_to_page)).fetchSemanticsNodes().isNotEmpty()) return@repeat
-            tapNode(compose.onNodeWithTag(AutomationTags.canvasActionMathEditor))
-            runCatching { waitText(R.string.math_add_to_page, 5_000) }
-        }
-        waitText(R.string.math_add_to_page)
-        type(R.string.math_latex_equation, raw)
-        hideKeyboard()
-        waitEnabled(R.string.math_add_to_page)
-        clickText(R.string.math_add_to_page)
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.math_add_to_page)).fetchSemanticsNodes().isEmpty() }
     }
 
     fun undo() = tapNode(compose.onNodeWithTag(AutomationTags.canvasActionUndo))
