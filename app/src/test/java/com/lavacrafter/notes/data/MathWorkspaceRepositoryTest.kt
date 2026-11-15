@@ -45,6 +45,53 @@ class MathWorkspaceRepositoryTest {
         fileStore.deleteNoteFiles(noteId)
     }
 
+    /** P7-B2: a page's coordinate system is saved with the page and reaches its embeds when they load. */
+    @Test
+    fun pageCoordinatesAreSavedAndResolvedOntoTheirEmbeds() = runBlocking {
+        val notePage = repository.loadPageContents(noteId).single()
+        val page = repository.ensureDefaultMathWorkspacePage(noteId)
+        repository.saveMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId,
+            listOf(MathWidget(id = 100L, geoObjects = listOf(GeoObject.Point(1.0, 2.0)), storageRole = MathWidgetStorageRole.WORKSPACE)))
+        val payload = MathEmbedInsertPayload(MathEmbedReturnTarget(noteId = noteId, notePageId = notePage.pageId, notePageIndex = 0,
+            workspaceId = page.workspaceId, workspacePageId = page.workspacePageId, viewportCenterDocumentX = 500f, viewportCenterDocumentY = 500f),
+            selectedRectLeft = 0f, selectedRectTop = 0f, selectedRectRight = 10f, selectedRectBottom = 10f)
+        val pageRect = RectF(0f, 0f, 1000f, 1400f)
+        repository.saveMathWidgets(noteId, upsertMathEmbedWidget(repository.loadMathWidgets(noteId), payload, pageRect, pageRect).widgets)
+        fun embed() = runBlocking { repository.loadMathWidgets(noteId) }.single { it.isEmbedWidget() }
+        assertEquals(null, embed().embedCoordinates)
+
+        val polar = com.lavacrafter.notes.math.MathCoordinateSettings(polar = true,
+            xStep = com.lavacrafter.notes.math.MathStep("2", 2.0, com.lavacrafter.notes.math.MathStepKind.RATIONAL, 2, 1))
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, polar)
+        assertEquals(polar, repository.loadMathWorkspacePages(noteId, page.workspaceId).single().coordinates)
+        assertEquals(polar, embed().embedCoordinates)
+        // The embed's own stored record never carries it; widgets on the page are unchanged.
+        assertEquals(listOf(100L), repository.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).map { it.id })
+        // Back to the default.
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, com.lavacrafter.notes.math.MathCoordinateSettings.Default)
+        assertEquals(null, repository.loadMathWorkspacePages(noteId, page.workspaceId).single().coordinates)
+        assertEquals(null, embed().embedCoordinates)
+    }
+
+    /** P7-B2: an embed of an existing page with nothing on it (only its coordinate system) is not a missing source. */
+    @Test
+    fun anEmbedOfAnExistingEmptyPageIsNotMissing() = runBlocking {
+        val notePage = repository.loadPageContents(noteId).single()
+        val page = repository.ensureDefaultMathWorkspacePage(noteId)
+        val polar = com.lavacrafter.notes.math.MathCoordinateSettings(polar = true)
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, polar)
+        val payload = MathEmbedInsertPayload(MathEmbedReturnTarget(noteId = noteId, notePageId = notePage.pageId, notePageIndex = 0,
+            workspaceId = page.workspaceId, workspacePageId = page.workspacePageId, viewportCenterDocumentX = 500f, viewportCenterDocumentY = 500f),
+            selectedRectLeft = 0f, selectedRectTop = 0f, selectedRectRight = 10f, selectedRectBottom = 10f)
+        val pageRect = RectF(0f, 0f, 1000f, 1400f)
+        repository.saveMathWidgets(noteId, upsertMathEmbedWidget(repository.loadMathWidgets(noteId), payload, pageRect, pageRect).widgets)
+        val embed = repository.loadMathWidgets(noteId).single { it.isEmbedWidget() }
+        assertFalse(embed.embedSourceMissing)
+        assertTrue(embed.embedSourcePageExists)
+        assertEquals(polar, embed.embedCoordinates)
+        assertTrue(embed.geoObjects.isEmpty())
+    }
+
     @Test
     fun workspacePagesAreSharedWhileEmbedPlacementsRemainBranchLocal() = runBlocking {
         val notePage = repository.loadPageContents(noteId).single()

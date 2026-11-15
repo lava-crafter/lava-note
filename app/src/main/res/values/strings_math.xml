@@ -12,7 +12,6 @@
     <string name="math_toolbar_circle">Circle</string>
     <string name="math_toolbar_function">Function</string>
     <string name="math_toolbar_embed">Embed</string>
-    <string name="math_toolbar_axes">Axes</string>
     <string name="math_toolbar_transform">Transform</string>
     <string name="math_toolbar_clear">Clear</string>
     <string name="math_confirm">Confirm</string>
@@ -230,4 +229,21 @@
     <string name="math_function_domain_partial">Domain (not every restriction found): %1$s</string>
     <string name="math_function_domain_unknown">Domain restrictions could not be determined</string>
     <string name="math_function_holes">Holes: %1$s</string>
+    <string name="math_toolbar_coordinates">Coordinates</string>
+    <string name="math_coordinates_title">Coordinate system</string>
+    <string name="math_coordinates_rectangular">Rectangular</string>
+    <string name="math_coordinates_polar">Polar</string>
+    <string name="math_coordinates_x_step">x step</string>
+    <string name="math_coordinates_y_step">y step</string>
+    <string name="math_coordinates_radius_step">Radius step</string>
+    <string name="math_coordinates_angle_step">Angle step</string>
+    <string name="math_coordinates_automatic">Automatic</string>
+    <string name="math_coordinates_invalid">Not a positive number</string>
+    <string name="math_coordinates_pending">Calculating…</string>
+    <string name="math_coordinates_unavailable">Needs the math plugin</string>
+    <string name="math_coordinates_value">= %1$s</string>
+    <string name="math_coordinates_zoom">Zoom</string>
+    <string name="math_coordinates_reset">Default</string>
+    <string name="math_coordinates_apply">Apply</string>
+    <string name="math_coordinates_save_failed">The coordinate system was not saved</string>
 </resources>

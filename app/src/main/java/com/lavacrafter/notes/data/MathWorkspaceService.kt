@@ -53,6 +53,10 @@ internal class MathWorkspaceService(
     fun loadMathWorkspacePages(noteId: Long, workspaceId: Long): List<MathWorkspacePageData> =
         sharedContentStore.readMathWorkspacePages(noteId, workspaceId)
 
+    fun saveMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
+        coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData =
+        sharedContentStore.writeMathPageCoordinates(noteId, workspaceId, workspacePageId, coordinates)
+
     fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData =
         sharedContentStore.ensureDefaultMathWorkspace(noteId)
 
@@ -143,7 +147,7 @@ internal class MathWorkspaceService(
         return@mathTransaction NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
-            mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets),
+            mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets, sharedContentStore.readMathPageSettings(noteId)),
         )
     }
 
@@ -152,7 +156,7 @@ internal class MathWorkspaceService(
         return NotePreviewContent(
             strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
             pageContents = pages,
-            mathWidgets = resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId)),
+            mathWidgets = resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId), sharedContentStore.readMathPageSettings(noteId)),
         )
     }
 }

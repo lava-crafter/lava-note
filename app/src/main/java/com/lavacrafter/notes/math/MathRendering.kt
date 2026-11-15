@@ -44,6 +44,7 @@ class MathWidgetRenderer(
     private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val coordinateLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5A6472.toInt() }
     private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val measurementFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -132,11 +133,16 @@ class MathWidgetRenderer(
             val renderViewport = widget.functionRenderViewport(visibleDocumentRect, zoom)
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
-            if (widget.gridVisible) {
-                drawGrid(canvas, widget, renderZoom, renderViewport)
-            }
-            if (widget.axisVisible) {
-                drawAxes(canvas, widget, renderZoom, renderViewport)
+            if (widget.isEmbedWidget() && widget.gridVisible) {
+                // P7-B2: an embed draws its source page's coordinate system, with number labels.
+                drawEmbedCoordinates(canvas, widget, zoom, renderViewport, contentToDocument, documentToContent)
+            } else {
+                if (widget.gridVisible) {
+                    drawGrid(canvas, widget, renderZoom, renderViewport)
+                }
+                if (widget.axisVisible) {
+                    drawAxes(canvas, widget, renderZoom, renderViewport)
+                }
             }
             if (widget.embedSourceMissing) {
                 drawEmbedSourceMissingPlaceholder(canvas, widget, renderZoom, renderViewport)
@@ -270,7 +276,15 @@ class MathWidgetRenderer(
         embedPlaceholderPaint.textSize = textSize.coerceIn(12f * strokeScale, 48f * strokeScale)
         embedPlaceholderPaint.color = widget.axisColor
         embedPlaceholderPaint.alpha = 220
+        embedPlaceholderPaint.textAlign = Paint.Align.CENTER
+        // Content space has y up: unmirror the text so it reads upright (it was drawn upside down).
+        val values = FloatArray(9).also { @Suppress("DEPRECATION") canvas.matrix.getValues(it) }
+        val mirrored = values[Matrix.MSCALE_X] * values[Matrix.MSCALE_Y] - values[Matrix.MSKEW_X] * values[Matrix.MSKEW_Y] < 0
+        val saved = canvas.save()
+        if (mirrored) canvas.scale(1f, -1f, viewport.centerX(), viewport.centerY())
         canvas.drawText(text.sourceMissing, viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
+        canvas.restoreToCount(saved)
+        embedPlaceholderPaint.textAlign = Paint.Align.LEFT
         embedPlaceholderPaint.alpha = 255
     }
 
@@ -323,6 +337,28 @@ class MathWidgetRenderer(
             }
         }
         canvas.restoreToCount(saveCount)
+    }
+
+    private fun drawEmbedCoordinates(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF,
+        contentToDocument: Matrix, documentToContent: Matrix?) {
+        val grid = MathCoordinateGrid(minorColor = (widget.gridColor and 0x00FFFFFF) or (60 shl 24),
+            majorColor = (widget.gridColor and 0x00FFFFFF) or (150 shl 24), axisColor = widget.axisColor)
+        // Labels are document pixels on the canvas and in exports (screen pixels / zoom on the math page).
+        coordinateLabelPaint.textSize = (conditionScreenTextPx?.let { it / zoom.coerceAtLeast(.001f) } ?: 10f) * .9f
+        val labels = grid.draw(canvas, widget.embedCoordinates, viewport, { coordinateLabelPaint.measureText(it) * zoom })
+        if (documentToContent == null) return
+        val area = RectF(viewport).also(contentToDocument::mapRect)
+        val point = FloatArray(2)
+        val saved = canvas.save()
+        try {
+            canvas.concat(documentToContent)
+            drawMathCoordinateLabels(canvas, labels, { x, y ->
+                point[0] = x.toFloat(); point[1] = y.toFloat(); contentToDocument.mapPoints(point)
+                android.graphics.PointF(point[0], point[1])
+            }, area, coordinateLabelPaint)
+        } finally {
+            canvas.restoreToCount(saved)
+        }
     }
 
     private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {

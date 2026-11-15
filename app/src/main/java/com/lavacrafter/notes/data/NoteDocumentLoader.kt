@@ -77,7 +77,7 @@ internal class NoteDocumentLoader(
                 widget.copy(notePageId = pageId)
             }
         }
-        return resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + branchWidgets)
+        return resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + branchWidgets, sharedContentStore.readMathPageSettings(noteId))
     }
 
     private fun Stroke.withCurrentPageIndex(

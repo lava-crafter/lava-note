@@ -447,6 +447,10 @@ data class MathWidget(
     val embedSourceMissing: Boolean = false,
     val rotationDegrees: Float = 0f,
     val embedDisplaySources: List<MathEmbedDisplaySource> = emptyList(),
+    /** P7-B2: an embed's source page coordinate system, resolved at load like its content; never saved with the embed. */
+    val embedCoordinates: MathCoordinateSettings? = null,
+    /** P7-B2: the embed's source page exists (resolved at load); an existing empty page is not a missing source. */
+    val embedSourcePageExists: Boolean = false,
 ) {
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED

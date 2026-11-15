@@ -5,9 +5,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import com.lavacrafter.notes.model.CanvasViewportTransform
-import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -42,68 +42,38 @@ fun fitViewportToTargetRect(
     )
 }
 
+/**
+ * The math page's coordinate grid, axes and number labels (P7-B2: rectangular or polar, automatic or
+ * typed steps from the page's [settings]); labels are [labelSizePx] screen pixels.
+ */
 fun DrawScope.drawMathWorkspaceGrid(
     viewportTransform: CanvasViewportTransform,
     widthPx: Float,
     heightPx: Float,
     topInsetPx: Float,
+    settings: MathCoordinateSettings? = null,
+    labelSizePx: Float = 11f * density,
 ) {
     val topLeft = viewportTransform.screenToDocument(Offset.Zero)
     val bottomRight = viewportTransform.screenToDocument(Offset(widthPx, heightPx))
-    val left = min(topLeft.x, bottomRight.x)
-    val right = max(topLeft.x, bottomRight.x)
-    val top = min(topLeft.y, bottomRight.y)
-    val bottom = max(topLeft.y, bottomRight.y)
-    val safeScale = viewportTransform.safeScale.coerceAtLeast(0.001f)
-    val majorSpacing = chooseAdaptiveGridSpacing(64f, safeScale, 72f, 144f)
-    val minorSpacing = chooseAdaptiveGridSpacing(majorSpacing / 4f, safeScale, 18f, 36f)
+    val visible = RectF(min(topLeft.x, bottomRight.x), min(topLeft.y, bottomRight.y), max(topLeft.x, bottomRight.x), max(topLeft.y, bottomRight.y))
     val contentTop = topInsetPx.coerceIn(0f, size.height)
-    val minorColor = Color(0xFFDFE4EA)
-    val majorColor = Color(0xFFBAC5D1)
-    val axisColor = Color(0xFF5A6472)
-
-    var x = floor(left / minorSpacing) * minorSpacing
-    while (x <= right + minorSpacing) {
-        val screenX = viewportTransform.documentToScreen(Offset(x, 0f)).x
-        val isMajor = abs(x / majorSpacing - kotlin.math.round(x / majorSpacing)) <= 0.01f
-        drawLine(if (isMajor) majorColor else minorColor.copy(alpha = 0.72f), Offset(screenX, contentTop), Offset(screenX, size.height), if (isMajor) 1.4f else 0.8f)
-        x += minorSpacing
+    val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = labelSizePx; color = 0xFF5A6472.toInt()
     }
-    var y = floor(top / minorSpacing) * minorSpacing
-    while (y <= bottom + minorSpacing) {
-        val screenY = viewportTransform.documentToScreen(Offset(0f, y)).y.coerceIn(contentTop, size.height)
-        val isMajor = abs(y / majorSpacing - kotlin.math.round(y / majorSpacing)) <= 0.01f
-        drawLine(if (isMajor) majorColor else minorColor.copy(alpha = 0.72f), Offset(0f, screenY), Offset(size.width, screenY), if (isMajor) 1.4f else 0.8f)
-        y += minorSpacing
-    }
-
-    val origin = viewportTransform.documentToScreen(Offset.Zero)
-    val axisX = origin.x.coerceIn(0f, size.width)
-    val axisY = origin.y.coerceIn(contentTop, size.height)
-    drawLine(axisColor, Offset(axisX, contentTop), Offset(axisX, size.height), 2.2f)
-    drawLine(axisColor, Offset(0f, axisY), Offset(size.width, axisY), 2.2f)
-
-    fun isMajorTick(value: Float) = abs(value / majorSpacing - kotlin.math.round(value / majorSpacing)) <= 0.02f
-    val minorTickStep = (majorSpacing * 0.5f).coerceAtLeast(1f)
-    var tickX = floor(left / minorTickStep) * minorTickStep
-    while (tickX <= right + minorTickStep) {
-        val screenX = viewportTransform.documentToScreen(Offset(tickX, 0f)).x
-        if (screenX in -1f..size.width + 1f) {
-            val major = isMajorTick(tickX)
-            val half = if (major) 9f else 5f
-            drawLine(axisColor, Offset(screenX, (axisY - half).coerceAtLeast(contentTop)), Offset(screenX, (axisY + half).coerceAtMost(size.height)), if (major) 1.6f else 1.2f)
+    drawIntoCanvas { composeCanvas ->
+        val canvas = composeCanvas.nativeCanvas
+        val saved = canvas.save()
+        val labels = try {
+            canvas.clipRect(0f, contentTop, size.width, size.height)
+            canvas.concat(viewportTransform.documentToScreenMatrix())
+            MathCoordinateGrid().draw(canvas, settings, visible, labelPaint::measureText)
+        } finally {
+            canvas.restoreToCount(saved)
         }
-        tickX += minorTickStep
-    }
-    var tickY = floor(top / minorTickStep) * minorTickStep
-    while (tickY <= bottom + minorTickStep) {
-        val screenY = viewportTransform.documentToScreen(Offset(0f, tickY)).y
-        if (screenY in contentTop - 1f..size.height + 1f) {
-            val major = isMajorTick(tickY)
-            val half = if (major) 9f else 5f
-            drawLine(axisColor, Offset((axisX - half).coerceAtLeast(0f), screenY), Offset((axisX + half).coerceAtMost(size.width), screenY), if (major) 1.6f else 1.2f)
-        }
-        tickY += minorTickStep
+        drawMathCoordinateLabels(canvas, labels, { x, y ->
+            val p = viewportTransform.documentToScreen(Offset(x.toFloat(), y.toFloat())); android.graphics.PointF(p.x, p.y)
+        }, RectF(0f, contentTop, size.width, size.height), labelPaint)
     }
     if (topInsetPx > 0f) {
         drawRect(Color(0x0A000000), Offset.Zero, Size(size.width, topInsetPx))

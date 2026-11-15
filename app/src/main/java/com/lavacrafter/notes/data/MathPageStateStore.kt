@@ -35,6 +35,11 @@ class MathPageStateStore(
      */
     val sourceChanges: SharedFlow<Long> = sourceChangeEvents.asSharedFlow()
 
+    /** P7-B2: a note's math source changed outside widget saves (a page's coordinate system). */
+    fun notifySourceChanged(noteId: Long) {
+        sourceChangeEvents.tryEmit(noteId)
+    }
+
     class PageSession internal constructor(internal val key: PageKey, internal val owner: Any) {
         internal val revision = AtomicLong()
         internal val mutex = Mutex()

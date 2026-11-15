@@ -307,7 +307,7 @@ private fun MathPaperPreview(
             (size.height * 0.5 + (viewport?.centerY ?: 0.0) * previewScale).toFloat(),
             invertYAxis = true,
         )
-        drawMathWorkspaceGrid(transform, size.width, size.height, 0f)
+        drawMathWorkspaceGrid(transform, size.width, size.height, 0f, settings = page.coordinates)
         val topLeft = transform.screenToDocument(Offset.Zero)
         val bottomRight = transform.screenToDocument(Offset(size.width, size.height))
         val rect = RectF(topLeft.x, bottomRight.y, bottomRight.x, topLeft.y)

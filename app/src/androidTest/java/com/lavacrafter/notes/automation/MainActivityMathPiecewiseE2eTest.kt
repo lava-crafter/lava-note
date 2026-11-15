@@ -24,6 +24,8 @@ class MainActivityMathPiecewiseE2eTest {
     @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-p7-piecewise")
 
     private fun light(pixel: Int) = Color.red(pixel) > 200 && Color.green(pixel) > 200 && Color.blue(pixel) > 200
+    /** The curve's black stroke (grid lines, P7-B2, are mid grey and do not count). */
+    private fun dark(pixel: Int) = Color.red(pixel) < 110 && Color.green(pixel) < 110 && Color.blue(pixel) < 110
 
     @Test fun aPiecewiseJumpIsDrawnWithoutARiser() = with(driver) {
         val fixture = DeviceTestFixture()
@@ -58,7 +60,7 @@ class MainActivityMathPiecewiseE2eTest {
         val screen = screenBitmap()
         for (y in listOf(2.0, 2.5, 3.0)) {
             val p = screenOf(widget, 1.5, y)
-            for (dx in -2..2) assertTrue("no riser at y=$y", light(screen.getPixel(p.x.toInt() + dx, p.y.toInt())))
+            for (dx in -2..2) assertTrue("no riser at y=$y", !dark(screen.getPixel(p.x.toInt() + dx, p.y.toInt())))
         }
     }
 }

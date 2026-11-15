@@ -74,6 +74,24 @@ class SharedNoteContentStore(
             .sortedBy { it.orderIndex }
     }
 
+    /** P7-B2: every existing math page by workspace page id, with its coordinate system (null: default). */
+    fun readMathPageSettings(noteId: Long): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
+        normalizedSnapshot(noteId).workspacePages.associate { page -> page.workspacePageId to page.coordinates }
+
+    /** P7-B2: replaces one page's coordinate settings; widgets and other pages are unchanged. */
+    fun writeMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
+        coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData =
+        mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
+            val snapshot = normalizedSnapshot(noteId)
+            val page = snapshot.workspacePages.firstOrNull { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId }
+                ?: throw IllegalArgumentException("Unknown math page $workspacePageId")
+            val updated = page.copy(coordinates = coordinates?.takeIf { it != com.lavacrafter.notes.math.MathCoordinateSettings.Default },
+                updatedAt = System.currentTimeMillis())
+            writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
+                workspacePages = snapshot.workspacePages.map { if (it === page) updated else it }))
+            return@transaction updated
+        }
+
     fun ensureDefaultMathWorkspace(noteId: Long): MathWorkspacePageData = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         val existing = snapshot.workspacePages.firstOrNull { it.workspaceId == DEFAULT_MATH_WORKSPACE_ID }

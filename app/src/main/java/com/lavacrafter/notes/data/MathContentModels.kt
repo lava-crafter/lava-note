@@ -67,6 +67,8 @@ data class MathWorkspacePageData(
     val updatedAt: Long,
     val pageSize: PageSizeData? = null,
     val background: PageBackgroundData? = null,
+    /** P7-B2: the page's coordinate system; null is the default (rectangular, automatic steps). Last field (ProtoBuf numbering). */
+    val coordinates: com.lavacrafter.notes.math.MathCoordinateSettings? = null,
 )
 
 data class MathWorkspaceDeleteResult(

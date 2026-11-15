@@ -2109,12 +2109,19 @@ internal fun CanvasScreen(
             try {
                 val branchId = documentState.activeNoteBranchId
                 val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
-                val upsertResult = upsertMathEmbedWidget(
+                val built = upsertMathEmbedWidget(
                     widgets = latestWidgets,
                     payload = payload,
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
+                // P7-B2: the placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
+                val sourcePage = contentRepository.loadMathWorkspacePages(noteId, payload.returnTarget.workspaceId)
+                    .firstOrNull { it.workspacePageId == payload.returnTarget.workspacePageId }
+                val upsertResult = built.copy(widgets = built.widgets.map {
+                    if (it.id != built.selectedWidgetId) it else it.copy(embedCoordinates = sourcePage?.coordinates,
+                        embedSourcePageExists = sourcePage != null, embedSourceMissing = it.embedSourceMissing && sourcePage == null)
+                })
                 val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
                 onPreviewPathUpdated(previewResult)
                 documentState.replaceMathWidgets(upsertResult.widgets)

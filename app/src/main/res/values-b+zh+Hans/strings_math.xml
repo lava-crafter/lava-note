@@ -12,7 +12,6 @@
     <string name="math_toolbar_circle">圆</string>
     <string name="math_toolbar_function">函数</string>
     <string name="math_toolbar_embed">嵌入</string>
-    <string name="math_toolbar_axes">坐标轴</string>
     <string name="math_toolbar_transform">变换</string>
     <string name="math_toolbar_clear">清空</string>
     <string name="math_confirm">确认</string>
@@ -230,4 +229,21 @@
     <string name="math_function_domain_partial">定义域（未找全限制）：%1$s</string>
     <string name="math_function_domain_unknown">未能确定定义域限制</string>
     <string name="math_function_holes">空洞：%1$s</string>
+    <string name="math_toolbar_coordinates">坐标</string>
+    <string name="math_coordinates_title">坐标系</string>
+    <string name="math_coordinates_rectangular">直角坐标</string>
+    <string name="math_coordinates_polar">极坐标</string>
+    <string name="math_coordinates_x_step">x 步进</string>
+    <string name="math_coordinates_y_step">y 步进</string>
+    <string name="math_coordinates_radius_step">半径步进</string>
+    <string name="math_coordinates_angle_step">角度步进</string>
+    <string name="math_coordinates_automatic">自动</string>
+    <string name="math_coordinates_invalid">不是正数</string>
+    <string name="math_coordinates_pending">计算中…</string>
+    <string name="math_coordinates_unavailable">需要数学插件</string>
+    <string name="math_coordinates_value">= %1$s</string>
+    <string name="math_coordinates_zoom">缩放</string>
+    <string name="math_coordinates_reset">默认</string>
+    <string name="math_coordinates_apply">应用</string>
+    <string name="math_coordinates_save_failed">坐标系未保存</string>
 </resources>

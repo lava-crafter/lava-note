@@ -301,6 +301,17 @@ internal fun MathPaperEditor(
     var functionSettingsDraft by mathDraftState::functionSettingsDraft
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
     var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
+    var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
+    LaunchedEffect(noteId, workspaceId, workspacePageId) {
+        suspend fun load() {
+            pageCoordinates = runCatching {
+                contentRepository.loadMathWorkspacePages(noteId, workspaceId).firstOrNull { it.workspacePageId == workspacePageId }?.coordinates
+            }.getOrElse { if (it is java.util.concurrent.CancellationException) throw it; pageCoordinates }
+        }
+        load()
+        pageStateStore.sourceChanges.collect { changed -> if (changed == noteId) load() }
+    }
     var stylusPointPreviewPinned by mathDraftState::stylusPointPreviewPinned
     var circleRadiusPreviewPinned by mathDraftState::circleRadiusPreviewPinned
     var circleThirdPointPreviewPinned by mathDraftState::circleThirdPointPreviewPinned
@@ -1620,29 +1631,45 @@ internal fun MathPaperEditor(
                         Icon(imageVector = Icons.Default.ZoomIn, contentDescription = stringResource(R.string.math_toolbar_embed), modifier = Modifier.padding(end = 8.dp))
                         Text(stringResource(R.string.math_toolbar_embed))
                     }
-                    Box {
-                        FilledTonalButton(
-                            onClick = { if (!mathDraftState.returnInFlight) axisMenuExpanded = true },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_axes), modifier = Modifier.padding(end = 8.dp))
-                            Text(stringResource(R.string.math_toolbar_axes))
-                        }
-                        DropdownMenu(
-                            expanded = axisMenuExpanded,
-                            onDismissRequest = { axisMenuExpanded = false }
-                        ) {
-                            mathAxisScaleOptions.forEach { (label, presetScale) ->
-                                DropdownMenuItem(
-                                    text = { Text(if (abs(presetScale - scale) <= 0.01f) "✓ $label" else label) },
-                                    onClick = {
-                                        setWorkspaceScale(presetScale)
-                                        axisMenuExpanded = false
+                    FilledTonalButton(
+                        onClick = { if (!mathDraftState.returnInFlight) axisMenuExpanded = true },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_coordinates), modifier = Modifier.padding(end = 8.dp))
+                        Text(stringResource(R.string.math_toolbar_coordinates))
+                    }
+                    if (axisMenuExpanded) {
+                        val coordinateContext = androidx.compose.ui.platform.LocalContext.current
+                        val saveFailed = stringResource(R.string.math_coordinates_save_failed)
+                        com.lavacrafter.notes.math.MathCoordinateSettingsDialog(
+                            initial = pageCoordinates,
+                            scale = scale,
+                            onScale = ::setWorkspaceScale,
+                            evaluate = { raw ->
+                                val client = (coordinateContext.applicationContext as? com.lavacrafter.notes.LavaNoteApplication)
+                                    ?.appContainer?.mathInputClient ?: com.lavacrafter.notes.math.compute.MathInputClient(coordinateContext)
+                                client.evaluate(listOf(raw), 0).single()
+                            },
+                            onApply = { settings ->
+                                axisMenuExpanded = false
+                                val previous = pageCoordinates
+                                pageCoordinates = settings
+                                scope.launch {
+                                    try {
+                                        contentRepository.saveMathPageCoordinates(noteId, workspaceId, workspacePageId, settings)
+                                        pageStateStore.notifySourceChanged(noteId)
+                                        refreshMathPreviewLatest()
+                                    } catch (t: Throwable) {
+                                        if (t is java.util.concurrent.CancellationException) throw t
+                                        Log.e("MathPageScreen", "Cannot save coordinates for page=$workspacePageId", t)
+                                        pageCoordinates = previous
+                                        mathDraftState.saveErrorMessage = saveFailed
                                     }
-                                )
-                            }
-                        }
+                                }
+                            },
+                            onDismiss = { axisMenuExpanded = false },
+                        )
                     }
                     mathToolbarAction(stringResource(R.string.math_toolbar_transform), Icons.Default.Transform) {
                         openMathEditor(MathEditorOperation.ROTATE)
@@ -1687,7 +1714,8 @@ internal fun MathPaperEditor(
                         viewportTransform = viewportTransformState.value,
                         widthPx = size.width,
                         heightPx = size.height,
-                        topInsetPx = contentTopInset
+                        topInsetPx = contentTopInset,
+                        settings = pageCoordinates,
                     )
                 }
 

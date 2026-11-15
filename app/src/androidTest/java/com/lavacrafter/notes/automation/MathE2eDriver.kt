@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.printToString
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -174,6 +175,16 @@ class MathE2eDriver(
     /** Focuses a field with a real tap, then replaces its text through the input connection. */
     fun type(field: Int, text: String) {
         tapNode(compose.onNodeWithText(label(field)).scrolledIntoView())
+        compose.waitForIdle()
+        // A field in a dialog has its own window: the activity's decor view holds no focus then.
+        var inActivity = false
+        instrumentation.runOnMainSync { inActivity = compose.activity.window.decorView.findFocus() != null }
+        if (!inActivity) {
+            compose.onNodeWithText(label(field)).performTextReplacement(text)
+            compose.waitForIdle()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            return
+        }
         instrumentation.runOnMainSync {
             val view = compose.activity.window.decorView.findFocus() ?: error("no focused view for ${label(field)}")
             val connection = view.onCreateInputConnection(android.view.inputmethod.EditorInfo()) ?: error("no input connection")
