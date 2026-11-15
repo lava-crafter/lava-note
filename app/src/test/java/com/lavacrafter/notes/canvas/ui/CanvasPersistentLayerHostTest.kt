@@ -16,7 +16,9 @@ import android.app.Activity
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.After
 import org.junit.runner.RunWith
@@ -184,6 +186,33 @@ class CanvasPersistentLayerHostTest {
         assertEquals(HistoryCanvasView::class.java, host.getChildAt(0)::class.java)
         assertEquals(CanvasDocumentContentView::class.java, host.getChildAt(1)::class.java)
         assertEquals(HistoryCanvasView::class.java, host.getChildAt(2)::class.java)
+    }
+
+    @Test
+    fun imageLayerReportsItsEndOfRecordingToTheDrawStampOnlyWhileMeasuring() {
+        val host = preparedHost()
+        assertNotNull("the image layer feeds the draw stamp like PDF and ink", host.contentView.onMeasurementDrawn)
+
+        val view = CanvasDocumentContentView(RuntimeEnvironment.getApplication())
+        val reported = mutableListOf<Long>()
+        view.onMeasurementDrawn = { _, endedAt -> reported += endedAt }
+        val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(10, 10, android.graphics.Bitmap.Config.ARGB_8888))
+        val field = com.lavacrafter.notes.performance.CanvasPerformanceMetrics::class.java
+            .getDeclaredField("measurement").apply { isAccessible = true }
+        val previous = field.get(com.lavacrafter.notes.performance.CanvasPerformanceMetrics)
+        try {
+            field.set(com.lavacrafter.notes.performance.CanvasPerformanceMetrics, null)
+            view.draw(canvas)
+            assertEquals("no recorder, no report", 0, reported.size)
+            field.set(com.lavacrafter.notes.performance.CanvasPerformanceMetrics,
+                com.lavacrafter.notes.performance.CanvasMeasurementRecorder(android.os.SystemClock::elapsedRealtimeNanos))
+            val before = android.os.SystemClock.elapsedRealtimeNanos()
+            view.draw(canvas)
+            assertEquals(1, reported.size)
+            assertTrue(reported.single() >= before)
+        } finally {
+            field.set(com.lavacrafter.notes.performance.CanvasPerformanceMetrics, previous)
+        }
     }
 
     @Test

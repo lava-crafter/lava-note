@@ -385,6 +385,7 @@ internal class CanvasPersistentLayerHost(
         // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
         // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
         backgroundView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
+        contentView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
         historyView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)

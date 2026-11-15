@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
 import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.performance.LayerQuality
+import com.lavacrafter.notes.performance.LayerQualityCollector
+import com.lavacrafter.notes.performance.QualityRect
 import com.lavacrafter.notes.ink.HistoryViewportInteraction
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.HistoryPrefetchEnvironment
@@ -404,6 +407,91 @@ class BaseHighInkHistoryRendererTest {
             assertEquals(0, sample.drawnStrokeCount)
             assertTrue(confirmations.none { 42 in it.strokeIds })
         } finally { gate.countDown(); renderer.close(); bitmap.recycle(); background.close() }
+    }
+
+    @Test
+    fun measuredContentBoundsRebuildOnlyReplacedChunksAndKeepTheExactUnion() {
+        // PR-8B review R1: an edit must not rebuild every stroke's measurement bounds, and the
+        // per-chunk union must equal the page's union.
+        val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = ColorRasterizer(blockCall = null))
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val ink = (0 until 400).map { index ->
+            val x = (index % 20) * 10f + 2f; val y = (index / 20) * 10f + 2f
+            testStroke(1_000 + index, RectF(x, y, x + 2f, y + 2f))
+        }
+        val data = DrawingData().apply { strokes.addAll(ink) }
+        val first = state(data, background).copy(canvasDimensions = Size(200, 200),
+            viewportRect = RectF(0f, 0f, 200f, 200f))
+        fun measure(state: InkHistoryRenderState): LayerQuality {
+            val collector = LayerQualityCollector("ink", QualityRect(0.0, 0.0, 200.0, 200.0), 1.0)
+            state.qualityCollector = collector
+            val bitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+            try { renderer.render(Canvas(bitmap), state) } finally { bitmap.recycle() }
+            return collector.finish()
+        }
+        @Suppress("UNCHECKED_CAST")
+        fun chunkRects(): List<Any?> {
+            val byPage = renderer.javaClass.getDeclaredField("measuredBoundsByPage").apply { isAccessible = true }
+                .get(renderer) as Map<Long, Any>
+            val entry = byPage.values.single()
+            return entry.javaClass.getDeclaredField("chunkRects").apply { isAccessible = true }.get(entry) as List<Any?>
+        }
+        try {
+            renderer.prepare(first)
+            val before = measure(first)
+            assertTrue(before.requiredArea > 0.0)
+            val chunksBefore = chunkRects()
+            assertTrue("fixture spans several chunks", chunksBefore.size > 2)
+
+            val erased = ink.last()
+            data.strokes.remove(erased)
+            val edited = first.copy(contentRevision = data.contentRevision, sceneGeneration = 2L,
+                historyInvalidationScope = HistoryInvalidationScope.strokesRemoved(listOf(erased)))
+            renderer.prepare(edited)
+            val after = measure(edited)
+            // The marks never overlap, so removing one of 400 removes exactly 1/400 of the union.
+            assertEquals(before.requiredArea * 399.0 / 400.0, after.requiredArea, 1e-6)
+            val chunksAfter = chunkRects()
+            assertEquals(chunksBefore.size, chunksAfter.size)
+            assertTrue("chunks the edit did not replace are reused, not rebuilt",
+                chunksAfter.dropLast(1).indices.all { chunksAfter[it] === chunksBefore[it] })
+            assertTrue("the replaced chunk is rebuilt", chunksAfter.last() !== chunksBefore.last())
+        } finally {
+            renderer.close(); background.close()
+        }
+    }
+
+    @Test
+    fun drawPathConfirmationPlanMissesAreCountedOnlyWhenPrepareDidNotBuildThePlan() {
+        // Phase 9B baseline for PR-8B review R2: the probe must tell a prepared draw from one that
+        // rebuilds confirmation plans while drawing.
+        val probe = HistoryEditCostProbe()
+        val renderer = BaseHighInkHistoryRenderer(1_000_000, 1_000_000,
+            rasterizer = ColorRasterizer(blockCall = null, renderedStrokeIds = setOf(42)), costProbe = probe)
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData().apply { strokes.add(testStroke(42, RectF(610f, 10f, 630f, 30f))) }
+        val first = state(data, background).copy(canvasDimensions = Size(2_000, 100),
+            viewportRect = RectF(0f, 0f, 100f, 100f))
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            val settled = first.copy(viewportRect = RectF(600f, 0f, 700f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -600f, 0f))
+            renderer.prepare(settled)
+            renderer.render(Canvas(bitmap), settled)
+            renderer.render(Canvas(bitmap), settled)
+            assertEquals("a repeated prepared frame reuses every plan", 0, probe.latest()!!.confirmationPlanDrawMissCount)
+
+            val drawOnly = settled.copy(viewportRect = RectF(500f, 0f, 600f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -500f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan, isInteracting = true)
+            renderer.render(Canvas(bitmap), drawOnly) // No prepare for this viewport.
+            assertTrue("a draw in an unprepared viewport rebuilds plans while drawing",
+                probe.latest()!!.confirmationPlanDrawMissCount > 0)
+        } finally {
+            bitmap.recycle(); renderer.close(); background.close()
+        }
     }
 
     @Test

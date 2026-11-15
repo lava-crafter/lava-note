@@ -35,6 +35,7 @@ internal class HistoryEditCostProbe(private val capacity: Int = 256) {
         val prepareFirstRevision: Long,
         val prepareLastRevision: Long,
         val prepareRevisionChangeCount: Int,
+        val confirmationPlanDrawMissCount: Int = 0,
     )
 
     private val samples = ArrayList<Sample>(capacity)
@@ -65,6 +66,8 @@ internal class HistoryEditCostProbe(private val capacity: Int = 256) {
     var sampledIterationNanos = 0L
     var sampledCandidateCount = 0
     var sdkFailedStrokeCount = 0
+    /** Confirmation plans rebuilt while drawing instead of during prepare (PR-8B review R2). */
+    var confirmationPlanDrawMissCount = 0
     private var pendingPrepareCallCount = 0
     private var prepareCallCount = 0
     private var prepareSequence = 0L
@@ -110,6 +113,7 @@ internal class HistoryEditCostProbe(private val capacity: Int = 256) {
         candidateCount = 0; drawnStrokeCount = 0; confirmationCandidateCount = 0
         matrixBuildCount = 0; dirtyRegionCount = 0; remainingRepairArea = 0.0
         planRebuildCount = 0
+        confirmationPlanDrawMissCount = 0
     }
 
     fun end() {
@@ -121,7 +125,8 @@ internal class HistoryEditCostProbe(private val capacity: Int = 256) {
             candidateCount, drawnStrokeCount, confirmationCandidateCount, matrixBuildCount,
             dirtyRegionCount, remainingRepairArea, planRebuildCount, candidatePlanNanos, clipNanos, matrixNanos,
             sampledIterationNanos, sampledCandidateCount, sdkFailedStrokeCount, prepareCallCount,
-            prepareFirstSequence, prepareLastSequence, prepareFirstRevision, prepareLastRevision, prepareRevisionChangeCount)
+            prepareFirstSequence, prepareLastSequence, prepareFirstRevision, prepareLastRevision, prepareRevisionChangeCount,
+            confirmationPlanDrawMissCount)
     }
 
     fun snapshot(): List<Sample> = samples.toList()

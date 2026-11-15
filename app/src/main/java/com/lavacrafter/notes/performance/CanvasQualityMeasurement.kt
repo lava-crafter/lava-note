@@ -222,8 +222,10 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         described.take((MAX_MISSING_TARGETS - missingTargets.size).coerceAtLeast(0)).let(missingTargets::addAll)
     }
     fun finish(): LayerQuality {
-        val started = android.os.SystemClock.elapsedRealtimeNanos()
+        // The provider reports its own cost (e.g. scene-content-bounds) and required() times itself:
+        // both stay outside this segment so each nanosecond is counted once (PR-8B review R4).
         requiredProvider?.let { provider -> required(provider()) }
+        val started = android.os.SystemClock.elapsedRealtimeNanos()
         val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
             denominator, allHighTilesComplete, capacity, normalizedRequired = true)
         val finished = result.copy(allHighTilesComplete = allHighTilesComplete && result.complete && !invalidOutput,
