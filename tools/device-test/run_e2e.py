@@ -54,7 +54,7 @@ GROUPS = {
     "math": [N + f"math.{c}" for c in (
         "MathConstructionSolveDeviceTest", "MathEditorSelectionSyncDeviceTest", "MathExactConstraintsDeviceTest",
         "MathExactGeometryDeviceTest", "MathExactLabelsScreenDeviceTest", "MathExactSixExamplesDeviceTest",
-        "MathFunctionAnalysisDeviceTest", "MathFunctionHoleExportDeviceTest", "MathAdaptiveSamplingDeviceTest",
+        "MathFunctionAnalysisDeviceTest", "MathFunctionHoleExportDeviceTest", "MathAdaptiveSamplingDeviceTest", "MathCurveDeviceTest",
         "MathFunctionColdExportDeviceTest", "MathFunctionInputDeviceTest", "MathInputClientDeviceTest",
         "MathLiveFunctionDeviceTest", "MathMigrationBaselineDeviceTest", "MathNumericEditorDeviceTest",
         "MathPageNavigationDeviceTest", "MathPaperDeviceIntegrationTest")] +

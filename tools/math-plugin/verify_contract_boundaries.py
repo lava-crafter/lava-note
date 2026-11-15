@@ -35,6 +35,7 @@ for module, exported in {
                 assert "com/lavacrafter/plugin/math/MathValue.class" in names
                 assert "com/lavacrafter/plugin/math/ScalarBatch.class" in names
                 assert "com/lavacrafter/plugin/math/GraphAnalysis.class" in names
+                assert "com/lavacrafter/plugin/math/CurveResult.class" in names
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 for label, artifact in {
@@ -78,7 +79,7 @@ for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
 for name, expected in {
-    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph", "solveGraphs", "evaluateGeometry", "analyzeGraph"],
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph", "solveGraphs", "evaluateGeometry", "analyzeGraph", "evaluateCurve"],
     "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
@@ -93,7 +94,7 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
-report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/6", "graphResultFormat": 1, "graphAnalysisFormat": 1, "graphSolveFormat": 1, "geometryEvalFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/7", "graphResultFormat": 1, "graphAnalysisFormat": 1, "curveResultFormat": 1, "graphSolveFormat": 1, "geometryEvalFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 

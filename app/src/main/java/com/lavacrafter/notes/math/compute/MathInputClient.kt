@@ -74,6 +74,21 @@ internal class MathInputClient(context: Context) {
             })
     }
 
+    /** math2/7, plot lane: the plugin recognizes a parametric, polar or implicit curve and samples it for the view. */
+    suspend fun evaluateCurve(query: MathCurveQuery): MathCurveResult {
+        query.validate()
+        return compute(requiredMinor = 7, exact = false,
+            send = { remote, id, fd -> remote.evaluateCurve(id, 1, query.revision, query.input, query.parameterMin, query.parameterMax,
+                query.minX, query.maxX, query.minY, query.maxY, query.unitsPerPixelX, query.unitsPerPixelY, query.maxPoints,
+                query.budgetMillis, fd) },
+            decode = { output, engine ->
+                val result = output.inputStream().use { com.lavacrafter.plugin.math.CurveResult.read(it) }
+                result.requireMatches(query.input, query.revision, query.parameterMin, query.parameterMax, query.minX, query.maxX, query.minY, query.maxY)
+                require(result.engine == engine) { "Curve engine mismatch" }
+                result.toHostCurve(query)
+            })
+    }
+
     private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
         send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
         withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }
