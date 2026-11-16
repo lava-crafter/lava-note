@@ -416,7 +416,7 @@ internal class NotePdfPagePainter(
         embedOnly: Boolean,
     ) {
         val pageRect = pageLayout.pageRect(pageSpec)
-        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.index, pageRect)
+        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.pageId, pageSpec.index, pageRect)
             .filter { widget -> widget.isEmbedWidget() == embedOnly }
         if (pageWidgets.isEmpty()) {
             return
@@ -528,6 +528,7 @@ internal class NotePdfPagePainter(
 
 internal fun resolveRenderableMathWidgetsForPage(
     mathWidgets: List<MathWidget>,
+    pageId: Long,
     pageIndex: Int,
     pageRect: RectF,
 ): List<MathWidget> {
@@ -543,7 +544,8 @@ internal fun resolveRenderableMathWidgetsForPage(
             if (widget.isEmbedWidget()) {
                 rectsIntersect(widget.documentBounds(), pageRect)
             } else {
-                widget.matchesCanvasNotePage(pageIndex)
+                // By page id when both sides have one: a stored index goes stale when pages move.
+                if (pageId > 0L) widget.matchesCanvasNotePage(pageId, pageIndex) else widget.matchesCanvasNotePage(pageIndex)
             }
         )
     }

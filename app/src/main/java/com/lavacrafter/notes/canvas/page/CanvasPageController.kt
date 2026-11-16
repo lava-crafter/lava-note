@@ -31,6 +31,12 @@ internal class CanvasPageController(
     private val currentBranchId: () -> String,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
     private val refreshPreview: suspend (String) -> Unit,
+    /**
+     * Whether a page session served this pane's last load. Then a page operation applies its result
+     * in place and the page demand loads what is missing (P5); otherwise the note is reloaded. A
+     * session that exists but had closed by the time of the load does not count.
+     */
+    private val pageSessionActive: () -> Boolean,
 ) {
     fun addNextPageAndScrollToIt(
         currentOffsetX: Float,
@@ -108,7 +114,7 @@ internal class CanvasPageController(
     }
 
     fun deletePage(pageId: Long, clearSelectionUi: () -> Unit): Job {
-        return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi) {
+        return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi, removedPageId = pageId) {
             contentRepository.deletePage(noteId, currentBranchId(), pageId)
         }
     }
@@ -128,11 +134,16 @@ internal class CanvasPageController(
     private fun performPageOperationAndReload(
         label: String,
         clearSelectionUi: () -> Unit,
+        removedPageId: Long? = null,
         operation: suspend () -> PageOperationResult?,
     ): Job {
         return persistChanges("$label noteId=$noteId") {
-            operation() ?: return@persistChanges
-            documentState.applyLoadResult(contentRepository.loadNote(noteId, currentBranchId()))
+            val result = operation() ?: return@persistChanges
+            if (pageSessionActive()) {
+                documentState.applyPageOperation(result.pageContents, removedPageId)
+            } else {
+                documentState.applyLoadResult(contentRepository.loadNote(noteId, currentBranchId()))
+            }
             refreshPreview("$label noteId=$noteId")
             viewportController.persistCanvasMetrics()
             clearSelectionUi()

@@ -80,7 +80,7 @@ internal class NotePageService(
         return PageOperationResult(updated, pageId)
     }
 
-    suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? {
+    suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): CopiedPage? {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
         if (sourceIndex < 0) return null
@@ -98,13 +98,13 @@ internal class NotePageService(
         val branchIds = branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId)
         var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
         var nextImageId = imageBranchStore.maxPersistedImageObjectId(noteId, branchIds) + 1L
-        branchContentMutationCoordinator.copyPage(
+        val strokeIds = branchContentMutationCoordinator.copyPage(
             noteId, branchId, pageId, copiedPage, updated,
             nextStrokeId = { nextStrokeId++ },
             nextImageId = { nextImageId++ },
         )
         strokeManager.ensureNextIdAtLeast(nextStrokeId)
-        return PageOperationResult(updated, copiedPage.pageId)
+        return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)
     }
 
     suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
@@ -124,6 +124,9 @@ internal class NotePageService(
         assetGarbageCollector.collect(noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId))
     }
 }
+
+/** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */
+internal data class CopiedPage(val result: PageOperationResult, val sourcePageId: Long, val strokeIds: Map<Int, Int>)
 
 private fun List<PageContentData>.withDerivedPageIndexes(): List<PageContentData> =
     mapIndexed { index, page -> page.copy(pageIndex = index) }

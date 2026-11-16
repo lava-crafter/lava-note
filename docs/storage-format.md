@@ -163,7 +163,7 @@ Current payloads:
 The page-demand format adds:
 
 - `manifest.bin` → stable page IDs, current order, generation, clear epoch, stroke-to-page index,
-  pending operation count, and transaction sequence.
+  pending operation count, transaction sequence, and (since PR5) the pages never written.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `page_transactions/` → committed cross-page stroke operations and crash-recovery metadata.
@@ -179,9 +179,22 @@ Page-store compaction consumes one shard at a time. Snapshot publication precede
 truncation, so replay after interruption remains idempotent. A shard that cannot be read is
 skipped; its log and the transaction files stay until the shard is rebuilt.
 
-Every published generation has `strokes.snapshot`, `objects.bin` and `math.bin` for every page; a
-missing one is damage, not an empty page. `strokes.ops` exists only once something was appended.
-An operation log with a corrupt record refuses appends.
+Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current generation, except
+the pages in the manifest's `unwrittenPageIds` (PR5): pages that never had content of their own,
+such as inserted blank pages and imported PDF pages. Their directory is not read, and files an
+interrupted first write left there are ignored; their strokes in `global/` still count. The first
+write to such a page writes all three files, then its transaction (if any), then a manifest
+without it. A missing file of any other page is damage, not an empty page. `strokes.ops` exists
+only once something was appended. An operation log with a corrupt record refuses appends.
+
+Since PR5, page operations no longer rebuild a generation: inserting, moving and importing PDF
+pages write only the manifest; deleting a page removes its global strokes by a transaction,
+publishes the manifest, then deletes `pages/<pageId>/`; copying writes the copy's shard files and,
+for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
+manifest are removed by compaction. Each page's images are stored in ID order.
+
+A reader older than `unwrittenPageIds` ignores the field, finds an unwritten page's files missing,
+treats that as damage and rebuilds from the legacy files.
 
 ## Damage and quarantine
 

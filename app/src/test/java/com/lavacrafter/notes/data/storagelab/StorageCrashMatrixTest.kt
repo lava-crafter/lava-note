@@ -50,4 +50,6 @@ class StorageCrashMatrixTest {
     @Test fun pageStructure() { runScript(StorageScripts.pageStructure, reproduces = emptySet()) }
     @Test fun duplicateThenDelete() { runScript(StorageScripts.duplicateThenDelete, reproduces = emptySet()) }
     @Test fun compaction() { runScript(StorageScripts.compaction, reproduces = emptySet()) }
+    @Test fun content() { runScript(StorageScripts.content, reproduces = emptySet()) }
+    @Test fun globalStrokes() { runScript(StorageScripts.globalStrokes, reproduces = emptySet()) }
 }

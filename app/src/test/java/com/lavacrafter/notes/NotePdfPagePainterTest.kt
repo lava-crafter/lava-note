@@ -188,6 +188,7 @@ class NotePdfPagePainterTest {
 
         val resolved = resolveRenderableMathWidgetsForPage(
             mathWidgets = listOf(workspaceWidget, embedOnPageZero, embedOnPageOne),
+            pageId = 0L,
             pageIndex = 0,
             pageRect = RectF(0f, 0f, 200f, 200f),
         )
@@ -221,6 +222,7 @@ class NotePdfPagePainterTest {
 
         val resolved = resolveRenderableMathWidgetsForPage(
             mathWidgets = listOf(workspaceWidget, visibleEmbed, hiddenEmbed),
+            pageId = 0L,
             pageIndex = 0,
             pageRect = RectF(0f, 0f, 200f, 200f),
         )
@@ -243,9 +245,31 @@ class NotePdfPagePainterTest {
         )
 
         val result = resolveRenderableMathWidgetsForPage(
-            listOf(resolvedEmbed), 0, RectF(0f, 0f, 100f, 100f),
+            listOf(resolvedEmbed), 0L, 0, RectF(0f, 0f, 100f, 100f),
         )
 
         assertSame(point, result.single().geoObjects.single())
+    }
+
+    /** A page move leaves the stored index of legacy math stale; the page id decides. */
+    @Test
+    fun resolveRenderableMathWidgetsForPage_matchesNotePageMathByPageIdOverAStaleIndex() {
+        fun widget(id: Long, pageId: Long?, index: Int) = MathWidget(
+            id = id,
+            bounds = RectF(10f, 10f, 90f, 90f),
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            notePageId = pageId,
+            pageIndex = notePageIndexToStoredMathPageIndex(index),
+        )
+        val stale = widget(301L, pageId = 7L, index = 0)
+        val own = widget(302L, pageId = 8L, index = 0)
+        val withoutId = widget(303L, pageId = null, index = 0)
+        val widgets = listOf(stale, own, withoutId)
+        val pageRect = RectF(0f, 0f, 100f, 100f)
+
+        assertEquals(listOf(302L, 303L), resolveRenderableMathWidgetsForPage(widgets, 8L, 0, pageRect).map { it.id })
+        assertEquals(listOf(301L), resolveRenderableMathWidgetsForPage(widgets, 7L, 1, pageRect).map { it.id })
+        // A page without an id is matched by index, as before.
+        assertEquals(listOf(301L, 302L, 303L), resolveRenderableMathWidgetsForPage(widgets, 0L, 0, pageRect).map { it.id })
     }
 }

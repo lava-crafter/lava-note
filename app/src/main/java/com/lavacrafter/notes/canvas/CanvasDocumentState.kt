@@ -40,6 +40,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
@@ -137,6 +138,57 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         manifestUnreadable = false
         activeNoteBranchId = result.activeNoteBranchId
         bumpLayoutRevision("apply-load-result")
+    }
+
+    /**
+     * P5: a page operation's result, applied without reloading the note. [pages] is the new page
+     * list; [removedPageId] is a page that left it, whose content goes too. Content that stays is
+     * moved to its page's new index, as the page store's reads would deliver it, because the scene
+     * places ink, images and math by index. Pages that are new or not loaded come through the
+     * page demand as usual.
+     */
+    fun applyPageOperation(pages: List<PageContentData>, removedPageId: Long?) {
+        val indexById = pages.associate { it.pageId to it.pageIndex }
+        fun keeps(pageId: Long) = pageId != removedPageId || pageId <= 0L
+        fun Stroke.reindexed(): Stroke = indexById[pageId]?.takeIf { pageId > 0L && it != pageIndex }
+            ?.let { copy(pageIndex = it) } ?: this
+        fun ImageObjectData.reindexed(): ImageObjectData = indexById[pageId]?.takeIf { pageId > 0L && it != pageIndex }
+            ?.let { copy(pageIndex = it) } ?: this
+        fun MathWidget.reindexed(): MathWidget = notePageId?.let(indexById::get)
+            ?.let(::notePageIndexToStoredMathPageIndex)?.takeIf { it != pageIndex }
+            ?.let { copy(pageIndex = it) } ?: this
+        synchronized(drawingData.lock) {
+            drawingData.strokes.replaceAll(drawingData.strokes.filter { keeps(it.pageId) }.map { it.reindexed() })
+        }
+        val nextMath = mathWidgets.filter { widget -> widget.notePageId?.let(::keeps) ?: true }.map { it.reindexed() }
+        if (nextMath != mathWidgets) {
+            mathWidgets.clear()
+            mathWidgets.addAll(nextMath)
+        }
+        val nextImages = imageObjects.filter { keeps(it.pageId) }.map { it.reindexed() }
+        if (nextImages != imageObjects) {
+            imageObjects.clear()
+            imageObjects.addAll(nextImages)
+        }
+        pageContents.clear()
+        pageContents.addAll(pages)
+        if (removedPageId != null) {
+            loadedPageIds.remove(removedPageId)
+            if (removedPageId in failedPageIds) failedPageIds = failedPageIds - removedPageId
+        }
+        // The snapshots are what changedMathPageIds compares against: keep them in step.
+        lastMaterializedSnapshots = lastMaterializedSnapshots.filter { it.pageId != removedPageId }.map { snapshot ->
+            val index = indexById[snapshot.pageId] ?: return@map snapshot
+            if (index == snapshot.pageIndex) snapshot
+            else snapshot.copy(
+                pageIndex = index,
+                pageContent = pages.first { it.pageId == snapshot.pageId },
+                strokes = snapshot.strokes.map { it.reindexed() },
+                mathWidgets = snapshot.mathWidgets.map { it.reindexed() },
+                imageObjects = snapshot.imageObjects.map { it.reindexed() },
+            )
+        }
+        bumpLayoutRevision("apply-page-operation")
     }
 
     fun applyNoteBranchContent(
