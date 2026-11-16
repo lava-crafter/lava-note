@@ -19,7 +19,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
 
     private fun readRaw(file: File): MathSnapshot? = when (
-        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10))
+        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11))
     ) {
         SnapshotReadResult.Missing -> null
         is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
@@ -77,7 +77,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     }
 
     private fun canonical(snapshot: MathSnapshot, legacyHash: String): MathSnapshot {
-        require(snapshot.version in setOf(7, 8, 9, 10))
+        require(snapshot.version in setOf(7, 8, 9, 10, 11))
         require(snapshot.sourceRevision >= 0)
         val sourceId = snapshot.sourceId.ifEmpty {
             require(legacyHash.isNotEmpty()) { "Math source identity is missing" }

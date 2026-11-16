@@ -363,6 +363,7 @@ internal fun MathEditorDraft.hasValidNumericInputs(numbers: com.lavacrafter.note
         MathEditorOperation.MIRROR_CENTER -> searchInputs()
         MathEditorOperation.N_DIVISION -> numbers.integer(nDivision, minimum = 2) != null
         MathEditorOperation.ROTATE -> searchInputs() && optionalScalar(angleValue)
+        MathEditorOperation.DERIVATIVE -> true
         MathEditorOperation.MIRROR_AXIS -> searchInputs() && optionalPoint(axisStartX, axisStartY) &&
             optionalPoint(axisEndX, axisEndY)
         MathEditorOperation.FUNCTION,
@@ -1350,6 +1351,16 @@ internal fun MathFunctionSettingsDialog(
     retainedDraft: MathFunctionSettingsDraft? = null,
     onDraftStateChange: (MathFunctionSettingsDraft?) -> Unit = {},
     colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
+    /** P7-C2: creates the derivative of the saved function (null hides the action). */
+    onDerivative: (() -> Unit)? = null,
+    /** Why the last derivative could not be created, if it could not. */
+    derivativeMessage: String? = null,
+    /** P7-C2: for a derivative, the name of the function it follows (its text is not edited). */
+    derivativeOf: String? = null,
+    /** P7-C2: draws the tangent to the saved function at the typed position (null hides the action). */
+    onTangent: ((MathScalarInput) -> Unit)? = null,
+    /** Why the last tangent could not be drawn, if it could not. */
+    tangentMessage: String? = null,
 ) {
     if (!visible || widget == null) {
         LaunchedEffect(visible, widget) {
@@ -1359,6 +1370,7 @@ internal fun MathFunctionSettingsDialog(
     }
 
     val shape = widget.geoObjects.firstOrNull { it.isPlotted() } ?: return
+    val isDerivative = widget.dependency?.operation == MathEditorOperation.DERIVATIVE
     val graph = shape as? GeoObject.FunctionGraph
     val savedCurve = shape as? GeoObject.Curve
     val initialDraft = retainedDraft ?: MathFunctionSettingsDraft.fromWidget(widget, shape)
@@ -1383,6 +1395,11 @@ internal fun MathFunctionSettingsDialog(
             }
         }
     }
+
+    // P7-C2: where to draw a tangent, read by the plugin like any typed number (1/3 stays exact).
+    var tangentAt by remember(widget.id) { mutableStateOf("") }
+    val tangentNumbers = rememberMathNumericInputs(if (graph != null && onTangent != null) listOf(tangentAt) else emptyList())
+    val tangentInput = tangentAt.takeIf { it.isNotBlank() }?.let { tangentNumbers.source(it) }?.takeIf { it.projection.isFinite() }
 
     val sourceDraft = MathFunctionSettingsDraft.fromWidget(widget, shape)
     val knownGraph = if (graph != null && expressionText == sourceDraft.expressionText && variableText == sourceDraft.variableText)
@@ -1453,11 +1470,37 @@ internal fun MathFunctionSettingsDialog(
                 label = { Text(stringResource(R.string.math_latex_equation)) },
                 keyboardOptions = MathInputKeyboardOptions,
                 singleLine = false,
+                // A derivative's text is the plugin's and follows its source.
+                readOnly = isDerivative,
                 isError = !hasValidFunction,
-                supportingText = { MathFunctionSupportingText(functionInput) },
-                modifier = Modifier.fillMaxWidth()
+                supportingText = {
+                    if (isDerivative) Text(stringResource(R.string.math_derivative_of, derivativeOf ?: "f"))
+                    else MathFunctionSupportingText(functionInput)
+                },
+                modifier = Modifier.fillMaxWidth().testTag("math_function_expression")
             )
             if (graph != null) analysis?.let { MathFunctionAnalysisText(it, graph.orientation == GraphOrientation.X_OF_Y) }
+            if (graph != null && onDerivative != null) {
+                TextButton(onClick = onDerivative, enabled = !isDirty, modifier = Modifier.testTag("math_function_derivative")) {
+                    Text(stringResource(R.string.math_derivative_create))
+                }
+                derivativeMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+            if (graph != null && onTangent != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(value = tangentAt, onValueChange = { tangentAt = it },
+                        label = { Text(stringResource(R.string.math_tangent_at, graph.variableName)) },
+                        singleLine = true, keyboardOptions = MathInputKeyboardOptions,
+                        isError = tangentAt.isNotBlank() && tangentNumbers.ready && tangentInput == null,
+                        supportingText = { MathNumericSupportingText(tangentAt, tangentNumbers) },
+                        modifier = Modifier.weight(1f).testTag("math_function_tangent_at"))
+                    TextButton(onClick = { tangentInput?.let(onTangent) }, enabled = tangentInput != null && !isDirty,
+                        modifier = Modifier.testTag("math_function_tangent")) {
+                        Text(stringResource(R.string.math_tangent_create))
+                    }
+                }
+                tangentMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
             if (curveRanged && curveKind != null) {
                 MathCurveRangeFields(curveKind, curveStart, curveEnd, curveNumbers,
                     onStart = { curveStart = it; onDraftStateChange(currentDraft()) }, onEnd = { curveEnd = it; onDraftStateChange(currentDraft()) })
@@ -1471,6 +1514,7 @@ internal fun MathFunctionSettingsDialog(
                 label = { Text(stringResource(R.string.math_variable_name)) },
                 keyboardOptions = MathInputKeyboardOptions,
                 singleLine = true,
+                readOnly = isDerivative,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1642,6 +1686,7 @@ private fun selectionHintFor(request: MathEditorRequest, widgets: List<MathWidge
             stringResource(R.string.math_hint_tangent_second)
         }
         MathEditorOperation.ANGLE_BISECTOR -> stringResource(R.string.math_hint_angle_bisector)
+        MathEditorOperation.DERIVATIVE -> stringResource(R.string.math_hint_derivative)
         MathEditorOperation.ROTATE -> when {
             request.selectedWidgetIds.isEmpty() -> stringResource(R.string.math_hint_rotate_first)
             request.guess == null -> stringResource(R.string.math_hint_rotate_second)
@@ -1745,6 +1790,7 @@ private fun definitionSummary(widget: MathWidget): String {
         MathEditorOperation.ROTATE -> stringResource(R.string.math_definition_rotate)
         MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_definition_mirror_center)
         MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_definition_mirror_axis)
+        MathEditorOperation.DERIVATIVE -> stringResource(R.string.math_definition_derivative)
         MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_title_new_page)
     }
 }
@@ -1786,6 +1832,7 @@ private fun titleFor(operation: MathEditorOperation): String {
         MathEditorOperation.ROTATE -> stringResource(R.string.math_title_rotate)
         MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_title_mirror_center)
         MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_title_mirror_axis)
+        MathEditorOperation.DERIVATIVE -> stringResource(R.string.math_title_derivative)
     }
 }
 
@@ -1812,6 +1859,7 @@ internal fun operationLabel(operation: MathEditorOperation): String {
         MathEditorOperation.ROTATE -> stringResource(R.string.math_operation_rotate)
         MathEditorOperation.MIRROR_CENTER -> stringResource(R.string.math_operation_mirror_center)
         MathEditorOperation.MIRROR_AXIS -> stringResource(R.string.math_operation_mirror_axis)
+        MathEditorOperation.DERIVATIVE -> stringResource(R.string.math_operation_derivative)
     }
 }
 
@@ -1828,10 +1876,6 @@ private fun pointSelectionSummary(widget: MathWidget?): String {
         pointObject?.takeIf { widget.geoObjects.size == 1 }?.fieldLabelText("x", pointObject.x, MAX_MATH_DECIMAL_PLACES) ?: approximateLabelText(point.x, MAX_MATH_DECIMAL_PLACES),
         pointObject?.takeIf { widget.geoObjects.size == 1 }?.fieldLabelText("y", pointObject.y, MAX_MATH_DECIMAL_PLACES) ?: approximateLabelText(point.y, MAX_MATH_DECIMAL_PLACES)
     )
-}
-
-private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
-    return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
 }
 
 /** The editor preview is not computed exactly (only placed objects are): a rounded decimal is marked ≈. */

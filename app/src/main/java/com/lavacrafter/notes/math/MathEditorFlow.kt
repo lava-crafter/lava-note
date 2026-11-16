@@ -119,6 +119,7 @@ fun MathEditorRequest.applyCanvasSelection(
 
     return when (operation) {
         MathEditorOperation.NEW_PAGE,
+        MathEditorOperation.DERIVATIVE,
         MathEditorOperation.FUNCTION -> this
 
         MathEditorOperation.POINT -> when (pointMode) {

@@ -275,9 +275,12 @@ sealed class GeoObject {
                 LineRepresentation.LINE -> "Line"
                 LineRepresentation.RAY -> "Ray"
             }
-            return listOf(
+            // P7-C2: a tangent to a function also measures its slope (exact when the plugin gave it).
+            val slope = if (isFunctionTangent) functionTangentSlope() else null
+            return listOfNotNull(
                 MathMeasurement("$name.length", length),
-                MathMeasurement("$name.angle", angle, unit = "°")
+                MathMeasurement("$name.angle", angle, unit = "°"),
+                slope?.let { MathMeasurement("$name.$FUNCTION_TANGENT_SLOPE_KEY", it) },
             )
         }
 

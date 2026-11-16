@@ -699,7 +699,7 @@ class MathWidgetRenderer(
                 }
                 is GeoObject.LineSegment -> labelContentRect?.let { rect ->
                     val name = shape.label?.takeIf { it.isNotBlank() } ?: widget.label?.takeIf { it.isNotBlank() } ?: "Line"
-                    add(index, visibleLineLabelAnchor(shape, rect), 4f, "($name, ${shape.fieldLabelText("length", shape.labelLength(), places)})")
+                    add(index, visibleLineLabelAnchor(shape, rect), 4f, "($name, ${shape.lineLabelValue(places)})")
                 }
                 is GeoObject.Circle -> labelContentRect?.let { rect ->
                     add(index, visibleCircleLabelAnchor(shape, rect), 4f, "(r=${shape.fieldLabelText("radius", shape.labelRadius(), places)})")

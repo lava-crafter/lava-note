@@ -107,6 +107,8 @@ import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorDraft
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.math.MathPoint
+import com.lavacrafter.notes.math.firstFunctionGraphOrNull
 import com.lavacrafter.notes.canvas.input.MathInputHandler
 import com.lavacrafter.notes.math.MathFunctionSettingsDialog
 import com.lavacrafter.notes.math.MathLineSettingsDialog
@@ -304,6 +306,9 @@ internal fun MathPaperEditor(
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
     var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     var undefinedListVisible by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    // P7-C2: why the last derivative could not be made (shown in the function settings).
+    var derivativeMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
+    var tangentMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
     // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
     var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
     LaunchedEffect(noteId, workspaceId, workspacePageId) {
@@ -476,6 +481,8 @@ internal fun MathPaperEditor(
 
     fun clearFunctionSettingsDraft() {
         functionSettingsVisible = false
+        derivativeMessage = null
+        tangentMessage = null
         functionSettingsWidgetId?.let { widgetId ->
             mathDraftState.functionSettingsDrafts.remove(widgetId)
             mathDraftState.functionSettingsPreviews.remove(widgetId)
@@ -2119,6 +2126,9 @@ internal fun MathPaperEditor(
             modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
+        val tangentFailedText = androidx.compose.ui.res.stringResource(R.string.math_tangent_failed)
+        val derivativeUnavailableText = androidx.compose.ui.res.stringResource(R.string.math_derivative_unavailable)
+        val derivativeFailedText = androidx.compose.ui.res.stringResource(R.string.math_derivative_failed)
         MathFunctionSettingsDialog(
             visible = functionSettingsVisible,
             widget = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
@@ -2147,6 +2157,70 @@ internal fun MathPaperEditor(
             onDismiss = ::clearFunctionSettingsDraft,
             onDelete = {
                 functionSettingsWidgetIndex?.let { deleteFunctionWidget(it) }
+            },
+            derivativeMessage = derivativeMessage,
+            derivativeOf = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) }?.dependency
+                ?.takeIf { it.operation == MathEditorOperation.DERIVATIVE }?.sourceWidgetIds?.firstOrNull()
+                ?.let { sourceId -> mathWidgets.firstOrNull { it.id == sourceId } }
+                ?.let { source -> source.firstFunctionGraphOrNull()?.label ?: source.label },
+            tangentMessage = tangentMessage,
+            onTangent = onTangent@{ at ->
+                // P7-C2: the tangent at the typed position, a line that follows its function.
+                if (mathDraftState.returnInFlight) return@onTangent
+                val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onTangent
+                val graph = source.firstFunctionGraphOrNull() ?: return@onTangent
+                val sideways = graph.orientation == com.lavacrafter.notes.math.GraphOrientation.X_OF_Y
+                val request = MathEditorRequest(MathEditorOperation.TANGENT, MathPoint(0.0, 0.0), selectedWidgetIds = listOf(source.id),
+                    guess = if (sideways) MathPoint(0.0, at.projection) else MathPoint(at.projection, 0.0),
+                    scalarInputs = mapOf((if (sideways) "guessY" else "guessX") to at),
+                    colorArgb = lastMathElementColor, measurementDisplayMode = com.lavacrafter.notes.math.MathMeasurementDisplayMode.ALWAYS_ON)
+                val sources = mathWidgets.toList()
+                val failed = tangentFailedText
+                scope.launch {
+                    val built = withContext(Dispatchers.Default) {
+                        constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
+                    }
+                    if (built.isEmpty()) { tangentMessage = failed; return@launch }
+                    clearFunctionSettingsDraft()
+                    mathWidgets.addAll(built.map { widget ->
+                        normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex, workspaceId = workspaceId, workspacePageId = workspacePageId)
+                    })
+                    selectedWidgetIndex = mathWidgets.lastIndex
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
+            onDerivative = onDerivative@{
+                // P7-C2: the derivative of the saved function, as a new function that follows it.
+                if (mathDraftState.returnInFlight) return@onDerivative
+                val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onDerivative
+                val graph = source.firstFunctionGraphOrNull() ?: return@onDerivative
+                // A colour that looks different from its function's (a preset "black" is not quite 0xFF000000).
+                fun distance(a: Int, b: Int) = kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
+                    kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
+                    kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))
+                val color = quickColorSettings.penColors.firstOrNull { distance(it, graph.color) > 150 } ?: android.graphics.Color.rgb(25, 118, 210)
+                val request = MathEditorRequest(MathEditorOperation.DERIVATIVE, MathPoint(0.0, 0.0), selectedWidgetIds = listOf(source.id),
+                    colorArgb = color, measurementDisplayMode = source.measurementDisplayMode)
+                val sources = mathWidgets.toList()
+                val unavailable = derivativeUnavailableText
+                val failed = derivativeFailedText
+                scope.launch {
+                    val built = withContext(Dispatchers.Default) {
+                        constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
+                    }
+                    if (built.isEmpty()) {
+                        derivativeMessage = if (constructionSolver.derivativesUnavailable) unavailable else failed
+                        return@launch
+                    }
+                    clearFunctionSettingsDraft()
+                    mathWidgets.addAll(built.map { widget ->
+                        normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex, workspaceId = workspaceId, workspacePageId = workspacePageId)
+                    })
+                    selectedWidgetIndex = mathWidgets.lastIndex
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
             },
             onConfirm = { updatedWidget ->
                 val index = functionSettingsWidgetIndex ?: return@MathFunctionSettingsDialog

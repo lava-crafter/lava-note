@@ -55,6 +55,13 @@ internal fun GeoObject.LineSegment.labelLength(): Double {
 
 internal fun GeoObject.Circle.labelRadius(): Double = radius
 
+/** A line's label value: its length, or for a tangent to a function (P7-C2) its slope "k=…". */
+internal fun GeoObject.LineSegment.lineLabelValue(decimalPlaces: Int): String {
+    val slope = if (isFunctionTangent) functionTangentSlope() else null
+    return if (slope != null) "k=${fieldLabelText(FUNCTION_TANGENT_SLOPE_KEY, slope, decimalPlaces)}"
+        else fieldLabelText("length", labelLength(), decimalPlaces)
+}
+
 internal fun visibleLineLabelAnchor(line: GeoObject.LineSegment, visibleContentRect: RectF): Offset? {
     val startX = line.startX
     val startY = line.startY
@@ -513,7 +520,7 @@ class MathOverlayView @JvmOverloads constructor(
                 ?: "Line"
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "($label, ${line.fieldLabelText("length", line.labelLength(), renderConfig.decimalPlaces)})"
+                text = "($label, ${line.lineLabelValue(renderConfig.decimalPlaces)})"
             )
         }
     }

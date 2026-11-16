@@ -49,6 +49,23 @@ internal class MathInputClient(context: Context) {
             decode = { output, engine -> output.inputStream().use { GraphSolve.Result.read(it) }.toHostOutcomes(request, revision, engine) })
     }
 
+    /** A batch from [MathConstructionSolver]: a lone derivative problem (math2/8) or function solving (math2/4). */
+    suspend fun solve(problems: List<com.lavacrafter.notes.math.MathSolveProblem>): List<com.lavacrafter.notes.math.MathSolveOutcome> {
+        val single = problems.singleOrNull()
+        return if (single?.kind == com.lavacrafter.notes.math.MathSolveKind.DERIVATIVE) listOf(differentiate(single)) else solveGraphs(problems)
+    }
+
+    /** math2/8 on the exact lane: the derivative's raw text and the value and slope at each position. */
+    suspend fun differentiate(problem: com.lavacrafter.notes.math.MathSolveProblem, budgetMillis: Int = 2000): com.lavacrafter.notes.math.MathSolveOutcome {
+        require(budgetMillis in 0..2000)
+        val request = requireNotNull(problem.toDerivativeRequestOrNull()) { "Unsendable derivative problem" }
+        val encoded = request.encode()
+        val revision = nextSolveRevision()
+        return compute(requiredMinor = 8, exact = true,
+            send = { remote, id, fd -> remote.differentiate(id, 1, revision, encoded, budgetMillis, fd) },
+            decode = { output, engine -> output.inputStream().use { DerivativeEval.read(it) }.toHostOutcome(request, revision, engine) })
+    }
+
     /** One bounded math2/5 batch of exact geometry on the exact lane; outcomes are in item order. */
     suspend fun evaluateGeometry(items: List<com.lavacrafter.notes.math.MathExactItem>, budgetMillis: Int = 2000): List<com.lavacrafter.notes.math.MathExactOutcome> {
         require(budgetMillis in 0..2000)

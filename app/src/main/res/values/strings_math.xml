@@ -109,8 +109,8 @@
     <string name="math_hint_reference_line_through_point">The reference line is selected. Continue by selecting the point it passes through.</string>
     <string name="math_hint_reference_line_confirm">The reference line is selected. Continue to confirm.</string>
     <string name="math_hint_reference_line_ready">The reference line is selected. You can add it to the page directly.</string>
-    <string name="math_hint_tangent_first">Step 1: Select the circle with the pen.</string>
-    <string name="math_hint_tangent_second">Step 2: Select the tangent point or through point.</string>
+    <string name="math_hint_tangent_first">Step 1: Select a circle or a function with the pen.</string>
+    <string name="math_hint_tangent_second">Step 2: Select the tangent point or through point; for a function, tap it or type x below.</string>
     <string name="math_hint_angle_bisector">Select three angle points, or use the current object set directly.</string>
     <string name="math_hint_rotate_first">Step 1: Select the object to rotate with the pen.</string>
     <string name="math_hint_rotate_second">Step 2: Select the rotation center; an empty area or anchor is allowed.</string>
@@ -263,4 +263,16 @@
     <string name="math_undefined_cycle">Its dependencies form a cycle</string>
     <string name="math_outdated_reason">Calculation timed out · showing the last result</string>
     <string name="math_close">Close</string>
+    <!-- P7-C2 derivatives -->
+    <string name="math_derivative_create">Derivative</string>
+    <string name="math_derivative_unavailable">The derivative needs a newer math plugin</string>
+    <string name="math_derivative_failed">This function has no derivative the plugin can write</string>
+    <string name="math_derivative_of">Derivative of %1$s · follows it</string>
+    <string name="math_definition_derivative">Derivative of a function</string>
+    <string name="math_title_derivative">Derivative</string>
+    <string name="math_operation_derivative">Derivative</string>
+    <string name="math_hint_derivative">Create it from a function\'s settings.</string>
+    <string name="math_tangent_at">Tangent at %1$s =</string>
+    <string name="math_tangent_create">Draw tangent</string>
+    <string name="math_tangent_failed">No tangent there: undefined, not differentiable or vertical</string>
 </resources>

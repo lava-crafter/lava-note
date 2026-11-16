@@ -1,11 +1,15 @@
 package com.lavacrafter.notes.math
 
+import com.lavacrafter.notes.data.math.MathCalculation
+
 /**
  * Host-side description of the function solving a construction needs. The math plugin computes
  * these (math2/4 solveGraphs); constructions only read finished outcomes and never evaluate
  * expressions themselves. Ranges, line representations and nearest-candidate choice stay here.
  */
-enum class MathSolveKind { ZEROS, MINIMA, MAXIMA, LINE, CIRCLE, FUNCTION, VALUES }
+enum class MathSolveKind { ZEROS, MINIMA, MAXIMA, LINE, CIRCLE, FUNCTION, VALUES,
+    /** P7-C2 (math2/8): the derivative's text, and value and slope at each of [MathSolveProblem.params]. */
+    DERIVATIVE }
 
 enum class MathSolveStatus { READY, UNSUPPORTED, TIMEOUT, UNAVAILABLE }
 
@@ -18,14 +22,25 @@ data class MathSolveProblem(
     val params: List<Double> = emptyList(),
     val secondInput: String = "",
     val secondVariable: String = "",
+    /** P7-C2: the typed text of each position in [params] ("" for a plain Double), so the plugin can be exact. */
+    val positionInputs: List<String> = emptyList(),
 )
 
-/** Approximate candidates: math (x, y) points, or (axis, value) pairs for [MathSolveKind.VALUES]. */
+/**
+ * Approximate candidates: math (x, y) points, or (axis, value) pairs for [MathSolveKind.VALUES]. For
+ * [MathSolveKind.DERIVATIVE], [derivative] is the derivative's raw text ("" when it has no form in
+ * the dialect) and [values] holds the plugin's value and slope at each position.
+ */
 data class MathSolveOutcome(
     val status: MathSolveStatus,
     val orientation: GraphOrientation? = null,
     val points: List<MathPoint> = emptyList(),
+    val derivative: String = "",
+    val values: List<MathDerivativeValues> = emptyList(),
 )
+
+/** P7-C2: one position of a derivative problem; each value is exact, approximate, undefined or unsupported. */
+data class MathDerivativeValues(val position: MathCalculation, val value: MathCalculation, val slope: MathCalculation)
 
 /** Returns a finished outcome, or null while the problem has not been computed yet. */
 fun interface MathGraphSolver {

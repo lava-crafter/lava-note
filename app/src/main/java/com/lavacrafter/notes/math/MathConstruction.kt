@@ -71,7 +71,9 @@ enum class MathEditorOperation {
     ANGLE_BISECTOR,
     ROTATE,
     MIRROR_CENTER,
-    MIRROR_AXIS
+    MIRROR_AXIS,
+    // P7-C2; stored by ordinal: new operations only at the end.
+    DERIVATIVE,
 }
 
 @Serializable
@@ -299,6 +301,7 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.ROTATE,
         MathEditorOperation.MIRROR_CENTER,
         MathEditorOperation.MIRROR_AXIS -> selectedWidgets.map { it.id }.ifEmpty { selectedWidget?.let { listOf(it.id) } ?: widgets.map { it.id } }
+        MathEditorOperation.DERIVATIVE -> request.selectedWidgetIds
     }
     val dependencySpec = when (request.operation) {
         MathEditorOperation.NEW_PAGE -> null
@@ -642,13 +645,35 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.TANGENT -> {
-            val circle = selectedCircle ?: return emptyList()
-            val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
-            val tangent = tangentLine(circle, MathPoint.from(through))
-            val tangentThrough = MathPoint.from(through)
-            listOf(widgetFromDocumentObject(tangent, request.label ?: labels.tangent, selectedWidget, dependencySpec)
-                .withExactRecipes { listOf(recipe(MathExactKind.TANGENT, listOf(circle.centerX, circle.centerY, circle.radius,
-                    tangentThrough.x, tangentThrough.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
+            val circle = selectedCircle
+            if (circle == null) {
+                // P7-C2: a tangent to a selected function at the typed (or tapped) x; for x = f(y), at y.
+                val graphWidget = selectedWidgets.firstOrNull { it.firstFunctionGraphOrNull() != null } ?: return emptyList()
+                val graph = graphWidget.firstFunctionGraphOrNull()!!
+                val at = request.guess ?: return emptyList()
+                val sideways = graph.orientation == GraphOrientation.X_OF_Y
+                val axis = if (sideways) at.y else at.x
+                val typed = request.scalarInputs[if (sideways) "guessY" else "guessX"]?.takeIf { it.projection.toBits() == axis.toBits() }?.raw
+                val line = functionTangentLine(graph, axis, typed, solver) ?: return emptyList()
+                listOf(widgetFromDocumentObject(line, request.label ?: labels.tangent, graphWidget, dependencySpec))
+            } else {
+                val through = request.guess?.toOffset()?.let { selectedWidget?.documentToContent(it) } ?: selectedWidget?.contentViewportOrDefault()?.safeCenter() ?: guess.toOffset()
+                val tangent = tangentLine(circle, MathPoint.from(through))
+                val tangentThrough = MathPoint.from(through)
+                listOf(widgetFromDocumentObject(tangent, request.label ?: labels.tangent, selectedWidget, dependencySpec)
+                    .withExactRecipes { listOf(recipe(MathExactKind.TANGENT, listOf(circle.centerX, circle.centerY, circle.radius,
+                        tangentThrough.x, tangentThrough.y, LARGE_CONSTRUCTION_LINE_LENGTH), listOf("startX", "startY", "endX", "endY"))) })
+            }
+        }
+
+        MathEditorOperation.DERIVATIVE -> {
+            // P7-C2: the derivative of the selected function, a function that follows its source.
+            val sourceWidget = selectedWidgets.firstOrNull { it.firstFunctionGraphOrNull() != null } ?: return emptyList()
+            val graph = sourceWidget.firstFunctionGraphOrNull()!!
+            val derivative = derivativeFunctionWidget(graph, request.label ?: derivativeLabel(graph.label ?: sourceWidget.label),
+                pageIndex, dependencySpec, solver) ?: return emptyList()
+            listOf(derivative.copy(gridVisible = request.gridVisible, axisVisible = request.axisVisible, showMeasurements = false,
+                backgroundColor = android.graphics.Color.TRANSPARENT))
         }
 
         MathEditorOperation.ANGLE_BISECTOR -> {
@@ -995,7 +1020,7 @@ private fun MathWidget.firstSearchTargetObjectOrNull(): GeoObject? {
     }
 }
 
-private fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
+internal fun MathWidget.firstFunctionGraphOrNull(): GeoObject.FunctionGraph? {
     return geoObjects.firstOrNull { it is GeoObject.FunctionGraph } as? GeoObject.FunctionGraph
 }
 

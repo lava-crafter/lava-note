@@ -109,8 +109,8 @@
     <string name="math_hint_reference_line_through_point">已选中参考线，继续点选通过点。</string>
     <string name="math_hint_reference_line_confirm">已选中参考线，继续确认即可。</string>
     <string name="math_hint_reference_line_ready">已选中参考线，可以直接放入页面。</string>
-    <string name="math_hint_tangent_first">第 1 步：先用笔点选圆。</string>
-    <string name="math_hint_tangent_second">第 2 步：再点切点或通过点。</string>
+    <string name="math_hint_tangent_first">第 1 步：先用笔点选圆或函数。</string>
+    <string name="math_hint_tangent_second">第 2 步：再点切点或通过点；函数可点选位置或在下方输入 x。</string>
     <string name="math_hint_angle_bisector">点选三个角点，或直接依赖当前对象集合。</string>
     <string name="math_hint_rotate_first">第 1 步：先用笔点要旋转的对象。</string>
     <string name="math_hint_rotate_second">第 2 步：再点旋转中心，空白处或锚点都可以。</string>
@@ -263,4 +263,16 @@
     <string name="math_undefined_cycle">依赖形成循环</string>
     <string name="math_outdated_reason">计算超时 · 显示上次结果</string>
     <string name="math_close">关闭</string>
+    <!-- P7-C2 导函数 -->
+    <string name="math_derivative_create">导函数</string>
+    <string name="math_derivative_unavailable">导函数需要更新的数学插件</string>
+    <string name="math_derivative_failed">插件无法写出这个函数的导函数</string>
+    <string name="math_derivative_of">%1$s 的导函数 · 随原函数更新</string>
+    <string name="math_definition_derivative">函数的导函数</string>
+    <string name="math_title_derivative">导函数</string>
+    <string name="math_operation_derivative">导函数</string>
+    <string name="math_hint_derivative">在函数设置里创建。</string>
+    <string name="math_tangent_at">切线 %1$s =</string>
+    <string name="math_tangent_create">作切线</string>
+    <string name="math_tangent_failed">这里没有切线：函数无定义、不可导或切线竖直</string>
 </resources>

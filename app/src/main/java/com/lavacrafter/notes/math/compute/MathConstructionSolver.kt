@@ -3,7 +3,10 @@ package com.lavacrafter.notes.math.compute
 import android.content.Context
 import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.math.*
+import com.lavacrafter.plugin.math.DerivativeEval
+import com.lavacrafter.plugin.math.GeometryEval
 import com.lavacrafter.plugin.math.GraphResult
+import com.lavacrafter.plugin.math.MathResult
 import com.lavacrafter.plugin.math.GraphSolve
 import com.lavacrafter.plugin.math.MathProtocol
 import kotlinx.coroutines.CancellationException
@@ -15,9 +18,13 @@ import java.util.concurrent.atomic.AtomicLong
  * and the same build runs again against the filled cache.
  */
 internal class MathConstructionSolver(private val solve: suspend (List<MathSolveProblem>) -> List<MathSolveOutcome>) {
-    constructor(client: MathInputClient) : this({ problems -> client.solveGraphs(problems) })
+    constructor(client: MathInputClient) : this({ problems -> client.solve(problems) })
 
     val cache = MathSolveCache()
+
+    /** P7-C2: the installed plugin has no math2/8, so derivatives are answered as unsupported. */
+    @Volatile var derivativesUnavailable = false
+        private set
 
     /**
      * Computes [problems]; deterministic outcomes go to the shared cache. Timeouts and transport
@@ -28,7 +35,8 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
         val sendable = mutableListOf<MathSolveProblem>()
         for (problem in problems.distinct()) {
             if (cache.get(problem) != null) continue
-            if (problem.toWireOrNull() == null) cache.put(problem, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) else sendable += problem
+            val expressible = if (problem.kind == MathSolveKind.DERIVATIVE) problem.toDerivativeRequestOrNull() != null else problem.toWireOrNull() != null
+            if (!expressible) cache.put(problem, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) else sendable += problem
         }
         for (batch in sendable.batches()) {
             try {
@@ -39,8 +47,13 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
                     if (outcome.status == MathSolveStatus.TIMEOUT) transient[problem] = outcome
                 }
             } catch (cancel: CancellationException) { throw cancel
-            } catch (_: Exception) {
-                batch.forEach { transient[it] = MathSolveOutcome(MathSolveStatus.UNAVAILABLE) }
+            } catch (error: Exception) {
+                // An older plugin without the method (P7-C2 derivatives need math2/8) cannot answer, ever.
+                if (error.isCapabilityUnsupported()) {
+                    batch.forEach { cache.put(it, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) }
+                    if (batch.any { it.kind == MathSolveKind.DERIVATIVE }) derivativesUnavailable = true
+                }
+                else batch.forEach { transient[it] = MathSolveOutcome(MathSolveStatus.UNAVAILABLE) }
             }
         }
         return transient
@@ -77,7 +90,9 @@ private fun List<MathSolveProblem>.batches(): List<List<MathSolveProblem>> {
     for (problem in this) {
         val size = problem.input.length + problem.secondInput.length
         val current = batches.lastOrNull()
-        if (current == null || current.size == GraphSolve.MAX_PROBLEMS || chars + size > MathProtocol.MAX_TOTAL_INPUT_CHARS) {
+        // A derivative is its own request (math2/8 differentiate), never part of a solveGraphs batch.
+        if (current == null || current.size == GraphSolve.MAX_PROBLEMS || chars + size > MathProtocol.MAX_TOTAL_INPUT_CHARS ||
+            problem.kind == MathSolveKind.DERIVATIVE || current.first().kind == MathSolveKind.DERIVATIVE) {
             batches += mutableListOf(problem); chars = size
         } else { current += problem; chars += size }
     }
@@ -94,8 +109,33 @@ internal fun MathSolveProblem.toWireOrNull(): GraphSolve.Problem? = try {
         MathSolveKind.CIRCLE -> GraphSolve.CIRCLE
         MathSolveKind.FUNCTION -> GraphSolve.FUNCTION
         MathSolveKind.VALUES -> GraphSolve.VALUES
+        MathSolveKind.DERIVATIVE -> return null
     }, input, variable, secondInput, secondVariable, minAxis, maxAxis, params.toDoubleArray())
 } catch (_: IllegalArgumentException) { null }
+
+/** P7-C2: the math2/8 request of a derivative problem; typed positions are sent as typed, others as doubles. */
+internal fun MathSolveProblem.toDerivativeRequestOrNull(): DerivativeEval.Request? = try {
+    require(kind == MathSolveKind.DERIVATIVE)
+    DerivativeEval.Request(input, variable, params.mapIndexed { index, value ->
+        positionInputs.getOrNull(index)?.takeIf { it.isNotBlank() }?.let { GeometryEval.Operand.raw(it) }
+            ?: GeometryEval.Operand.approximate(value)
+    })
+} catch (_: IllegalArgumentException) { null }
+
+internal fun DerivativeEval.toHostOutcome(request: DerivativeEval.Request, revision: Long, expectedEngine: String): MathSolveOutcome {
+    require(engine == expectedEngine) { "Math engine changed during derivative" }
+    requireMatches(request, revision)
+    return when (status) {
+        DerivativeEval.READY -> {
+            val values = points.map { MathDerivativeValues(it.position.toHostCalculation(), it.value.toHostCalculation(), it.slope.toHostCalculation()) }
+            fun MathResult.number() = approximation?.toDoubleOrNull()?.takeIf { status == MathResult.Status.EXACT || status == MathResult.Status.APPROXIMATE } ?: Double.NaN
+            MathSolveOutcome(MathSolveStatus.READY, if (orientation == GraphResult.X_OF_Y) GraphOrientation.X_OF_Y else GraphOrientation.Y_OF_X,
+                points.map { MathPoint(it.value.number(), it.slope.number()) }, derivative, values)
+        }
+        DerivativeEval.TIMEOUT -> MathSolveOutcome(MathSolveStatus.TIMEOUT)
+        else -> MathSolveOutcome(MathSolveStatus.UNSUPPORTED)
+    }
+}
 
 private val solveRevisions = AtomicLong()
 
