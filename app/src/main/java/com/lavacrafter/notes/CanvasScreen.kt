@@ -1966,11 +1966,14 @@ internal fun CanvasScreen(
         ) {
             val pageSession = retainedDocumentSession ?: return@LaunchedEffect
             if (noteLoading) return@LaunchedEffect
-            val demandProbe = PageDemandProbe.start(mapOf(
-                "ownerId" to documentDemandOwnerId, "noteId" to noteId, "motion" to documentMotion.name,
-                "visiblePageCount" to visibleDemandPageIds.size,
-                "visibleNotMaterializedCount" to visibleDemandPageIds.count { it !in materializedPageIds },
-            ))
+            // Profile-only slice (Phase 9B stage B): what building this map costs on every demand.
+            val demandProbe = com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:page-demand-evidence") {
+                PageDemandProbe.start(mapOf(
+                    "ownerId" to documentDemandOwnerId, "noteId" to noteId, "motion" to documentMotion.name,
+                    "visiblePageCount" to visibleDemandPageIds.size,
+                    "visibleNotMaterializedCount" to visibleDemandPageIds.count { it !in materializedPageIds },
+                ))
+            }
             try {
                 if (documentMotion == DocumentViewportMotion.FastFling) {
                     // Changing landing pages cancels this delay, so a fling does not read every page
