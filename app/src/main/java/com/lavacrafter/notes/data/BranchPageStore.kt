@@ -402,8 +402,14 @@ internal class BranchPageStore(
                     val raw = strokeManager.toStrokeData(stroke)
                     if (raw.points.isEmpty()) return@let
                     val data = withResolvedPage(manifest, raw) ?: run {
-                        // The legacy log keeps it as an orphan, which a rebuild drops.
+                        // The legacy log keeps it as an orphan, which a rebuild drops. There the
+                        // orphan also replaces the stroke's earlier position (same id), so that
+                        // position goes here too.
                         Log.w(TAG, "append skipped stroke ${raw.id} of an absent page pageId=${raw.pageId} pageIndex=${raw.pageIndex} noteId=$noteId branchId=$branchId")
+                        simulatedIndex.remove(raw.id)?.let { oldPageId ->
+                            records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(raw.id))
+                            updates[raw.id] = null
+                        }
                         return@let
                     }
                     val targetPageId = if (data.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) GLOBAL_PAGE_ID else data.pageId
@@ -499,7 +505,10 @@ internal class BranchPageStore(
     ) {
         val manifest = readManifest(noteId, branchId)
         val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
-        val written = pageIds.filter(validIds::contains)
+        val imagePageIds = imageObjects.mapTo(hashSetOf(), ImageObjectData::pageId)
+        // An unwritten page already reads as having no images: saving none leaves it unwritten (D3).
+        val written = pageIds.filter { it in validIds && (it !in manifest.unwrittenPageIds || it in imagePageIds) }
+        if (written.isEmpty()) return
         written.forEach { pageId ->
             val images = imageObjects.filter { it.pageId == pageId }
             if (pageId in manifest.unwrittenPageIds) {

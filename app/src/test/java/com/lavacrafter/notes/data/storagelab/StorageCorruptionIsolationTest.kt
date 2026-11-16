@@ -65,10 +65,10 @@ class StorageCorruptionIsolationTest {
 
     private fun pageStore() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
 
-    /** Two pages with shard files: a new page has none until written (D3), so the second is written (no images). */
+    /** Two pages with shard files: a new page has none until written (D3), so the second is written (no math). */
     private fun twoPages(): Pair<PageContentData, PageContentData> = runBlocking {
         val second = lab.newRepository().addStandardPage(noteId, branchId, null).affectedPageId
-        pageStore().replaceImagePages(noteId, branchId, setOf(second), emptyList())
+        pageStore().replaceMathPage(noteId, branchId, 1, emptyList())
         val pages = pageStore().readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }
         pages[0] to pages[1]
     }

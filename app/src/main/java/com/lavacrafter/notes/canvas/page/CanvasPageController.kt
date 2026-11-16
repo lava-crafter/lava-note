@@ -32,8 +32,9 @@ internal class CanvasPageController(
     private val persistChanges: (String, suspend () -> Unit) -> Job,
     private val refreshPreview: suspend (String) -> Unit,
     /**
-     * Whether a page session serves this pane. Then a page operation applies its result in place
-     * and the page demand loads what is missing (P5); without one the note is reloaded.
+     * Whether a page session served this pane's last load. Then a page operation applies its result
+     * in place and the page demand loads what is missing (P5); otherwise the note is reloaded. A
+     * session that exists but had closed by the time of the load does not count.
      */
     private val pageSessionActive: () -> Boolean,
 ) {

@@ -342,8 +342,13 @@ class PageIndexedStrokeList(
     }
 
     fun strokesInPage(pageId: Long, pageIndexFallback: Int, viewportRect: RectF? = null, pageRect: RectF? = null): List<Stroke> {
-        val pageStrokes = strokesByPageId[pageId]
-            ?: return strokesInPage(pageIndexFallback, viewportRect, pageRect)
+        val pageStrokes = strokesByPageId[pageId] ?: run {
+            // Strokes without a page id are placed by index. A stroke that names another page is
+            // not this page's, even when its stored index (which a page move leaves stale in the
+            // legacy format) says so.
+            val byIndex = strokesInPage(pageIndexFallback, viewportRect, pageRect)
+            return if (pageId <= 0L || byIndex.none { it.pageId > 0L }) byIndex else byIndex.filter { it.pageId <= 0L }
+        }
         if (viewportRect == null || pageRect == null) return pageStrokes
         return pageStrokes.filter { stroke ->
             val bounds = strokeBounds(stroke) ?: return@filter true

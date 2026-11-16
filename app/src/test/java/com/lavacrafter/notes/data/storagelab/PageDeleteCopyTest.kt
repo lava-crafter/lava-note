@@ -1,8 +1,11 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
+import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.BranchPageStore
+import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -79,6 +82,38 @@ class PageDeleteCopyTest {
         state = ModelState(listOf(replacement), emptyMap())
         assertEquals(setOf(replacement), manifest().unwrittenPageIds)
         assertFalse(lab.pageDir(deleted).parentFile!!.exists())
+        assertMatchesAfterRestart()
+    }
+
+    /**
+     * Undo of a cross-page move after the source page was deleted: the stroke goes back to a page
+     * that is gone. The legacy log keeps that as an orphan which replaces the stroke's position on
+     * the surviving page, so a rebuild has the stroke nowhere; the page store must agree.
+     */
+    @Test
+    fun aStrokeReturnedToADeletedPageLeavesThePageItWasMovedTo() {
+        apply(AddPage(null), AddStrokes(0, listOf(1)), AddStrokes(0, listOf(3), global = true))
+        val source = state.pageAt(0)
+        val target = state.pageAt(1)
+        fun move(id: Int, pageId: Long, pageIndex: Int, space: StrokeCoordinateSpace = StrokeCoordinateSpace.PageLocal) =
+            BranchNoteMutation(lab.branchId, OpType.ADD, StorageLab.stroke(id, pageId, pageIndex, space))
+        runBlocking { lab.newRepository().appendMutations(lab.noteId, listOf(move(1, target, 1), move(3, target, 1))) }
+        state = state.copy(strokes = state.strokes + (1 to target) + (3 to target))
+        // Added after the move: a moved stroke keeps its place in the legacy order but goes last on
+        // its new page in the page store, which is not what this test is about.
+        apply(AddStrokes(1, listOf(2)))
+        assertMatchesAfterRestart()
+        apply(DeletePage(0))
+        runBlocking {
+            lab.newRepository().appendMutations(
+                lab.noteId,
+                listOf(move(1, source, 0), move(3, source, 0, StrokeCoordinateSpace.DocumentGlobal)),
+            )
+        }
+        state = state.copy(strokes = state.strokes - 1 - 3)
+        assertEquals(mapOf(2 to target), manifest().strokePageIndex)
+        assertMatchesAfterRestart()
+        apply(Compact)
         assertMatchesAfterRestart()
     }
 

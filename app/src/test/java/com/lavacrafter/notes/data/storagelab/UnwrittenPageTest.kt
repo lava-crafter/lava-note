@@ -123,6 +123,19 @@ class UnwrittenPageTest {
         assertMatchesAfterRestart()
     }
 
+    /** The Canvas saves the images of every loaded page, most of which have none. */
+    @Test
+    fun savingNoImagesLeavesThePageUnwritten() {
+        val pages = setOf(state.pageAt(0), state.pageAt(1), state.pageAt(2))
+        val (_, stats) = lab.recording {
+            runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, pages, emptyList()) }
+        }
+        assertEquals(setOf(state.pageAt(1), state.pageAt(2)), unwritten())
+        assertEquals(0, stats.shardWrites(state.pageAt(1)) + stats.shardWrites(state.pageAt(2)))
+        assertFalse(lab.pageDir(state.pageAt(1)).exists())
+        assertMatchesAfterRestart()
+    }
+
     @Test
     fun mathMaterializesThePage() {
         apply(SaveMath(1, listOf("a")), SaveMath(2, listOf("b"), full = true))
