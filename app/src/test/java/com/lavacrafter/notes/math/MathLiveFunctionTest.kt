@@ -46,7 +46,7 @@ class MathLiveFunctionTest {
         assertEquals(first, functionDemands(listOf(widget()), RectF(11f, 11f, 509f, 509f), 1.01f))
         assertNotEquals(first, functionDemands(listOf(widget()), RectF(70f, 1f, 568f, 499f), 1f))
         assertNotEquals(first, functionDemands(listOf(widget()), RectF(10f, 10f, 508f, 508f), 2f))
-        assertTrue(first.single().query.sampleCount in 2..16384)
+        assertTrue(first.single().query!!.sampleCount in 2..16384)
     }
     @Test fun repeatedSourceObjectsInDifferentEmbedsKeepTheirOwnVisibleGeometry() = runBlocking {
         val first = widget().copy(backgroundColor = android.graphics.Color.WHITE)

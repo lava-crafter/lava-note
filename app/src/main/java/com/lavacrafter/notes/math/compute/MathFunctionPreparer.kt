@@ -12,15 +12,19 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.min
 
 /** Prepares one immutable render snapshot before any Canvas/PDF drawing starts. */
 internal class MathFunctionPreparer(
     /** P6-3 analysis by (input, default variable); null when unavailable, which never blocks drawing. */
     private val analyze: suspend (String, String) -> MathFunctionAnalysis? = { _, _ -> null },
+    /** P7-B4 curves (math2/7); throws [MathCapabilityUnsupportedException] when the plugin has no curves. */
+    private val evaluateCurve: suspend (MathCurveQuery) -> MathCurveResult = { throw MathCapabilityUnsupportedException() },
     private val evaluate: suspend (MathGraphQuery) -> MathFunctionResult,
 ) {
-    constructor(context: Context) : this(clientAnalyzer(context.applicationContext), clientEvaluator(context.applicationContext))
+    constructor(context: Context) : this(clientAnalyzer(context.applicationContext), clientCurves(context.applicationContext),
+        clientEvaluator(context.applicationContext))
 
     private companion object {
         private fun client(context: Context) =
@@ -30,6 +34,11 @@ internal class MathFunctionPreparer(
         private fun clientEvaluator(context: Context): suspend (MathGraphQuery) -> MathFunctionResult {
             val client by lazy { client(context) }
             return { query -> client.evaluateGraph(query) }
+        }
+
+        private fun clientCurves(context: Context): suspend (MathCurveQuery) -> MathCurveResult {
+            val client by lazy { client(context) }
+            return { query -> client.evaluateCurve(query) }
         }
 
         @Volatile private var analyses: MathFunctionAnalysisCache? = null
@@ -58,12 +67,33 @@ internal class MathFunctionPreparer(
             // page waits for the slower of the two rather than for both in turn (P6-4).
             val analysisKeys = linkedMapOf<MathFunctionGeometryKey, Pair<String, String>>()
             val analysisByInput = mutableMapOf<Pair<String, String>, Deferred<MathFunctionAnalysis?>>()
+            val unsupportedCurves = linkedSetOf<MathFunctionGeometryKey>()
+            val curveResults = mutableMapOf<MathCurveQuery, MathComputedGeometry?>()
             var engine: String? = null
             for (demand in demands) {
                 currentCoroutineContext().ensureActive()
                 val key = demand.key
-                if (key in prepared) continue
-                val query = demand.query.copy(revision = revision)
+                if (key in prepared || key in unsupportedCurves) continue
+                demand.curve?.let { requested ->
+                    val curve = requested.copy(revision = revision)
+                    val geometry = curveResults.getOrPut(curve) {
+                        val result = try { evaluateCurve(curve) } catch (error: Exception) {
+                            if (error.isCapabilityUnsupported()) null else throw error
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (result == null) null else {
+                            require(result.query == curve && result.status == MathFunctionStatus.READY && result.kind == key.curveKind) {
+                                "Curve geometry is not ready: ${result.status}"
+                            }
+                            require(engine == null || engine == result.engine) { "Math engine changed during render preparation" }
+                            engine = result.engine
+                            MathComputedGeometry(result.points)
+                        }
+                    }
+                    if (geometry == null) unsupportedCurves += key else prepared[key] = MathPreparedFunction(geometry, demand.viewport)
+                    continue
+                }
+                val query = requireNotNull(demand.query).copy(revision = revision)
                 val result = byQuery[query] ?: evaluate(query).also { byQuery[query] = it }
                 currentCoroutineContext().ensureActive()
                 require(result.query == query && result.status == MathFunctionStatus.READY && result.graph != null) {
@@ -89,9 +119,28 @@ internal class MathFunctionPreparer(
             val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
             for ((key, input) in analysisKeys) analysisByInput.getValue(input).await()?.let { analyses[key] = it }
             currentCoroutineContext().ensureActive()
-            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap())
+            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap(), unsupportedCurves.toSet())
         }
     }
+}
+
+/**
+ * P7-B4: a curve over [viewport] (content units). One screen pixel in content units on each axis follows
+ * from the widget's per-axis content-to-document scale and the document [zoom].
+ */
+internal fun MathWidget.curveQuery(curve: GeoObject.Curve, revision: Long,
+    viewport: RectF = contentViewportOrDefault(), zoom: Float = 1f): MathCurveQuery {
+    val content = contentViewportOrDefault()
+    val scaleX = (bounds.width() / content.width().coerceAtLeast(1e-6f)).takeIf { it.isFinite() && it > 0 } ?: 1f
+    val scaleY = (bounds.height() / content.height().coerceAtLeast(1e-6f)).takeIf { it.isFinite() && it > 0 } ?: 1f
+    val safeZoom = zoom.coerceAtLeast(.001f)
+    // At most 1e5 pixels across the view (the contract's bound).
+    val unitsX = max(1.0 / (scaleX * safeZoom), viewport.width() / 1e5 * 1.000001)
+    val unitsY = max(1.0 / (scaleY * safeZoom), viewport.height() / 1e5 * 1.000001)
+    val range = if (curve.kind == MathCurveKind.IMPLICIT) DefaultCurveStart.projection to DefaultCurveEnd.projection
+        else curve.parameterStart.projection to curve.parameterEnd.projection
+    return MathCurveQuery(curve.rawInput, viewport.left.toDouble(), viewport.right.toDouble(), viewport.top.toDouble(), viewport.bottom.toDouble(),
+        unitsX, unitsY, range.first, range.second, revision)
 }
 
 internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: Long,

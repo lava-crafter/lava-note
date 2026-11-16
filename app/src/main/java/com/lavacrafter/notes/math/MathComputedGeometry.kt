@@ -48,13 +48,19 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
         ?.let { androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat()) }
 
     fun hitTest(widget: MathWidget, documentX: Float, documentY: Float, tolerance: Float,
-        contentViewport: android.graphics.RectF = widget.contentViewportOrDefault()): Boolean {
+        contentViewport: android.graphics.RectF = widget.contentViewportOrDefault()): Boolean =
+        distance(widget, documentX, documentY, tolerance, contentViewport) != null
+
+    /** Document distance from the point to the drawn curve when it is within [tolerance], else null. */
+    fun distance(widget: MathWidget, documentX: Float, documentY: Float, tolerance: Float,
+        contentViewport: android.graphics.RectF = widget.contentViewportOrDefault()): Double? {
         val matrix = widget.contentToDocumentMatrix()
         val inverse = android.graphics.Matrix()
-        if (!matrix.invert(inverse)) return false
+        if (!matrix.invert(inverse)) return null
         val local = floatArrayOf(documentX, documentY)
         inverse.mapPoints(local)
-        if (!contentViewport.contains(local[0], local[1])) return false
+        if (!contentViewport.contains(local[0], local[1])) return null
+        var best: Double? = null
         val segment = FloatArray(4)
         for (index in 1 until points.size) {
             val point = points[index]; val previous = points[index - 1]
@@ -67,9 +73,10 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
             val length = dx * dx + dy * dy
             val t = if (length == 0.0) 0.0 else (((documentX - segment[0]) * dx +
                 (documentY - segment[1]) * dy) / length).coerceIn(0.0, 1.0)
-            if (hypot(documentX - segment[0] - dx * t, documentY - segment[1] - dy * t) <= tolerance) return true
+            val d = hypot(documentX - segment[0] - dx * t, documentY - segment[1] - dy * t)
+            if (d <= tolerance && (best == null || d < best)) best = d
         }
-        return false
+        return best
     }
 }
 

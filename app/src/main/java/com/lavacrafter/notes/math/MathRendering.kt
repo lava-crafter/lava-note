@@ -163,7 +163,7 @@ class MathWidgetRenderer(
                 }
             }
             widget.geoObjects.forEach { geoObject ->
-                if (computed != null && geoObject is GeoObject.FunctionGraph) return@forEach
+                if (computed != null && geoObject.isPlotted()) return@forEach
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(
                         canvas, geoObject, zoom, renderZoom, contentToDocument, documentToContent, pointCenter,
@@ -180,6 +180,7 @@ class MathWidgetRenderer(
                         labelViewport = visibleDocumentRect?.let { widget.visibleLabelContentRect(it) } ?: renderViewport,
                         documentZoom = zoom,
                     )
+                    is GeoObject.Curve -> drawCurve(canvas, geoObject, renderZoom, renderViewport, widget)
                 }
             }
             if (conditionLabels.isNotEmpty() && documentToContent != null) {
@@ -286,6 +287,20 @@ class MathWidgetRenderer(
         canvas.restoreToCount(saved)
         embedPlaceholderPaint.textAlign = Paint.Align.LEFT
         embedPlaceholderPaint.alpha = 255
+    }
+
+    /** Text centred at ([x], [y]) that reads upright under a y-up (mirrored) content matrix. */
+    private fun drawUnmirroredText(canvas: Canvas, value: String, x: Float, y: Float, paint: Paint) {
+        val values = FloatArray(9).also { @Suppress("DEPRECATION") canvas.matrix.getValues(it) }
+        val mirrored = values[Matrix.MSCALE_X] * values[Matrix.MSCALE_Y] - values[Matrix.MSKEW_X] * values[Matrix.MSKEW_Y] < 0
+        val saved = canvas.save()
+        val align = paint.textAlign
+        paint.textAlign = Paint.Align.CENTER
+        // The line sits below the top edge in both orientations.
+        if (mirrored) canvas.scale(1f, -1f, x, y - paint.textSize * .35f)
+        canvas.drawText(value, x, y, paint)
+        paint.textAlign = align
+        canvas.restoreToCount(saved)
     }
 
     private fun drawBackground(canvas: Canvas, widget: MathWidget) {
@@ -518,6 +533,28 @@ class MathWidgetRenderer(
         }
     }
 
+    /** P7-B4: a curve from the geometry the plugin prepared for this view; nothing when the plugin has no curves. */
+    private fun drawCurve(canvas: Canvas, curve: GeoObject.Curve, zoom: Float, viewport: RectF, widget: MathWidget) {
+        val functions = preparedFunctions
+        val geometry = functions?.geometryFor(widget, curve)
+        val unsupported = functions?.curveUnsupported(widget, curve) == true
+        if (strictFunctions && !unsupported) requireNotNull(geometry) { "Current curve geometry is required for rendering" }
+        val strokeScale = 1f / zoom.coerceAtLeast(.001f)
+        if (geometry != null) {
+            configurePaint(graphPaint, curve.color, curve.alpha * if (functionsStale) .45f else 1f,
+                Paint.Style.STROKE, curve.strokeWidth * strokeScale)
+            graphPaint.strokeCap = Paint.Cap.ROUND
+            graphPaint.strokeJoin = Paint.Join.ROUND
+            geometry.draw(canvas, graphPaint)
+        }
+        if (geometry == null || functionsStale) {
+            embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+            embedPlaceholderPaint.textSize = 12f * strokeScale
+            val status = if (unsupported) text.curveUnsupported else functionStatusText ?: text.pending
+            drawUnmirroredText(canvas, status, viewport.centerX(), viewport.top + 18f * strokeScale, embedPlaceholderPaint)
+        }
+    }
+
     /** Removable holes as open circles on the curve; the conditions as text beside the function. */
     private fun drawFunctionAnalysis(canvas: Canvas, graph: GeoObject.FunctionGraph,
         analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis, strokeScale: Float, radius: Float, viewport: RectF, widget: MathWidget) {
@@ -663,7 +700,7 @@ class MathWidgetRenderer(
                 is GeoObject.Circle -> labelContentRect?.let { rect ->
                     add(index, visibleCircleLabelAnchor(shape, rect), 4f, "(r=${shape.fieldLabelText("radius", shape.labelRadius(), places)})")
                 }
-                is GeoObject.FunctionGraph -> Unit
+                is GeoObject.FunctionGraph, is GeoObject.Curve -> Unit
             }
         }
         if (anchors.isEmpty()) {

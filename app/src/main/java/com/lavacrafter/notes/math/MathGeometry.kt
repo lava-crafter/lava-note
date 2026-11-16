@@ -202,7 +202,7 @@ fun rotateObject(objectToRotate: GeoObject, pivot: MathPoint, degrees: Double): 
             )
         }
 
-        is GeoObject.FunctionGraph -> objectToRotate
+        is GeoObject.FunctionGraph, is GeoObject.Curve -> objectToRotate
     }
 }
 
@@ -228,7 +228,7 @@ fun mirrorObjectAcrossLine(objectToMirror: GeoObject, axisStart: MathPoint, axis
                 centerX = center.x, centerY = center.y,
             )
         }
-        is GeoObject.FunctionGraph -> objectToMirror
+        is GeoObject.FunctionGraph, is GeoObject.Curve -> objectToMirror
     }
 }
 
@@ -329,7 +329,8 @@ private fun intersectionSearchBounds(geoObject: GeoObject, viewport: RectF?): Re
     // Point intersections accept distances up to the *other* object's stroke width. A point's
     // bounds alone cannot conservatively cover that tolerance, so leave these pairs to the
     // exact intersection check.
-    is GeoObject.Point -> null
+    // P7-B4: curves have no host intersection yet (P7-C); the exact check returns none.
+    is GeoObject.Point, is GeoObject.Curve -> null
     is GeoObject.Circle -> RectF(
         (geoObject.centerX - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
         (geoObject.centerY - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
@@ -426,7 +427,7 @@ fun nearestZeroPointOnObject(
         )
         is GeoObject.LineSegment -> zeroCandidatesOnLine(geoObject, searchStartValue, searchEndValue).minByOrNull { it.distanceTo(guess) }
         is GeoObject.Circle -> zeroCandidatesOnCircle(geoObject, searchStartValue, searchEndValue).minByOrNull { it.distanceTo(guess) }
-        is GeoObject.Point -> null
+        is GeoObject.Point, is GeoObject.Curve -> null
     }
 }
 
@@ -475,7 +476,7 @@ fun nearestExtremumPointOnObject(
             scored.minByOrNull { it.distanceTo(guess) }
         }
         is GeoObject.Circle -> extremumCandidatesOnCircle(geoObject, searchStartValue, searchEndValue, findMax).minByOrNull { it.distanceTo(guess) }
-        is GeoObject.Point -> null
+        is GeoObject.Point, is GeoObject.Curve -> null
     }
 }
 
@@ -520,6 +521,7 @@ private fun pointIntersections(point: GeoObject.Point, other: GeoObject, solver:
                 emptyList()
             }
         }
+        is GeoObject.Curve -> emptyList()
     }
 }
 

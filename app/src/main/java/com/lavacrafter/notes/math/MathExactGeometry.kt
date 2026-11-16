@@ -49,14 +49,14 @@ internal fun GeoObject.exactFieldValue(key: String): Double? = when (this) {
     is GeoObject.Point -> when (key) { "x" -> x; "y" -> y; else -> null }
     is GeoObject.LineSegment -> when (key) { "startX" -> startX; "startY" -> startY; "endX" -> endX; "endY" -> endY; else -> null }
     is GeoObject.Circle -> when (key) { "centerX" -> centerX; "centerY" -> centerY; "radius" -> radius; else -> null }
-    is GeoObject.FunctionGraph -> null
+    is GeoObject.FunctionGraph, is GeoObject.Curve -> null
 } ?: measurements().firstOrNull { it.label.substringAfterLast('.') == key }?.value
 
 internal fun GeoObject.exactCoordinateKeys(): List<String> = when (this) {
     is GeoObject.Point -> listOf("x", "y")
     is GeoObject.LineSegment -> listOf("startX", "startY", "endX", "endY")
     is GeoObject.Circle -> listOf("centerX", "centerY", "radius")
-    is GeoObject.FunctionGraph -> emptyList()
+    is GeoObject.FunctionGraph, is GeoObject.Curve -> emptyList()
 }
 
 /** A currently valid exact value of [key], typed or derived; null when only the Double is known. */
@@ -75,7 +75,7 @@ private fun GeoObject.withDerived(values: Map<String, MathDerivedValue>): GeoObj
         is GeoObject.Point -> copy(metadata = merged)
         is GeoObject.LineSegment -> copy(metadata = merged)
         is GeoObject.Circle -> copy(metadata = merged)
-        is GeoObject.FunctionGraph -> this
+        is GeoObject.FunctionGraph, is GeoObject.Curve -> this
     }
 }
 
@@ -192,7 +192,7 @@ fun exactGeometryPass(widgets: List<MathWidget>, solver: MathExactSolver): List<
         val relatedIndex = MathExactIndex(related)
         val ownIndex = MathExactIndex(listOf(widget))
         val objects = widget.geoObjects.map { shape ->
-            if (shape is GeoObject.FunctionGraph) return@map shape
+            if (shape.isPlotted()) return@map shape
             val updates = linkedMapOf<String, MathDerivedValue>()
             val recipes = shape.metadata?.exactRecipes.orEmpty()
             val computedKeys = recipes.flatMap { it.outputKeys }.toSet()
@@ -257,14 +257,14 @@ private fun measure(shape: GeoObject, kind: MathExactKind, inputs: List<String>,
 /** Attaches [recipe] to every object of [this] widget. */
 internal fun MathWidget.withExactRecipes(recipes: (GeoObject) -> List<MathExactRecipe>): MathWidget = copy(geoObjects = geoObjects.map { shape ->
     val list = recipes(shape)
-    if (list.isEmpty() || shape is GeoObject.FunctionGraph) return@map shape
+    if (list.isEmpty() || shape.isPlotted()) return@map shape
     val base = shape.metadata ?: MathObjectMetadata(java.util.UUID.randomUUID().toString())
     val metadata = base.copy(exactRecipes = list)
     when (shape) {
         is GeoObject.Point -> shape.copy(metadata = metadata)
         is GeoObject.LineSegment -> shape.copy(metadata = metadata)
         is GeoObject.Circle -> shape.copy(metadata = metadata)
-        is GeoObject.FunctionGraph -> shape
+        is GeoObject.FunctionGraph, is GeoObject.Curve -> shape
     }
 })
 
@@ -279,6 +279,7 @@ private fun GeoObject.withoutDerived(): GeoObject {
         is GeoObject.LineSegment -> copy(metadata = stripped)
         is GeoObject.Circle -> copy(metadata = stripped)
         is GeoObject.FunctionGraph -> copy(metadata = stripped)
+        is GeoObject.Curve -> copy(metadata = stripped)
     }
 }
 

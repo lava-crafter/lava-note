@@ -12,8 +12,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlin.math.*
 
-internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val query: MathGraphQuery) {
-    val viewport: RectF get() = if (key.orientation == GraphOrientation.Y_OF_X)
+/** One function graph ([query]) or, P7-B4, one curve ([curve]) to prepare for a view. */
+internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val query: MathGraphQuery?, val curve: MathCurveQuery? = null) {
+    init { require((query == null) != (curve == null)) }
+    val viewport: RectF get() = if (curve != null) RectF(curve.minX.toFloat(), curve.minY.toFloat(), curve.maxX.toFloat(), curve.maxY.toFloat())
+        else if (query == null) RectF() else if (key.orientation == GraphOrientation.Y_OF_X)
         RectF(query.minAxis.toFloat(), query.minValue.toFloat(), query.maxAxis.toFloat(), query.maxValue.toFloat()) else
         RectF(query.minValue.toFloat(), query.minAxis.toFloat(), query.maxValue.toFloat(), query.maxAxis.toFloat())
 }
@@ -32,8 +35,12 @@ internal fun functionDemands(widgets: List<MathWidget>, visibleDocumentRect: Rec
             viewport.set(viewport.left.coerceIn(-1e8f, 1e8f), viewport.top.coerceIn(-1e8f, 1e8f),
                 viewport.right.coerceIn(-1e8f, 1e8f), viewport.bottom.coerceIn(-1e8f, 1e8f))
             if (viewport.width() <= 0 || viewport.height() <= 0) emptyList() else
-                widget.geoObjects.filterIsInstance<GeoObject.FunctionGraph>().map { graph ->
-                    MathFunctionDemand(widget.functionGeometryKey(graph), widget.functionQuery(graph, 0, viewport, scale))
+                widget.geoObjects.mapNotNull { shape ->
+                    when (shape) {
+                        is GeoObject.FunctionGraph -> MathFunctionDemand(widget.functionGeometryKey(shape), widget.functionQuery(shape, 0, viewport, scale))
+                        is GeoObject.Curve -> MathFunctionDemand(widget.curveGeometryKey(shape), null, widget.curveQuery(shape, 0, viewport, scale))
+                        else -> null
+                    }
                 }
         }
     }.distinct()
@@ -55,6 +62,7 @@ internal fun MathWidget.functionRenderViewport(visible: RectF?, zoom: Float): Re
 
 internal data class MathLiveFunctions(val functions: MathPreparedFunctions, val pending: Boolean, val failed: Boolean) {
     fun message(context: android.content.Context): String = context.getString(when {
+        !failed && !pending && functions.unsupportedCurveCount > 0 -> R.string.math_curve_needs_plugin_update
         failed || (!pending && functions.functionCount == 0) -> R.string.math_compute_unavailable
         pending -> R.string.math_calculating
         else -> R.string.math_function_validated

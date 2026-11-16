@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -120,12 +121,35 @@ internal fun MathFunctionAnalysisText(analysis: com.lavacrafter.notes.math.compu
     }
 }
 
+/** P7-B4: a parametric (t) or polar (θ) curve's range: two number fields read by the plugin. */
+@Composable
+internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: String, numbers: MathNumericInputs,
+    onStart: (String) -> Unit, onEnd: (String) -> Unit) {
+    val first = numbers.scalar(start)?.doubleValue
+    val last = numbers.scalar(end)?.doubleValue
+    val ordered = first == null || last == null || validCurveRange(first, last)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(value = start, onValueChange = onStart, label = { Text(stringResource(R.string.math_curve_range_start, kind.parameter)) },
+            singleLine = true, keyboardOptions = MathInputKeyboardOptions, isError = !ordered || (numbers.ready && first == null),
+            supportingText = { MathNumericSupportingText(start, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_start"))
+        OutlinedTextField(value = end, onValueChange = onEnd, label = { Text(stringResource(R.string.math_curve_range_end, kind.parameter)) },
+            singleLine = true, keyboardOptions = MathInputKeyboardOptions, isError = !ordered || (numbers.ready && last == null),
+            supportingText = { MathNumericSupportingText(end, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_end"))
+    }
+    if (!ordered) Text(stringResource(R.string.math_curve_range_invalid), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+}
+
 @Composable
 internal fun MathFunctionSupportingText(input: MathFunctionInput) {
     val text = when (input.status) {
         MathFunctionStatus.PENDING -> R.string.math_calculating
-        MathFunctionStatus.READY -> if (input.fromSource) R.string.math_function_existing else R.string.math_function_validated
-        MathFunctionStatus.UNSUPPORTED -> R.string.math_result_unsupported
+        MathFunctionStatus.READY -> when (input.curve) {
+            MathCurveKind.PARAMETRIC -> R.string.math_curve_validated_parametric
+            MathCurveKind.POLAR -> R.string.math_curve_validated_polar
+            MathCurveKind.IMPLICIT -> R.string.math_curve_validated_implicit
+            null -> if (input.fromSource) R.string.math_function_existing else R.string.math_function_validated
+        }
+        MathFunctionStatus.UNSUPPORTED -> if (input.curvesUnavailable) R.string.math_curve_needs_plugin_update else R.string.math_result_unsupported
         MathFunctionStatus.TIMEOUT -> R.string.math_result_timeout
         MathFunctionStatus.UNAVAILABLE -> R.string.math_compute_unavailable
     }
@@ -183,6 +207,9 @@ data class MathEditorDraft(
     val gridVisible: Boolean,
     val axisVisible: Boolean,
     val colorArgb: Int = android.graphics.Color.BLACK,
+    /** P7-B4: a parametric or polar curve's parameter range as typed. */
+    val curveStart: String = DefaultCurveStart.raw,
+    val curveEnd: String = DefaultCurveEnd.raw,
 ) {
     companion object {
         fun fromRequest(source: MathEditorRequest): MathEditorDraft {
@@ -238,6 +265,8 @@ data class MathEditorDraft(
                 gridVisible = request.gridVisible,
                 axisVisible = request.axisVisible,
                 colorArgb = request.colorArgb,
+                curveStart = request.scalarInputs[CURVE_START_FIELD]?.raw ?: DefaultCurveStart.raw,
+                curveEnd = request.scalarInputs[CURVE_END_FIELD]?.raw ?: DefaultCurveEnd.raw,
             )
             val projections = request.scalarProjections()
             fun raw(key: String, fallback: String) = projections[key]?.let { request.scalarInputs[key]?.rawFor(it) } ?: fallback
@@ -413,6 +442,11 @@ fun MathEditorDialog(
     var gridVisible by remember { mutableStateOf(initialDraft.gridVisible) }
     var axisVisible by remember { mutableStateOf(initialDraft.axisVisible) }
     var colorArgb by remember { mutableStateOf(initialDraft.colorArgb) }
+    var curveStart by remember { mutableStateOf(initialDraft.curveStart) }
+    var curveEnd by remember { mutableStateOf(initialDraft.curveEnd) }
+    val functionInput = rememberMathFunctionInput(expression.takeIf { operation == MathEditorOperation.FUNCTION }, variableName.ifBlank { "x" })
+    val curveKind = functionInput.curveFor(expression).takeIf { operation == MathEditorOperation.FUNCTION }
+    val curveRanged = curveKind == MathCurveKind.PARAMETRIC || curveKind == MathCurveKind.POLAR
 
     fun activeTexts(): Map<String, String> = mapOf(
         "pointX" to pointX,
@@ -447,9 +481,13 @@ fun MathEditorDialog(
         "axisStartY" to axisStartY,
         "axisEndX" to axisEndX,
         "axisEndY" to axisEndY,
-    ).filterKeys { it in numericFieldNames(operation, pointMode, lineMode, circleMode) }
+        CURVE_START_FIELD to curveStart,
+        CURVE_END_FIELD to curveEnd,
+    ).filterKeys { it in numericFieldNames(operation, pointMode, lineMode, circleMode, curveRanged) }
     val numbers = rememberMathNumericInputs(activeTexts().values, nativeNumericProjections(activeTexts(), request.scalarProjections()))
-    val functionInput = rememberMathFunctionInput(expression.takeIf { operation == MathEditorOperation.FUNCTION }, variableName.ifBlank { "x" })
+    // P7-B4: the curve's range, read by the plugin like any other number field.
+    val curveRange = if (!curveRanged) null else numbers.scalar(curveStart)?.doubleValue?.let { start ->
+        numbers.scalar(curveEnd)?.doubleValue?.takeIf { validCurveRange(start, it) }?.let { start to it } }
 
     fun buildRequest(): MathEditorRequest {
         val effectivePointMode = if (
@@ -507,8 +545,10 @@ fun MathEditorDialog(
             colorArgb = colorArgb,
             scalarInputs = activeTexts().mapNotNull { (key, raw) -> numbers.source(raw)?.let { key to it } }.toMap(),
             numericInputsReady = numbers.ready && !numbers.unavailable && numbers.inputs == activeTexts().values.filter(String::isNotBlank).toSet() &&
-                (operation != MathEditorOperation.FUNCTION || functionInput.graphFor(expression, variableName.ifBlank { "x" }) != null),
+                (operation != MathEditorOperation.FUNCTION || functionInput.graphFor(expression, variableName.ifBlank { "x" }) != null ||
+                    (curveKind != null && (!curveRanged || curveRange != null))),
             preparedGraph = functionInput.graphFor(expression, variableName.ifBlank { "x" })?.let { PreparedGraphInput(expression, variableName.ifBlank { "x" }, it) },
+            preparedCurve = curveKind?.let { PreparedCurveInput(expression, it) },
         )
     }
 
@@ -563,6 +603,8 @@ fun MathEditorDialog(
             gridVisible = gridVisible,
             axisVisible = axisVisible,
             colorArgb = colorArgb,
+            curveStart = curveStart,
+            curveEnd = curveEnd,
         )
     }
 
@@ -615,6 +657,8 @@ fun MathEditorDialog(
         gridVisible = draft.gridVisible
         axisVisible = draft.axisVisible
         colorArgb = draft.colorArgb
+        curveStart = draft.curveStart
+        curveEnd = draft.curveEnd
     }
 
     fun emitRequest() {
@@ -1056,6 +1100,10 @@ fun MathEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (curveRanged && curveKind != null) {
+                    MathCurveRangeFields(curveKind, curveStart, curveEnd, numbers, onStart = { curveStart = it; emitRequest() },
+                        onEnd = { curveEnd = it; emitRequest() })
+                }
             }
 
             val isSequentialSearchOperation = operation in setOf(
@@ -1267,15 +1315,23 @@ data class MathFunctionSettingsDraft(
     val variableText: String,
     val displayMode: MathMeasurementDisplayMode,
     val colorArgb: Int = android.graphics.Color.BLACK,
+    /** P7-B4: a parametric or polar curve's range as typed. */
+    val curveStart: String = DefaultCurveStart.raw,
+    val curveEnd: String = DefaultCurveEnd.raw,
 ) {
     companion object {
-        fun fromWidget(widget: MathWidget, graph: GeoObject.FunctionGraph): MathFunctionSettingsDraft =
-            MathFunctionSettingsDraft(
-                graph.rawInput ?: widget.dependency?.expression ?: graph.expression,
-                (widget.dependency?.variableName ?: graph.variableName).ifBlank { "x" },
+        /** The settings of [shape]: the widget's function graph or curve. */
+        fun fromWidget(widget: MathWidget, shape: GeoObject): MathFunctionSettingsDraft = when (shape) {
+            is GeoObject.Curve -> MathFunctionSettingsDraft(shape.rawInput, (widget.dependency?.variableName ?: "x").ifBlank { "x" },
+                widget.measurementDisplayMode, shape.color, shape.parameterStart.raw, shape.parameterEnd.raw)
+            is GeoObject.FunctionGraph -> MathFunctionSettingsDraft(
+                shape.rawInput ?: widget.dependency?.expression ?: shape.expression,
+                (widget.dependency?.variableName ?: shape.variableName).ifBlank { "x" },
                 widget.measurementDisplayMode,
-                graph.color,
+                shape.color,
             )
+            else -> MathFunctionSettingsDraft(widget.dependency?.expression.orEmpty(), "x", widget.measurementDisplayMode)
+        }
     }
 }
 
@@ -1302,14 +1358,18 @@ internal fun MathFunctionSettingsDialog(
         return
     }
 
-    val graph = widget.firstFunctionGraphOrNull() ?: return
-    val initialDraft = retainedDraft ?: MathFunctionSettingsDraft.fromWidget(widget, graph)
+    val shape = widget.geoObjects.firstOrNull { it.isPlotted() } ?: return
+    val graph = shape as? GeoObject.FunctionGraph
+    val savedCurve = shape as? GeoObject.Curve
+    val initialDraft = retainedDraft ?: MathFunctionSettingsDraft.fromWidget(widget, shape)
     var displayMode by remember(widget.id) { mutableStateOf(initialDraft.displayMode) }
     var expressionText by remember(widget.id) { mutableStateOf(initialDraft.expressionText) }
     var variableText by remember(widget.id) { mutableStateOf(initialDraft.variableText) }
     var colorArgb by remember(widget.id) { mutableStateOf(initialDraft.colorArgb) }
+    var curveStart by remember(widget.id) { mutableStateOf(initialDraft.curveStart) }
+    var curveEnd by remember(widget.id) { mutableStateOf(initialDraft.curveEnd) }
 
-    fun currentDraft() = MathFunctionSettingsDraft(expressionText, variableText, displayMode, colorArgb)
+    fun currentDraft() = MathFunctionSettingsDraft(expressionText, variableText, displayMode, colorArgb, curveStart, curveEnd)
 
     LaunchedEffect(retainedDraft, widget.id) {
         retainedDraft?.let { draft ->
@@ -1318,16 +1378,30 @@ internal fun MathFunctionSettingsDialog(
                 expressionText = draft.expressionText
                 variableText = draft.variableText
                 colorArgb = draft.colorArgb
+                curveStart = draft.curveStart
+                curveEnd = draft.curveEnd
             }
         }
     }
 
-    val sourceDraft = MathFunctionSettingsDraft.fromWidget(widget, graph)
-    val knownGraph = if (expressionText == sourceDraft.expressionText && variableText == sourceDraft.variableText)
+    val sourceDraft = MathFunctionSettingsDraft.fromWidget(widget, shape)
+    val knownGraph = if (graph != null && expressionText == sourceDraft.expressionText && variableText == sourceDraft.variableText)
         ParsedGraphInput(graph.expression, graph.variableName, graph.orientation) else null
-    val functionInput = rememberMathFunctionInput(expressionText, variableText.ifBlank { "x" }, knownGraph)
+    val knownCurve = savedCurve?.kind?.takeIf { expressionText == sourceDraft.expressionText }
+    val functionInput = rememberMathFunctionInput(expressionText, variableText.ifBlank { "x" }, knownGraph, knownCurve)
+    // P7-B4: a parametric or polar curve's range, read by the plugin (the saved values are known).
+    val curveKind = functionInput.curveFor(expressionText)
+    val curveRanged = curveKind == MathCurveKind.PARAMETRIC || curveKind == MathCurveKind.POLAR
+    val savedRange = listOfNotNull(savedCurve?.parameterStart, savedCurve?.parameterEnd, DefaultCurveStart, DefaultCurveEnd)
+    val curveNumbers = rememberMathNumericInputs(if (curveRanged) listOf(curveStart, curveEnd) else emptyList(),
+        savedRange.associate { it.raw to it.projection })
+    // A saved bound keeps its stored reading, so an unchanged curve is not a change.
+    fun rangeInput(raw: String) = savedRange.firstOrNull { it.raw == raw } ?: curveNumbers.source(raw)
+    val curveRange = if (!curveRanged) null else rangeInput(curveStart)?.let { start -> rangeInput(curveEnd)
+        ?.takeIf { validCurveRange(start.projection, it.projection) }?.let { start to it } }
     val renderedDraft = currentDraft()
-    val updatedWidget = updateMathFunctionSettings(widget, renderedDraft, functionInput.graphFor(expressionText, variableText.ifBlank { "x" }))
+    val updatedWidget = updateMathFunctionSettings(widget, renderedDraft, functionInput.graphFor(expressionText, variableText.ifBlank { "x" }),
+        curveKind, curveRange)
     val hasValidFunction = updatedWidget != null
     val isDirty = hasValidFunction && updatedWidget != widget
 
@@ -1352,7 +1426,7 @@ internal fun MathFunctionSettingsDialog(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(stringResource(R.string.math_function_settings), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(if (curveKind != null) R.string.math_curve_settings else R.string.math_function_settings), style = MaterialTheme.typography.titleMedium)
             MathElementColorPicker(colorArgb, { colorArgb = it }, colorPresets)
 
             Text(stringResource(R.string.math_display_labels), style = MaterialTheme.typography.labelLarge)
@@ -1383,7 +1457,11 @@ internal fun MathFunctionSettingsDialog(
                 supportingText = { MathFunctionSupportingText(functionInput) },
                 modifier = Modifier.fillMaxWidth()
             )
-            analysis?.let { MathFunctionAnalysisText(it, graph.orientation == GraphOrientation.X_OF_Y) }
+            if (graph != null) analysis?.let { MathFunctionAnalysisText(it, graph.orientation == GraphOrientation.X_OF_Y) }
+            if (curveRanged && curveKind != null) {
+                MathCurveRangeFields(curveKind, curveStart, curveEnd, curveNumbers,
+                    onStart = { curveStart = it; onDraftStateChange(currentDraft()) }, onEnd = { curveEnd = it; onDraftStateChange(currentDraft()) })
+            }
             OutlinedTextField(
                 value = variableText,
                 onValueChange = {

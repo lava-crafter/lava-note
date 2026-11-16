@@ -17,6 +17,8 @@ class MathRenderText(
     val pending: String,
     val stale: String,
     val sourceMissing: String,
+    /** P7-B4: a curve the installed math plugin cannot draw (no math2/7). */
+    val curveUnsupported: String = "Curves need a newer math plugin",
 ) {
     fun status(status: MathCalculationStatus): String = statuses.getValue(status)
     fun staleResult(label: String): String = staleResultPattern.format(label)
@@ -51,6 +53,7 @@ class MathRenderText(
                 pending = context.getString(R.string.math_render_pending),
                 stale = context.getString(R.string.math_render_stale),
                 sourceMissing = context.getString(R.string.math_render_source_missing),
+                curveUnsupported = context.getString(R.string.math_curve_needs_plugin_update),
             )
             cached = Configuration(configuration) to text
             return text

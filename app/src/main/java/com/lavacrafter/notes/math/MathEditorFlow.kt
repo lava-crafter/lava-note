@@ -28,6 +28,8 @@ fun defaultMathEditorRequest(
 ): MathEditorRequest {
     val selectedWidget = selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgetIds = when (operation) {
+        // A function or curve depends on nothing; the selection must not become its source (P7-B4).
+        MathEditorOperation.FUNCTION,
         MathEditorOperation.LINE,
         MathEditorOperation.CIRCLE,
         MathEditorOperation.ZERO,

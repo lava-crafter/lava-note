@@ -46,6 +46,9 @@ fun rebuildDependentMathWidgets(
             .mapNotNull { indexedWidget ->
                 indexedWidget.value.dependency?.let { dependency -> indexedWidget.index to dependency }
             }
+            // A function or curve is its own source: never rebuilt from a selection saved as a source
+            // by older versions (rebuilding it without the plugin's reading deleted it).
+            .filterNot { (_, dependency) -> dependency.operation == MathEditorOperation.FUNCTION || dependency.operation == MathEditorOperation.NEW_PAGE }
             .groupBy({ it.second.groupId }, { it.first to it.second })
             .values
             .map { group -> group.sortedBy { it.first } }

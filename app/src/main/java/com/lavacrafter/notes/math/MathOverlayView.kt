@@ -559,8 +559,8 @@ class MathOverlayView @JvmOverloads constructor(
         }
         val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
         widget.geoObjects.forEach { geoObject ->
-            val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
-            val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            if (!geoObject.isPlotted()) return@forEach
+            val documentPoint = widget.functionLabelDocumentPoint(geoObject, visibleContentRect) ?: return@forEach
             if (!labelDocumentRect.contains(documentPoint.x, documentPoint.y)) {
                 return@forEach
             }
@@ -570,7 +570,7 @@ class MathOverlayView @JvmOverloads constructor(
             }
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = widget.equationLabel(graph)
+                text = (geoObject as? GeoObject.FunctionGraph)?.let { widget.equationLabel(it) } ?: (geoObject as GeoObject.Curve).rawInput
             )
         }
     }
@@ -645,7 +645,7 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     private fun MathWidget.functionLabelDocumentPoint(
-        graph: GeoObject.FunctionGraph,
+        graph: GeoObject,
         visibleContentRect: RectF
     ): Offset? {
         if (visibleContentRect.width() <= 0f || visibleContentRect.height() <= 0f) {

@@ -14,8 +14,17 @@ internal object MathComputeConfig {
     fun connect(binder: IBinder, requiredMinor: Int = 2, major: Int = MathProtocol.MAJOR): IMathPlugin {
         val plugin = ILavaPlugin.Stub.asInterface(binder)
         check(plugin.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR) >= 0) { "PROTOCOL_UNSUPPORTED" }
-        return IMathPlugin.Stub.asInterface(requireNotNull(plugin.getCapability(MathProtocol.CAPABILITY, major, requiredMinor)) {
-            "PROTOCOL_UNSUPPORTED"
-        })
+        val capability = plugin.getCapability(MathProtocol.CAPABILITY, major, requiredMinor) ?: throw MathCapabilityUnsupportedException()
+        return IMathPlugin.Stub.asInterface(capability)
     }
+}
+
+/** The installed math plugin does not offer the requested capability version (an older plugin). */
+internal class MathCapabilityUnsupportedException : IllegalArgumentException(PROTOCOL_UNSUPPORTED) {
+    companion object { const val PROTOCOL_UNSUPPORTED = "PROTOCOL_UNSUPPORTED" }
+}
+
+/** Also true for a copy made by coroutine stack-trace recovery, which keeps the message. */
+internal fun Throwable.isCapabilityUnsupported(): Boolean = generateSequence(this) { it.cause }.any {
+    it is MathCapabilityUnsupportedException || (it is IllegalArgumentException && it.message == MathCapabilityUnsupportedException.PROTOCOL_UNSUPPORTED)
 }

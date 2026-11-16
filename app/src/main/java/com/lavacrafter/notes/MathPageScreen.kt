@@ -132,6 +132,7 @@ import com.lavacrafter.notes.math.createMathLineWidget
 import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
+import com.lavacrafter.notes.math.isPlotted
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.normalizeMathEmbedSelectionRect
 import com.lavacrafter.notes.math.requiresCanvasSelection
@@ -2332,8 +2333,9 @@ private fun MathWidget?.isCircleWidget(): Boolean {
     return this?.geoObjects?.any { it is GeoObject.Circle } == true
 }
 
+/** A function graph or, P7-B4, a curve: both open the function settings. */
 private fun MathWidget?.isFunctionWidget(): Boolean {
-    return this?.geoObjects?.any { it is GeoObject.FunctionGraph } == true
+    return this?.geoObjects?.any { it.isPlotted() } == true
 }
 
 private fun MathWidget?.isSearchTargetWidget(): Boolean {

@@ -247,7 +247,20 @@ sealed class PreciseMathGeoObjectData {
         val rawInput: String? = null,
         val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
+
+    /** P7-B4 (source v10): a parametric, polar or implicit curve; only its raw text and range are mathematical source. */
+    @Serializable
+    data class Curve(
+        val rawInput: String, val kind: com.lavacrafter.notes.math.MathCurveKind,
+        val parameterStart: com.lavacrafter.notes.math.MathScalarInput, val parameterEnd: com.lavacrafter.notes.math.MathScalarInput,
+        val strokeWidth: Float, val color: Int, val alpha: Float, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
+    ) : PreciseMathGeoObjectData()
 }
+
+/** P7-B4: the oldest source version that holds these widgets; curves need v10 (older apps refuse rather than misread). */
+internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int =
+    if (widgets.any { widget -> widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.Curve } }) 10 else 9
 
 fun MathWidget.toSnapshot(): MathWidgetData {
     return MathWidgetData(
@@ -256,7 +269,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         contentViewport = contentViewport?.toSnapshot(),
         transform = transform.toSnapshot(),
         rotationDegrees = rotationDegrees,
-        geoObjects = geoObjects.map { it.toLegacySnapshot() },
+        // The v7 list has no curves; v10 readers use the precise list.
+        geoObjects = geoObjects.mapNotNull { it.toLegacySnapshot() },
         preciseGeoObjects = geoObjects.map { it.toPreciseSnapshot() },
         gridVisible = gridVisible,
         axisVisible = axisVisible,
@@ -320,8 +334,9 @@ fun MathWidgetData.toMathWidget(): MathWidget {
     )
 }
 
-private fun GeoObject.toLegacySnapshot(): MathGeoObjectData {
+private fun GeoObject.toLegacySnapshot(): MathGeoObjectData? {
     return when (this) {
+        is GeoObject.Curve -> null
         is GeoObject.Point -> MathGeoObjectData.Point(
             x = x.toFloat(),
             y = y.toFloat(),
@@ -441,6 +456,9 @@ internal fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (thi
         expression, variableName, strokeWidth, color, alpha, sampleSpacingPx,
         orientation, domainStart, domainEnd, label, rawInput, metadata,
     )
+    is GeoObject.Curve -> PreciseMathGeoObjectData.Curve(
+        rawInput, kind, parameterStart, parameterEnd, strokeWidth, color, alpha, label, metadata,
+    )
 }
 
 private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
@@ -466,6 +484,10 @@ private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
         alpha = alpha, sampleSpacingPx = sampleSpacingPx, orientation = orientation,
         domainStart = domainStart, domainEnd = domainEnd, label = label, rawInput = rawInput,
         metadata = metadata,
+    )
+    is PreciseMathGeoObjectData.Curve -> GeoObject.Curve(
+        rawInput = rawInput, kind = kind, parameterStart = parameterStart, parameterEnd = parameterEnd,
+        strokeWidth = strokeWidth, color = color, alpha = alpha, label = label, metadata = metadata,
     )
 }
 

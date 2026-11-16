@@ -147,13 +147,13 @@ class MathKernelPerformanceDeviceTest {
         val none = MathFunctionPreparer(evaluate = evaluate)
         val cold = repeated {
             val cache = MathFunctionAnalysisCache { input, variable -> client.analyzeGraph(input, variable) }
-            MathFunctionPreparer(cache::get, evaluate).prepareDemands(page)
+            MathFunctionPreparer(cache::get, evaluate = evaluate).prepareDemands(page)
         }
         val warmCache = MathFunctionAnalysisCache { input, variable -> client.analyzeGraph(input, variable) }
-        val warmPreparer = MathFunctionPreparer(warmCache::get, evaluate)
+        val warmPreparer = MathFunctionPreparer(warmCache::get, evaluate = evaluate)
         out.put("pagePrepare8", JSONObject().put("noAnalysis", repeated { none.prepareDemands(page) })
             .put("coldAnalysis", cold).put("warmAnalysis", repeated { warmPreparer.prepareDemands(page) })
-            .put("analysesAvailable", page.count { warmCache.get(it.query.input, "x") != null }))
+            .put("analysesAvailable", page.count { warmCache.get(it.query!!.input, "x") != null }))
 
         val (gcCount1, gcTime1) = hostGc()
         out.put("pluginAfterWorkload", pluginMemory())

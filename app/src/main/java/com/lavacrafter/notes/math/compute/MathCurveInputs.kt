@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.math.compute
 
+import com.lavacrafter.notes.math.MathCurveKind
 import com.lavacrafter.notes.math.MathCurvePoint
 import com.lavacrafter.plugin.math.CurveResult
 
@@ -27,8 +28,6 @@ internal data class MathCurveQuery(
         CurveResult.validateRequest(input, parameterMin, parameterMax, minX, maxX, minY, maxY, unitsPerPixelX, unitsPerPixelY, maxPoints, budgetMillis)
     }
 }
-
-internal enum class MathCurveKind(val parameter: String) { PARAMETRIC("t"), POLAR("θ"), IMPLICIT("") }
 
 /** Approximate geometry of the curve: runs of connected points (a point not connected starts a run). */
 internal data class MathCurveResult(

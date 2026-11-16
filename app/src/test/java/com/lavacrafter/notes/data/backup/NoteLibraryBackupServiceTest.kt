@@ -95,6 +95,31 @@ class NoteLibraryBackupServiceTest {
         targetNotesRoot.deleteRecursively()
     }
 
+    /** P7-B4: a curve source (v10) is restored and copied with its raw text, kind and typed range. */
+    @Test
+    fun curveSourceSurvivesLibraryBackupRestoreAndNoteCopy() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Curves", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val curve = GeoObject.Curve("r=2\\cos(3\\theta)", com.lavacrafter.notes.math.MathCurveKind.POLAR,
+            com.lavacrafter.notes.math.MathScalarInput("-\\pi", -Math.PI), com.lavacrafter.notes.math.MathScalarInput("\\pi", Math.PI))
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        store.write(file, MathSnapshot(widgets = listOf(MathWidget(id = 71, storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1, workspacePageId = 1, geoObjects = listOf(curve)).toSnapshot())))
+        val saved = store.read(file)!!
+        assertEquals(10, saved.version)
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        val restored = store.read(targetFiles.mathSnapshotFile(restoredId))!!
+        assertEquals(saved, restored)
+        assertEquals(curve, (restored.widgets.single().toMathWidget().geoObjects.single() as GeoObject.Curve).copy(metadata = null))
+        targetFiles.copyNoteFiles(restoredId, restoredId + 1)
+        assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
+    }
+
     @Test
     fun exactMathSourceAndUntouchedV7OriginalSurviveLibraryBackupAndRestore() = runBlocking {
         val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)

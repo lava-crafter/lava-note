@@ -173,20 +173,23 @@ class MathE2eDriver(
         runCatching { performScrollTo() }.getOrDefault(this)
 
     /** Focuses a field with a real tap, then replaces its text through the input connection. */
-    fun type(field: Int, text: String) {
-        tapNode(compose.onNodeWithText(label(field)).scrolledIntoView())
+    fun type(field: Int, text: String) = type(label(field), text)
+
+    /** [type] for a field whose label is formatted text (e.g. P7-B4's "t to"). */
+    fun type(fieldLabel: String, text: String) {
+        tapNode(compose.onNodeWithText(fieldLabel).scrolledIntoView())
         compose.waitForIdle()
         // A field in a dialog has its own window: the activity's decor view holds no focus then.
         var inActivity = false
         instrumentation.runOnMainSync { inActivity = compose.activity.window.decorView.findFocus() != null }
         if (!inActivity) {
-            compose.onNodeWithText(label(field)).performTextReplacement(text)
+            compose.onNodeWithText(fieldLabel).performTextReplacement(text)
             compose.waitForIdle()
             compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
             return
         }
         instrumentation.runOnMainSync {
-            val view = compose.activity.window.decorView.findFocus() ?: error("no focused view for ${label(field)}")
+            val view = compose.activity.window.decorView.findFocus() ?: error("no focused view for ${fieldLabel}")
             val connection = view.onCreateInputConnection(android.view.inputmethod.EditorInfo()) ?: error("no input connection")
             connection.beginBatchEdit()
             connection.performContextMenuAction(android.R.id.selectAll)
@@ -327,6 +330,29 @@ class MathE2eDriver(
             val live = overlay.mathWidgets.firstOrNull { it.id == widget.id } ?: widget
             val graph = live.geoObjects.firstNotNullOfOrNull { it as? com.lavacrafter.notes.math.GeoObject.FunctionGraph }
             result = graph?.let { overlay.preparedFunctions?.analysisFor(live, it) }
+        }
+        return result
+    }
+
+    /** The shown math page's widgets as the page holds them: (id, raw text of a curve or function). */
+    fun mathPageWidgets(): List<Pair<Long, String?>> {
+        var result = emptyList<Pair<Long, String?>>()
+        instrumentation.runOnMainSync {
+            result = mathOverlay().mathWidgets.map { w -> w.id to w.geoObjects.firstNotNullOfOrNull {
+                (it as? com.lavacrafter.notes.math.GeoObject.Curve)?.rawInput ?: (it as? com.lavacrafter.notes.math.GeoObject.FunctionGraph)?.rawInput } }
+        }
+        return result
+    }
+
+    /** Widgets (ids, top first) whose prepared geometry the math page hits at a screen point, with the hit radius in screen px. */
+    fun plottedHitsAt(at: Offset, radiusScreenPx: Float = 40f): List<Long> {
+        var result = emptyList<Long>()
+        instrumentation.runOnMainSync {
+            val overlay = mathOverlay()
+            val location = IntArray(2).also(overlay::getLocationOnScreen)
+            val document = overlay.viewportTransform.screenToDocument(Offset(at.x - location[0], at.y - location[1]))
+            val radius = radiusScreenPx / overlay.viewportTransform.safeScale
+            result = overlay.mathWidgets.reversed().filter { it.hitTestGeometry(document, radius, overlay.preparedFunctions) != null }.map { it.id }
         }
         return result
     }

@@ -252,6 +252,7 @@ class MathWorkspaceRepositoryTest {
             is GeoObject.LineSegment -> shape.copy(metadata = null)
             is GeoObject.Circle -> shape.copy(metadata = null)
             is GeoObject.FunctionGraph -> shape.copy(metadata = null)
+            is GeoObject.Curve -> shape.copy(metadata = null)
         }
     }
 

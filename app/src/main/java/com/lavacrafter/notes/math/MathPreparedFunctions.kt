@@ -22,6 +22,8 @@ internal data class MathFunctionGeometryKey(
     val left: Int, val top: Int, val right: Int, val bottom: Int,
     val contentScale: Int,
     val spacing: Int,
+    /** P7-B4: set for a curve, whose parameter range is in [domainStart]/[domainEnd]. */
+    val curveKind: MathCurveKind? = null,
 )
 
 internal fun MathWidget.functionGeometryKey(graph: GeoObject.FunctionGraph): MathFunctionGeometryKey {
@@ -35,6 +37,26 @@ internal fun MathWidget.functionGeometryKey(graph: GeoObject.FunctionGraph): Mat
         contentToDocumentScale().toBits(), graph.sampleSpacingPx.toBits())
 }
 
+/** P7-B4: a curve's key; the per-axis content scale is in [MathFunctionGeometryKey.spacing]. */
+internal fun MathWidget.curveGeometryKey(curve: GeoObject.Curve): MathFunctionGeometryKey {
+    val viewport = contentViewportOrDefault()
+    val matrix = FloatArray(9).also(transform::getValues).map(Float::toBits)
+    return MathFunctionGeometryKey(id, bounds.left.toBits(), bounds.top.toBits(), bounds.right.toBits(), bounds.bottom.toBits(),
+        matrix, rotationDegrees.toBits(),
+        curve.metadata?.sourceId.orEmpty(), curve.metadata?.id.orEmpty(),
+        curve.rawInput, curve.rawInput, curve.kind.parameter, GraphOrientation.Y_OF_X,
+        curve.parameterStart.projection.toBits(), curve.parameterEnd.projection.toBits(),
+        viewport.left.toBits(), viewport.top.toBits(), viewport.right.toBits(), viewport.bottom.toBits(),
+        contentToDocumentScale().toBits(), 0, curve.kind)
+}
+
+/** The key of a plotted object (a function graph or a curve), or null for other objects. */
+internal fun MathWidget.plottedGeometryKey(shape: GeoObject): MathFunctionGeometryKey? = when (shape) {
+    is GeoObject.FunctionGraph -> functionGeometryKey(shape)
+    is GeoObject.Curve -> curveGeometryKey(shape)
+    else -> null
+}
+
 /** A completed, host-owned render snapshot. It is not serialized into the mathematical source. */
 class MathPreparedFunctions internal constructor(
     private val geometries: Map<MathFunctionGeometryKey, MathPreparedFunction>,
@@ -42,21 +64,33 @@ class MathPreparedFunctions internal constructor(
     val engine: String?,
     /** P6-3: conditions and holes per function, when the plugin offers math2/6. */
     private val analyses: Map<MathFunctionGeometryKey, com.lavacrafter.notes.math.compute.MathFunctionAnalysis> = emptyMap(),
+    /** P7-B4: curves left undrawn because the math plugin does not offer curves (math2/7); their text is kept. */
+    private val unsupportedCurves: Set<MathFunctionGeometryKey> = emptySet(),
 ) {
     val functionCount: Int get() = geometries.size
-    internal fun geometryFor(widget: MathWidget, graph: GeoObject.FunctionGraph): MathComputedGeometry? =
-        geometries[widget.functionGeometryKey(graph)]?.geometry
+    val unsupportedCurveCount: Int get() = unsupportedCurves.size
+    /** A function graph's or curve's geometry for this view, or null. */
+    internal fun geometryFor(widget: MathWidget, shape: GeoObject): MathComputedGeometry? =
+        widget.plottedGeometryKey(shape)?.let { geometries[it]?.geometry }
 
-    internal fun hitTest(widget: MathWidget, graph: GeoObject.FunctionGraph, point: androidx.compose.ui.geometry.Offset, tolerance: Float): Boolean {
-        val entry = geometries[widget.functionGeometryKey(graph)] ?: return false
+    /** The curve was prepared but the plugin cannot draw curves: not drawn, never an error. */
+    internal fun curveUnsupported(widget: MathWidget, curve: GeoObject.Curve): Boolean = widget.curveGeometryKey(curve) in unsupportedCurves
+
+    internal fun hitTest(widget: MathWidget, shape: GeoObject, point: androidx.compose.ui.geometry.Offset, tolerance: Float): Boolean {
+        val entry = widget.plottedGeometryKey(shape)?.let { geometries[it] } ?: return false
         return entry.geometry.hitTest(widget, point.x, point.y, tolerance, entry.viewport)
     }
+
+    /** Distance from [point] to the nearest plotted object of [widget] within [tolerance], or null. */
+    internal fun plottedDistance(widget: MathWidget, point: androidx.compose.ui.geometry.Offset, tolerance: Float): Double? =
+        widget.geoObjects.mapNotNull { shape -> widget.plottedGeometryKey(shape)?.let { geometries[it] }
+            ?.let { it.geometry.distance(widget, point.x, point.y, tolerance, it.viewport) } }.minOrNull()
 
     internal fun analysisFor(widget: MathWidget, graph: GeoObject.FunctionGraph): com.lavacrafter.notes.math.compute.MathFunctionAnalysis? =
         analyses[widget.functionGeometryKey(graph)]
 
-    internal fun labelPoint(widget: MathWidget, graph: GeoObject.FunctionGraph, viewport: RectF): androidx.compose.ui.geometry.Offset? =
-        geometryFor(widget, graph)?.visiblePoint(viewport)
+    internal fun labelPoint(widget: MathWidget, shape: GeoObject, viewport: RectF): androidx.compose.ui.geometry.Offset? =
+        geometryFor(widget, shape)?.visiblePoint(viewport)
 
     companion object {
         val Empty = MathPreparedFunctions(emptyMap(), 0, null)

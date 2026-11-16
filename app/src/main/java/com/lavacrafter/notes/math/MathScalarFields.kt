@@ -73,12 +73,16 @@ internal fun MathEditorRequest.scalarProjections(): Map<String, Double> = mapOf(
     "axisEndY" to axisEnd?.y,
 ).filterValues { it != null }.mapValues { it.value!! }
 
+internal const val CURVE_START_FIELD = "curveStart"
+internal const val CURVE_END_FIELD = "curveEnd"
+
 internal fun numericFieldNames(operation: MathEditorOperation, pointMode: MathPointDefinitionMode,
-    lineMode: MathLineDefinitionMode, circleMode: MathCircleDefinitionMode): Set<String> {
+    lineMode: MathLineDefinitionMode, circleMode: MathCircleDefinitionMode, curveRange: Boolean = false): Set<String> {
     val search = setOf("guessX", "guessY", "searchStartValue", "searchEndValue", "searchRadius")
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> setOf("frameWidth", "frameHeight")
-        MathEditorOperation.FUNCTION -> emptySet()
+        // P7-B4: a parametric or polar curve's parameter range.
+        MathEditorOperation.FUNCTION -> if (curveRange) setOf(CURVE_START_FIELD, CURVE_END_FIELD) else emptySet()
         MathEditorOperation.POINT -> setOf("pointX", "pointY") + if (pointMode == MathPointDefinitionMode.INTERSECTION) search else emptySet()
         MathEditorOperation.LINE -> setOf("lineStartX", "lineStartY", "lineEndX", "lineEndY") +
             if (lineMode == MathLineDefinitionMode.ANGLE) setOf("lineAngleDegrees", "lineLengthInput") else emptySet()

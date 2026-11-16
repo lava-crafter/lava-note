@@ -125,6 +125,8 @@ data class MathEditorRequest(
     val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
     val numericInputsReady: Boolean = true,
     val preparedGraph: PreparedGraphInput? = null,
+    /** P7-B4: set when the plugin read [expression] as a curve; the range is in [scalarInputs]. */
+    val preparedCurve: PreparedCurveInput? = null,
 )
 
 fun MathEditorRequest.toDependencySpec(
@@ -179,7 +181,9 @@ fun MathEditorRequest.toDependencySpec(
         axisEndY = axisEnd?.y,
         selectedWidgetId = selectedWidgetIndex?.let { selectedId -> sourceWidgetIds.getOrNull(selectedId) } ?: selectedWidgetIds.firstOrNull(),
         selectedWidgetIds = selectedWidgetIds,
-        sourceWidgetIds = if (selectedWidgetIds.isNotEmpty()) selectedWidgetIds else sourceWidgetIds,
+        // Functions and pages have no sources, whatever was selected when they were made.
+        sourceWidgetIds = if (operation == MathEditorOperation.FUNCTION || operation == MathEditorOperation.NEW_PAGE) emptyList()
+            else if (selectedWidgetIds.isNotEmpty()) selectedWidgetIds else sourceWidgetIds,
         colorArgb = colorArgb,
         scalarInputs = scalarInputs,
     )
@@ -477,6 +481,21 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.FUNCTION -> {
+            if (request.preparedCurve != null && request.preparedGraph == null) {
+                if (!request.preparedCurve.matches(request.expression)) return emptyList()
+                val start = request.scalarInputs[CURVE_START_FIELD] ?: DefaultCurveStart
+                val end = request.scalarInputs[CURVE_END_FIELD] ?: DefaultCurveEnd
+                if (request.preparedCurve.kind != MathCurveKind.IMPLICIT && !validCurveRange(start.projection, end.projection)) return emptyList()
+                return listOf(
+                    createMathCurveWidget(request.expression, request.preparedCurve.kind, start, end, request.label, pageIndex, dependencySpec).copy(
+                        gridVisible = request.gridVisible,
+                        axisVisible = request.axisVisible,
+                        measurementDisplayMode = request.measurementDisplayMode,
+                        showMeasurements = false,
+                        backgroundColor = android.graphics.Color.TRANSPARENT
+                    )
+                )
+            }
             if (request.preparedGraph != null && !request.preparedGraph.matches(request.expression, request.variableName)) return emptyList()
             // Only an input the math plugin has interpreted can become a function; there is no host parser fallback.
             val parsed = request.preparedGraph?.graph ?: return emptyList()
@@ -684,6 +703,7 @@ internal fun GeoObject.primaryColor(): Int = when (this) {
     is GeoObject.LineSegment -> color
     is GeoObject.Circle -> color
     is GeoObject.FunctionGraph -> color
+    is GeoObject.Curve -> color
 }
 
 internal fun GeoObject.withPrimaryColor(colorArgb: Int): GeoObject = when (this) {
@@ -691,6 +711,7 @@ internal fun GeoObject.withPrimaryColor(colorArgb: Int): GeoObject = when (this)
     is GeoObject.LineSegment -> copy(color = colorArgb)
     is GeoObject.Circle -> copy(color = colorArgb)
     is GeoObject.FunctionGraph -> copy(color = colorArgb)
+    is GeoObject.Curve -> copy(color = colorArgb)
 }
 
 private fun widgetFromDocumentObject(
@@ -844,7 +865,7 @@ private fun MathWidget.inferredMathEditorOperation(): MathEditorOperation {
         is GeoObject.Point -> MathEditorOperation.POINT
         is GeoObject.LineSegment -> MathEditorOperation.LINE
         is GeoObject.Circle -> MathEditorOperation.CIRCLE
-        is GeoObject.FunctionGraph -> MathEditorOperation.FUNCTION
+        is GeoObject.FunctionGraph, is GeoObject.Curve -> MathEditorOperation.FUNCTION
         null -> MathEditorOperation.NEW_PAGE
     }
 }
@@ -1010,7 +1031,7 @@ private fun collectAnchorPoints(objects: List<GeoObject>): List<MathPoint> {
                 points += MathPoint(objectItem.centerX, objectItem.centerY)
                 points += MathPoint(objectItem.centerX + objectItem.radius, objectItem.centerY)
             }
-            is GeoObject.FunctionGraph -> Unit
+            is GeoObject.FunctionGraph, is GeoObject.Curve -> Unit
         }
     }
     return points
@@ -1047,7 +1068,7 @@ private fun MathWidget.withTransformRecipes(sources: List<GeoObject>, transform:
             is GeoObject.LineSegment -> listOf(transform(source.startX, source.startY, listOf("startX", "startY")),
                 transform(source.endX, source.endY, listOf("endX", "endY")))
             is GeoObject.Circle -> listOf(transform(source.centerX, source.centerY, listOf("centerX", "centerY")))
-            is GeoObject.FunctionGraph -> emptyList()
+            is GeoObject.FunctionGraph, is GeoObject.Curve -> emptyList()
         }
     }
     var index = 0

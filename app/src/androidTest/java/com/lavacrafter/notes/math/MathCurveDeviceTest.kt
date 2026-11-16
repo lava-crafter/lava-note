@@ -2,7 +2,6 @@ package com.lavacrafter.notes.math
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.lavacrafter.notes.math.compute.MathCurveKind
 import com.lavacrafter.notes.math.compute.MathCurveQuery
 import com.lavacrafter.notes.math.compute.MathFunctionStatus
 import com.lavacrafter.notes.math.compute.MathInputClient

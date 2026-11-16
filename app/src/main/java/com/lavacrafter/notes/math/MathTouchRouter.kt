@@ -132,10 +132,31 @@ class MathTouchRouter(
 
             val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
-                return geometryTarget
+                val nearest = nearestPlottedIndex(widgets, widgetIndex, point, effectiveHitRadius)
+                return if (nearest == widgetIndex) geometryTarget else MathWidgetPickTarget.Widget(widgets[nearest].id)
             }
         }
         return null
+    }
+
+    /**
+     * P7-B4: curves and function graphs overlap and the touch radius is generous; when the widget hit
+     * first holds only plotted objects, the nearest plotted curve under the radius is taken instead of
+     * the topmost one (a tap on a circle must not open the rose petal next to it).
+     */
+    private fun nearestPlottedIndex(widgets: List<MathWidget>, hitIndex: Int, point: Offset, radius: Float): Int {
+        val functions = functionGeometryProvider() ?: return hitIndex
+        fun plottedOnly(widget: MathWidget) = !widget.isEmbedWidget() && widget.geoObjects.isNotEmpty() && widget.geoObjects.all { it.isPlotted() }
+        if (!plottedOnly(widgets[hitIndex])) return hitIndex
+        var best = hitIndex
+        var bestDistance = functions.plottedDistance(widgets[hitIndex], point, radius) ?: return hitIndex
+        for (index in hitIndex - 1 downTo 0) {
+            val widget = widgets[index]
+            if (!plottedOnly(widget)) continue
+            val distance = functions.plottedDistance(widget, point, radius) ?: continue
+            if (distance < bestDistance) { best = index; bestDistance = distance }
+        }
+        return best
     }
 
     fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
@@ -285,6 +306,10 @@ class MathTouchRouter(
             }
 
             val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius, functionGeometryProvider())
+            if (geometryTarget is MathWidgetPickTarget.Widget) {
+                val nearest = nearestPlottedIndex(widgets, widgetIndex, documentPoint, effectiveHitRadius)
+                if (nearest != widgetIndex) return nearest to (MathWidgetFrameHandle.NONE to null)
+            }
             if (geometryTarget != null) {
                 return widgetIndex to when (geometryTarget) {
                     is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null

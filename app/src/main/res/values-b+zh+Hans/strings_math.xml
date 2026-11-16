@@ -246,4 +246,12 @@
     <string name="math_coordinates_reset">默认</string>
     <string name="math_coordinates_apply">应用</string>
     <string name="math_coordinates_save_failed">坐标系未保存</string>
+    <string name="math_curve_needs_plugin_update">曲线需要更新的数学插件 · 已保留原文</string>
+    <string name="math_curve_validated_parametric">参数曲线（t）已验证 · 绘图数值为近似值</string>
+    <string name="math_curve_validated_polar">极坐标曲线 r(θ) 已验证 · 绘图数值为近似值</string>
+    <string name="math_curve_validated_implicit">隐式曲线已验证 · 绘图数值为近似值</string>
+    <string name="math_curve_range_start">%1$s 起点</string>
+    <string name="math_curve_range_end">%1$s 终点</string>
+    <string name="math_curve_range_invalid">范围须从小到大，且在±10⁶以内</string>
+    <string name="math_curve_settings">曲线设置</string>
 </resources>

@@ -646,7 +646,7 @@ internal class BranchPageStore(
     private fun readMath(directory: File): List<MathWidget> {
         val file = File(directory, "math.bin")
         onFileRead?.invoke(file)
-        return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9))) {
+        return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10))) {
             is SnapshotReadResult.Present -> result.value.widgets.map { it.toMathWidget() }
             SnapshotReadResult.Missing -> emptyList()
             is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page math ${result.version}")

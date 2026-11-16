@@ -292,6 +292,28 @@ fun createMathFunctionWidget(
     return widget.appendObject(graph, expandViewport = false)
 }
 
+/** P7-B4: a curve the math plugin recognized ([kind]) from [input]; drawn on the page like a function. */
+fun createMathCurveWidget(
+    input: String,
+    kind: MathCurveKind,
+    parameterStart: MathScalarInput = DefaultCurveStart,
+    parameterEnd: MathScalarInput = DefaultCurveEnd,
+    label: String? = null,
+    pageIndex: Int = 0,
+    dependency: MathWidgetDependencySpec? = null,
+): MathWidget {
+    val widget = createMathPageWidget(
+        center = Offset.Zero,
+        frameWidthPx = FUNCTION_PLANE_SIZE_PX,
+        frameHeightPx = FUNCTION_PLANE_SIZE_PX,
+        pageIndex = pageIndex,
+        label = label,
+        interactionMode = MathWidgetInteractionMode.FUNCTION,
+        dependency = dependency
+    )
+    return widget.appendObject(GeoObject.Curve(input, kind, parameterStart, parameterEnd, label = label), expandViewport = false)
+}
+
 fun addObjectToWidget(widget: MathWidget, geoObject: GeoObject, autoExpandViewport: Boolean = true): MathWidget {
     return widget.appendObject(geoObject, expandViewport = autoExpandViewport)
 }

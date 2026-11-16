@@ -392,7 +392,44 @@ sealed class GeoObject {
 
         override fun transformedBy(matrix: Matrix): GeoObject = this
     }
+
+    /**
+     * P7-B4: a parametric `(x(t), y(t))`, polar `r = f(θ)` or implicit `F(x, y) = G(x, y)` curve. The raw
+     * text is the only mathematical source; [kind] is the math plugin's reading of it (math2/7), kept so
+     * the editor shows the right range fields without asking the plugin. The parameter range applies to
+     * parametric and polar curves; its typed text is kept for editing. Geometry is prepared per view by
+     * the plugin and never stored.
+     */
+    data class Curve(
+        val rawInput: String,
+        val kind: MathCurveKind,
+        val parameterStart: MathScalarInput = DefaultCurveStart,
+        val parameterEnd: MathScalarInput = DefaultCurveEnd,
+        val strokeWidth: Float = 4f,
+        val color: Int = Color.BLACK,
+        val alpha: Float = 1f,
+        val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
+    ) : GeoObject() {
+        init {
+            require(rawInput.isNotBlank())
+            require(kind == MathCurveKind.IMPLICIT || validCurveRange(parameterStart.projection, parameterEnd.projection)) { "Invalid curve range" }
+        }
+    }
 }
+
+/** P7-B4: the curve kinds the math plugin recognizes (math2/7), with the parameter each one takes. */
+enum class MathCurveKind(val parameter: String) { PARAMETRIC("t"), POLAR("θ"), IMPLICIT("") }
+
+val DefaultCurveStart = MathScalarInput("0", 0.0)
+val DefaultCurveEnd = MathScalarInput("2\\pi", 2 * Math.PI)
+
+/** The range the curve contract accepts (CurveResult.validateRequest): ordered and within ±1e6. */
+fun validCurveRange(start: Double, end: Double): Boolean =
+    start.isFinite() && end.isFinite() && start < end && kotlin.math.abs(start) <= 1e6 && kotlin.math.abs(end) <= 1e6
+
+/** Function graphs and curves: drawn from geometry the math plugin prepares for the view. */
+fun GeoObject.isPlotted(): Boolean = this is GeoObject.FunctionGraph || this is GeoObject.Curve
 
 data class MathWidgetFramePositions(
     val topLeft: Offset,
@@ -740,7 +777,7 @@ data class MathWidget(
                     }
                 }
 
-                is GeoObject.FunctionGraph -> {
+                is GeoObject.FunctionGraph, is GeoObject.Curve -> {
                     if (functions?.hitTest(this, geoObject, point, hitRadiusPx) == true) {
                         return MathWidgetPickTarget.Widget(widgetId = id)
                     }
@@ -830,12 +867,14 @@ data class MathWidget(
             is GeoObject.LineSegment -> geoObject.label
             is GeoObject.Circle -> geoObject.label
             is GeoObject.FunctionGraph -> geoObject.label
+            is GeoObject.Curve -> geoObject.label
         }
         return explicit?.takeIf { it.isNotBlank() } ?: when (geoObject) {
             is GeoObject.Point -> "Point${index + 1}"
             is GeoObject.LineSegment -> "Line${index + 1}"
             is GeoObject.Circle -> "Circle${index + 1}"
             is GeoObject.FunctionGraph -> "Graph${index + 1}"
+            is GeoObject.Curve -> "Curve${index + 1}"
         }
     }
 }
@@ -858,7 +897,7 @@ fun MathWidget.measurementDisplayWidgets(): List<MathWidget> {
 
 internal fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
     val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
+        geoObject.isPlotted() ||
             (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
     }
     return rendersBeyondStoredBounds &&
@@ -927,6 +966,7 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
             fillAlpha = (fillAlpha * clampedScale).coerceIn(0f, 1f)
         )
         is GeoObject.FunctionGraph -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
+        is GeoObject.Curve -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
     }
 }
 
@@ -935,7 +975,7 @@ fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
     val hasPoint = geoObjects.any { it is GeoObject.Point }
     val hasLine = geoObjects.any { it is GeoObject.LineSegment }
     val hasCircle = geoObjects.any { it is GeoObject.Circle }
-    val hasFunction = geoObjects.any { it is GeoObject.FunctionGraph }
+    val hasFunction = geoObjects.any { it.isPlotted() }
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
         backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,

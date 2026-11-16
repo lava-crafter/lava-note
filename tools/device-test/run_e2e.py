@@ -54,7 +54,7 @@ GROUPS = {
     "math": [N + f"math.{c}" for c in (
         "MathConstructionSolveDeviceTest", "MathEditorSelectionSyncDeviceTest", "MathExactConstraintsDeviceTest",
         "MathExactGeometryDeviceTest", "MathExactLabelsScreenDeviceTest", "MathExactSixExamplesDeviceTest",
-        "MathFunctionAnalysisDeviceTest", "MathFunctionHoleExportDeviceTest", "MathAdaptiveSamplingDeviceTest", "MathCurveDeviceTest",
+        "MathFunctionAnalysisDeviceTest", "MathFunctionHoleExportDeviceTest", "MathAdaptiveSamplingDeviceTest", "MathCurveDeviceTest", "MathCurveExportDeviceTest",
         "MathFunctionColdExportDeviceTest", "MathFunctionInputDeviceTest", "MathInputClientDeviceTest",
         "MathLiveFunctionDeviceTest", "MathMigrationBaselineDeviceTest", "MathNumericEditorDeviceTest",
         "MathPageNavigationDeviceTest", "MathPaperDeviceIntegrationTest")] +
@@ -66,7 +66,8 @@ GROUPS = {
         "ProductionEntry", "EmbedProduction", "SplitPane", "UndoRedo", "Lifecycle", "DataLifecycle", "HighFrequency")],
     "c4": ["MainActivityMathInputE2eTest"],
     "p6": ["MainActivityMathFunctionHoleE2eTest"],
-    "p7": ["MainActivityMathPiecewiseE2eTest", "MainActivityNotePageMathE2eTest", "MainActivityMathCoordinatesE2eTest"],
+    "p7": ["MainActivityMathPiecewiseE2eTest", "MainActivityNotePageMathE2eTest", "MainActivityMathCoordinatesE2eTest",
+           "MainActivityMathCurveE2eTest"],
     # Without the plugin installed; it is reinstalled afterwards.
     "absent": ["@uninstall-plugin"] + [N + c for c in (
         "pluginpoc.MathPluginAbsentDeviceTest", "math.MathFunctionOfflineDeviceTest", "math.MathNumericEditorOfflineDeviceTest",

@@ -19,7 +19,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
 
     private fun readRaw(file: File): MathSnapshot? = when (
-        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9))
+        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10))
     ) {
         SnapshotReadResult.Missing -> null
         is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
@@ -69,13 +69,15 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                 is GeoObject.LineSegment -> shape.copy(metadata = metadata)
                 is GeoObject.Circle -> shape.copy(metadata = metadata)
                 is GeoObject.FunctionGraph -> shape.copy(metadata = metadata)
+                is GeoObject.Curve -> shape.copy(metadata = metadata, parameterStart = shape.parameterStart.copy(calculationJson = null),
+                    parameterEnd = shape.parameterEnd.copy(calculationJson = null))
             }.toPreciseSnapshot()
         }, preciseDependency = widget.preciseDependency?.let { dependency -> dependency.copy(
             scalarInputs = dependency.scalarInputs.mapValues { it.value.copy(calculationJson = null) }) })
     }
 
     private fun canonical(snapshot: MathSnapshot, legacyHash: String): MathSnapshot {
-        require(snapshot.version in setOf(7, 8, 9))
+        require(snapshot.version in setOf(7, 8, 9, 10))
         require(snapshot.sourceRevision >= 0)
         val sourceId = snapshot.sourceId.ifEmpty {
             require(legacyHash.isNotEmpty()) { "Math source identity is missing" }
@@ -96,7 +98,8 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                 val id = prior?.id?.takeIf { owned }
                     ?: UUID.nameUUIDFromBytes("$sourceId/$widgetId/$index".toByteArray(Charsets.UTF_8)).toString()
                 require(UUID.fromString(id).toString() == id && seenObjects.add(id)) { "Duplicate math object identity" }
-                val rawInputs = if (shape is GeoObject.FunctionGraph)
+                val rawInputs = if (shape is GeoObject.Curve) prior?.rawInputs.orEmpty() + ("expression" to shape.rawInput)
+                    else if (shape is GeoObject.FunctionGraph)
                     prior?.rawInputs.orEmpty() + ("expression" to (shape.rawInput ?: widget.preciseDependency?.takeIf { it.operation == com.lavacrafter.notes.math.MathEditorOperation.FUNCTION }?.expression
                         ?: widget.dependency?.takeIf { it.operation == com.lavacrafter.notes.math.MathEditorOperation.FUNCTION }?.expression ?: shape.expression))
                     else prior?.rawInputs.orEmpty()
@@ -118,6 +121,9 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                     is GeoObject.LineSegment -> shape.copy(metadata = metadata)
                     is GeoObject.Circle -> shape.copy(metadata = metadata)
                     is GeoObject.FunctionGraph -> shape.copy(metadata = metadata)
+                    is GeoObject.Curve -> shape.copy(metadata = metadata,
+                        parameterStart = shape.parameterStart.normalized(shape.parameterStart.projection, snapshot.sourceRevision),
+                        parameterEnd = shape.parameterEnd.normalized(shape.parameterEnd.projection, snapshot.sourceRevision))
                 }
             }
             val dependency = widget.preciseDependency?.let { definition ->
@@ -128,7 +134,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
             }
             widget.copy(id = widgetId, preciseGeoObjects = updated.map { it.toPreciseSnapshot() }, preciseDependency = dependency)
         }
-        return snapshot.copy(version = 9, sourceId = sourceId, widgets = widgets, legacySourceSha256 = legacyHash)
+        return snapshot.copy(version = requiredMathSourceVersion(widgets), sourceId = sourceId, widgets = widgets, legacySourceSha256 = legacyHash)
     }
 
     private fun retainOriginal(file: File, bytes: ByteArray, version: Int = 7) {
