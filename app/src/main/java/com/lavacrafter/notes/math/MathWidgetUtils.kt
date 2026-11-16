@@ -6,13 +6,18 @@ import com.lavacrafter.notes.math.MathWidget
 data class MathDependencyRebuild(val rebuilt: Boolean, val pending: Set<MathSolveProblem> = emptySet())
 
 /**
- * Utility to rebuild math widgets that depend on changed source widget ids.
- * Pulled out from CanvasScreen to reduce composable file size and allow reuse.
+ * Rebuilds the math widgets that depend on changed source widget ids.
  *
- * A group whose construction needs function solving that [solver] has not finished, or that only
- * timed out or could not reach the plugin, keeps its previous widgets untouched (neither moved nor
- * removed). Unfinished problems are returned as pending so the caller can compute them and rebuild
- * the same ids again.
+ * A group whose construction needs function solving that [solver] has not finished keeps its previous
+ * widgets untouched and the problems are returned as pending, so the caller can compute them and
+ * rebuild the same ids again. One that only timed out or could not reach the plugin keeps its
+ * previous widgets, marked [MathWidget.outdated] (shown faded).
+ *
+ * P7-C1: a construction without a result is kept, marked undefined ([MathUndefinedReason]): not
+ * drawn, not hit, not a source for others. Its dependents become undefined too, and a later rebuild
+ * that has a result (the source moved back) restores the same widgets. Dependency groups that form a
+ * cycle are marked [MathUndefinedReason.CYCLE] and never rebuilt (the editor cannot make a cycle; it
+ * can only come from stored data).
  */
 fun rebuildDependentMathWidgets(
     widgets: MutableList<MathWidget>,
@@ -37,11 +42,17 @@ fun rebuildDependentMathWidgets(
     var dirtySourceIds = changedWidgetIds.toMutableSet()
     var didRebuild = false
     val pending = linkedSetOf<MathSolveProblem>()
+    val cyclic = markMathDependencyCycles(widgets)
+    if (cyclic) didRebuild = true
 
     repeat(16) {
         if (dirtySourceIds.isEmpty()) return MathDependencyRebuild(didRebuild, pending)
 
         val snapshot = widgets.toList()
+        val presentIds = snapshot.map { it.id }.toSet()
+        val undefinedIds = snapshot.filter { !it.isDefined }.map { it.id }.toSet()
+        // Undefined widgets stay in place (selection is by id) but offer nothing to build from.
+        val buildable = snapshot.map { if (it.isDefined) it else it.copy(geoObjects = emptyList()) }
         val dependencyGroups = snapshot.withIndex()
             .mapNotNull { indexedWidget ->
                 indexedWidget.value.dependency?.let { dependency -> indexedWidget.index to dependency }
@@ -52,6 +63,7 @@ fun rebuildDependentMathWidgets(
             .groupBy({ it.second.groupId }, { it.first to it.second })
             .values
             .map { group -> group.sortedBy { it.first } }
+            .filter { group -> group.none { (index, _) -> snapshot[index].undefinedReason == MathUndefinedReason.CYCLE } }
             .filter { group ->
                 group.any { (_, dependency) ->
                     dependency.sourceWidgetIds.any { sourceWidgetId -> sourceWidgetId in dirtySourceIds }
@@ -69,36 +81,45 @@ fun rebuildDependentMathWidgets(
             val recorder = solver.recorder(transient)
             val rebuiltWidgets = buildMathWidgetsFromDependency(
                 dependency = dependency,
-                widgets = snapshot,
+                widgets = buildable,
                 pageIndex = oldWidgets.firstOrNull()?.pageIndex ?: 0,
                 solver = recorder,
             )
             // Keep the previous widgets until every needed answer is known; a timeout or a missing
             // plugin is not evidence that the construction no longer exists.
-            if (recorder.missing.isNotEmpty() || recorder.blocked.isNotEmpty()) {
+            if (recorder.missing.isNotEmpty()) {
                 pending += recorder.missing
                 return@forEach
             }
-
-            oldIndices.sortedDescending().forEach { index ->
-                widgets.removeAt(index)
-            }
-
-            if (rebuiltWidgets.isEmpty()) {
-                nextDirtyIds.addAll(oldWidgets.map { it.id })
+            if (recorder.blocked.isNotEmpty()) {
+                oldIndices.forEach { index -> widgets[index] = widgets[index].copy(outdated = true) }
                 didRebuild = true
                 return@forEach
             }
 
-            val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
-                preserveRebuiltWidget(widget, oldWidgets.getOrNull(index))
+            val sources = dependency.sourceWidgetIds
+            val reason = when {
+                sources.any { it !in presentIds } -> MathUndefinedReason.SOURCE_MISSING
+                sources.any { it in undefinedIds } -> MathUndefinedReason.SOURCE_UNDEFINED
+                else -> MathUndefinedReason.NO_RESULT
+            }
+            fun undefined(widget: MathWidget, why: MathUndefinedReason = reason): MathWidget {
+                // Only a change of state is news for the dependents (keeps the rounds finite).
+                if (widget.undefinedReason != why || widget.outdated) nextDirtyIds += widget.id
+                return widget.copy(undefinedReason = why, outdated = false)
             }
 
-            widgets.addAll(oldIndices.first(), preservedWidgets)
-            nextDirtyIds.addAll(preservedWidgets.map { it.id })
-            if (oldWidgets.size > preservedWidgets.size) {
-                nextDirtyIds.addAll(oldWidgets.drop(preservedWidgets.size).map { it.id })
+            val preservedWidgets = rebuiltWidgets.mapIndexed { index, widget ->
+                preserveRebuiltWidget(widget, oldWidgets.getOrNull(index)).copy(undefinedReason = null, outdated = false)
             }
+            // A construction with fewer results than before (one of two crossings is gone) keeps the
+            // others as undefined instead of deleting them.
+            val replacement = preservedWidgets + oldWidgets.drop(preservedWidgets.size).map {
+                undefined(it, if (preservedWidgets.isEmpty()) reason else MathUndefinedReason.NO_RESULT)
+            }
+            oldIndices.sortedDescending().forEach { index -> widgets.removeAt(index) }
+            widgets.addAll(oldIndices.first().coerceAtMost(widgets.size), replacement)
+            nextDirtyIds.addAll(preservedWidgets.map { it.id })
             didRebuild = true
         }
 
@@ -106,4 +127,34 @@ fun rebuildDependentMathWidgets(
     }
 
     return MathDependencyRebuild(didRebuild, pending)
+}
+
+/**
+ * P7-C1: marks every widget of a dependency group whose sources lead back to the group (a cycle) as
+ * [MathUndefinedReason.CYCLE]; returns whether anything was marked.
+ */
+fun markMathDependencyCycles(widgets: MutableList<MathWidget>): Boolean {
+    val groupOf = widgets.mapNotNull { widget -> widget.dependency?.let { widget.id to it.groupId } }.toMap()
+    val sourcesOf = widgets.mapNotNull { it.dependency }.groupBy { it.groupId }
+        .mapValues { (_, specs) -> specs.flatMap { it.sourceWidgetIds }.mapNotNull(groupOf::get).toSet() }
+    val onCycle = mutableSetOf<Long>()
+    // Depth-first search for each group: does a path of sources come back to it?
+    for (start in sourcesOf.keys) {
+        val seen = mutableSetOf<Long>()
+        val stack = ArrayDeque(sourcesOf[start].orEmpty())
+        while (stack.isNotEmpty()) {
+            val next = stack.removeLast()
+            if (next == start) { onCycle += start; break }
+            if (seen.add(next)) stack.addAll(sourcesOf[next].orEmpty())
+        }
+    }
+    var marked = false
+    widgets.indices.forEach { index ->
+        val widget = widgets[index]
+        if (widget.dependency?.groupId in onCycle && widget.undefinedReason != MathUndefinedReason.CYCLE) {
+            widgets[index] = widget.copy(undefinedReason = MathUndefinedReason.CYCLE, outdated = false)
+            marked = true
+        }
+    }
+    return marked
 }

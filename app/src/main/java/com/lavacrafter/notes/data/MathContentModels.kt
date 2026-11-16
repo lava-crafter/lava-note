@@ -107,6 +107,8 @@ data class MathWidgetData(
     val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
     val preciseDependency: MathWidgetDependencySpec? = null,
     val rotationDegrees: Float = 0f,
+    /** P7-C1 (source v10): an undefined construction. Last field (ProtoBuf numbering). */
+    val undefinedReason: com.lavacrafter.notes.math.MathUndefinedReason? = null,
 )
 
 /** Version-7 wire shape. Do not reorder or change these Float fields. */
@@ -258,9 +260,12 @@ sealed class PreciseMathGeoObjectData {
     ) : PreciseMathGeoObjectData()
 }
 
-/** P7-B4: the oldest source version that holds these widgets; curves need v10 (older apps refuse rather than misread). */
+/**
+ * The oldest source version that holds these widgets: curves (P7-B4) and undefined constructions
+ * (P7-C1) need v10, so older apps refuse rather than misread (draw a stale undefined object).
+ */
 internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int =
-    if (widgets.any { widget -> widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.Curve } }) 10 else 9
+    if (widgets.any { widget -> widget.undefinedReason != null || widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.Curve } }) 10 else 9
 
 fun MathWidget.toSnapshot(): MathWidgetData {
     return MathWidgetData(
@@ -293,6 +298,7 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         workspacePageId = workspacePageId,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds,
+        undefinedReason = undefinedReason,
     )
 }
 
@@ -331,6 +337,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         workspacePageId = workspacePageId?.takeIf { it > 0L },
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
         embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),
+        undefinedReason = undefinedReason,
     )
 }
 

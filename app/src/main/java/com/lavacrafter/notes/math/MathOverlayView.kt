@@ -410,7 +410,7 @@ class MathOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         try {
             widgets.forEachIndexed { index, widget ->
-                if (widget.id in hiddenWidgetIds) {
+                if (widget.id in hiddenWidgetIds || !widget.isDefined) {
                     return@forEachIndexed
                 }
                 val isSelected = index == selectedWidgetIndex

@@ -111,8 +111,11 @@ class MathWidgetRenderer(
         zoom: Float,
         visibleDocumentRect: RectF? = null
     ) {
+        // P7-C1: an undefined construction is not drawn anywhere (page, canvas, preview, PDF).
+        if (!widget.isDefined) return
         CanvasPerformanceMetrics.recordMathRendererEntry()
-        val bodySaveCount = canvas.save()
+        // A timed-out rebuild shows the last result faded.
+        val bodySaveCount = if (widget.outdated) canvas.saveLayerAlpha(null, 115) else canvas.save()
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
@@ -234,6 +237,7 @@ class MathWidgetRenderer(
          */
         showDocumentLabels: Boolean = false,
     ) {
+        if (!widget.isDefined) return
         drawFrame(canvas, widget, zoom, selected, showWidgetChrome)
         if (showAnchors || selected) {
             drawAnchors(canvas, widget, zoom)

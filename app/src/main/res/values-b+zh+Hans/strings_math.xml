@@ -254,4 +254,13 @@
     <string name="math_curve_range_end">%1$s 终点</string>
     <string name="math_curve_range_invalid">范围须从小到大，且在±10⁶以内</string>
     <string name="math_curve_settings">曲线设置</string>
+    <string name="math_undefined_chip">%1$d 个未定义</string>
+    <string name="math_undefined_title">未定义的对象</string>
+    <string name="math_undefined_hint">它们不显示；所依赖的对象恢复后会自动重新出现。</string>
+    <string name="math_undefined_no_result">构造没有结果（例如直线不再与圆相交）</string>
+    <string name="math_undefined_source_missing">所依赖的对象已删除</string>
+    <string name="math_undefined_source_undefined">所依赖的对象未定义</string>
+    <string name="math_undefined_cycle">依赖形成循环</string>
+    <string name="math_outdated_reason">计算超时 · 显示上次结果</string>
+    <string name="math_close">关闭</string>
 </resources>

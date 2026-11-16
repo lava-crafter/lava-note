@@ -139,17 +139,20 @@ class MathGraphSolvingTest {
             assertTrue(blocked.pending.isEmpty())
             assertEquals(2, widgets.size)
             assertEquals(MathPoint(1.0, 0.0), widgets[1].firstPointDocumentMathPointOrNull())
+            assertTrue("shown faded as the last result", widgets[1].outdated)
         }
 
         cache.put(problem, ready(MathPoint(3.0, 0.0)))
         assertTrue(rebuildDependentMathWidgets(widgets, setOf(1L), cache).let { it.rebuilt && it.pending.isEmpty() })
         assertEquals(2L, widgets[1].id)
         assertEquals(MathPoint(3.0, 0.0), widgets[1].firstPointDocumentMathPointOrNull())
+        assertFalse(widgets[1].outdated)
 
-        // A computed "no zero here" removes the dependent exactly as before.
+        // A computed "no zero here" keeps the dependent as undefined (P7-C1; it was deleted before).
         val none = MathSolveCache().apply { put(problem, ready()) }
         assertTrue(rebuildDependentMathWidgets(widgets, setOf(1L), none).rebuilt)
-        assertEquals(listOf(1L), widgets.map { it.id })
+        assertEquals(listOf(1L, 2L), widgets.map { it.id })
+        assertEquals(MathUndefinedReason.NO_RESULT, widgets[1].undefinedReason)
     }
 
     @Test fun resolverCachesOnlyDeterministicOutcomesAndBatchesWithinTheWireLimits() = runBlocking {

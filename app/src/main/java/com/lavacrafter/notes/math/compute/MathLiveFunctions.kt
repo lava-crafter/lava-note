@@ -23,7 +23,7 @@ internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val que
 
 internal fun functionDemands(widgets: List<MathWidget>, visibleDocumentRect: RectF? = null, zoom: Float = 1f): List<MathFunctionDemand> {
     val scale = if (visibleDocumentRect == null) 1f else exp(round(ln(zoom.coerceAtLeast(.001f).toDouble()) * 16) / 16).toFloat()
-    return snapshotMathRenderWidgets(widgets).flatMap { widget ->
+    return snapshotMathRenderWidgets(widgets.filter { it.isDefined }).flatMap { widget ->
         if (visibleDocumentRect != null && !widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), visibleDocumentRect)) emptyList()
         else {
             val viewport = widget.functionRenderViewport(visibleDocumentRect, scale)

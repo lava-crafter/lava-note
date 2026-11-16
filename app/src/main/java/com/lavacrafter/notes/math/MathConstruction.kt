@@ -246,6 +246,9 @@ fun buildMathWidgetsFromRequest(
     labels: MathConstructionLabels = MathConstructionLabels.Fallback,
 ): List<MathWidget> {
     if (!request.numericInputsReady) return emptyList()
+    // P7-C1: undefined constructions keep their list positions (selection indices) but offer nothing to build from.
+    @Suppress("NAME_SHADOWING")
+    val widgets = widgets.map { if (it.isDefined) it else it.copy(geoObjects = emptyList()) }
     val guess = request.guess ?: request.center
     val selectedWidget = request.selectedWidgetIndex?.let { widgets.getOrNull(it) }
     val selectedWidgets = when {

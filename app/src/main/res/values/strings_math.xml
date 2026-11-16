@@ -254,4 +254,13 @@
     <string name="math_curve_range_end">%1$s to</string>
     <string name="math_curve_range_invalid">The range goes from a smaller to a larger number, within ±10⁶</string>
     <string name="math_curve_settings">Curve settings</string>
+    <string name="math_undefined_chip">%1$d undefined</string>
+    <string name="math_undefined_title">Undefined objects</string>
+    <string name="math_undefined_hint">They are not drawn and come back by themselves when what they are built from allows it again.</string>
+    <string name="math_undefined_no_result">The construction has no result (e.g. the line no longer meets the circle)</string>
+    <string name="math_undefined_source_missing">An object it is built from was deleted</string>
+    <string name="math_undefined_source_undefined">An object it is built from is undefined</string>
+    <string name="math_undefined_cycle">Its dependencies form a cycle</string>
+    <string name="math_outdated_reason">Calculation timed out · showing the last result</string>
+    <string name="math_close">Close</string>
 </resources>

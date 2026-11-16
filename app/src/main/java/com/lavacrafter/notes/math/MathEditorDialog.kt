@@ -1790,7 +1790,7 @@ private fun titleFor(operation: MathEditorOperation): String {
 }
 
 @Composable
-private fun operationLabel(operation: MathEditorOperation): String {
+internal fun operationLabel(operation: MathEditorOperation): String {
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> stringResource(R.string.math_operation_new_page)
         MathEditorOperation.POINT -> stringResource(R.string.math_operation_point)

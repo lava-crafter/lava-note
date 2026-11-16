@@ -133,6 +133,7 @@ import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
 import com.lavacrafter.notes.math.isPlotted
+import com.lavacrafter.notes.math.unresolvedMathWidgets
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.normalizeMathEmbedSelectionRect
 import com.lavacrafter.notes.math.requiresCanvasSelection
@@ -302,6 +303,7 @@ internal fun MathPaperEditor(
     var functionSettingsDraft by mathDraftState::functionSettingsDraft
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
     var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    var undefinedListVisible by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
     var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
     LaunchedEffect(noteId, workspaceId, workspacePageId) {
@@ -1610,6 +1612,19 @@ internal fun MathPaperEditor(
                     mathDraftState.saveErrorMessage?.let { message ->
                         Text(message, color = ComposeColor(0xFFFFB4AB))
                     }
+                    // P7-C1: constructions the page does not show (undefined) or shows faded (outdated),
+                    // first in the bar so it is seen.
+                    val unresolved = mathWidgets.unresolvedMathWidgets()
+                    if (unresolved.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { if (!mathDraftState.returnInFlight) undefinedListVisible = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("math_undefined_chip")
+                        ) {
+                            Text(stringResource(R.string.math_undefined_chip, unresolved.size))
+                        }
+                    }
+
 
                     mathToolbarAction(stringResource(R.string.math_toolbar_point), Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
                     mathToolbarAction(stringResource(R.string.math_toolbar_line), Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
@@ -1639,6 +1654,22 @@ internal fun MathPaperEditor(
                     ) {
                         Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_coordinates), modifier = Modifier.padding(end = 8.dp))
                         Text(stringResource(R.string.math_toolbar_coordinates))
+                    }
+                    if (undefinedListVisible && unresolved.isNotEmpty()) {
+                        com.lavacrafter.notes.math.MathUndefinedObjectsDialog(
+                            widgets = unresolved,
+                            onDelete = { widget ->
+                                val index = mathWidgets.indexOfFirst { it.id == widget.id }
+                                if (index >= 0 && !mathDraftState.returnInFlight) {
+                                    mathWidgets.removeAt(index)
+                                    selectedWidgetIndex = null
+                                    rebuildDependents(setOf(widget.id))
+                                    refreshOverlay()
+                                    persistMathWidgets()
+                                }
+                            },
+                            onDismiss = { undefinedListVisible = false },
+                        )
                     }
                     if (axisMenuExpanded) {
                         val coordinateContext = androidx.compose.ui.platform.LocalContext.current

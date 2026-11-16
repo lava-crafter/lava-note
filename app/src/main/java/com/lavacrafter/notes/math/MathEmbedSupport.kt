@@ -114,7 +114,8 @@ fun normalizeMathEmbedSelectionRect(start: Offset, end: Offset): RectF {
 }
 
 fun collectWorkspaceGeoObjects(widgets: List<MathWidget>): List<GeoObject> {
-    return widgets.flatMap { widget -> widget.geoObjects }
+    // P7-C1: an undefined construction shows nowhere, embeds included.
+    return widgets.filter { it.isDefined }.flatMap { widget -> widget.geoObjects }
 }
 
 fun syncEmbedWidgetsWithWorkspace(
@@ -210,7 +211,7 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
 }
 
 private fun List<MathWidget>.toEmbedDisplaySources(): List<MathEmbedDisplaySource> {
-    return map { source ->
+    return filter { it.isDefined }.map { source ->
         MathEmbedDisplaySource(
             widgetId = source.id,
             geoObjects = source.geoObjects,

@@ -418,6 +418,19 @@ sealed class GeoObject {
     }
 }
 
+/** P7-C1: why a construction is undefined. */
+@kotlinx.serialization.Serializable
+enum class MathUndefinedReason {
+    /** The construction exists but has no result (e.g. the line no longer meets the circle). */
+    NO_RESULT,
+    /** An object it is built from was deleted. */
+    SOURCE_MISSING,
+    /** An object it is built from is itself undefined. */
+    SOURCE_UNDEFINED,
+    /** Its dependencies form a cycle (only from stored data; the editor cannot make one). */
+    CYCLE,
+}
+
 /** P7-B4: the curve kinds the math plugin recognizes (math2/7), with the parameter each one takes. */
 enum class MathCurveKind(val parameter: String) { PARAMETRIC("t"), POLAR("θ"), IMPLICIT("") }
 
@@ -488,7 +501,16 @@ data class MathWidget(
     val embedCoordinates: MathCoordinateSettings? = null,
     /** P7-B2: the embed's source page exists (resolved at load); an existing empty page is not a missing source. */
     val embedSourcePageExists: Boolean = false,
+    /**
+     * P7-C1: the construction has no result now (saved with the source). The widget keeps its last
+     * geometry but is not drawn, hit or used as a source; a later rebuild that succeeds restores it.
+     */
+    val undefinedReason: MathUndefinedReason? = null,
+    /** P7-C1: the last rebuild timed out or the plugin was unreachable; the last result is shown faded (not saved). */
+    val outdated: Boolean = false,
 ) {
+    val isDefined: Boolean get() = undefinedReason == null
+
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
     }
@@ -669,7 +691,7 @@ data class MathWidget(
     }
 
     fun hitTestFrameHandle(point: Offset, handleRadiusPx: Float, rotationHandleOffset: Float): MathWidgetFrameHandle {
-        if (!supportsFrameEditing()) {
+        if (!supportsFrameEditing() || !isDefined) {
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
@@ -690,7 +712,7 @@ data class MathWidget(
     }
 
     fun hitTestKeyPoint(point: Offset, hitRadiusPx: Float): MathWidgetAnchorHit? {
-        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
+        if (interactionMode != MathWidgetInteractionMode.DIRECT || !isDefined) {
             return null
         }
         geoObjects.forEachIndexed { objectIndex, geoObject ->
@@ -707,8 +729,16 @@ data class MathWidget(
         return null
     }
 
+    /** Distance to this widget's nearest point object within [hitRadiusPx], or null. */
+    fun pointObjectDistance(point: Offset, hitRadiusPx: Float): Float? {
+        if (isEmbedWidget() || !isDefined) return null
+        return geoObjects.filterIsInstance<GeoObject.Point>()
+            .map { distance(point, contentToDocument(MathPoint(it.x, it.y).toOffset())) }
+            .filter { it <= hitRadiusPx }.minOrNull()
+    }
+
     fun hitTestPointObject(point: Offset, hitRadiusPx: Float): Boolean {
-        if (isEmbedWidget()) {
+        if (isEmbedWidget() || !isDefined) {
             return false
         }
         geoObjects.forEach { geoObject ->
@@ -723,6 +753,7 @@ data class MathWidget(
     }
 
     fun hitTestGeometry(point: Offset, hitRadiusPx: Float, functions: MathPreparedFunctions? = null): MathWidgetPickTarget? {
+        if (!isDefined) return null
         val framePoint = documentToFrame(point)
         if (isEmbedWidget() && bounds.contains(framePoint.x, framePoint.y)) {
             return MathWidgetPickTarget.Widget(widgetId = id)
