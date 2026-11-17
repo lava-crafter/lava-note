@@ -243,6 +243,8 @@ internal fun CanvasScreen(
     initialReadingEntryViewport: PreciseViewportPosition? = null,
     onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
+    // Profile-only composition markers (Phase 9B record §11): which part of this screen recomposes per frame.
+    com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-outer")
     val runtimeActive = runtimeState.renderingActive
     DisposableEffect(noteId, documentDemandOwnerId) {
         CanvasPerformanceMetrics.recordCanvasScreenEntry()
@@ -1459,7 +1461,9 @@ internal fun CanvasScreen(
     }
     BackHandler(enabled = readingMode) { setReadingMode(false) }
 
+    com.lavacrafter.notes.performance.MeasurementTrace.end()
     CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
+        com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-route-body")
         val routeMetrics = CanvasRouteMetrics.from(
             viewportWidth = constraints.maxWidth.toFloat(),
             viewportHeight = constraints.maxHeight.toFloat(),
@@ -2324,6 +2328,7 @@ internal fun CanvasScreen(
             canvasLongPressDetector.onTouchEvent(event)
         }
 
+    com.lavacrafter.notes.performance.MeasurementTrace.end()
     CanvasRouteSlots(
         modifier = Modifier
             .fillMaxSize()
@@ -2331,6 +2336,7 @@ internal fun CanvasScreen(
             .onGloballyPositioned { canvasLayerBoundsInRoot = it.boundsInRoot() },
         contentAlignment = Alignment.TopStart,
         surfaceLayer = {
+            com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-surface")
             val sceneSnapshot = sceneCoordinator.snapshot(
                 com.lavacrafter.notes.canvas.scene.CanvasSceneInput(
                     noteId = noteId,
@@ -2803,8 +2809,10 @@ internal fun CanvasScreen(
                     onSelectionOverlayViewCreated = { selectionOverlayViewRef.value = it },
                 ),
             )
+            com.lavacrafter.notes.performance.MeasurementTrace.end()
         },
         overlayLayer = {
+            com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-overlay")
             UnreadablePagePlaceholders(
                 failedPageIds = documentState.failedPageIds,
                 pageLayout = pageLayout,
@@ -3291,8 +3299,10 @@ internal fun CanvasScreen(
                     )
                 }
             }
+            com.lavacrafter.notes.performance.MeasurementTrace.end()
         },
         chromeLayer = {
+            com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-chrome")
             if ((!showWorkspaceChrome && !hostWorkspaceChrome) || toolbarConfig == null) {
                 return@CanvasRouteSlots
             }
@@ -3531,6 +3541,7 @@ internal fun CanvasScreen(
                     overlayChrome()
                 }
             }
+            com.lavacrafter.notes.performance.MeasurementTrace.end()
         },
     )
 }
