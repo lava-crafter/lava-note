@@ -297,7 +297,7 @@ private fun MathPaperPreview(
     Canvas(Modifier.fillMaxWidth().aspectRatio(viewport?.let { it.width / it.height } ?: 1.4f)
         .onSizeChanged { previewSize = it }.background(Color(0xFFF5F2EA)).testTag("math_page_preview_image_${page.workspacePageId}")) {
         renderer.preparedFunctions = functions.functions
-        renderer.functionsStale = functions.pending || functions.failed
+        renderer.functionsStale = functions.stale
         renderer.functionStatusText = message
         val previewScale = viewport?.let { it.scale * size.width / it.width }
             ?: initialMathWorkspaceScale(size.width, size.height)

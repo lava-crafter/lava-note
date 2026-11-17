@@ -276,13 +276,26 @@ internal fun drawMathCoordinateLabels(canvas: Canvas, labels: List<MathCoordinat
         var x: Float; var y: Float
         when (label.place) {
             MathCoordinateGrid.Place.BELOW_X_AXIS -> { x = p.x - width / 2; y = p.y + pad - fm.ascent
-                y = y.coerceIn(areaPx.top + pad - fm.ascent, areaPx.bottom - pad - fm.descent) }
+                y = y.clampWithin(areaPx.top + pad - fm.ascent, areaPx.bottom - pad - fm.descent) }
             MathCoordinateGrid.Place.LEFT_OF_Y_AXIS -> { x = p.x - pad - width; y = p.y - (fm.ascent + fm.descent) / 2
-                x = x.coerceIn(areaPx.left + pad, areaPx.right - pad - width) }
+                x = x.clampWithin(areaPx.left + pad, areaPx.right - pad - width) }
             MathCoordinateGrid.Place.ORIGIN -> { x = p.x - pad - width; y = p.y + pad - fm.ascent }
             MathCoordinateGrid.Place.ANGLE -> { x = p.x - width / 2; y = p.y - (fm.ascent + fm.descent) / 2 }
         }
         if (x + width < areaPx.left || x > areaPx.right || y - height > areaPx.bottom || y < areaPx.top) continue
         canvas.drawText(label.text, x, y, paint)
     }
+}
+
+/** [coerceIn] that keeps [min] when the range is empty (a label larger than the area it is kept in). */
+internal fun Float.clampWithin(min: Float, max: Float): Float = if (max < min) min else coerceIn(min, max)
+
+/** [text] cut with an ellipsis to fit [maxWidth] pixels in [paint] (whole when it fits). */
+internal fun fitLabel(text: String, paint: android.graphics.Paint, maxWidth: Float): String {
+    if (maxWidth <= 0f || paint.measureText(text) <= maxWidth) return text
+    val ellipsis = "…"
+    val room = maxWidth - paint.measureText(ellipsis)
+    if (room <= 0f) return ellipsis
+    val count = paint.breakText(text, true, room, null)
+    return text.substring(0, count) + ellipsis
 }

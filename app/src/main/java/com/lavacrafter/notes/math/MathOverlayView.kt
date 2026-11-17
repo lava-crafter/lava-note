@@ -595,10 +595,13 @@ class MathOverlayView @JvmOverloads constructor(
         pointCoordinateTextPaint.textSize = textSize
 
         labels.forEach { label ->
-            val textWidth = pointCoordinateTextPaint.measureText(label.text)
-            val x = (label.screenPoint.x + offsetX).coerceIn(minMargin, width.toFloat() - textWidth - minMargin)
-            val y = (label.screenPoint.y - offsetY).coerceIn(textSize + minMargin, height.toFloat() - minMargin)
-            canvas.drawText(label.text, x, y, pointCoordinateTextPaint)
+            // A long equation (a complicated function) is cut to the view's width; wider than the view it
+            // made the clamp range empty, which threw while drawing.
+            val text = fitLabel(label.text, pointCoordinateTextPaint, width - 2 * minMargin)
+            val textWidth = pointCoordinateTextPaint.measureText(text)
+            val x = (label.screenPoint.x + offsetX).clampWithin(minMargin, width.toFloat() - textWidth - minMargin)
+            val y = (label.screenPoint.y - offsetY).clampWithin(textSize + minMargin, height.toFloat() - minMargin)
+            canvas.drawText(text, x, y, pointCoordinateTextPaint)
         }
     }
 

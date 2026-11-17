@@ -42,18 +42,53 @@ class MathLiveFunctionTest {
         })
 
     @Test fun smallPanAndZoomWithinOneBucketShareOneDemand() {
-        val first = functionDemands(listOf(widget()), RectF(10f, 10f, 508f, 508f), 1f)
-        assertEquals(first, functionDemands(listOf(widget()), RectF(11f, 11f, 509f, 509f), 1.01f))
-        assertNotEquals(first, functionDemands(listOf(widget()), RectF(70f, 1f, 568f, 499f), 1f))
-        assertNotEquals(first, functionDemands(listOf(widget()), RectF(10f, 10f, 508f, 508f), 2f))
+        val first = functionDemands(listOf(widget()), RectF(10f, 10f, 508f, 508f), 1f, margin = 0f)
+        assertEquals(first, functionDemands(listOf(widget()), RectF(11f, 11f, 509f, 509f), 1.01f, margin = 0f))
+        assertNotEquals(first, functionDemands(listOf(widget()), RectF(70f, 1f, 568f, 499f), 1f, margin = 0f))
+        assertNotEquals(first, functionDemands(listOf(widget()), RectF(10f, 10f, 508f, 508f), 2f, margin = 0f))
         assertTrue(first.single().query!!.sampleCount in 2..16384)
+    }
+
+    /** A workspace function (drawn beyond its frame) as on the math page. */
+    private fun pageWidget() = widget().copy(bounds = RectF(-200f, -200f, 200f, 200f), contentViewport = RectF(-200f, -200f, 200f, 200f))
+
+    @Test fun preparedMarginServesPansAndSmallZoomsButNotLargerOnes() {
+        val view = RectF(0f, 0f, 100f, 200f)
+        val prepared = functionDemands(listOf(pageWidget()), view, 4f)
+        fun visible(rect: RectF, zoom: Float) = functionDemands(listOf(pageWidget()), rect, zoom, margin = 0f)
+        assertTrue(prepared.covers(visible(view, 4f)))
+        // Up to about half a view of pan keeps the geometry; a whole view does not.
+        assertTrue(prepared.covers(visible(RectF(view).apply { offset(35f, 0f) }, 4f)))
+        assertTrue(prepared.covers(visible(RectF(view).apply { offset(0f, -70f) }, 4f)))
+        assertFalse(prepared.covers(visible(RectF(view).apply { offset(100f, 0f) }, 4f)))
+        // A small zoom about the centre keeps it; doubling the zoom (finer samples) does not.
+        assertTrue(prepared.covers(visible(RectF(5f, 10f, 95f, 190f), 4.4f)))
+        assertFalse(prepared.covers(visible(RectF(25f, 50f, 75f, 150f), 8f)))
+        // Another definition never shares geometry.
+        val changed = pageWidget().copy(geoObjects = listOf(GeoObject.FunctionGraph("x", rawInput = "y=x+1")))
+        assertFalse(prepared.covers(functionDemands(listOf(changed), view, 4f, margin = 0f)))
+    }
+
+    @Test fun aFunctionThePluginCannotPrepareLeavesTheOthersDrawnOnTheLivePage() = runBlocking<Unit> {
+        val good = pageWidget()
+        val bad = pageWidget().copy(id = 78, geoObjects = listOf(GeoObject.FunctionGraph("x", rawInput = "y=bad")))
+        val demands = functionDemands(listOf(good, bad), RectF(0f, 0f, 100f, 100f), 4f)
+        val preparer = MathFunctionPreparer { q -> if (q.input == "y=bad") result(q).copy(status = MathFunctionStatus.TIMEOUT) else result(q) }
+        val live = preparer.prepareDemands(demands, isolateFailures = true)
+        assertNotNull(live.geometryFor(good, good.geoObjects.single()))
+        assertNull(live.geometryFor(bad, bad.geoObjects.single()))
+        assertEquals(1, live.failedCount)
+        // Exports keep all-or-nothing.
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { preparer.prepareDemands(demands) } }
     }
     @Test fun repeatedSourceObjectsInDifferentEmbedsKeepTheirOwnVisibleGeometry() = runBlocking {
         val first = widget().copy(backgroundColor = android.graphics.Color.WHITE)
         val second = first.copy(id = 78, bounds = RectF(70f, 0f, 170f, 100f))
         val demands = functionDemands(listOf(first, second), RectF(20f, 0f, 120f, 100f), 100f)
         assertEquals(2, demands.size); assertNotEquals(demands[0].key, demands[1].key)
-        assertNotEquals(demands[0].query, demands[1].query)
+        // Each embed asks for its own visible part (with the margin both cover the whole plane).
+        val visible = functionDemands(listOf(first, second), RectF(20f, 0f, 120f, 100f), 100f, margin = 0f)
+        assertNotEquals(visible[0].query, visible[1].query)
         val prepared = MathFunctionPreparer { result(it) }.prepareDemands(demands)
         assertNotNull(prepared.geometryFor(first, first.geoObjects[0] as GeoObject.FunctionGraph))
         assertNotNull(prepared.geometryFor(second, second.geoObjects[0] as GeoObject.FunctionGraph))
@@ -89,5 +124,17 @@ class MathLiveFunctionTest {
         assertNull(prepared.geometryFor(original, graph))
         assertTrue(frozen.transform.isIdentity)
         assertEquals(RectF(0f, 0f, 100f, 100f), frozen.bounds)
+    }
+
+    @Test fun longEquationLabelsAreCutToTheViewInsteadOfThrowing() {
+        val paint = android.graphics.Paint().apply { textSize = 30f }
+        val long = "f: y=" + (1..200).joinToString("+") { "x^{$it}" }
+        val fitted = fitLabel(long, paint, 300f)
+        assertTrue(paint.measureText(fitted) <= 300f)
+        assertTrue(fitted.endsWith("…") && long.startsWith(fitted.dropLast(1)))
+        assertEquals("f: y=x", fitLabel("f: y=x", paint, 300f))
+        // A label larger than its area is kept at the start instead of an empty-range exception.
+        assertEquals(10f, 5f.clampWithin(10f, 2f))
+        assertEquals(4f, 5f.clampWithin(1f, 4f))
     }
 }

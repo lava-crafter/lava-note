@@ -57,7 +57,11 @@ internal class MathFunctionPreparer(
     suspend fun prepareViewport(widgets: List<MathWidget>, viewport: RectF, zoom: Float): MathPreparedFunctions =
         prepareDemands(functionDemands(widgets, RectF(viewport), zoom))
 
-    internal suspend fun prepareDemands(demands: List<MathFunctionDemand>): MathPreparedFunctions {
+    /**
+     * With [isolateFailures] (the live page) a function the plugin cannot prepare (a timeout, an error) is
+     * left out and counted, and the others are still drawn; exports keep all-or-nothing.
+     */
+    internal suspend fun prepareDemands(demands: List<MathFunctionDemand>, isolateFailures: Boolean = false): MathPreparedFunctions {
         return withContext(Dispatchers.Default) {
             val revision = revisions.incrementAndGet()
             val prepared = linkedMapOf<MathFunctionGeometryKey, MathPreparedFunction>()
@@ -70,11 +74,14 @@ internal class MathFunctionPreparer(
             val unsupportedCurves = linkedSetOf<MathFunctionGeometryKey>()
             val curveResults = mutableMapOf<MathCurveQuery, MathComputedGeometry?>()
             var engine: String? = null
+            var failures = 0
             for (demand in demands) {
                 currentCoroutineContext().ensureActive()
                 val key = demand.key
                 if (key in prepared || key in unsupportedCurves) continue
-                demand.curve?.let { requested ->
+                try {
+                val requested = demand.curve
+                if (requested != null) {
                     val curve = requested.copy(revision = revision)
                     val geometry = curveResults.getOrPut(curve) {
                         val result = try { evaluateCurve(curve) } catch (error: Exception) {
@@ -91,8 +98,7 @@ internal class MathFunctionPreparer(
                         }
                     }
                     if (geometry == null) unsupportedCurves += key else prepared[key] = MathPreparedFunction(geometry, demand.viewport)
-                    continue
-                }
+                } else {
                 val query = requireNotNull(demand.query).copy(revision = revision)
                 val result = byQuery[query] ?: evaluate(query).also { byQuery[query] = it }
                 currentCoroutineContext().ensureActive()
@@ -115,11 +121,17 @@ internal class MathFunctionPreparer(
                 val input = query.input to query.defaultVariable
                 analysisByInput.getOrPut(input) { async { analyze(input.first, input.second) } }
                 analysisKeys[key] = input
+                }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel
+                } catch (error: Exception) {
+                    if (!isolateFailures || (error.message ?: "").startsWith("Math engine changed")) throw error
+                    failures++
+                }
             }
             val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
             for ((key, input) in analysisKeys) analysisByInput.getValue(input).await()?.let { analyses[key] = it }
             currentCoroutineContext().ensureActive()
-            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap(), unsupportedCurves.toSet())
+            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap(), unsupportedCurves.toSet(), failures)
         }
     }
 }

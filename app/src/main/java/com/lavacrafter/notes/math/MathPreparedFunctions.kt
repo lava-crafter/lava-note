@@ -66,6 +66,8 @@ class MathPreparedFunctions internal constructor(
     private val analyses: Map<MathFunctionGeometryKey, com.lavacrafter.notes.math.compute.MathFunctionAnalysis> = emptyMap(),
     /** P7-B4: curves left undrawn because the math plugin does not offer curves (math2/7); their text is kept. */
     private val unsupportedCurves: Set<MathFunctionGeometryKey> = emptySet(),
+    /** Functions left out because the plugin could not prepare them (live preparation only). */
+    val failedCount: Int = 0,
 ) {
     val functionCount: Int get() = geometries.size
     val unsupportedCurveCount: Int get() = unsupportedCurves.size

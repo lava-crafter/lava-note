@@ -386,6 +386,16 @@ class MathE2eDriver(
         return result
     }
 
+    /** The math page overlay's function state: stale (pending/failed), render revision, document scale. */
+    fun mathFunctionState(): Triple<Boolean, Long, Float> {
+        var result = Triple(false, 0L, 0f)
+        instrumentation.runOnMainSync {
+            val overlay = mathOverlay()
+            result = Triple(overlay.functionsStale, overlay.preparedFunctions?.renderRevision ?: 0L, overlay.viewportTransform.safeScale)
+        }
+        return result
+    }
+
     /** Screen position of a content-space point of [widget] on the math page. */
     fun screenOf(widget: MathWidget, x: Double, y: Double): Offset {
         var result = Offset.Zero

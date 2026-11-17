@@ -295,7 +295,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
 
             contentView.applyScene(renderState.sceneSnapshot)
             contentView.setMathRenderConfig(mathState.renderConfig)
-            contentView.setPreparedFunctions(functions.functions, functions.pending || functions.failed, functionMessage)
+            contentView.setPreparedFunctions(functions.functions, functions.stale, functionMessage)
             contentView.setVisibleDocumentRect(liveViewport.documentRect)
             contentView.setImageDisplayScale(liveViewport.transform.safeScale)
             callbacks.onDocumentContentViewCreated(contentView)
@@ -384,7 +384,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
         update = { view ->
             view.sceneGeneration = renderState.sceneSnapshot.generation.value
             view.preparedFunctions = functions.functions
-            view.functionsStale = functions.pending || functions.failed
+            view.functionsStale = functions.stale
             view.functionStatusText = functionMessage
             view.viewportRect = renderState.viewportRect
             view.mathWidgets = mathState.currentMathPageWidgets

@@ -11,7 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** One bounded call per computation lane; bindings and output files live only for that call. */
+/** One bounded call per computation lane; sessions and output files live only for that call, the binding is shared ([MathPluginBinding]). */
 internal class MathInputClient(context: Context) {
     private val context = context.applicationContext
     private val scalarRequests = Mutex()
@@ -150,31 +150,18 @@ internal class MathInputClient(context: Context) {
                 if (error.isEmpty()) finished.complete(Unit) else fail(IllegalStateException(error))
             }
         }
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                launch {
-                    try {
-                        val capability = MathComputeConfig.connect(binder, requiredMinor)
-                        synchronized(lifecycle) {
-                            if (!closed) {
-                                serviceBinder = binder
-                                binder.linkToDeath(death, 0)
-                                remote = capability
-                                capability.openSession(id, events)
-                            }
-                        }
-                    } catch (error: Exception) { fail(error) }
+        val binding = MathPluginBinding.acquire(context)
+        try {
+            val binder = binding.binder.await()
+            val capability = MathComputeConfig.connect(binder, requiredMinor)
+            synchronized(lifecycle) {
+                if (!closed) {
+                    serviceBinder = binder
+                    binder.linkToDeath(death, 0)
+                    remote = capability
+                    capability.openSession(id, events)
                 }
             }
-            override fun onServiceDisconnected(name: ComponentName) { fail(DeadObjectException()) }
-            override fun onBindingDied(name: ComponentName) { fail(DeadObjectException()) }
-            override fun onNullBinding(name: ComponentName) { fail(IllegalStateException("Math service returned no Binder")) }
-        }
-        var bound = false
-        try {
-            bound = context.bindService(Intent().setComponent(ComponentName(MathComputeConfig.PLUGIN_PACKAGE, MathComputeConfig.SERVICE))
-                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES), connection, Context.BIND_AUTO_CREATE)
-            check(bound) { "Math service unavailable" }
             val engine = opened.await()
             ensureActive()
             ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).use { fd ->
@@ -192,8 +179,70 @@ internal class MathInputClient(context: Context) {
                 runCatching { remote?.closeSession(id) }
                 runCatching { serviceBinder?.unlinkToDeath(death, 0) }
             }
-            try { if (bound) context.unbindService(connection) }
+            try { MathPluginBinding.release(binding) }
             finally { output.delete() }
         }
     }
+}
+
+/**
+ * One process-wide binding to the math service, shared by every call and kept for [LINGER_MILLIS] after
+ * the last one ends. Binding and unbinding around each call cost a bind per function per view and left
+ * the plugin unbound between calls, where a vendor freezer could stop it (a call then waited out its
+ * 15 s timeout). Sessions stay per call; the binding ends after the linger or when the service dies.
+ */
+internal object MathPluginBinding {
+    const val LINGER_MILLIS = 15_000L
+    internal class Bound(val context: Context) {
+        val binder = CompletableDeferred<IBinder>()
+        var users = 0
+        var ended = false
+        lateinit var connection: ServiceConnection
+    }
+    private var current: Bound? = null
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val unbindLater = Runnable { synchronized(this) { current?.takeIf { it.users == 0 }?.let(::end) } }
+
+    @Synchronized fun acquire(context: Context): Bound {
+        handler.removeCallbacks(unbindLater)
+        val bound = current ?: Bound(context.applicationContext).also { bound ->
+            bound.connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName, binder: IBinder) { bound.binder.complete(binder) }
+                override fun onServiceDisconnected(name: ComponentName) = died(bound)
+                override fun onBindingDied(name: ComponentName) = died(bound)
+                override fun onNullBinding(name: ComponentName) = died(bound, IllegalStateException("Math service returned no Binder"))
+            }
+            val bound0 = bound.context.bindService(Intent().setComponent(ComponentName(MathComputeConfig.PLUGIN_PACKAGE, MathComputeConfig.SERVICE))
+                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES), bound.connection, Context.BIND_AUTO_CREATE)
+            if (!bound0) {
+                runCatching { bound.context.unbindService(bound.connection) }
+                throw IllegalStateException("Math service unavailable")
+            }
+            current = bound
+        }
+        bound.users++
+        return bound
+    }
+
+    @Synchronized fun release(bound: Bound) {
+        bound.users--
+        if (bound === current && bound.users == 0) handler.postDelayed(unbindLater, LINGER_MILLIS)
+    }
+
+    /** The service died or the binding broke: calls in flight fail, the next call binds again. */
+    @Synchronized private fun died(bound: Bound, error: Throwable = DeadObjectException()) {
+        bound.binder.completeExceptionally(error)
+        end(bound)
+    }
+
+    private fun end(bound: Bound) {
+        if (bound.ended) return
+        bound.ended = true
+        if (current === bound) current = null
+        bound.binder.completeExceptionally(DeadObjectException())
+        runCatching { bound.context.unbindService(bound.connection) }
+    }
+
+    /** Ends an idle binding now (tests that replace or remove the plugin). */
+    @Synchronized fun endIdle() { current?.takeIf { it.users == 0 }?.let(::end) }
 }

@@ -1484,6 +1484,17 @@ internal fun MathPaperEditor(
                 }
                 return true
             }
+            if (gestureMode == MathGestureMode.ROUTER && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                // A second finger: the gesture is a pinch or pan, not a drag of what the first finger
+                // touched (else the page could not be zoomed with a finger starting on an object).
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                try { mathInputHandler.onTouchEvent(cancel) } finally { cancel.recycle() }
+                gestureMode = MathGestureMode.TRANSFORM
+                lastTransformCentroid = event.centroid()
+                lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                return true
+            }
             if (gestureMode == MathGestureMode.ROUTER) {
                 mathInputHandler.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -1783,7 +1794,7 @@ internal fun MathPaperEditor(
                     },
                     update = { view ->
                         view.preparedFunctions = liveFunctions.functions
-                        view.functionsStale = liveFunctions.pending || liveFunctions.failed
+                        view.functionsStale = liveFunctions.stale
                         view.functionStatusText = functionMessage
                         view.scaleX = 1f
                         view.scaleY = 1f
