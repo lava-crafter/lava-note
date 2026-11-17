@@ -1069,17 +1069,24 @@ internal fun CanvasScreen(
         return viewportController.currentCanvasScale()
     }
 
-    val viewportScale = currentCanvasScale()
-    val viewportTransform = remember(viewportScale, offsetX, offsetY, preciseScreenOriginDocumentX, preciseScreenOriginDocumentY) {
-        CanvasViewportTransform(
-            scale = viewportScale,
-            offsetX = offsetX,
-            offsetY = offsetY,
-            screenOriginDocumentX = preciseScreenOriginDocumentX,
-            screenOriginDocumentY = preciseScreenOriginDocumentY,
-        )
+    // Derived states read where they are used, not here: this function body is the largest restart scope of the
+    // screen and must not be invalidated by every viewport frame of a pan or fling (Phase 9B record §8). The route
+    // content below still reads them while composing, so it recomposes per frame as before; callbacks read the
+    // current value when they run.
+    val viewportScaleState = remember(viewportController) { derivedStateOf { viewportController.currentCanvasScale() } }
+    val viewportScale by viewportScaleState
+    val viewportTransformState = remember(viewportController, routeViewportState) {
+        derivedStateOf {
+            CanvasViewportTransform(
+                scale = viewportController.currentCanvasScale(),
+                offsetX = routeViewportState.offsetX,
+                offsetY = routeViewportState.offsetY,
+                screenOriginDocumentX = routeViewportState.preciseScreenOriginDocumentX,
+                screenOriginDocumentY = routeViewportState.preciseScreenOriginDocumentY,
+            )
+        }
     }
-    val viewportTransformState = rememberUpdatedState(viewportTransform)
+    val viewportTransform by viewportTransformState
     val selectionPageRectForIndex: (Int) -> android.graphics.RectF? = { pageIndex ->
         StrokeSpaceHelper.resolvePageRect(
             pageIndex = pageIndex,

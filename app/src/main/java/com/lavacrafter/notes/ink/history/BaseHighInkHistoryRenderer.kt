@@ -126,9 +126,14 @@ internal class BaseHighInkHistoryRenderer(
     private var successfulPresentationDraws: MutableList<HistoryRenderCoordinator.PresentationDraw>? = null
     private var pendingPlanRebuildCount = 0
     private var activeDrawViewport: HistoryRect? = null
+    /**
+     * The strokes a bitmap shows in its core outside [excluded] (inside [included], when given). Deliberately not
+     * scoped to a viewport: the draw confirms a candidate only if the canvas clip (core minus exclusions, inside the
+     * view) does not reject it, so the same plan serves every frame of a pan over the same tiles (PR-8B review R2).
+     */
     private data class ConfirmationPlan(
         val snapshot: HistoryBitmapSnapshot<*>, val pageIdentity: HistoryPageIdentity,
-        val viewport: HistoryRect, val excluded: List<HistoryRect>, val included: List<HistoryRect>?,
+        val excluded: List<HistoryRect>, val included: List<HistoryRect>?,
         val candidates: List<HistoryVectorCandidate>,
     )
     private data class ConfirmationKey(val key: HistoryRasterKey, val insideDirty: Boolean)
@@ -415,7 +420,7 @@ internal class BaseHighInkHistoryRenderer(
         // Confirmation records are scoped to this region plan, not every tile that once appeared
         // in the viewport. A replaced region must shed both its candidates and its old records.
         if (previous != preparedVectors) confirmationPlans.clear()
-        else confirmationPlans.entries.removeIf { (_, plan) -> plan.pageIdentity !in preparedVectors || plan.viewport != viewport }
+        else confirmationPlans.entries.removeIf { (_, plan) -> plan.pageIdentity !in preparedVectors }
         prepareConfirmationPlans(captured, viewport, selected)
         costProbe?.planned(System.nanoTime() - started)
     }
@@ -451,16 +456,17 @@ internal class BaseHighInkHistoryRenderer(
                 ?.let(coordinator::getBase)
             val continuity = coordinator.getContinuityBase(page.identity)
             for (snapshot in listOfNotNull(base, continuity).distinct()) {
-                if (snapshot.isDrawable) confirmationPlan(snapshot, page, viewport, allRects + dirty, null)
+                if (snapshot.isDrawable) confirmationPlan(snapshot, page, allRects + dirty, null)
             }
             if (base?.isDrawable == true && dirty.isNotEmpty() &&
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
-                confirmationPlan(base, page, viewport, currentRects, dirty)
+                confirmationPlan(base, page, currentRects, dirty)
             }
-            highDraws(current + emptyCurrent, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+            // The viewport being prepared, not the previous one (preparedViewport is assigned after this runs).
+            highDraws(current + emptyCurrent, fallback, dirty, page.identity, viewport, targetScale = demand?.takeIf {
                 presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
             }?.targetHighBucket?.rasterScale).forEach { draw ->
-                confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
+                confirmationPlan(draw.snapshot, page, draw.excluded, null)
             }
         }
     }
@@ -1644,10 +1650,15 @@ internal class BaseHighInkHistoryRenderer(
                                  excluded: List<HistoryRect>, included: List<HistoryRect>?, confirmed: MutableSet<Int>) {
         val started = if (costProbe != null) System.nanoTime() else 0L
         val viewport = activeDrawViewport ?: return
-        val plan = confirmationPlan(snapshot, page, viewport, excluded, included, drawPath = true)
+        val plan = confirmationPlan(snapshot, page, excluded, included, drawPath = true)
         costProbe?.let { it.confirmationCandidateCount += plan.candidates.size }
+        // The plan spans the bitmap's whole core (a page BASE: the whole page), so the viewport test comes first:
+        // it is plain arithmetic, while quickReject crosses into native code for every candidate.
         plan.candidates.forEach { candidate ->
-            if (!canvas.quickReject(candidate.bounds)) confirmed += candidate.snapshot.stroke.id
+            val bounds = candidate.bounds
+            if (bounds.left < viewport.right && bounds.right > viewport.left &&
+                bounds.top < viewport.bottom && bounds.bottom > viewport.top &&
+                !canvas.quickReject(bounds)) confirmed += candidate.snapshot.stroke.id
         }
         costProbe?.let { it.confirmationNanos += System.nanoTime() - started }
     }
@@ -1656,32 +1667,32 @@ internal class BaseHighInkHistoryRenderer(
      * [drawPath]: called while drawing. A rebuild there is work [prepareConfirmationPlans] should have done
      * ahead of the draw; it is counted and traced so the draw path's misses can be read (PR-8B review R2).
      */
-    private fun confirmationPlan(snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot, viewport: HistoryRect,
+    private fun confirmationPlan(snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot,
                                  excluded: List<HistoryRect>, included: List<HistoryRect>?,
                                  drawPath: Boolean = false): ConfirmationPlan {
         val key = ConfirmationKey(snapshot.key, included != null)
         val existing = confirmationPlans[key]
         return existing?.takeIf { it.snapshot === snapshot && it.pageIdentity == page.identity &&
-            it.viewport == viewport && it.excluded == excluded && it.included == included }
+            it.excluded == excluded && it.included == included }
             ?: if (drawPath) {
                 costProbe?.let { it.confirmationPlanDrawMissCount++ }
                 com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:confirmation-plan-draw-miss") {
-                    buildConfirmationPlan(key, snapshot, page, viewport, excluded, included)
+                    buildConfirmationPlan(key, snapshot, page, excluded, included)
                 }
-            } else buildConfirmationPlan(key, snapshot, page, viewport, excluded, included)
+            } else buildConfirmationPlan(key, snapshot, page, excluded, included)
     }
 
     private fun buildConfirmationPlan(key: ConfirmationKey, snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot,
-                                      viewport: HistoryRect, excluded: List<HistoryRect>,
+                                      excluded: List<HistoryRect>,
                                       included: List<HistoryRect>?): ConfirmationPlan {
         return run {
                 val clips = (included ?: listOf(snapshot.coreDocumentRect)).mapNotNull {
-                    it.intersection(snapshot.coreDocumentRect)?.intersection(viewport)
+                    it.intersection(snapshot.coreDocumentRect)
                 }
                 val remaining = remainingHistoryRects(clips, excluded)
                 val candidates = page.chunkedStrokes().queryRegions(remaining.rects, snapshot.renderedStrokeIds)
                     .map { HistoryVectorCandidate(it, (it.coverageBounds ?: page.identity.documentRect).toRectF()) }
-                ConfirmationPlan(snapshot, page.identity, viewport, excluded, included, candidates).also {
+                ConfirmationPlan(snapshot, page.identity, excluded, included, candidates).also {
                     if (confirmationPlans.size >= MAX_DRAW_LOOKUP_KEYS * 2) {
                         confirmationPlans.remove(confirmationPlans.keys.first())
                     }

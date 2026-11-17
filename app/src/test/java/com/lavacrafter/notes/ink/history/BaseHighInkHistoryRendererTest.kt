@@ -483,6 +483,24 @@ class BaseHighInkHistoryRendererTest {
             renderer.render(Canvas(bitmap), settled)
             assertEquals("a repeated prepared frame reuses every plan", 0, probe.latest()!!.confirmationPlanDrawMissCount)
 
+            val rendered = linkedSetOf<Int>()
+            // PR-8B review R2 (Phase 9B stage C): a pan over the same tiles draws ahead of the event-driven plan on
+            // most frames. The plans are not scoped to a viewport, so those frames reuse them.
+            val panned = settled.copy(viewportRect = RectF(620f, 0f, 720f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -620f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan, isInteracting = true,
+                onRenderedStrokeIds = { rendered.addAll(it.strokeIds) })
+            renderer.render(Canvas(bitmap), panned) // No prepare for this viewport.
+            assertEquals("a pan over the same tiles reuses every plan", 0, probe.latest()!!.confirmationPlanDrawMissCount)
+            assertEquals("the bitmap still confirms the stroke it shows", setOf(42), rendered)
+            val pannedAway = settled.copy(viewportRect = RectF(640f, 0f, 740f, 100f),
+                viewportTransform = CanvasViewportTransform(1f, -640f, 0f),
+                viewportInteraction = HistoryViewportInteraction.Pan, isInteracting = true,
+                onRenderedStrokeIds = { rendered.addAll(it.strokeIds) })
+            rendered.clear()
+            renderer.render(Canvas(bitmap), pannedAway)
+            assertEquals("a stroke outside the viewport is not confirmed", emptySet<Int>(), rendered)
+
             val drawOnly = settled.copy(viewportRect = RectF(500f, 0f, 600f, 100f),
                 viewportTransform = CanvasViewportTransform(1f, -500f, 0f),
                 viewportInteraction = HistoryViewportInteraction.Pan, isInteracting = true)
