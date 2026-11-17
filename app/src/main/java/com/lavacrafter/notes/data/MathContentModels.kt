@@ -265,10 +265,12 @@ sealed class PreciseMathGeoObjectData {
  * (P7-C1) need v10, so older apps refuse rather than misread (draw a stale undefined object).
  */
 /**
- * The oldest source version that can hold [widgets]: v11 for P7-C2 derivatives and function tangents
- * (older versions would rebuild them as nothing), v10 for P7-B4 curves and P7-C1 undefined objects.
+ * The oldest source version that can hold [widgets]: v12 for P7-C3 points carrying an exact solution
+ * set, v11 for P7-C2 derivatives and function tangents (older versions would rebuild them as nothing),
+ * v10 for P7-B4 curves and P7-C1 undefined objects.
  */
 internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int = when {
+    widgets.any { widget -> widget.preciseGeoObjects.any { (it as? PreciseMathGeoObjectData.Point)?.metadata?.solution != null } } -> 12
     widgets.any { widget -> widget.preciseDependency?.operation == com.lavacrafter.notes.math.MathEditorOperation.DERIVATIVE ||
         widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.LineSegment &&
             it.metadata?.derivedValues?.containsKey(com.lavacrafter.notes.math.FUNCTION_TANGENT_SLOPE_KEY) == true } } -> 11

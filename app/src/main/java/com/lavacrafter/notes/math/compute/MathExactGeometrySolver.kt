@@ -75,7 +75,7 @@ private fun List<MathExactItem>.exactBatches(): List<List<MathExactItem>> {
     return batches
 }
 
-private fun MathValueNode.toWire(): MathValue = MathValue(MathValue.Kind.valueOf(kind.name), text, denominator,
+internal fun MathValueNode.toWire(): MathValue = MathValue(MathValue.Kind.valueOf(kind.name), text, denominator,
     operator?.let { MathValue.Operator.valueOf(it.name) }, arguments.map { it.toWire() })
 
 internal fun MathExactItem.toWireOrNull(): GeometryEval.Item? = try {

@@ -9,6 +9,7 @@ import com.lavacrafter.plugin.math.GraphResult
 import com.lavacrafter.plugin.math.MathResult
 import com.lavacrafter.plugin.math.GraphSolve
 import com.lavacrafter.plugin.math.MathProtocol
+import com.lavacrafter.plugin.math.SolveEval
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.atomic.AtomicLong
 
@@ -26,6 +27,10 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
     @Volatile var derivativesUnavailable = false
         private set
 
+    /** P7-C3: the installed plugin has no math2/9: no exact solution sets, constructions keep numerical candidates. */
+    @Volatile var exactSolvingUnavailable = false
+        private set
+
     /**
      * Computes [problems]; deterministic outcomes go to the shared cache. Timeouts and transport
      * failures are returned only for the caller's current attempt so a later edit retries them.
@@ -35,7 +40,11 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
         val sendable = mutableListOf<MathSolveProblem>()
         for (problem in problems.distinct()) {
             if (cache.get(problem) != null) continue
-            val expressible = if (problem.kind == MathSolveKind.DERIVATIVE) problem.toDerivativeRequestOrNull() != null else problem.toWireOrNull() != null
+            val expressible = when {
+                problem.kind == MathSolveKind.DERIVATIVE -> problem.toDerivativeRequestOrNull() != null
+                problem.exact -> problem.toSolveRequestOrNull() != null
+                else -> problem.toWireOrNull() != null
+            }
             if (!expressible) cache.put(problem, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) else sendable += problem
         }
         for (batch in sendable.batches()) {
@@ -52,6 +61,7 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
                 if (error.isCapabilityUnsupported()) {
                     batch.forEach { cache.put(it, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) }
                     if (batch.any { it.kind == MathSolveKind.DERIVATIVE }) derivativesUnavailable = true
+                    if (batch.any { it.exact }) exactSolvingUnavailable = true
                 }
                 else batch.forEach { transient[it] = MathSolveOutcome(MathSolveStatus.UNAVAILABLE) }
             }
@@ -65,10 +75,10 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
         repeat(rounds) { round ->
             val recorder = cache.recorder(transient)
             val value = build(recorder)
-            if (recorder.missing.isEmpty()) return value
+            if (recorder.missing.isEmpty() && recorder.optional.isEmpty()) return value
             // Pure geometry never waits; only a construction that needs the plugin coalesces edits.
             if (round == 0 && debounceMillis > 0) kotlinx.coroutines.delay(debounceMillis)
-            transient += resolve(recorder.missing)
+            transient += resolve(recorder.missing + recorder.optional)
         }
         // Whatever is still missing is reported as unavailable rather than guessed.
         val recorder = cache.recorder(transient)
@@ -90,9 +100,10 @@ private fun List<MathSolveProblem>.batches(): List<List<MathSolveProblem>> {
     for (problem in this) {
         val size = problem.input.length + problem.secondInput.length
         val current = batches.lastOrNull()
-        // A derivative is its own request (math2/8 differentiate), never part of a solveGraphs batch.
+        // A derivative (math2/8) or an exact solution set (math2/9) is its own request, never part of a solveGraphs batch.
+        fun alone(p: MathSolveProblem) = p.kind == MathSolveKind.DERIVATIVE || p.exact
         if (current == null || current.size == GraphSolve.MAX_PROBLEMS || chars + size > MathProtocol.MAX_TOTAL_INPUT_CHARS ||
-            problem.kind == MathSolveKind.DERIVATIVE || current.first().kind == MathSolveKind.DERIVATIVE) {
+            alone(problem) || alone(current.first())) {
             batches += mutableListOf(problem); chars = size
         } else { current += problem; chars += size }
     }
@@ -100,7 +111,7 @@ private fun List<MathSolveProblem>.batches(): List<List<MathSolveProblem>> {
 }
 
 /** The bounded wire problem, or null when the request cannot be expressed (e.g. out of range). */
-internal fun MathSolveProblem.toWireOrNull(): GraphSolve.Problem? = try {
+internal fun MathSolveProblem.toWireOrNull(): GraphSolve.Problem? = if (exact) null else try {
     GraphSolve.Problem(when (kind) {
         MathSolveKind.ZEROS -> GraphSolve.ZEROS
         MathSolveKind.MINIMA -> GraphSolve.MINIMA
@@ -133,6 +144,42 @@ internal fun DerivativeEval.toHostOutcome(request: DerivativeEval.Request, revis
                 points.map { MathPoint(it.value.number(), it.slope.number()) }, derivative, values)
         }
         DerivativeEval.TIMEOUT -> MathSolveOutcome(MathSolveStatus.TIMEOUT)
+        else -> MathSolveOutcome(MathSolveStatus.UNSUPPORTED)
+    }
+}
+
+/** P7-C3: the math2/9 request of an exact problem; operands keep their exact meaning. */
+internal fun MathSolveProblem.toSolveRequestOrNull(): SolveEval.Request? = try {
+    require(exact)
+    val wireKind = when (kind) {
+        MathSolveKind.ZEROS -> GraphSolve.ZEROS
+        MathSolveKind.MINIMA -> GraphSolve.MINIMA
+        MathSolveKind.MAXIMA -> GraphSolve.MAXIMA
+        MathSolveKind.LINE -> GraphSolve.LINE
+        MathSolveKind.CIRCLE -> GraphSolve.CIRCLE
+        MathSolveKind.FUNCTION -> GraphSolve.FUNCTION
+        else -> return null
+    }
+    SolveEval.Request(wireKind, input, variable, secondInput, secondVariable.ifEmpty { "x" }, minAxis, maxAxis, operands.map { operand ->
+        when (operand) {
+            is MathExactOperand.Raw -> GeometryEval.Operand.raw(operand.input)
+            is MathExactOperand.Exact -> GeometryEval.Operand.value(operand.value.toWire())
+            is MathExactOperand.Approximate -> GeometryEval.Operand.approximate(operand.value)
+        }
+    })
+} catch (_: IllegalArgumentException) { null }
+
+internal fun SolveEval.toHostOutcome(request: SolveEval.Request, revision: Long, expectedEngine: String): MathSolveOutcome {
+    require(engine == expectedEngine) { "Math engine changed during exact solve" }
+    requireMatches(request, revision)
+    return when (status) {
+        SolveEval.READY -> {
+            val set = MathSolutionSet(complete, solutions.map { MathExactSolution(it.x.toHostCalculation(), it.y.toHostCalculation(), it.residual) },
+                excluded.map { it.toHostCalculation() })
+            MathSolveOutcome(MathSolveStatus.READY, if (orientation == GraphResult.X_OF_Y) GraphOrientation.X_OF_Y else GraphOrientation.Y_OF_X,
+                set.solutions.mapNotNull { it.point }, solutionSet = set)
+        }
+        SolveEval.TIMEOUT -> MathSolveOutcome(MathSolveStatus.TIMEOUT)
         else -> MathSolveOutcome(MathSolveStatus.UNSUPPORTED)
     }
 }

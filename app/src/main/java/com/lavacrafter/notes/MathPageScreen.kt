@@ -849,7 +849,7 @@ internal fun MathPaperEditor(
     // answers off the main thread and rebuilds the same sources again once a drag or edit pauses.
     fun rebuildDependents(changedIds: Set<Long>) {
         val result = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedIds, constructionSolver.cache)
-        if (result.pending.isEmpty()) return
+        if (result.pending.isEmpty() && result.optional.isEmpty()) return
         pendingDependentIds += changedIds
         dependentSolveJob.getAndSet(null)?.cancel()
         dependentSolveJob.set(scope.launch {
@@ -858,13 +858,16 @@ internal fun MathPaperEditor(
             repeat(4) {
                 val ids = pendingDependentIds.toSet()
                 val attempt = rebuildMathWorkspaceDependentWidgets(mathWidgets, ids, constructionSolver.cache, transient)
-                if (attempt.pending.isEmpty()) {
+                // Exact solution sets (optional) are fetched after the numerical rebuild, then rebuilt once more.
+                val wanted = attempt.pending + attempt.optional.filter { it !in transient }
+                if (wanted.isEmpty()) {
                     pendingDependentIds.removeAll(ids)
                     refreshOverlay()
                     scheduleMathWidgetsPersist()
                     return@launch
                 }
-                transient = transient + constructionSolver.resolve(attempt.pending)
+                if (attempt.rebuilt) refreshOverlay()
+                transient = transient + constructionSolver.resolve(wanted)
             }
             refreshOverlay()
             scheduleMathWidgetsPersist()

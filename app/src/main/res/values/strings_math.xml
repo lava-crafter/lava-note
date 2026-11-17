@@ -275,4 +275,11 @@
     <string name="math_tangent_at">Tangent at %1$s =</string>
     <string name="math_tangent_create">Draw tangent</string>
     <string name="math_tangent_failed">No tangent there: undefined, not differentiable or vertical</string>
+    <string name="math_solution_complete_exact">Complete exact solution set: %1$d on the range</string>
+    <string name="math_solution_complete_approximate">Complete solution set: %1$d on the range (this one has no closed form)</string>
+    <string name="math_solution_partial">Exact, possibly incomplete: %1$d found on the range</string>
+    <string name="math_solution_numeric">Numerical candidate: no exact solution set</string>
+    <string name="math_solution_exact_point">Exact: (%1$s, %2$s)</string>
+    <string name="math_solution_residual">Residual %1$s</string>
+    <string name="math_solution_conditions">Excluded (undefined): %1$s</string>
 </resources>

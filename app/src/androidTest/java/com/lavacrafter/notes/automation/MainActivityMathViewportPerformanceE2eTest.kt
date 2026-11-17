@@ -113,9 +113,11 @@ class MainActivityMathViewportPerformanceE2eTest {
                 val stale = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
                 val running = java.util.concurrent.atomic.AtomicBoolean(true)
                 val poll = Thread { while (running.get()) { runCatching { stale += state().first }; SystemClock.sleep(16) } }.apply { start() }
+                val issued0 = com.lavacrafter.notes.math.MathComputedGeometry.issuedSegments
                 val t0 = System.nanoTime()
                 try { g() } finally { running.set(false); poll.join() }
                 val gestureMs = (System.nanoTime() - t0) / 1e6
+                val issued = com.lavacrafter.notes.math.MathComputedGeometry.issuedSegments - issued0
                 val settle = waitFresh()
                 val gfx = shell("dumpsys gfxinfo ${context.packageName}")
                 fun g(label: String) = Regex("$label: ?([^\\n]+)").find(gfx)?.groupValues?.get(1)?.trim()
@@ -124,10 +126,12 @@ class MainActivityMathViewportPerformanceE2eTest {
                     .put("p90", g("90th percentile")).put("p99", g("99th percentile"))
                     .put("slowUi", g("Number Slow UI thread")).put("slowDraw", g("Number Slow issue draw commands")).put("deadline", g("Number Frame deadline missed"))
                     .put("gpu50", g("50th gpu percentile")).put("gpu90", g("90th gpu percentile"))
-                    .put("staleFraction", stale.count { it }.toDouble() / stale.size.coerceAtLeast(1)))
+                    .put("issuedSegments", issued).put("staleFraction", stale.count { it }.toDouble() / stale.size.coerceAtLeast(1)))
             }
             fun pan(d: Offset) { val b = a + Offset(300f, 0f); gesture(a, a + d, b, b + d, steps = 120) }
-            fun pinchOut() { val far = Offset(w * .95f, a.y); gesture(a, a, far, a + (far - a) * .3f, steps = 60) }
+            // The second finger starts clear of the system's edge-gesture zone, which swallows it (and
+            // the first finger's lift then reads as a tap on whatever it is on).
+            fun pinchOut() { val far = Offset(w * .85f, a.y); gesture(a, a, far, a + (far - a) * .3f, steps = 60) }
             measure("pan-default") { pan(Offset(-w * .5f, 0f)) }
             var n = 0
             while (state().third > .3f && n < 8) { n++; measure("pinch-out-$n") { pinchOut() } }
@@ -139,7 +143,7 @@ class MainActivityMathViewportPerformanceE2eTest {
         }
         File(context.getExternalFilesDir(null), "e2e/math-viewport-performance").apply { mkdirs() }.resolve("perf.json").writeText(out.toString(2))
         // Pinch-outs reached the smallest zoom; every gesture moved the view without fading the curves,
-        // geometry was current within half a second of each gesture, and few frames missed their deadline.
+        // geometry was current within half a second of each gesture, and frames kept up.
         assertEquals(.25, out.getJSONObject("pan-low").getDouble("scale"), 1e-3)
         val gestures = out.keys().asSequence().filter { it != "firstDrawMs" }.toList()
         for (name in gestures) {
@@ -147,9 +151,13 @@ class MainActivityMathViewportPerformanceE2eTest {
             assertEquals("$name faded", 0.0, g.getDouble("staleFraction"), 0.0)
             assertTrue("$name settled after ${g.getDouble("settleMs")}ms", g.getDouble("settleMs") < 500)
             val frames = g.getString("frames").toInt()
-            val missed = g.getString("deadline").toInt()
+            // Frame times rather than "deadline missed": at 120 Hz that counts frames well under 16 ms
+            // (most of a pan over an empty page). Slow draw commands are the curves' share.
+            val p90 = g.getString("p90").removeSuffix("ms").toInt()
+            val slowDraw = g.getString("slowDraw").toInt()
             assertTrue("$name drew $frames frames", frames >= 30)
-            assertTrue("$name missed $missed of $frames frame deadlines", missed <= frames / 4)
+            assertTrue("$name p90 ${p90}ms", p90 <= 33)
+            assertTrue("$name issued slow draw commands in $slowDraw of $frames frames", slowDraw <= frames / 10)
         }
         assertTrue("first draw ${out.getDouble("firstDrawMs")}ms", out.getDouble("firstDrawMs") < 3_000)
     }

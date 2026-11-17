@@ -336,6 +336,7 @@ fun buildMathWidgetsFromRequest(
                 )
             }
             val rawPoint = request.point ?: request.guess ?: request.center
+            var pointSolution: MathConstructedPoint? = null
             val constraintLine = request.pointConstraintWidgetId?.let { widgetId ->
                 val constraintWidget = widgets.firstOrNull { it.id == widgetId }
                 val lineIndex = request.pointConstraintLineIndex ?: 0
@@ -346,7 +347,8 @@ fun buildMathWidgetsFromRequest(
                 MathPointDefinitionMode.INTEGER -> MathPoint(rawPoint.x.roundToInt().toDouble(), rawPoint.y.roundToInt().toDouble())
                 MathPointDefinitionMode.INTERSECTION -> {
                     val intersectionObjects = allObjects.filter { it is GeoObject.LineSegment || it is GeoObject.Circle || it is GeoObject.FunctionGraph }
-                    nearestIntersection(intersectionObjects, rawPoint, viewport = combinedViewport(widgets), solver = solver) ?: return emptyList()
+                    (nearestIntersectionSolved(intersectionObjects, rawPoint, viewport = combinedViewport(widgets), solver = solver) ?: return emptyList())
+                        .also { pointSolution = it }.point
                 }
                 MathPointDefinitionMode.EXTREMUM_MIN -> {
                     val extremumCandidates = selectedGraphWidgets.mapNotNull { (widget, graph) ->
@@ -386,6 +388,7 @@ fun buildMathWidgetsFromRequest(
                     constraintLineStart = constraintLine?.let { MathPoint(it.startX, it.startY) },
                     constraintLineEnd = constraintLine?.let { MathPoint(it.endX, it.endY) },
                 ).withExactRecipes { listOfNotNull(pointRecipe) }
+                    .let { widget -> pointSolution?.takeIf { constraintLine == null }?.let(widget::withSolution) ?: widget }
             )
         }
 
@@ -526,7 +529,7 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.INTERSECTION -> {
-            val intersection = nearestIntersection(
+            val solved = nearestIntersectionSolved(
                 sourceObjects,
                 guess,
                 searchRadiusPx = request.searchRadius,
@@ -536,20 +539,21 @@ fun buildMathWidgetsFromRequest(
                 searchOrientation = searchOrientation,
                 solver = solver,
             ) ?: return emptyList()
+            val intersection = solved.point
             listOf(
                 createMathPointWidgetAt(
                     intersection,
                     label = request.label ?: labels.intersection,
                     interactionMode = MathWidgetInteractionMode.LOCKED,
                     dependency = dependencySpec
-                ).withExactRecipes { listOfNotNull(intersectionRecipe(sourceObjects, intersection)) }
+                ).withExactRecipes { listOfNotNull(intersectionRecipe(sourceObjects, intersection)) }.withSolution(solved)
             )
         }
 
         MathEditorOperation.ZERO -> {
             val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
             val searchObject = selectedSearchObject ?: return emptyList()
-            val zeroPoint = nearestZeroPointOnObject(
+            val zero = nearestZeroPointSolved(
                 geoObject = searchObject,
                 guess = guess,
                 searchStartValue = request.searchStartValue,
@@ -557,13 +561,14 @@ fun buildMathWidgetsFromRequest(
                 viewport = searchWidget.contentViewportOrDefault(),
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(zeroPoint, label = request.label ?: labels.zero, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(zero.point, label = request.label ?: labels.zero, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
+                .withSolution(zero))
         }
 
         MathEditorOperation.EXTREMUM_MIN -> {
             val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
             val searchObject = selectedSearchObject ?: return emptyList()
-            val extremumPoint = nearestExtremumPointOnObject(
+            val extremum = nearestExtremumPointSolved(
                 geoObject = searchObject,
                 guess = guess,
                 searchStartValue = request.searchStartValue,
@@ -572,13 +577,14 @@ fun buildMathWidgetsFromRequest(
                 findMax = false,
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: labels.minimum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(extremum.point, label = request.label ?: labels.minimum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
+                .withSolution(extremum))
         }
 
         MathEditorOperation.EXTREMUM_MAX -> {
             val searchWidget = selectedSearchWidgets.firstOrNull() ?: return emptyList()
             val searchObject = selectedSearchObject ?: return emptyList()
-            val extremumPoint = nearestExtremumPointOnObject(
+            val extremum = nearestExtremumPointSolved(
                 geoObject = searchObject,
                 guess = guess,
                 searchStartValue = request.searchStartValue,
@@ -587,7 +593,8 @@ fun buildMathWidgetsFromRequest(
                 findMax = true,
                 solver = solver,
             ) ?: return emptyList()
-            listOf(createMathPointWidgetAt(extremumPoint, label = request.label ?: labels.maximum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec))
+            listOf(createMathPointWidgetAt(extremum.point, label = request.label ?: labels.maximum, interactionMode = MathWidgetInteractionMode.LOCKED, dependency = dependencySpec)
+                .withSolution(extremum))
         }
 
         MathEditorOperation.MIDPOINT -> {

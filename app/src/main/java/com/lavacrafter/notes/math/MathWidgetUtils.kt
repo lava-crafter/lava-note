@@ -3,7 +3,9 @@ package com.lavacrafter.notes.math
 import com.lavacrafter.notes.math.MathWidget
 
 /** What a dependency rebuild changed, and which function solving it is still waiting for. */
-data class MathDependencyRebuild(val rebuilt: Boolean, val pending: Set<MathSolveProblem> = emptySet())
+/** [optional]: answers (P7-C3 exact solution sets) the rebuild went without; fetching them and rebuilding again refines it. */
+data class MathDependencyRebuild(val rebuilt: Boolean, val pending: Set<MathSolveProblem> = emptySet(),
+    val optional: Set<MathSolveProblem> = emptySet())
 
 /**
  * Rebuilds the math widgets that depend on changed source widget ids.
@@ -42,11 +44,12 @@ fun rebuildDependentMathWidgets(
     var dirtySourceIds = changedWidgetIds.toMutableSet()
     var didRebuild = false
     val pending = linkedSetOf<MathSolveProblem>()
+    val optional = linkedSetOf<MathSolveProblem>()
     val cyclic = markMathDependencyCycles(widgets)
     if (cyclic) didRebuild = true
 
     repeat(16) {
-        if (dirtySourceIds.isEmpty()) return MathDependencyRebuild(didRebuild, pending)
+        if (dirtySourceIds.isEmpty()) return MathDependencyRebuild(didRebuild, pending, optional)
 
         val snapshot = widgets.toList()
         val presentIds = snapshot.map { it.id }.toSet()
@@ -71,7 +74,7 @@ fun rebuildDependentMathWidgets(
             }
             .sortedByDescending { group -> group.first().first }
 
-        if (dependencyGroups.isEmpty()) return MathDependencyRebuild(didRebuild, pending)
+        if (dependencyGroups.isEmpty()) return MathDependencyRebuild(didRebuild, pending, optional)
 
         val nextDirtyIds = mutableSetOf<Long>()
         dependencyGroups.forEach { group ->
@@ -91,6 +94,7 @@ fun rebuildDependentMathWidgets(
                 pending += recorder.missing
                 return@forEach
             }
+            optional += recorder.optional
             if (recorder.blocked.isNotEmpty()) {
                 oldIndices.forEach { index -> widgets[index] = widgets[index].copy(outdated = true) }
                 didRebuild = true
@@ -126,7 +130,7 @@ fun rebuildDependentMathWidgets(
         dirtySourceIds = nextDirtyIds
     }
 
-    return MathDependencyRebuild(didRebuild, pending)
+    return MathDependencyRebuild(didRebuild, pending, optional)
 }
 
 /**

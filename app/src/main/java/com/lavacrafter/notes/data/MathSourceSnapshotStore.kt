@@ -19,7 +19,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
 
     private fun readRaw(file: File): MathSnapshot? = when (
-        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11))
+        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))
     ) {
         SnapshotReadResult.Missing -> null
         is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
@@ -63,7 +63,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
         widget.copy(preciseGeoObjects = widget.toMathWidget().geoObjects.map { shape ->
             val metadata = shape.metadata?.let { original -> original.copy(calculationJson = null,
                 scalarInputs = original.scalarInputs.mapValues { it.value.copy(calculationJson = null) },
-                derivedValues = emptyMap()) }
+                derivedValues = emptyMap(), solution = null) }
             when (shape) {
                 is GeoObject.Point -> shape.copy(metadata = metadata)
                 is GeoObject.LineSegment -> shape.copy(metadata = metadata)
@@ -77,7 +77,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
     }
 
     private fun canonical(snapshot: MathSnapshot, legacyHash: String): MathSnapshot {
-        require(snapshot.version in setOf(7, 8, 9, 10, 11))
+        require(snapshot.version in setOf(7, 8, 9, 10, 11, 12))
         require(snapshot.sourceRevision >= 0)
         val sourceId = snapshot.sourceId.ifEmpty {
             require(legacyHash.isNotEmpty()) { "Math source identity is missing" }
@@ -115,7 +115,7 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
                 val metadata = MathObjectMetadata(id, approximateCoordinates = prior?.approximateCoordinates ?: true,
                     rawInputs = rawInputs, calculationJson = calculation?.copy(revision = snapshot.sourceRevision)?.json()?.toString(),
                     sourceId = sourceId, widgetId = widgetId, scalarInputs = scalarInputs,
-                    derivedValues = prior?.derivedValues.orEmpty(), exactRecipes = prior?.exactRecipes.orEmpty())
+                    derivedValues = prior?.derivedValues.orEmpty(), exactRecipes = prior?.exactRecipes.orEmpty(), solution = prior?.solution)
                 when (shape) {
                     is GeoObject.Point -> shape.copy(metadata = metadata)
                     is GeoObject.LineSegment -> shape.copy(metadata = metadata)

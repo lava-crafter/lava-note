@@ -17,6 +17,8 @@ data class MathObjectMetadata(
     // this object's coordinates and measurements, and the construction inputs that produced them.
     val derivedValues: Map<String, MathDerivedValue> = emptyMap(),
     val exactRecipes: List<MathExactRecipe> = emptyList(),
+    /** P7-C3 (source v12): the solution set of a zero, extremum or crossing point; recomputed with its construction. */
+    val solution: MathSolutionInfo? = null,
 ) {
     fun calculationFor(expression: String): MathCalculation? = calculationJson?.let { json ->
         runCatching { MathCalculation.read(JSONObject(json)) }.getOrNull()

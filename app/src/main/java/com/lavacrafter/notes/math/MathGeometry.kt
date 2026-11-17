@@ -301,6 +301,49 @@ fun nearestIntersection(
 }
 
 /**
+ * P7-C3: [nearestIntersection], with the chosen point refined against the exact solution set of the
+ * pair that produced it when a function is involved (line/circle pairs are exact through recipes).
+ */
+internal fun nearestIntersectionSolved(
+    objects: List<GeoObject>,
+    guess: MathPoint,
+    searchRadiusPx: Double? = null,
+    searchStartValue: Double? = null,
+    searchEndValue: Double? = null,
+    viewport: RectF? = null,
+    searchOrientation: GraphOrientation = GraphOrientation.Y_OF_X,
+    solver: MathGraphSolver,
+): MathConstructedPoint? {
+    val candidates = mutableListOf<Pair<MathPoint, FunctionCrossing?>>()
+    val searchBounds = objects.map { intersectionSearchBounds(it, viewport) }
+    for (firstIndex in 0 until objects.lastIndex) {
+        for (secondIndex in firstIndex + 1 until objects.size) {
+            val firstBounds = searchBounds[firstIndex]
+            val secondBounds = searchBounds[secondIndex]
+            if (firstBounds != null && secondBounds != null && !RectF.intersects(firstBounds, secondBounds)) continue
+            val first = objects[firstIndex]; val second = objects[secondIndex]
+            val crossing = if (first !is GeoObject.Point && second !is GeoObject.Point &&
+                (first is GeoObject.FunctionGraph || second is GeoObject.FunctionGraph)) functionCrossing(first, second, viewport, solver) else null
+            if (crossing != null) crossing.points.forEach { candidates += it to crossing }
+            else intersectionsBetween(first, second, viewport, solver).forEach { candidates += it to null }
+        }
+    }
+    val limited = searchRadiusPx?.let { radius -> candidates.filter { it.first.distanceTo(guess) <= radius } } ?: candidates
+    val ranged = if (searchStartValue != null && searchEndValue != null) {
+        val minValue = min(searchStartValue, searchEndValue)
+        val maxValue = max(searchStartValue, searchEndValue)
+        limited.filter { (candidate, _) ->
+            when (searchOrientation) {
+                GraphOrientation.Y_OF_X -> candidate.x in minValue..maxValue
+                GraphOrientation.X_OF_Y -> candidate.y in minValue..maxValue
+            }
+        }
+    } else limited
+    val (chosen, crossing) = ranged.minByOrNull { it.first.distanceTo(guess) } ?: return null
+    return crossing?.let { solver.refineExact(chosen, it.problem, it.graph, it.operands) } ?: MathConstructedPoint(chosen)
+}
+
+/**
  * The exact-geometry recipe for an intersection point the host chose: the line/circle pair whose
  * own intersection set contains exactly [point]. Function crossings are numerical and have none.
  */
@@ -406,6 +449,39 @@ private fun graphSearchRange(
     val boundedStart = searchStart.coerceAtLeast(viewportStart?.toDouble() ?: searchStart)
     val boundedEnd = searchEnd.coerceAtMost(viewportEnd?.toDouble() ?: searchEnd)
     return AxisRange(min(boundedStart, boundedEnd), max(boundedStart, boundedEnd))
+}
+
+/** P7-C3: [nearestZeroPointOnObject] with a function's zero refined against its exact solution set. */
+internal fun nearestZeroPointSolved(
+    geoObject: GeoObject,
+    guess: MathPoint,
+    searchStartValue: Double? = null,
+    searchEndValue: Double? = null,
+    viewport: RectF? = null,
+    solver: MathGraphSolver,
+): MathConstructedPoint? {
+    if (geoObject !is GeoObject.FunctionGraph) return nearestZeroPointOnObject(geoObject, guess, searchStartValue, searchEndValue, viewport, solver)?.let(::MathConstructedPoint)
+    val range = graphSearchRange(geoObject, guess, 250.0, searchStartValue, searchEndValue, viewport)
+    val problem = MathSolveProblem(MathSolveKind.ZEROS, geoObject.solveInput(), geoObject.variableName, range.start, range.end)
+    val chosen = solver.candidates(problem, geoObject).minByOrNull { it.distanceTo(guess) } ?: return null
+    return solver.refineExact(chosen, problem, geoObject)
+}
+
+/** P7-C3: [nearestExtremumPointOnObject] with a function's extremum refined against its exact solution set. */
+internal fun nearestExtremumPointSolved(
+    geoObject: GeoObject,
+    guess: MathPoint,
+    searchStartValue: Double? = null,
+    searchEndValue: Double? = null,
+    viewport: RectF? = null,
+    findMax: Boolean = false,
+    solver: MathGraphSolver,
+): MathConstructedPoint? {
+    if (geoObject !is GeoObject.FunctionGraph) return nearestExtremumPointOnObject(geoObject, guess, searchStartValue, searchEndValue, viewport, findMax, solver)?.let(::MathConstructedPoint)
+    val range = graphSearchRange(geoObject, guess, 250.0, searchStartValue, searchEndValue, viewport)
+    val problem = MathSolveProblem(if (findMax) MathSolveKind.MAXIMA else MathSolveKind.MINIMA, geoObject.solveInput(), geoObject.variableName, range.start, range.end)
+    val chosen = solver.candidates(problem, geoObject).minByOrNull { it.distanceTo(guess) } ?: return null
+    return solver.refineExact(chosen, problem, geoObject)
 }
 
 fun nearestZeroPointOnObject(
@@ -530,14 +606,21 @@ private data class AxisRange(
     val end: Double
 )
 
-private fun functionIntersections(first: GeoObject, second: GeoObject, viewport: RectF?, solver: MathGraphSolver): List<MathPoint> {
+/** A function crossing's numerical candidates and the problem (with exact operands) they solve. */
+private class FunctionCrossing(val points: List<MathPoint>, val problem: MathSolveProblem, val graph: GeoObject.FunctionGraph,
+    val operands: List<MathExactOperand>)
+
+private fun functionIntersections(first: GeoObject, second: GeoObject, viewport: RectF?, solver: MathGraphSolver): List<MathPoint> =
+    functionCrossing(first, second, viewport, solver)?.points.orEmpty()
+
+private fun functionCrossing(first: GeoObject, second: GeoObject, viewport: RectF?, solver: MathGraphSolver): FunctionCrossing? {
     return when {
         first is GeoObject.FunctionGraph && second is GeoObject.FunctionGraph -> functionFunctionIntersections(first, second, viewport, solver)
         first is GeoObject.FunctionGraph && second is GeoObject.LineSegment -> functionLineIntersections(first, second, viewport, solver)
         first is GeoObject.LineSegment && second is GeoObject.FunctionGraph -> functionLineIntersections(second, first, viewport, solver)
         first is GeoObject.FunctionGraph && second is GeoObject.Circle -> functionCircleIntersections(first, second, viewport, solver)
         first is GeoObject.Circle && second is GeoObject.FunctionGraph -> functionCircleIntersections(second, first, viewport, solver)
-        else -> emptyList()
+        else -> null
     }
 }
 
@@ -546,21 +629,23 @@ private fun functionFunctionIntersections(
     second: GeoObject.FunctionGraph,
     viewport: RectF?,
     solver: MathGraphSolver,
-): List<MathPoint> {
+): FunctionCrossing? {
     return if (first.orientation == second.orientation) {
         val range = graphAxisRange(first, viewport)
-            ?.intersect(graphAxisRange(second, viewport) ?: return emptyList())
-            ?: return emptyList()
-        solver.candidates(MathSolveProblem(MathSolveKind.FUNCTION, first.solveInput(), first.variableName,
-            range.start, range.end, listOf(range.start, range.end), second.solveInput(), second.variableName), first)
+            ?.intersect(graphAxisRange(second, viewport) ?: return null)
+            ?: return null
+        val problem = MathSolveProblem(MathSolveKind.FUNCTION, first.solveInput(), first.variableName,
+            range.start, range.end, listOf(range.start, range.end), second.solveInput(), second.variableName)
+        FunctionCrossing(solver.candidates(problem, first), problem, first, emptyList())
     } else {
         // y(x) is sampled on its own axis; x(y) only answers inside its own axis range.
         val yGraph = if (first.orientation == GraphOrientation.Y_OF_X) first else second
         val xGraph = if (first.orientation == GraphOrientation.X_OF_Y) first else second
-        val range = graphAxisRange(yGraph, viewport) ?: return emptyList()
-        val gate = graphAxisRange(xGraph, viewport) ?: return emptyList()
-        solver.candidates(MathSolveProblem(MathSolveKind.FUNCTION, yGraph.solveInput(), yGraph.variableName,
-            range.start, range.end, listOf(gate.start, gate.end), xGraph.solveInput(), xGraph.variableName), yGraph)
+        val range = graphAxisRange(yGraph, viewport) ?: return null
+        val gate = graphAxisRange(xGraph, viewport) ?: return null
+        val problem = MathSolveProblem(MathSolveKind.FUNCTION, yGraph.solveInput(), yGraph.variableName,
+            range.start, range.end, listOf(gate.start, gate.end), xGraph.solveInput(), xGraph.variableName)
+        FunctionCrossing(solver.candidates(problem, yGraph), problem, yGraph, emptyList())
     }
 }
 
@@ -569,10 +654,10 @@ private fun functionLineIntersections(
     line: GeoObject.LineSegment,
     viewport: RectF?,
     solver: MathGraphSolver,
-): List<MathPoint> {
-    val graphRange = graphAxisRange(graph, viewport) ?: return emptyList()
-    val lineRange = representedLineAxisRange(line, graph.orientation, viewport) ?: return emptyList()
-    val range = graphRange.intersect(lineRange) ?: return emptyList()
+): FunctionCrossing? {
+    val graphRange = graphAxisRange(graph, viewport) ?: return null
+    val lineRange = representedLineAxisRange(line, graph.orientation, viewport) ?: return null
+    val range = graphRange.intersect(lineRange) ?: return null
     var dx = line.endX - line.startX
     var dy = line.endY - line.startY
     if (abs(dx) <= GEOMETRY_EPSILON && abs(dy) <= GEOMETRY_EPSILON) {
@@ -581,7 +666,7 @@ private fun functionLineIntersections(
     }
     val problem = MathSolveProblem(MathSolveKind.LINE, graph.solveInput(), graph.variableName,
         range.start, range.end, listOf(line.startX, line.startY, dx, dy))
-    return solver.candidates(problem, graph).filter { mathPointOnRepresentedLine(it, line) }
+    return FunctionCrossing(solver.candidates(problem, graph).filter { mathPointOnRepresentedLine(it, line) }, problem, graph, line.exactPointOperands())
 }
 
 private fun functionCircleIntersections(
@@ -589,17 +674,17 @@ private fun functionCircleIntersections(
     circle: GeoObject.Circle,
     viewport: RectF?,
     solver: MathGraphSolver,
-): List<MathPoint> {
-    if (!(circle.radius > 0.0)) return emptyList()
-    val graphRange = graphAxisRange(graph, viewport) ?: return emptyList()
+): FunctionCrossing? {
+    if (!(circle.radius > 0.0)) return null
+    val graphRange = graphAxisRange(graph, viewport) ?: return null
     val circleRange = when (graph.orientation) {
         GraphOrientation.Y_OF_X -> AxisRange(circle.centerX - circle.radius, circle.centerX + circle.radius)
         GraphOrientation.X_OF_Y -> AxisRange(circle.centerY - circle.radius, circle.centerY + circle.radius)
     }
-    val range = graphRange.intersect(circleRange) ?: return emptyList()
+    val range = graphRange.intersect(circleRange) ?: return null
     val problem = MathSolveProblem(MathSolveKind.CIRCLE, graph.solveInput(), graph.variableName,
         range.start, range.end, listOf(circle.centerX, circle.centerY, circle.radius))
-    return solver.candidates(problem, graph)
+    return FunctionCrossing(solver.candidates(problem, graph), problem, graph, circle.exactCircleOperands())
 }
 
 private fun mathPointOnRepresentedLine(point: MathPoint, line: GeoObject.LineSegment): Boolean {

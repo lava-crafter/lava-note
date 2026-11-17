@@ -37,6 +37,7 @@ for module, exported in {
                 assert "com/lavacrafter/plugin/math/GraphAnalysis.class" in names
                 assert "com/lavacrafter/plugin/math/CurveResult.class" in names
                 assert "com/lavacrafter/plugin/math/DerivativeEval.class" in names
+                assert "com/lavacrafter/plugin/math/SolveEval.class" in names
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 for label, artifact in {
@@ -80,7 +81,7 @@ for name in ("IMathPlugin", "IMathEvents"):
     text = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
     assert not any(token in text for token in ("requestSave", "onSaveResult", "IDocumentHost", "editorDraft", "documentId")), name
 for name, expected in {
-    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph", "solveGraphs", "evaluateGeometry", "analyzeGraph", "evaluateCurve"],
+    "IMathPlugin": ["openSession", "evaluate", "cancel", "closeSession", "evaluateExact", "cancelExact", "evaluateInputs", "evaluateGraph", "solveGraphs", "evaluateGeometry", "analyzeGraph", "evaluateCurve", "differentiate", "solveExact"],
     "IMathEvents": ["onOpened", "onEvaluated", "onError", "onExactEvaluated"],
 }.items():
     aidl = (api / "math/src/main/aidl/com/lavacrafter/plugin/math" / (name + ".aidl")).read_text(encoding="utf-8")
@@ -95,7 +96,7 @@ host_models = list((host / "app/src/main/java/com/lavacrafter/notes/data/math").
 ]
 for source in host_models:
     assert "com.lavacrafter.plugin" not in source.read_text(encoding="utf-8"), "Host persistence must not depend on transport codecs"
-report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/8", "graphResultFormat": 1, "graphAnalysisFormat": 1, "curveResultFormat": 1, "derivativeEvalFormat": 1, "graphSolveFormat": 1, "geometryEvalFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
+report["mathExtension"] = {"baseWire": "3/0", "mathCapability": "2/9", "graphResultFormat": 1, "graphAnalysisFormat": 1, "curveResultFormat": 1, "derivativeEvalFormat": 1, "solveEvalFormat": 1, "graphSolveFormat": 1, "geometryEvalFormat": 1, "scalarBatchFormat": 1, "exactFormat": 1,
                            "existingTransactionOrderPreserved": True, "hostStorageIndependent": True, "hostWorkspaceSourceFormat": 9}
 report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": False, "apiPersistenceTypes": False}
 
@@ -103,7 +104,7 @@ for name in ("MathRendering.kt", "MathOverlayView.kt", "MathModels.kt", "MathTou
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
     assert not any(token in source for token in ("buildExpression(", "evaluateExpression(", "normalizeMathExpression(", "sampleFunctionGraph(", "sampleFunctionGraphPolyline(", "IMathPlugin")), "Draw/hit/labels must consume prepared geometry: " + name
 # Constructions read finished solve outcomes; neither they nor the geometry may evaluate or call IPC.
-for name in ("MathConstruction.kt", "MathGeometry.kt", "MathIntersections.kt", "MathWidgetUtils.kt", "MathGraphSolving.kt", "MathExactGeometry.kt", "MathExactText.kt", "MathFunctionTangent.kt"):
+for name in ("MathConstruction.kt", "MathGeometry.kt", "MathIntersections.kt", "MathWidgetUtils.kt", "MathGraphSolving.kt", "MathExactGeometry.kt", "MathExactText.kt", "MathFunctionTangent.kt", "MathSolutionSets.kt"):
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
     assert not any(token in source for token in ("exp4j", "ExpressionBuilder", "IMathPlugin", "MathInputClient", "suspend fun")), "Constructions must stay synchronous lookups: " + name
 for source in (host / "app/src/main/java").rglob("*.kt"):

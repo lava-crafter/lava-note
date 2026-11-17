@@ -59,4 +59,37 @@ class MathComputedGeometryTest {
             assertEquals(Color.WHITE, bitmap.getPixel(120, 120))
         } finally { bitmap.recycle() }
     }
+    /** Records the segments drawn, under a 10 px/unit canvas whose clip (0..40, −20..20) covers the geometry. */
+    private class RecordingCanvas(bitmap: Bitmap) : Canvas(bitmap) {
+        val drawn = mutableListOf<Float>()
+        init { scale(10f, 10f); translate(0f, 20f) }
+        override fun drawLines(pts: FloatArray, offset: Int, count: Int, paint: android.graphics.Paint) { for (i in offset until offset + count) drawn += pts[i] }
+    }
+
+    @Test fun pixelColumnsKeepTheirEntryExtremesAndExitOnly() {
+        // A zigzag 100 times denser than the pixels (10 vertices per pixel column), then a sparse parabola.
+        val zigzag = (0..1000).map { MathCurvePoint(it * .01, if (it % 2 == 0) -1.0 + it * 1e-4 else 1.0 - it * 1e-4, it > 0) }
+        val parabola = (0..20).map { MathCurvePoint(12.0 + it, (it * it) / 40.0, it > 0) }
+        val geometry = MathComputedGeometry(zigzag + parabola)
+        val canvas = RecordingCanvas(Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888))
+        geometry.draw(canvas, android.graphics.Paint().apply { strokeWidth = .2f })
+        val segments = canvas.drawn.chunked(4)
+        val inputVertices = (zigzag + parabola).map { it.x.toFloat() to it.y.toFloat() }.toSet()
+        // Every drawn vertex is an input vertex, consecutive segments join, and the zigzag shrank.
+        assertTrue(segments.all { (x0, y0, x1, y1) -> (x0 to y0) in inputVertices && (x1 to y1) in inputVertices })
+        assertTrue(segments.zipWithNext().all { (a, b) -> (a[2] == b[0] && a[3] == b[1]) || b[0] == 12f })
+        val zigzagSegments = segments.filter { it[2] <= 10f }
+        assertTrue("${zigzagSegments.size}", zigzagSegments.size in 100..400)
+        // Each pixel column still spans what the zigzag covered there.
+        for (column in 0 until 100) {
+            fun columnOf(x: Float) = kotlin.math.floor(x / .1f).toInt()
+            val inColumn = zigzag.filter { columnOf(it.x.toFloat()) == column }
+            if (inColumn.isEmpty()) continue
+            val drawnYs = zigzagSegments.flatMap { listOf(it[0] to it[1], it[2] to it[3]) }.filter { columnOf(it.first) == column }.map { it.second }
+            assertEquals(inColumn.minOf { it.y }.toFloat(), drawnYs.min(), 0f)
+            assertEquals(inColumn.maxOf { it.y }.toFloat(), drawnYs.max(), 0f)
+        }
+        // The parabola is sparser than the pixels: drawn as it is.
+        assertEquals(20, segments.count { it[0] >= 12f })
+    }
 }

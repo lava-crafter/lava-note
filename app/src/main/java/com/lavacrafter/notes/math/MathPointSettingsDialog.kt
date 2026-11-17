@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
@@ -125,6 +126,8 @@ fun MathPointSettingsDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(stringResource(R.string.math_point_settings_title), style = MaterialTheme.typography.titleMedium)
+            // How a zero, extremum or crossing was solved comes first: the coordinate fields hold machine values.
+            point.solutionInfo()?.let { info -> MathSolutionSummary(point, info) }
 
             MathElementColorPicker(colorArgb, { colorArgb = it }, colorPresets)
 
@@ -171,7 +174,6 @@ fun MathPointSettingsDialog(
             if (widget.firstPointOrNull()?.constraintLineOrNull() != null) {
                 Text(stringResource(R.string.math_point_constrained_hint), style = MaterialTheme.typography.bodySmall)
             }
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -299,4 +301,28 @@ internal fun MathWidget.applyPointSettingsDraft(draft: MathPointSettingsDraft, n
             pointY = if (changedY) y else dependency.pointY, colorArgb = draft.colorArgb,
             measurementDisplayMode = draft.displayMode, scalarInputs = definitionInputs),
     )
+}
+
+/** P7-C3: how a zero, extremum or crossing point was solved: the set's status, exact value, residual and exclusions. */
+@Composable
+private fun MathSolutionSummary(point: GeoObject.Point, info: MathSolutionInfo) {
+    val x = point.exactValue("x"); val y = point.exactValue("y")
+    val exact = x?.status == com.lavacrafter.notes.data.math.MathCalculationStatus.EXACT && y?.status == com.lavacrafter.notes.data.math.MathCalculationStatus.EXACT
+    Column(Modifier.testTag("math_point_solution"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(when (info.status) {
+            MathSolutionStatus.COMPLETE -> if (exact) stringResource(R.string.math_solution_complete_exact, info.count)
+                else stringResource(R.string.math_solution_complete_approximate, info.count)
+            MathSolutionStatus.PARTIAL -> stringResource(R.string.math_solution_partial, info.count)
+            MathSolutionStatus.NUMERIC -> stringResource(R.string.math_solution_numeric)
+        }, style = MaterialTheme.typography.bodySmall)
+        if (exact) Text(stringResource(R.string.math_solution_exact_point, x!!.value!!.displayText(), y!!.value!!.displayText()),
+            style = MaterialTheme.typography.bodySmall)
+        info.residual?.let { Text(stringResource(R.string.math_solution_residual, String.format(java.util.Locale.ROOT, "%.1e", it)),
+            style = MaterialTheme.typography.bodySmall) }
+        val excluded = info.excluded.mapNotNull { calculation ->
+            (calculation.value?.takeIf { calculation.status == com.lavacrafter.notes.data.math.MathCalculationStatus.EXACT }?.displayText()
+                ?: calculation.approximation)?.let { "${info.variable} ≠ $it" }
+        }
+        if (excluded.isNotEmpty()) Text(stringResource(R.string.math_solution_conditions, excluded.joinToString(", ")), style = MaterialTheme.typography.bodySmall)
+    }
 }

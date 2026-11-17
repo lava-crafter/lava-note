@@ -275,4 +275,11 @@
     <string name="math_tangent_at">切线 %1$s =</string>
     <string name="math_tangent_create">作切线</string>
     <string name="math_tangent_failed">这里没有切线：函数无定义、不可导或切线竖直</string>
+    <string name="math_solution_complete_exact">完整精确解集：区间内 %1$d 个解</string>
+    <string name="math_solution_complete_approximate">完整解集：区间内 %1$d 个解（此解没有闭式，为近似值）</string>
+    <string name="math_solution_partial">精确但可能不完整：区间内已找到 %1$d 个解</string>
+    <string name="math_solution_numeric">数值候选：没有精确解集</string>
+    <string name="math_solution_exact_point">精确值：(%1$s, %2$s)</string>
+    <string name="math_solution_residual">残差 %1$s</string>
+    <string name="math_solution_conditions">排除（无定义）：%1$s</string>
 </resources>

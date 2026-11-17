@@ -28,64 +28,111 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
         lines.copyOf(count)
     }
 
+    internal companion object {
+        /** Segments issued by UI-thread draws (the viewport performance test reads it per gesture). */
+        @Volatile internal var issuedSegments = 0L
+    }
+
     private var culledBuffer = FloatArray(0)
     private val clip = android.graphics.Rect()
+
+    private val matrix = android.graphics.Matrix()
+    private val matrixValues = FloatArray(9)
+    private var culledCount = 0
+    private var outX = 0f; private var outY = 0f; private var outOpen = false
+
+    /** Appends a segment from the last output point to (x, y), or starts a run at it. */
+    private fun out(x: Float, y: Float, start: Boolean) {
+        if (!start && outOpen && (x != outX || y != outY)) {
+            culledBuffer[culledCount++] = outX; culledBuffer[culledCount++] = outY
+            culledBuffer[culledCount++] = x; culledBuffer[culledCount++] = y
+        }
+        outX = x; outY = y; outOpen = true
+    }
 
     /**
      * The segments that can reach the canvas's clip (local coordinates, rounded outward, widened by the
      * stroke) into [culledBuffer], returning their float count: geometry is prepared beyond the view so
      * that a pan keeps it, and issuing the off-screen part cost every frame of a pinch. Drawing is on
      * the UI thread, one geometry at a time.
+     *
+     * Where a run is denser than the pixels (an oscillating function zoomed out, or geometry prepared
+     * at a larger scale during a pinch-out), the vertices inside one pixel-wide column are reduced to
+     * its entry, lowest, highest and exit vertex, in their order: a continuous run inside the column
+     * covers every height between them, so the drawn pixels stay the same while dense zigzags no
+     * longer stroke hundreds of overlapping segments per column (which missed most frame deadlines of
+     * a mid-zoom pinch).
      */
     private fun cull(canvas: Canvas, paint: Paint): Int {
+        // The decimated output never exceeds the input (each kept vertex was an input vertex).
         if (culledBuffer.size < segments.size) culledBuffer = FloatArray(segments.size)
         if (!canvas.getClipBounds(clip)) return 0
+        @Suppress("DEPRECATION") canvas.getMatrix(matrix)
+        matrix.getValues(matrixValues)
+        val pixelsPerUnit = kotlin.math.sqrt(kotlin.math.abs(matrixValues[android.graphics.Matrix.MSCALE_X] * matrixValues[android.graphics.Matrix.MSCALE_Y] -
+            matrixValues[android.graphics.Matrix.MSKEW_X] * matrixValues[android.graphics.Matrix.MSKEW_Y]))
+        val column = if (pixelsPerUnit.isFinite() && pixelsPerUnit > 0f) 1f / pixelsPerUnit else 0f
         val pad = paint.strokeWidth
         val left = clip.left - pad; val right = clip.right + pad; val top = clip.top - pad; val bottom = clip.bottom + pad
-        var count = 0
+        culledCount = 0; outOpen = false
+        // The open column: its index, its lowest and highest vertex (and which came first), its last vertex.
+        var open = false
+        var columnIndex = 0L
+        var minX = 0f; var minY = 0f; var maxX = 0f; var maxY = 0f; var minFirst = true
+        var lastX = Float.NaN; var lastY = Float.NaN
+        fun flush() {
+            if (!open) return
+            if (minFirst) { out(minX, minY, false); out(maxX, maxY, false) } else { out(maxX, maxY, false); out(minX, minY, false) }
+            out(lastX, lastY, false)
+            open = false
+        }
+        fun vertex(x: Float, y: Float, start: Boolean) {
+            val index = if (column > 0f) kotlin.math.floor(x / column).toLong() else Long.MIN_VALUE
+            if (!start && open && column > 0f && index == columnIndex) {
+                if (y < minY) { minX = x; minY = y; minFirst = false }
+                if (y > maxY) { maxX = x; maxY = y; minFirst = true }
+                lastX = x; lastY = y
+                return
+            }
+            if (start) { flush(); outOpen = false } else flush()
+            out(x, y, start)
+            open = true; columnIndex = index
+            minX = x; minY = y; maxX = x; maxY = y; minFirst = true
+            lastX = x; lastY = y
+        }
         var i = 0
         while (i < segments.size) {
             val x0 = segments[i]; val y0 = segments[i + 1]; val x1 = segments[i + 2]; val y1 = segments[i + 3]
             if (!(maxOf(x0, x1) < left || minOf(x0, x1) > right || maxOf(y0, y1) < top || minOf(y0, y1) > bottom)) {
-                culledBuffer[count++] = x0; culledBuffer[count++] = y0; culledBuffer[count++] = x1; culledBuffer[count++] = y1
+                vertex(x0, y0, start = x0 != lastX || y0 != lastY || !open)
+                vertex(x1, y1, start = false)
             }
             i += 4
         }
-        return count
+        flush()
+        return culledCount
     }
 
-    private val path = android.graphics.Path()
-
     /**
-     * Since API29 (the Skia pipeline) a hardware canvas strokes a path at its drawn size, so connected
-     * segments go out as one path per run: one stroke instead of a round-capped line each, which kept
-     * pinches over thousands of segments (a function denser than the pixels) from keeping up. Older
-     * hardware canvases rasterize small paths before magnifying them; they keep drawLines.
+     * Since API29 a hardware canvas draws the segments as square-capped lines: batched quads that also
+     * close the joins. A stroked Path per run (tessellated again whenever the scale changes) and
+     * round-capped lines (a round cap per segment) both kept pinches over a few thousand segments from
+     * meeting their frames. Older hardware canvases and software canvases (exports) keep the paint's cap.
      */
     private fun stroke(canvas: Canvas, lines: FloatArray, count: Int, paint: Paint) {
         if (android.os.Build.VERSION.SDK_INT < 29 || !canvas.isHardwareAccelerated) { canvas.drawLines(lines, 0, count, paint); return }
-        path.rewind()
-        var i = 0
-        var endX = Float.NaN; var endY = Float.NaN
-        while (i < count) {
-            val x0 = lines[i]; val y0 = lines[i + 1]
-            if (x0 != endX || y0 != endY) path.moveTo(x0, y0)
-            endX = lines[i + 2]; endY = lines[i + 3]
-            path.lineTo(endX, endY)
-            i += 4
-        }
-        val style = paint.style
-        paint.style = Paint.Style.STROKE
-        try { canvas.drawPath(path, paint) } finally { paint.style = style }
+        val cap = paint.strokeCap; val style = paint.style
+        paint.strokeCap = Paint.Cap.SQUARE; paint.style = Paint.Style.STROKE
+        try { canvas.drawLines(lines, 0, count, paint) } finally { paint.strokeCap = cap; paint.style = style }
     }
 
     internal fun draw(canvas: Canvas, paint: Paint) {
-        // API24 hardware Canvas rasterizes small mathematical Paths before magnifying them.
         // Exports and thumbnails draw on other threads: all segments, no shared buffer.
         val onUi = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         val count = if (onUi) cull(canvas, paint) else segments.size
         val lines = if (onUi) culledBuffer else segments
         if (count == 0) return
+        if (onUi) issuedSegments += count / 4
         val alpha = paint.alpha
         if (alpha == 255) { stroke(canvas, lines, count, paint); return }
         val saved = canvas.saveLayerAlpha(null, alpha)
