@@ -288,6 +288,59 @@ internal data class LayerQuality(
 }
 
 /**
+ * Which draws can overlap a rect: the draws' indices bucketed on a coarse document-space grid, so a small required
+ * cell is tested against the few draws near it instead of all of them. [candidates] is a superset of the draws that
+ * overlap the rect, in draw order. A draw that would span too many buckets is a candidate for every rect.
+ */
+internal class QualityDrawIndex(private val rects: List<QualityRect>, private val bucket: Double = 256.0) {
+    private val buckets = HashMap<Long, MutableList<Int>>()
+    private val everywhere = ArrayList<Int>()
+    private val seen = IntArray(rects.size) { -1 }
+    private var query = 0
+
+    init {
+        rects.forEachIndexed { index, rect ->
+            val range = range(rect)
+            if (range == null) everywhere += index
+            else for (y in range[1]..range[3]) for (x in range[0]..range[2]) {
+                buckets.getOrPut(key(x, y)) { ArrayList(4) } += index
+            }
+        }
+    }
+
+    private fun key(x: Int, y: Int) = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
+
+    /** [x0, y0, x1, y1] buckets of a rect, or null when they are out of range or over [MAX_BUCKETS]. */
+    private fun range(rect: QualityRect): IntArray? {
+        val x0 = kotlin.math.floor(rect.left / bucket)
+        val y0 = kotlin.math.floor(rect.top / bucket)
+        val x1 = kotlin.math.floor(rect.right / bucket)
+        val y1 = kotlin.math.floor(rect.bottom / bucket)
+        if (!(x0 >= -LIMIT && y0 >= -LIMIT && x1 <= LIMIT && y1 <= LIMIT)) return null
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_BUCKETS) return null
+        return intArrayOf(x0.toInt(), y0.toInt(), x1.toInt(), y1.toInt())
+    }
+
+    fun candidates(rect: QualityRect): IntArray {
+        if (rects.isEmpty()) return IntArray(0)
+        val range = range(rect) ?: return IntArray(rects.size) { it }
+        query += 1
+        val found = ArrayList<Int>()
+        for (index in everywhere) if (seen[index] != query) { seen[index] = query; found += index }
+        for (y in range[1]..range[3]) for (x in range[0]..range[2]) {
+            buckets[key(x, y)]?.forEach { index -> if (seen[index] != query) { seen[index] = query; found += index } }
+        }
+        found.sort()
+        return found.toIntArray()
+    }
+
+    private companion object {
+        const val MAX_BUCKETS = 4096.0
+        const val LIMIT = 1e9
+    }
+}
+
+/**
  * Counts selected pixels, not resident resources. PDF is painter ordered; transparent ink takes
  * the worst contributing density, so a sharp appended vector cannot hide blurred older ink.
  * Inputs are the successful draw clips, including exclusions, with a bounded fragment budget.
@@ -312,31 +365,46 @@ internal fun measureLayerQuality(
     if (union.isEmpty()) return if (drawn.any { !it.contentValid }) unknown()
         else LayerQuality(layer, "not-applicable", denominator, capacity = capacity)
     data class Cell(val rect: QualityRect, val quality: DisplayQuality, val vector: Boolean, val valid: Boolean)
-    var cells = union.map { Cell(it, DisplayQuality.Missing, false, true) }
-    for (draw in drawn) {
+    val qualities = drawn.map { draw ->
         val q = draw.rasterScale / liveScale
-        val quality = when {
+        when {
             draw.vector || q + 1e-6 >= 1.0 -> DisplayQuality.High
             // Fast motion requires q strictly above 0.9; the tolerance may not round 0.9 up to it.
             q - 1e-6 > 0.9 -> DisplayQuality.NearHigh
             else -> DisplayQuality.Low
         }
-        val next = ArrayList<Cell>()
-        for (cell in cells) {
-            val overlap = cell.rect.intersect(draw.rect)
-            if (overlap == null) next += cell else {
-                next += cell.rect.subtract(draw.rect).map { cell.copy(rect = it) }
-                val compositeInk = layer == "ink" && cell.quality != DisplayQuality.Missing
-                next += Cell(
-                    overlap,
-                    if (compositeInk) minOf(cell.quality, quality) else quality,
-                    if (compositeInk) cell.vector && draw.vector else draw.vector,
-                    draw.contentValid && (!compositeInk || cell.valid),
-                )
+    }
+    // Each required cell is resolved on its own, through the draws in their order (Phase 9B record §14). A draw
+    // changes only the fragments of the cells it overlaps, so the result, including the order of the final cells
+    // and so the floating-point sums below, is the one a pass of every draw over every cell gives; a draw that
+    // misses a cell's bounds misses all of its fragments and is skipped. Fragments never decrease, so the
+    // fragment budget is exceeded here exactly when that pass would exceed it.
+    val index = QualityDrawIndex(drawn.map { it.rect })
+    val cells = ArrayList<Cell>(union.size)
+    for (required in union) {
+        var fragments: List<Cell> = listOf(Cell(required, DisplayQuality.Missing, false, true))
+        for (drawIndex in index.candidates(required)) {
+            val draw = drawn[drawIndex]
+            val quality = qualities[drawIndex]
+            val next = ArrayList<Cell>(fragments.size + 4)
+            for (cell in fragments) {
+                val overlap = cell.rect.intersect(draw.rect)
+                if (overlap == null) next += cell else {
+                    cell.rect.subtract(draw.rect).mapTo(next) { cell.copy(rect = it) }
+                    val compositeInk = layer == "ink" && cell.quality != DisplayQuality.Missing
+                    next += Cell(
+                        overlap,
+                        if (compositeInk) minOf(cell.quality, quality) else quality,
+                        if (compositeInk) cell.vector && draw.vector else draw.vector,
+                        draw.contentValid && (!compositeInk || cell.valid),
+                    )
+                }
             }
-            if (next.size > fragmentLimit) return unknown()
+            fragments = next
+            if (cells.size + fragments.size > fragmentLimit) return unknown()
         }
-        cells = next
+        cells += fragments
+        if (cells.size > fragmentLimit) return unknown()
     }
     fun area(quality: DisplayQuality) = cells.filter { it.quality == quality && it.valid }.sumOf { it.rect.area }
     val invalid = cells.filterNot { it.valid }.sumOf { it.rect.area }
