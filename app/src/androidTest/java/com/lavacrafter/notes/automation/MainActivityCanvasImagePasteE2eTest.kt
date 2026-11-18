@@ -196,8 +196,13 @@ class MainActivityCanvasImagePasteE2eTest {
         captureCrop("reopened")
     }
 
+    /**
+     * #141 PR6: cutting the only image keeps its asset until the note unloads; the paste still works
+     * from the clipboard copy, and leaving the note (workspace prune, the UI unload path) collects
+     * both assets and clears the pending marker.
+     */
     @Test
-    fun cuttingOnlyCroppedImageCanPasteAfterAssetGarbageCollection() {
+    fun cuttingOnlyCroppedImageCanPasteAndUnloadCollectsAssets() {
         val fixture = DeviceTestFixture()
         val testId = "CANVAS-IMAGE-CUT-GC"
         fixture.reset(TestRun.runId, testId)
@@ -226,24 +231,44 @@ class MainActivityCanvasImagePasteE2eTest {
         val originalBytes = originalAsset.readBytes()
         val originalsDirectory = File(fixture.context.noBackupFilesDir, "canvas_clipboard")
         val previousCopies = originalsDirectory.listFiles().orEmpty().toSet()
+        val gcPending = fixture.fileStore.assetGcPendingFile(noteId)
         composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
-        composeRule.waitUntil(15_000L) {
-            fixture.imageObjects(noteId).isEmpty() && !originalAsset.exists()
-        }
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).isEmpty() }
+        // The open document's undo history can still restore the image, so nothing is collected yet.
+        assertTrue("cut must defer the asset GC while the note is open", originalAsset.isFile)
+        assertTrue("cut must mark the note for asset GC", gcPending.isFile)
         val clipboardOriginal = originalsDirectory.listFiles().orEmpty().single { it !in previousCopies }
         longPressAtCenter(center)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 1)
         val pasted = fixture.imageObjects(noteId).single()
         val pastedAsset = File(fixture.fileStore.noteDir(noteId), pasted.sourcePath)
-        assertTrue("paste must import a live document asset after GC", pastedAsset.isFile)
+        assertTrue("paste must import a live document asset", pastedAsset.isFile)
         org.junit.Assert.assertArrayEquals(originalBytes, pastedAsset.readBytes())
         assertEquals(before.crop, pasted.crop)
         assertEquals(before.width, pasted.width, 0.01f)
         assertEquals(before.height, pasted.height, 0.01f)
         assertEquals(before.rotationDegrees, pasted.rotationDegrees, 0.01f)
         composeRule.onNodeWithText(text(R.string.canvas_delete)).performClick()
-        composeRule.waitUntil(15_000L) { !clipboardOriginal.exists() }
+        composeRule.waitUntil(15_000L) { !clipboardOriginal.exists() && fixture.imageObjects(noteId).isEmpty() }
+        assertTrue("assets must stay until the note unloads", originalAsset.isFile && pastedAsset.isFile)
+        leaveToHome()
+        composeRule.waitUntil(30_000L) { !originalAsset.exists() && !pastedAsset.exists() && !gcPending.exists() }
+    }
+
+    /** Back out of the canvas until Home shows; the workspace prune then unloads the document. */
+    private fun leaveToHome() {
+        repeat(4) {
+            if (composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("workspace-root").fetchSemanticsNodes().isEmpty()
+            ) return
+            composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+        }
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("workspace-root").fetchSemanticsNodes().isEmpty()
+        }
     }
 
     @Test
