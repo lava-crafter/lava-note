@@ -65,6 +65,14 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
      */
     var imageObjectIdFloor: Long = 0L
 
+    /**
+     * Never lowers the floor: a kept document may have handed out IDs that no save has recorded yet,
+     * and storage may have handed out IDs (page copy, import) that this document has not loaded.
+     */
+    fun raiseImageObjectIdFloor(next: Long) {
+        imageObjectIdFloor = maxOf(imageObjectIdFloor, next)
+    }
+
     fun allocateImageObjectId(): Long {
         val maximum = imageObjects.maxOfOrNull(ImageObjectData::id) ?: 0L
         if (maximum == Long.MAX_VALUE) {

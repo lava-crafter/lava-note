@@ -303,6 +303,28 @@ class BranchPageStoreTest {
     }
 
     @Test
+    fun `asset scan gives up while a committed transaction is not in the manifest`() {
+        val pages = pages()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
+        val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
+        val beforeTransaction = manifestFile.readBytes()
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+        // A crash after the transaction committed and before the manifest was rewritten.
+        manifestFile.writeBytes(beforeTransaction)
+
+        val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        try {
+            reopened.readAssetSourcesForScan(noteId, branchId)
+            throw AssertionError("Expected the scan to give up")
+        } catch (_: IOException) {
+        }
+        // Opening the branch applies the transaction; the scan then reads it.
+        reopened.readManifest(noteId, branchId)
+        assertEquals(pages.map { it.pageId }, reopened.readAssetSourcesForScan(noteId, branchId).pages.map { it.pageId })
+    }
+
+    @Test
     fun `published generation ignores old committed transactions after interrupted pruning`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)

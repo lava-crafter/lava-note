@@ -165,6 +165,9 @@ class SharedNoteContentStore(
             workspaces = snapshot.workspaces.filterNot { it.workspaceId == workspaceId }.withWorkspaceOrder(),
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId },
             widgets = snapshot.widgets.filterNot { widget -> widget.workspaceId == workspaceId },
+            // Recorded before the IDs leave the snapshot: a note older than the counters has zero here (I7).
+            nextWorkspaceId = nextWorkspaceId(snapshot),
+            nextWorkspacePageId = nextWorkspacePageId(snapshot),
         ))
     }
 
@@ -173,6 +176,7 @@ class SharedNoteContentStore(
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId },
             widgets = snapshot.widgets.filterNot { widget -> widget.workspaceId == workspaceId && widget.workspacePageId == workspacePageId },
+            nextWorkspacePageId = nextWorkspacePageId(snapshot),
         ))
     }
 

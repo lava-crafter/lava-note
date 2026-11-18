@@ -346,6 +346,11 @@ internal class BranchPageStore(
      */
     internal fun readAssetSourcesForScan(noteId: Long, branchId: String): PageStoreAssetSources {
         val manifest = readManifestWithoutRecovery(noteId, branchId)
+        // A committed transaction the manifest has not applied yet (a crash between the two writes)
+        // can hold the only reference to an asset; the scan does not repair, so it gives up instead.
+        if (committedTransactionsAfter(noteId, branchId, manifest.lastAppliedTransactionSequence).isNotEmpty()) {
+            throw IOException("Page store has unapplied committed transactions noteId=$noteId branchId=$branchId")
+        }
         val images = manifest.pages
             .filter { it.pageId !in manifest.unwrittenPageIds }
             .flatMap { page -> readImages(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)) }

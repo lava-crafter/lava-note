@@ -41,6 +41,20 @@ class CanvasDocumentStateTest {
     }
 
     @Test
+    fun theImageIdFloorIsOnlyRaised() {
+        val state = CanvasDocumentState()
+        state.raiseImageObjectIdFloor(10L)
+        assertEquals(10L, state.allocateImageObjectId())
+        // Reloading a kept document reads a counter that has not seen ID 10 saved yet.
+        state.raiseImageObjectIdFloor(10L)
+        state.raiseImageObjectIdFloor(4L)
+        assertEquals(11L, state.allocateImageObjectId())
+        // A page copy took 30 and 31 from the counter while that page is not loaded here.
+        state.raiseImageObjectIdFloor(32L)
+        assertEquals(32L, state.allocateImageObjectId())
+    }
+
+    @Test
     fun aFailedManifestMakesUnloadedPagesUnreadableAndNoPageWritableUntilADemandSucceeds() {
         val state = CanvasDocumentState()
         val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))

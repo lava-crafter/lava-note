@@ -151,4 +151,22 @@ class StorageIdAllocationTest {
         shared.deleteMathWorkspacePageSource(noteId, second.workspaceId, extra.workspacePageId)
         assertNotEquals(extra.workspacePageId, shared.createMathWorkspacePage(noteId, second.workspaceId).workspacePageId)
     }
+
+    @Test
+    fun aNoteFromBeforeTheCountersDoesNotReuseItsNewestDeletedWorkspaceId() {
+        val shared = SharedNoteContentStore(context, fileStore, ProtoBuf)
+        shared.ensureDefaultMathWorkspace(noteId)
+        val newest = shared.createMathWorkspace(noteId, "A")
+        val extra = shared.createMathWorkspacePage(noteId, newest.workspaceId)
+        // Written before #141 PR6: the snapshot has no counters.
+        val snapshots = RecoverableCompressedSnapshotStore(ProtoBuf)
+        val file = fileStore.mathSnapshotFile(noteId)
+        val current = (snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7)) as SnapshotReadResult.Present).value
+        snapshots.write(file, MathSnapshot.serializer(), current.copy(nextWorkspaceId = 0L, nextWorkspacePageId = 0L))
+
+        shared.deleteMathWorkspacePageSource(noteId, newest.workspaceId, extra.workspacePageId)
+        assertNotEquals(extra.workspacePageId, shared.createMathWorkspacePage(noteId, newest.workspaceId).workspacePageId)
+        shared.deleteMathWorkspaceSource(noteId, newest.workspaceId)
+        assertNotEquals(newest.workspaceId, shared.createMathWorkspace(noteId, "B").workspaceId)
+    }
 }

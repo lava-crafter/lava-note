@@ -31,7 +31,7 @@ class WorkspaceViewModel(
     private val appPreferences: AppPreferences,
     private val workspaceRepository: WorkspaceRepository,
     val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
-    onDocumentUnloaded: (noteId: Long) -> Unit = {},
+    onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) : ViewModel() {
     private data class ViewportSessionOwner(
         val workspaceId: WorkspaceId?,

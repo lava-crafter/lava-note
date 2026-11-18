@@ -35,7 +35,7 @@ class AppViewModelFactory(
     private val targetResolvers: TargetResolvers,
     private val targetChoiceSources: List<TargetChoiceSource>,
     val targetPresentations: TargetPresentations,
-    private val onDocumentUnloaded: (noteId: Long) -> Unit = {},
+    private val onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) : ViewModelProvider.Factory {
     private fun editor(handle: SavedStateHandle) = TaskEditorViewModel(taskRepository, taskDraftStore, libraryRepository,
         targetResolvers, handle, targetChoiceSources, targetPresentations, appPreferences.recentOpenedNoteIds)

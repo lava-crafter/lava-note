@@ -153,7 +153,7 @@ class WorkspaceSessionRegistryTest {
     @Test
     fun `leaving the workspace and memory eviction both report the unloaded note`() = runBlocking {
         val unloaded = mutableListOf<Long>()
-        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L }, onDocumentUnloaded = { unloaded += it })
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L }, onDocumentUnloaded = { noteId, _ -> unloaded += noteId })
         val pruned = RecordingSession()
         registry.documentState(1L).documentSession(1L, "main", sourceOpening(pruned))
         registry.prune(WorkspaceState())
@@ -166,6 +166,19 @@ class WorkspaceSessionRegistryTest {
         document.documentSession(2L, "main", sourceOpening(RecordingSession()))
         registry.evictInactive(force = true)
         assertEquals(listOf(1L, 2L), unloaded)
+    }
+
+    @Test
+    fun `closing a tab hands the GC a barrier over the canvas writes queued before the unload`() = runBlocking {
+        val barriers = mutableMapOf<Long, suspend () -> Unit>()
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { Long.MAX_VALUE }, onDocumentUnloaded = { noteId, saved -> barriers[noteId] = saved })
+        var flushes = 0
+        registry.documentState(1L).registerRuntime("canvas", WorkspaceDocumentRuntimeHooks(flushJournalBarrier = { flushes += 1 }))
+        registry.prune(WorkspaceState())
+
+        assertEquals(0, flushes)
+        barriers.getValue(1L).invoke()
+        assertEquals(1, flushes)
     }
 
     @Test
