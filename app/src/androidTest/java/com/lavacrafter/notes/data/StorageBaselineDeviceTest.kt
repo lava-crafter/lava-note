@@ -374,6 +374,11 @@ class StorageBaselineDeviceTest {
             measure("save-page-contents", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
                 repository.savePageContents(noteId, branch, current())
             }
+            // PR6: the scan those saves no longer run, now done once when the note unloads.
+            fileStore.assetGcPendingFile(noteId).createNewFile()
+            measure("asset-gc-on-unload", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 1) {
+                check(repository.runPendingAssetGc(noteId)?.skippedReason == null) { "asset GC did not run" }
+            }
             emit("note-size", "pages" to pageCount, "bytes" to fileStore.noteDir(noteId).walkTopDown().filter { it.isFile }.sumOf { it.length() })
         }
     }
