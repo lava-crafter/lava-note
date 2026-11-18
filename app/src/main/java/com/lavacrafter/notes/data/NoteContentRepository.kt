@@ -843,11 +843,12 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun imageObjectIdFloor(noteId: Long): Long = withContext(Dispatchers.IO) {
-        // Initializes the counter once per note (a recovery that reads every branch), then only reads it.
-        mutexFor(noteId).withLock {
-            pageMetadataStore.peekNextImageObjectId(noteId).takeIf { it > 0L }
-                ?: pageMetadataStore.initializeNextImageObjectId(noteId) { recoverNextImageObjectId(noteId) }
-        }
+        // A read lock, so opening a document does not move the write generation (B3); only the
+        // first call for a note without a counter writes, recovering it from every branch.
+        mutexFor(noteId).readLocked { pageMetadataStore.peekNextImageObjectId(noteId) }.takeIf { it > 0L }
+            ?: mutexFor(noteId).withLock {
+                pageMetadataStore.initializeNextImageObjectId(noteId) { recoverNextImageObjectId(noteId) }
+            }
     }
 
     /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */
