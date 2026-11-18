@@ -12,6 +12,7 @@ import java.io.File
 import java.io.Closeable
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +67,7 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         copyMutex.withLock {
             runCatching {
                 request?.ensureCurrent()
+                CanvasClipboardTestHooks.snapshotDelayMillis.takeIf { it > 0L }?.let { delay(it) }
                 val source = fileStore?.let { resolveSource(noteId, image.sourcePath, it) }
                     ?: File(image.sourcePath).takeIf { it.isAbsolute && it.isFile }
                     ?: throw IOException("Image asset is unavailable")
@@ -135,4 +137,9 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
     private companion object {
         val copyMutex = Mutex()
     }
+}
+
+/** Device tests only: widens the window between tapping Copy and the clipboard publication (#157). */
+internal object CanvasClipboardTestHooks {
+    @Volatile var snapshotDelayMillis = 0L
 }

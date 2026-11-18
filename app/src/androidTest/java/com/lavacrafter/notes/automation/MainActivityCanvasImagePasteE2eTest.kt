@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.view.View
@@ -26,6 +27,7 @@ import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardTestHooks
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -432,8 +434,9 @@ class MainActivityCanvasImagePasteE2eTest {
         injectInputPath(reselectCenter, reselectCenter,
             android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
         verifyAllResizeHandles(fixture, noteId, resized)
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 2)
         val pasted = fixture.imageObjects(noteId).single { it.id != resized.id }
@@ -493,6 +496,58 @@ class MainActivityCanvasImagePasteE2eTest {
             composeRule.waitForIdle()
             SystemClock.sleep(16)
         }
+    }
+
+    /**
+     * #157: tapping Paste right after Copy, before the copy has published, must paste the copied
+     * image with its crop, not whatever the system clipboard held before the copy.
+     */
+    @Test
+    fun pasteImmediatelyAfterCopyKeepsCrop() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-RIGHT-AFTER-COPY"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Paste right after copy")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        composeRule.onNodeWithTag("image-crop").performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER)
+        injectInputPath(left, left + (right - left) * 0.25f,
+            android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        composeRule.onNodeWithTag("image-crop-done").performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val cropped = fixture.imageObjects(noteId).single()
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
+        if (composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isEmpty()) {
+            val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
+            injectInputPath(center, center,
+                android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        }
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isNotEmpty() }
+        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
+        try {
+            composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            waitForImageCount(fixture, noteId, 2)
+        } finally {
+            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
+        }
+        val pasted = fixture.imageObjects(noteId).single { it.id != cropped.id }
+        assertEquals(cropped.crop, pasted.crop)
+        assertEquals(cropped.width, pasted.width, 0.1f)
+        assertEquals(cropped.height, pasted.height, 0.1f)
+        assertEquals(cropped.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        org.junit.Assert.assertArrayEquals(originalBytes, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath).readBytes())
     }
 
     @Test
@@ -578,8 +633,9 @@ class MainActivityCanvasImagePasteE2eTest {
         assertEquals(imageAfterResize.rotationDegrees, imageAfterMove.rotationDegrees, 0.5f)
         assertSelectionMenuDisplayed()
 
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
         assertEquals(1, fixture.imageObjects(noteId).size)
         assertSelectionMenuDisplayed()
 
@@ -587,10 +643,11 @@ class MainActivityCanvasImagePasteE2eTest {
         waitForImageCount(fixture, noteId, 2)
         assertSelectionMenuDisplayed()
 
+        val clipBeforeCut = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
         waitForImageCount(fixture, noteId, 1)
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_cut)).fetchSemanticsNodes().isEmpty())
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCut)
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
@@ -639,16 +696,23 @@ class MainActivityCanvasImagePasteE2eTest {
         )
     }
 
-    private fun waitForReadableClipboardImage(context: Context) {
+    private fun currentClipboardUri(context: Context): Uri? {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        return runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
+    }
+
+    /**
+     * #157: waits for the copy to publish a new clipboard image. The clipboard already holds a
+     * readable image (the test source) before the copy, so readability alone returns too early.
+     */
+    private fun waitForReadableClipboardImage(context: Context, previousUri: Uri?) {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val uri = runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
-            uri != null && runCatching {
+            val uri = currentClipboardUri(context)
+            uri != null && uri != previousUri && runCatching {
                 context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
             }.getOrDefault(false)
         }
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        assertNotNull(clipboard.primaryClip?.getItemAt(0)?.uri)
+        assertNotNull(currentClipboardUri(context))
     }
 
     private fun assertSelectionMenuDisplayed() {

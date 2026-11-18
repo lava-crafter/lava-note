@@ -1173,6 +1173,13 @@ internal fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
+    fun logPasteCandidate(entry: String, candidate: PasteCandidate) {
+        Log.d(
+            "CanvasPaste",
+            "paste entry=$entry candidate=${candidate.javaClass.simpleName} " +
+                "uri=${(candidate as? PasteCandidate.Image)?.uri} copiedAt=${candidate.copiedAtMillis}",
+        )
+    }
     fun markAppClipboardCopied() {
         strokeSelectionState.clipboardCopiedAtMillis = maxOf(
             System.currentTimeMillis(), clipboardReader.currentSystemImage()?.copiedAtMillis ?: 0L,
@@ -2840,6 +2847,7 @@ internal fun CanvasScreen(
                     val request = pasteMenuState ?: return@CanvasOverlayLayer
                     val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
                     pasteMenuState = null
+                    logPasteCandidate("context_menu", candidate)
                     if (pdfImport.inFlight || imageImport.inFlight) {
                         Toast.makeText(context, importInProgressMessage, Toast.LENGTH_SHORT).show()
                         return@CanvasOverlayLayer
@@ -2954,6 +2962,7 @@ internal fun CanvasScreen(
                 onPasteSelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
                     val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
+                    logPasteCandidate("selection_menu", candidate)
                     val bounds = selectionController.selectionBounds ?: return@CanvasOverlayLayer
                     val anchorDocument = Offset(
                         bounds.centerX + with(density) { 24.dp.toPx() } / viewportTransform.safeScale,
