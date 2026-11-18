@@ -356,6 +356,24 @@ class StorageBaselineDeviceTest {
                 noteIds += target
                 repository.copyNoteFiles(noteId, target)
             }
+            // #141 PR6: saves that ran a full asset scan on main (P4, I6). The note holds a 100-page
+            // PDF and six images by now.
+            val imagePage = setOf(pages[1].pageId)
+            measure("move-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
+                val images = repository.loadNote(noteId, branch).imageObjects
+                repository.saveImageObjectsForPages(
+                    noteId, branch, imagePage,
+                    images.map { if (it.pageId == pages[1].pageId) it.copy(xOnPage = it.xOnPage + 1f + r) else it },
+                )
+            }
+            measure("delete-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 1) {
+                val images = repository.loadNote(noteId, branch).imageObjects
+                val victim = images.last { it.pageId == pages[1].pageId }
+                repository.saveImageObjectsForPages(noteId, branch, imagePage, images.filterNot { it.id == victim.id })
+            }
+            measure("save-page-contents", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.savePageContents(noteId, branch, current())
+            }
             emit("note-size", "pages" to pageCount, "bytes" to fileStore.noteDir(noteId).walkTopDown().filter { it.isFile }.sumOf { it.length() })
         }
     }
