@@ -199,6 +199,11 @@ class PageBackgroundRenderer internal constructor(
     internal fun setMeasurementOwner(ownerId: String) { pdfCoordinator?.setMeasurementOwner(ownerId) }
     internal fun populateMeasurementCapacity(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
                                               state: InkHistoryRenderState) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-capacity") { populateMeasurementCapacityTraced(collector, state) }
+    }
+
+    private fun populateMeasurementCapacityTraced(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
+                                                  state: InkHistoryRenderState) {
         val started = SystemClock.elapsedRealtimeNanos()
         val coordinator = pdfCoordinator ?: return
         val snapshot = coordinator.snapshot()
@@ -914,7 +919,8 @@ class PageBackgroundRenderer internal constructor(
                             scale + 1e-6 >= state.viewportTransform.safeScale } == true }
                     }
                     val missing = plan.targetVisibleTileKeys.filter { it !in drawnAtTarget }
-                    collector.missingTargets(coordinator.measurementKeyStates(missing).map { it + ("pageIndex" to pageIndex) },
+                    collector.missingTargets(com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-missing-targets") {
+                        coordinator.measurementKeyStates(missing) }.map { it + ("pageIndex" to pageIndex) },
                         missing.size)
                 }
             }

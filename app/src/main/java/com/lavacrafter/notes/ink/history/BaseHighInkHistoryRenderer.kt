@@ -493,7 +493,7 @@ internal class BaseHighInkHistoryRenderer(
         pendingPlanRebuildCount = 0
         activeDrawViewport = state.viewportRect?.let(HistoryRect::from)
         activeQualityCollector = state.qualityCollector
-        state.qualityCollector?.let { collector ->
+        state.qualityCollector?.let { collector -> com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-capacity") {
             val started = android.os.SystemClock.elapsedRealtimeNanos()
             val snapshot = coordinator.snapshot()
             val layout = state.pageLayout
@@ -516,7 +516,7 @@ internal class BaseHighInkHistoryRenderer(
                 pages, collector.viewport, maxOf(collector.liveScale, demand?.targetHighBucket?.rasterScale?.toDouble() ?: collector.liveScale),
                 padding = HistoryTilePlanner.HIGH_RENDER_PADDING_PX)
             collector.addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
-        }
+        } }
     }
 
     private fun renderFrame(canvas: Canvas, state: InkHistoryRenderState,
@@ -832,7 +832,7 @@ internal class BaseHighInkHistoryRenderer(
                 val keys = uncommittedTargetKeys.orEmpty()
                 val aheadUnknown = viewportAheadOfPlan && actualVisibleKeys == null
                 collector.missingTargets(
-                    coordinator.measurementKeyStates(keys) +
+                    com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-missing-targets") { coordinator.measurementKeyStates(keys) } +
                         if (aheadUnknown) listOf(mapOf("state" to "viewport-ahead-of-plan-keys-unknown")) else emptyList(),
                     keys.size + if (aheadUnknown) 1 else 0,
                 )

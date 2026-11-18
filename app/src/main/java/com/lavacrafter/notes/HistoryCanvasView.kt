@@ -1456,6 +1456,9 @@ class HistoryCanvasView : View {
             settledIdleDurationMs = settledIdleDurationMs(),
             prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
+        // Profile only (Phase 9B record §14): splits draw-measurement into setup, in-draw and finish in the trace.
+        val measurementTraced = CanvasPerformanceMetrics.measurement != null
+        if (measurementTraced) com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:m-setup")
         val measurementStarted = if (CanvasPerformanceMetrics.measurement != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         val collector = if (CanvasPerformanceMetrics.measurement != null) this.viewportRect?.let { rect ->
             com.lavacrafter.notes.performance.LayerQualityCollector(
@@ -1470,6 +1473,7 @@ class HistoryCanvasView : View {
         historyRenderState.qualityCollector = collector
         if (renderPageBackgrounds && collector != null) pageBackgroundRenderer.populateMeasurementCapacity(collector, historyRenderState)
         val measurementSetupNanos = if (collector != null) android.os.SystemClock.elapsedRealtimeNanos() - measurementStarted - collector.measurementNanos else 0L
+        if (measurementTraced) com.lavacrafter.notes.performance.MeasurementTrace.end()
         clearBeforeHistoryRender(canvas, historyRenderState)
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
@@ -1514,7 +1518,7 @@ class HistoryCanvasView : View {
                 capturesAfter.first - checkNotNull(editCapturesBefore).first,
                 capturesAfter.second - editCapturesBefore.second, hiddenStrokeIds.size))
         }
-        if (collector != null) {
+        if (collector != null) com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-finish") {
             measuredLayerQuality = collector.finish()
             measuredLayerStamp = measurementViewStamp()
             measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)

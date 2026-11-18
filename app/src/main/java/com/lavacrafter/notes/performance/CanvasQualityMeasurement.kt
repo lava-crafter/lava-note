@@ -224,10 +224,12 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     fun finish(): LayerQuality {
         // The provider reports its own cost (e.g. scene-content-bounds) and required() times itself:
         // both stay outside this segment so each nanosecond is counted once (PR-8B review R4).
-        requiredProvider?.let { provider -> required(provider()) }
+        requiredProvider?.let { provider -> MeasurementTrace.section("p9b:m-required") { required(provider()) } }
         val started = android.os.SystemClock.elapsedRealtimeNanos()
-        val result = measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
-            denominator, allHighTilesComplete, capacity, normalizedRequired = true)
+        val result = MeasurementTrace.section("p9b:m-quality") {
+            measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
+                denominator, allHighTilesComplete, capacity, normalizedRequired = true)
+        }
         val finished = result.copy(allHighTilesComplete = allHighTilesComplete && result.complete && !invalidOutput,
             applicability = if (invalidOutput && result.applicability == "not-applicable") "unknown" else result.applicability,
             contentValid = result.contentValid && !invalidOutput,
