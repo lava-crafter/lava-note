@@ -301,12 +301,13 @@ class StorageBaselineDeviceTest {
             measure("move-page", noteId, pageCount, setOf(pages[0].pageId, pages[pageCount - 1].pageId), ids, probePage, repeats = 3) { r ->
                 repository.movePage(noteId, branch, pages[0].pageId, if (r % 2 == 0) pageCount - 1 else 0)
             }
-            var copy = 0L
+            val copies = mutableListOf<Long>()
             measure("copy-page", noteId, pageCount, setOf(pages[3].pageId), ids, probePage, repeats = 3) {
-                copy = requireNotNull(repository.copyPage(noteId, branch, pages[3].pageId, null)).affectedPageId
+                copies += requireNotNull(repository.copyPage(noteId, branch, pages[3].pageId, null)).affectedPageId
             }
-            measure("delete-page", noteId, pageCount, setOf(copy), ids, probePage, repeats = 1) {
-                repository.deletePage(noteId, branch, copy)
+            // #141 PR6 window 2: three rounds instead of one, so the median means something.
+            measure("delete-page", noteId, pageCount, copies.toSet(), ids, probePage, repeats = 3) { r ->
+                repository.deletePage(noteId, branch, copies[r])
             }
             measure("reload-note-after-op", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 repository.loadNote(noteId, branch)
@@ -357,22 +358,25 @@ class StorageBaselineDeviceTest {
                 repository.copyNoteFiles(noteId, target)
             }
             // #141 PR6: saves that ran a full asset scan on main (P4, I6). The note holds a 100-page
-            // PDF and six images by now.
+            // PDF and six images by now. Inputs are read before the timed block: the first window
+            // loaded the note inside it, and that load (190/515 ms) hid the scan (PR6 doc 14.1).
             val imagePage = setOf(pages[1].pageId)
+            val images = repository.loadNote(noteId, branch).imageObjects
             measure("move-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
-                val images = repository.loadNote(noteId, branch).imageObjects
                 repository.saveImageObjectsForPages(
                     noteId, branch, imagePage,
                     images.map { if (it.pageId == pages[1].pageId) it.copy(xOnPage = it.xOnPage + 1f + r) else it },
                 )
             }
-            measure("delete-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 1) {
-                val images = repository.loadNote(noteId, branch).imageObjects
-                val victim = images.last { it.pageId == pages[1].pageId }
-                repository.saveImageObjectsForPages(noteId, branch, imagePage, images.filterNot { it.id == victim.id })
+            val victims = images.filter { it.pageId == pages[1].pageId }.takeLast(3).map { it.id }
+            check(victims.size == 3) { "expected six images on page 1, found ${images.count { it.pageId == pages[1].pageId }}" }
+            measure("delete-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
+                val gone = victims.take(r + 1).toSet()
+                repository.saveImageObjectsForPages(noteId, branch, imagePage, images.filterNot { it.id in gone })
             }
+            val contents = current()
             measure("save-page-contents", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
-                repository.savePageContents(noteId, branch, current())
+                repository.savePageContents(noteId, branch, contents)
             }
             // PR6: the scan those saves no longer run, now done once when the note unloads.
             fileStore.assetGcPendingFile(noteId).createNewFile()
