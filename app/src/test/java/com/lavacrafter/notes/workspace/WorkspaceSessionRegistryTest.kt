@@ -151,6 +151,24 @@ class WorkspaceSessionRegistryTest {
     }
 
     @Test
+    fun `leaving the workspace and memory eviction both report the unloaded note`() = runBlocking {
+        val unloaded = mutableListOf<Long>()
+        val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L }, onDocumentUnloaded = { unloaded += it })
+        val pruned = RecordingSession()
+        registry.documentState(1L).documentSession(1L, "main", sourceOpening(pruned))
+        registry.prune(WorkspaceState())
+        assertEquals(listOf(1L), unloaded)
+        // The session was closed before the callback, so a GC it starts sees no open session.
+        assertEquals(1, pruned.retainingCloses)
+
+        val document = registry.documentState(2L)
+        document.branchDocumentState("main")
+        document.documentSession(2L, "main", sourceOpening(RecordingSession()))
+        registry.evictInactive(force = true)
+        assertEquals(listOf(1L, 2L), unloaded)
+    }
+
+    @Test
     fun `pin blocks inactive eviction until released`() = runBlocking {
         val registry = WorkspaceSessionRegistry(maxRetainedBytes = { 0L })
         val document = registry.documentState(2L)

@@ -90,7 +90,10 @@ class NoteContentRepository internal constructor(
     private val quarantinedDamage = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
-        scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
+        scanner = NoteAssetReferenceScanner(
+            branchPageContentStore, imageBranchStore, branchPageStore,
+            legacySyncPending = { noteId, branchId -> fileStore.branchPageLegacySyncFile(noteId, branchId).exists() },
+        ),
     )
     private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
     /**
@@ -119,7 +122,7 @@ class NoteContentRepository internal constructor(
         branchMathEmbedStore = branchMathEmbedStore,
         pageMetadataStore = pageMetadataStore,
         documentLoader = documentLoader,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
     )
     private val imageImportService = ImageImportService(
         context = context,
@@ -144,7 +147,7 @@ class NoteContentRepository internal constructor(
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
         branchContentMutationCoordinator = branchContentMutationCoordinator,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(
@@ -604,7 +607,7 @@ class NoteContentRepository internal constructor(
                 ) {
                     val existing = imageBranchStore.readImageObjects(noteId, branchId)
                     val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
-                    notePageService.saveImageObjects(noteId, branchId, merged)
+                    notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
                 }
             }
         }
@@ -807,6 +810,37 @@ class NoteContentRepository internal constructor(
             NotePreviewGenerationResult.Failed(error)
         } finally {
             diagnostic?.invoke(noteId, outcome)
+        }
+    }
+
+    /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */
+    private fun markAssetGcPending(noteId: Long) {
+        val marker = fileStore.assetGcPendingFile(noteId)
+        if (marker.exists()) return
+        try {
+            marker.parentFile?.mkdirs()
+            StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker) { marker.createNewFile() }
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot mark asset GC pending noteId=$noteId", error)
+        }
+    }
+
+    override suspend fun collectPendingAssetGarbage(noteId: Long) {
+        runPendingAssetGc(noteId)
+    }
+
+    /** Null when nothing ran: no marker, or a document session of the note is still open. */
+    internal suspend fun runPendingAssetGc(noteId: Long): AssetGcResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val marker = fileStore.assetGcPendingFile(noteId)
+            if (!marker.exists()) return@withLock null
+            // An open session's undo history can still restore a reference the stores no longer hold.
+            if (liveDocumentSessions[noteId].orEmpty().isNotEmpty()) return@withLock null
+            val result = assetGarbageCollector.collect(noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId))
+            if (result.skippedReason == null) {
+                StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) { marker.delete() }
+            }
+            result
         }
     }
 

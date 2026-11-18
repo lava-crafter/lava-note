@@ -46,6 +46,8 @@ internal data class PageStoreManifestSnapshot(
         copy(revision = revision + 1L, contentRevision = revision + 1L)
 }
 
+internal data class PageStoreAssetSources(val pages: List<PageContentData>, val images: List<ImageObjectData>)
+
 @Serializable
 private data class PageStrokeSnapshot(
     val version: Int = 1,
@@ -336,6 +338,18 @@ internal class BranchPageStore(
         return readImages(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)).map { image ->
             image.copy(pageId = pageId, pageIndex = page.pageIndex)
         }
+    }
+
+    /**
+     * What the asset scan needs (#141 A8): every page (their backgrounds) and every page's images,
+     * without ink, math, recovery or repair. Throws when any of it cannot be read.
+     */
+    internal fun readAssetSourcesForScan(noteId: Long, branchId: String): PageStoreAssetSources {
+        val manifest = readManifestWithoutRecovery(noteId, branchId)
+        val images = manifest.pages
+            .filter { it.pageId !in manifest.unwrittenPageIds }
+            .flatMap { page -> readImages(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)) }
+        return PageStoreAssetSources(manifest.pages, images)
     }
 
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =

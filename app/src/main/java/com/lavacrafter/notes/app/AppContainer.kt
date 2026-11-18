@@ -114,6 +114,8 @@ class AppContainer(context: Context) {
         targetResolvers = targetResolvers,
         targetChoiceSources = targetChoiceSources,
         targetPresentations = targetPresentations,
+        // Outlives the screen that unloaded the note; a cancelled run leaves its marker for the next unload.
+        onDocumentUnloaded = { noteId -> backgroundScope.launch { noteContentRepository.collectPendingAssetGarbage(noteId) } },
     )
 
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +

@@ -35,6 +35,7 @@ class AppViewModelFactory(
     private val targetResolvers: TargetResolvers,
     private val targetChoiceSources: List<TargetChoiceSource>,
     val targetPresentations: TargetPresentations,
+    private val onDocumentUnloaded: (noteId: Long) -> Unit = {},
 ) : ViewModelProvider.Factory {
     private fun editor(handle: SavedStateHandle) = TaskEditorViewModel(taskRepository, taskDraftStore, libraryRepository,
         targetResolvers, handle, targetChoiceSources, targetPresentations, appPreferences.recentOpenedNoteIds)
@@ -83,7 +84,7 @@ class AppViewModelFactory(
         modelClass.isAssignableFrom(BackupViewModel::class.java) ->
             BackupViewModel(backupService) as T
         modelClass.isAssignableFrom(WorkspaceViewModel::class.java) ->
-            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository, mathPageStateStore) as T
+            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository, mathPageStateStore, onDocumentUnloaded) as T
         else -> error("Unknown ViewModel class: ${modelClass.name}")
     }
 }

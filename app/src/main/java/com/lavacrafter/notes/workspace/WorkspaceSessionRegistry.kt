@@ -11,6 +11,8 @@ internal class WorkspaceSessionRegistry(
     private val maxRetainedBytes: () -> Long = {
         (Runtime.getRuntime().maxMemory() / 8L).coerceIn(32L * 1024L * 1024L, 256L * 1024L * 1024L)
     },
+    /** A note's sessions and undo history are gone; its pending asset GC may run (#141 PR6). */
+    private val onDocumentUnloaded: (noteId: Long) -> Unit = {},
 ) {
     private val documentStates = mutableMapOf<Long, WorkspaceRetainedDocumentState>()
     private val tabStates = mutableMapOf<TabId, WorkspaceRetainedPaneState>()
@@ -40,6 +42,7 @@ internal class WorkspaceSessionRegistry(
     fun prune(state: WorkspaceState) {
         (documentStates.keys - state.documents.keys).forEach { noteId ->
             documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
+            onDocumentUnloaded(noteId)
         }
         documentStates.keys.retainAll(state.documents.keys)
         tabStates.keys.retainAll(state.tabs.keys)
@@ -50,6 +53,7 @@ internal class WorkspaceSessionRegistry(
         val retainedDocumentIds = managerState.workspaces.values.flatMap { it.documents.keys }.toSet()
         (documentStates.keys - retainedDocumentIds).forEach { noteId ->
             documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
+            onDocumentUnloaded(noteId)
         }
         documentStates.keys.retainAll(retainedDocumentIds)
         tabStates.keys.retainAll(
@@ -87,6 +91,7 @@ internal class WorkspaceSessionRegistry(
             if (!force && retainedBytes <= maxRetainedBytes()) break
             val before = state.estimatedHeavyweightBytes()
             if (state.evictIfIdle()) {
+                onDocumentUnloaded(noteId)
                 evicted += noteId
                 retainedBytes = (retainedBytes - before).coerceAtLeast(0L)
             }
