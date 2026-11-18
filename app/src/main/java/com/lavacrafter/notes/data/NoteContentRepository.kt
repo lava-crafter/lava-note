@@ -588,6 +588,8 @@ class NoteContentRepository internal constructor(
                 withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
                     notePageService.saveImageObjects(noteId, branchId, imageObjects)
                 }
+                // IDs a canvas chose (lasso paste, duplicate) move the counter past them (#141 PR6).
+                imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
             }
         }
     }
@@ -610,6 +612,7 @@ class NoteContentRepository internal constructor(
                     val existing = imageBranchStore.readImageObjects(noteId, branchId)
                     val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
                     notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
+                    imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
                 }
             }
         }
@@ -837,6 +840,14 @@ class NoteContentRepository internal constructor(
             }
         }
         return max + 1L
+    }
+
+    override suspend fun imageObjectIdFloor(noteId: Long): Long = withContext(Dispatchers.IO) {
+        // Initializes the counter once per note (a recovery that reads every branch), then only reads it.
+        mutexFor(noteId).withLock {
+            pageMetadataStore.peekNextImageObjectId(noteId).takeIf { it > 0L }
+                ?: pageMetadataStore.initializeNextImageObjectId(noteId) { recoverNextImageObjectId(noteId) }
+        }
     }
 
     /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */

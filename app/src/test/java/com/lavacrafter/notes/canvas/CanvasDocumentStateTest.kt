@@ -26,6 +26,21 @@ import org.junit.Test
 
 class CanvasDocumentStateTest {
     @Test
+    fun lassoImageIdsStartPastTheNoteCounterNotJustTheLoadedPages() {
+        val state = CanvasDocumentState()
+        // Only page 1 is loaded; an unloaded page holds image 9, so the note counter is 10.
+        state.imageObjects += ImageObjectData(id = 3L, pageIndex = 0, pageId = 1L, sourcePath = "images/a.png", xOnPage = 0f, yOnPage = 0f, width = 1f, height = 1f)
+        assertEquals("without a counter, the loaded maximum", 4L, state.allocateImageObjectId())
+
+        state.imageObjectIdFloor = 10L
+        assertEquals(10L, state.allocateImageObjectId())
+        assertEquals(11L, state.allocateImageObjectId())
+        // An imported image above the floor moves the next ID past it.
+        state.imageObjects += ImageObjectData(id = 20L, pageIndex = 0, pageId = 1L, sourcePath = "images/b.png", xOnPage = 0f, yOnPage = 0f, width = 1f, height = 1f)
+        assertEquals(21L, state.allocateImageObjectId())
+    }
+
+    @Test
     fun aFailedManifestMakesUnloadedPagesUnreadableAndNoPageWritableUntilADemandSucceeds() {
         val state = CanvasDocumentState()
         val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))

@@ -132,6 +132,23 @@ class PageMetadataStore(
         return List(count) { offset -> first + offset }
     }
 
+    /** Sets up the image counter if it has none (once per note) and returns its value; zero if it cannot. */
+    @Synchronized
+    fun initializeNextImageObjectId(noteId: Long, recover: () -> Long): Long {
+        val file = fileStore.pageIdAllocatorFile(noteId)
+        val current = try {
+            readCompressed(file, PageIdAllocatorState.serializer()).allocatorOrRecovered(noteId)
+        } catch (error: IOException) {
+            android.util.Log.w("PageMetadataStore", "no image counter noteId=$noteId", error)
+            return 0L
+        }
+        if (current.nextImageObjectId > 0L) return current.nextImageObjectId
+        val next = maxOf(recover(), 1L)
+        fileStore.ensureNoteDir(noteId)
+        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = next))
+        return next
+    }
+
     /** The next image ID the counter would hand out, without moving it; zero when there is no counter yet. */
     @Synchronized
     fun peekNextImageObjectId(noteId: Long): Long {

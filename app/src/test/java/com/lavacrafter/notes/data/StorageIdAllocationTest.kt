@@ -110,6 +110,30 @@ class StorageIdAllocationTest {
     }
 
     @Test
+    fun idsACanvasSavedMoveTheCounterAndTheNextFloorStartsPastThem() = runBlocking {
+        val repository = NoteContentRepository(context, StrokeManager())
+        val repoFiles = NoteContentFileStore(context)
+        val note = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        try {
+            val page = repository.loadPageContents(note, DEFAULT_NOTE_BRANCH_ID).single()
+            assertEquals(1L, repository.imageObjectIdFloor(note))
+            // A lasso paste chose 50 from the canvas floor.
+            val pasted = ImageObjectData(
+                id = 50L, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png",
+                xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f,
+            )
+            repository.saveImageObjectsForPages(note, DEFAULT_NOTE_BRANCH_ID, setOf(page.pageId), listOf(pasted))
+            assertEquals(51L, repository.imageObjectIdFloor(note))
+
+            val copy = requireNotNull(repository.copyPage(note, DEFAULT_NOTE_BRANCH_ID, page.pageId, null)).affectedPageId
+            assertEquals(listOf(51L), repository.loadNote(note, DEFAULT_NOTE_BRANCH_ID).imageObjects.filter { it.pageId == copy }.map { it.id })
+            assertEquals(52L, repository.imageObjectIdFloor(note))
+        } finally {
+            repoFiles.deleteNoteFiles(note)
+        }
+    }
+
+    @Test
     fun aDeletedMathWorkspaceIdIsNotReused() {
         val shared = SharedNoteContentStore(context, fileStore, ProtoBuf)
         shared.ensureDefaultMathWorkspace(noteId)

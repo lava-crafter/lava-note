@@ -58,6 +58,20 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     val mathWidgets: MutableList<MathWidget> = sceneRevisionStateListOf(::bumpSceneContentRevision)
     val pageContents: MutableList<PageContentData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
     val imageObjects: MutableList<ImageObjectData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
+    /**
+     * The note's image ID counter when this document loaded, then moved past every ID handed out
+     * here (#141 PR6). [imageObjects] holds only ready pages, so its maximum alone can repeat an
+     * image ID on a page that is not loaded, or one an undo can still restore.
+     */
+    var imageObjectIdFloor: Long = 0L
+
+    fun allocateImageObjectId(): Long {
+        val maximum = imageObjects.maxOfOrNull(ImageObjectData::id) ?: 0L
+        if (maximum == Long.MAX_VALUE) {
+            return generateSequence(1L) { it + 1L }.first { candidate -> imageObjects.none { it.id == candidate } }
+        }
+        return maxOf(imageObjectIdFloor, maximum + 1L).also { imageObjectIdFloor = it + 1L }
+    }
     val noteBranches = mutableStateListOf<NoteBranchMeta>()
     private var activeNoteBranchIdState by mutableStateOf(initialActiveBranchId)
     var activeNoteBranchId: String
