@@ -22,6 +22,8 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
     private val clipboard by lazy { appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
     private var original: ClipboardOriginal? = null
     private var snapshotUri: Uri? = null
+    private var snapshotImage: ImageObjectData? = null
+    private var snapshotPublishedAtMillis = 0L
     private var listening = false
     private var closed = false
 
@@ -39,6 +41,18 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
     @Synchronized
     fun releaseOriginal(image: ImageObjectData) {
         if (original?.file?.path == image.sourcePath) releaseOriginalUnless(null)
+    }
+
+    /**
+     * #157: the image behind [uri] when it is the snapshot this writer published and its original
+     * is still held, so a paste of our own snapshot keeps the crop and the source asset.
+     */
+    @Synchronized
+    fun ownSnapshotImage(uri: Uri): PasteCandidate.AppImage? {
+        if (uri != snapshotUri) return null
+        val image = snapshotImage ?: return null
+        if (original?.file?.path != image.sourcePath || !File(image.sourcePath).isFile) return null
+        return PasteCandidate.AppImage(image, snapshotPublishedAtMillis)
     }
 
     @Synchronized
@@ -77,7 +91,7 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                 val copiedOriginal = ClipboardOriginal.copy(appContext, source)
                 var snapshot: File? = null
                 try {
-                    snapshot = File.createTempFile("clipboard-", ".$extension", directory)
+                    snapshot = File.createTempFile(SNAPSHOT_PREFIX, ".$extension", directory)
                     writeSnapshot(source, snapshot, image)
                     if (snapshot.length() <= 0L) throw IOException("Clipboard snapshot is empty")
                     val uri = FileProvider.getUriForFile(
@@ -86,15 +100,22 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                         snapshot,
                     )
                     val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
+                    val copiedImage = image.copy(sourcePath = copiedOriginal.file.absolutePath)
                     synchronized(this@CanvasClipboardWriter) {
                         check(!closed) { "Clipboard writer is closed" }
                         val publish = {
                             val previousUri = snapshotUri
+                            val previousImage = snapshotImage
+                            val previousPublishedAt = snapshotPublishedAtMillis
                             snapshotUri = uri
+                            snapshotImage = copiedImage
+                            snapshotPublishedAtMillis = System.currentTimeMillis()
                             try {
                                 clipboard.setPrimaryClip(clip)
                             } catch (error: Throwable) {
                                 snapshotUri = previousUri
+                                snapshotImage = previousImage
+                                snapshotPublishedAtMillis = previousPublishedAt
                                 throw error
                             }
                             original?.close()
@@ -106,8 +127,11 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                         }
                         if (request == null) publish() else request.publish(publish)
                     }
-                    directory.listFiles()?.filter { it != snapshot && it.isFile }?.forEach { it.delete() }
-                    image.copy(sourcePath = copiedOriginal.file.absolutePath)
+                    // Only our own older snapshots: other files here may still be on the clipboard (#157).
+                    directory.listFiles()
+                        ?.filter { it != snapshot && it.isFile && it.name.startsWith(SNAPSHOT_PREFIX) }
+                        ?.forEach { it.delete() }
+                    copiedImage
                 } catch (error: Throwable) {
                     copiedOriginal.close()
                     snapshot?.delete()
@@ -136,6 +160,7 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
 
     private companion object {
         val copyMutex = Mutex()
+        const val SNAPSHOT_PREFIX = "clipboard-"
     }
 }
 

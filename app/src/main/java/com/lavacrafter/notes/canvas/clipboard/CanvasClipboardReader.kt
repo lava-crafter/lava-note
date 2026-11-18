@@ -58,6 +58,16 @@ internal sealed interface PasteCandidate {
 internal fun newestPasteCandidate(candidates: Iterable<PasteCandidate>): PasteCandidate? =
     candidates.maxByOrNull(PasteCandidate::copiedAtMillis)
 
+/**
+ * #157: a system clipboard image that is our own published snapshot is pasted as the app image
+ * behind it (crop and source asset kept), with the publication time instead of the clip time.
+ */
+internal fun choosePasteCandidate(
+    system: PasteCandidate.SystemImage?,
+    app: PasteCandidate?,
+    ownSnapshot: (Uri) -> PasteCandidate.AppImage?,
+): PasteCandidate? = newestPasteCandidate(listOfNotNull(system?.let { ownSnapshot(it.uri) ?: it }, app))
+
 internal data class CanvasPasteMenuState(
     val anchorScreen: Offset,
     val anchorDocument: Offset,
