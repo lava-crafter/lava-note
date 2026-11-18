@@ -13,6 +13,8 @@ internal class NotePageService(
     private val branchContentMutationCoordinator: BranchContentMutationCoordinator,
     /** Records that an asset may have lost its last reference; the GC runs when the note unloads. */
     private val markAssetGcPending: (noteId: Long) -> Unit,
+    /** (noteId, count, floor): see [PageMetadataStore.allocateImageObjectIds]. */
+    private val allocateImageObjectIds: (Long, Int, Long) -> List<Long>,
     private val strokeManager: StrokeManager,
 ) {
     fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
@@ -101,11 +103,10 @@ internal class NotePageService(
         val updated = (pages.take(targetIndex) + copiedPage + pages.drop(targetIndex)).withDerivedPageIndexes()
         val branchIds = branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId)
         var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
-        var nextImageId = imageBranchStore.maxPersistedImageObjectId(noteId, branchIds) + 1L
         val strokeIds = branchContentMutationCoordinator.copyPage(
             noteId, branchId, pageId, copiedPage, updated,
             nextStrokeId = { nextStrokeId++ },
-            nextImageId = { nextImageId++ },
+            allocateImageIds = { count, floor -> allocateImageObjectIds(noteId, count, floor) },
         )
         strokeManager.ensureNextIdAtLeast(nextStrokeId)
         return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)

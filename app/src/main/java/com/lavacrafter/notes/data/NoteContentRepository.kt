@@ -131,6 +131,7 @@ class NoteContentRepository internal constructor(
         branchStore = branchStore,
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
+        allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
     )
     private val pdfImportService = PdfImportService(
         context = context,
@@ -148,6 +149,7 @@ class NoteContentRepository internal constructor(
         branchPageContentStore = branchPageContentStore,
         branchContentMutationCoordinator = branchContentMutationCoordinator,
         markAssetGcPending = ::markAssetGcPending,
+        allocateImageObjectIds = ::allocateImageObjectIds,
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(
@@ -811,6 +813,30 @@ class NoteContentRepository internal constructor(
         } finally {
             diagnostic?.invoke(noteId, outcome)
         }
+    }
+
+    private fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long): List<Long> =
+        pageMetadataStore.allocateImageObjectIds(noteId, count, floor) { recoverNextImageObjectId(noteId) }
+
+    /**
+     * The note's largest image ID plus one, from both stores of every branch. An unreadable branch
+     * is skipped: IDs only need to be unique within a branch, and each allocation's floor covers
+     * the branch it writes to.
+     */
+    private fun recoverNextImageObjectId(noteId: Long): Long {
+        var max = 0L
+        // Every branch directory, as the page ID recovery reads them.
+        fileStore.branchesDir(noteId).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.forEach { branchId ->
+            try {
+                max = maxOf(max, imageBranchStore.readImageObjects(noteId, branchId).maxOfOrNull { it.id } ?: 0L)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    max = maxOf(max, branchPageStore.readAssetSourcesForScan(noteId, branchId).images.maxOfOrNull { it.id } ?: 0L)
+                }
+            } catch (error: IOException) {
+                android.util.Log.w(TAG, "image ID recovery skipped noteId=$noteId branchId=$branchId", error)
+            }
+        }
+        return max + 1L
     }
 
     /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */

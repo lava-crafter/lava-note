@@ -146,7 +146,9 @@ internal class BranchContentMutationCoordinator(
     /** Returns each copied stroke's new ID by its source ID (D4: the page store copies with the same IDs). */
     fun copyPage(
         noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
-        targetPages: List<PageContentData>, nextStrokeId: () -> Int, nextImageId: () -> Long,
+        targetPages: List<PageContentData>, nextStrokeId: () -> Int,
+        /** (count, floor): new image IDs, each at least floor, the branch's largest ID plus one. */
+        allocateImageIds: (Int, Long) -> List<Long>,
     ): Map<Int, Int> {
         val source = loadAndReconcile(noteId, branchId)
         if (source.pages.none { it.pageId == sourcePageId }) throw IOException("Source page is absent: $sourcePageId")
@@ -154,8 +156,10 @@ internal class BranchContentMutationCoordinator(
         val copiedStrokes = source.strokes.filter { it.pageId == sourcePageId }.map {
             it.copy(id = nextStrokeId().also { copy -> strokeIds[it.id] = copy }, pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
         }
-        val copiedImages = source.images.filter { it.pageId == sourcePageId }.map {
-            it.copy(id = nextImageId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+        val sourceImages = source.images.filter { it.pageId == sourcePageId }
+        val imageIds = allocateImageIds(sourceImages.size, (source.images.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val copiedImages = sourceImages.mapIndexed { index, image ->
+            image.copy(id = imageIds[index], pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
         }
         val copiedMath = source.mathWidgets.filter { it.notePageId == sourcePageId }.map {
             it.copy(id = nextMathWidgetId(), notePageId = targetPage.pageId,
