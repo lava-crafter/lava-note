@@ -173,6 +173,7 @@ internal fun rememberCanvasSession(
             selectionController = selectionController,
             strokeSelectionState = strokeSelectionState,
             historyController = historyController,
+            nextImageObjectId = documentState::allocateImageObjectId,
         )
     }
     val persistenceController = remember(noteId, documentState, persistenceScope, contentRepository, completionTracker, onPreviewPathUpdated) {

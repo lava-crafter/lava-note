@@ -108,6 +108,11 @@ internal class CanvasLoadController(
         pageSessionServedLastLoad = materialization != null
         if (materialization != null) documentState.applyMaterialization(materialization)
         else documentState.applyLoadResult(loadResult)
+        if (contentLoaded) {
+            documentState.raiseImageObjectIdFloor(runCatching { contentRepository.imageObjectIdFloor(noteId) }
+                .onFailure { if (it is java.util.concurrent.CancellationException) throw it }
+                .getOrDefault(0L))
+        }
         historyController.clearHistory()
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()

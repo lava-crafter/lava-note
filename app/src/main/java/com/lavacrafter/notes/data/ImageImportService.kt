@@ -27,6 +27,8 @@ internal class ImageImportService(
     private val branchStore: NoteBranchStore,
     private val imageBranchStore: ImageBranchStore,
     private val branchPageContentStore: BranchPageContentStore,
+    /** (noteId, floor): one new image ID, see [PageMetadataStore.allocateImageObjectIds]. */
+    private val allocateImageObjectId: (Long, Long) -> Long,
 ) {
     private val applicationContext = context.applicationContext
 
@@ -67,7 +69,7 @@ internal class ImageImportService(
                 }
             val branches = branchStore.ensureBranches(noteId)
             val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
-            val nextId = imageBranchStore.maxPersistedImageObjectId(noteId, branches.map { it.branchId }) + 1L
+            val nextId = allocateImageObjectId(noteId, (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L)
             val targetSize = sharedContentStore.fitImageSize(
                 intrinsicWidth = dimensions.first,
                 intrinsicHeight = dimensions.second,

@@ -71,6 +71,7 @@ internal class SelectionSessionController(
     private val selectionController: SelectionController,
     private val strokeSelectionState: StrokeSelectionState,
     private val historyController: CanvasHistoryController,
+    private val nextImageObjectId: () -> Long = { nextImageObjectId(imageObjects) },
 ) {
     fun selectedStrokesSnapshot(): List<Stroke> {
         val selectedIds = strokeSelectionState.selectedStrokeIds.toSet()
@@ -154,7 +155,7 @@ internal class SelectionSessionController(
             }
             val pastedImages = elementPayload.images.map { source ->
                 source.copy(
-                    id = nextImageObjectId(imageObjects),
+                    id = nextImageObjectId(),
                     pageIndex = targetPageIndex,
                     pageId = targetPageId,
                     xOnPage = (source.xOnPage + dx - targetPageRect.left).coerceIn(
@@ -215,7 +216,7 @@ internal class SelectionSessionController(
             val width = clipboardImageObject.width
             val height = clipboardImageObject.height
             val pastedImage = clipboardImageObject.copy(
-                id = nextImageObjectId(imageObjects),
+                id = nextImageObjectId(),
                 pageIndex = targetPageIndex,
                 pageId = targetPageId,
                 xOnPage = (anchorDocument.x - pageRect.left - width / 2f)

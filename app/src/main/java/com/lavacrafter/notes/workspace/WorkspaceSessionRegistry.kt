@@ -11,6 +11,11 @@ internal class WorkspaceSessionRegistry(
     private val maxRetainedBytes: () -> Long = {
         (Runtime.getRuntime().maxMemory() / 8L).coerceIn(32L * 1024L * 1024L, 256L * 1024L * 1024L)
     },
+    /**
+     * A note's sessions and undo history are gone; its pending asset GC may run (#141 PR6) once
+     * `saved` returns, which waits for the canvas writes queued before the unload.
+     */
+    private val onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) {
     private val documentStates = mutableMapOf<Long, WorkspaceRetainedDocumentState>()
     private val tabStates = mutableMapOf<TabId, WorkspaceRetainedPaneState>()
@@ -38,9 +43,7 @@ internal class WorkspaceSessionRegistry(
     }
 
     fun prune(state: WorkspaceState) {
-        (documentStates.keys - state.documents.keys).forEach { noteId ->
-            documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
-        }
+        (documentStates.keys - state.documents.keys).forEach(::unloadPruned)
         documentStates.keys.retainAll(state.documents.keys)
         tabStates.keys.retainAll(state.tabs.keys)
         workspaceStates.keys.retainAll(setOf(state.workspaceId))
@@ -48,9 +51,7 @@ internal class WorkspaceSessionRegistry(
 
     fun prune(managerState: WorkspaceManagerState) {
         val retainedDocumentIds = managerState.workspaces.values.flatMap { it.documents.keys }.toSet()
-        (documentStates.keys - retainedDocumentIds).forEach { noteId ->
-            documentStates[noteId]?.unloadHeavyweightState(retainPageModels = true)
-        }
+        (documentStates.keys - retainedDocumentIds).forEach(::unloadPruned)
         documentStates.keys.retainAll(retainedDocumentIds)
         tabStates.keys.retainAll(
             managerState.workspaces.values.flatMap { it.tabs.keys }.toSet()
@@ -87,11 +88,24 @@ internal class WorkspaceSessionRegistry(
             if (!force && retainedBytes <= maxRetainedBytes()) break
             val before = state.estimatedHeavyweightBytes()
             if (state.evictIfIdle()) {
+                // Eviction flushed the journal before unloading.
+                onDocumentUnloaded(noteId) {}
                 evicted += noteId
                 retainedBytes = (retainedBytes - before).coerceAtLeast(0L)
             }
         }
         return evicted
+    }
+
+    /**
+     * Unlike eviction, closing a tab does not flush first: the canvas may still have queued writes,
+     * such as an undo that restored an image. The GC must wait for them, or it deletes that asset.
+     */
+    private fun unloadPruned(noteId: Long) {
+        val state = documentStates[noteId] ?: return
+        val saved = state.journalBarrier()
+        state.unloadHeavyweightState(retainPageModels = true)
+        onDocumentUnloaded(noteId, saved)
     }
 
     fun estimatedRetainedBytes(): Long = documentStates.values.sumOf(WorkspaceRetainedDocumentState::estimatedHeavyweightBytes)

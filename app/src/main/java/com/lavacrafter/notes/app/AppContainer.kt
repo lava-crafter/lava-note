@@ -114,6 +114,22 @@ class AppContainer(context: Context) {
         targetResolvers = targetResolvers,
         targetChoiceSources = targetChoiceSources,
         targetPresentations = targetPresentations,
+        // Outlives the screen that unloaded the note; a cancelled run leaves its marker for the next unload.
+        onDocumentUnloaded = { noteId, saved ->
+            backgroundScope.launch {
+                // The canvas persistence runs on the main thread. If its writes cannot be confirmed,
+                // keep the marker: an asset a queued write still references must not be collected.
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { saved() }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w("LavaNote", "Asset GC deferred: canvas writes not confirmed noteId=$noteId", error)
+                    return@launch
+                }
+                noteContentRepository.collectPendingAssetGarbage(noteId)
+            }
+        },
     )
 
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +

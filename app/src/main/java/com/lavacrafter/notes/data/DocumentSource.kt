@@ -305,6 +305,19 @@ enum class ImageImportAssetPolicy {
 interface NoteFileOperations {
     fun deleteNoteFiles(noteId: Long)
 
+    /**
+     * The note's next image object ID, at least past every stored image (#141 PR6); a canvas starts
+     * its own IDs there. Zero when the source keeps no counter.
+     */
+    suspend fun imageObjectIdFloor(noteId: Long): Long = 0L
+
+    /**
+     * Deletes the assets nothing references any more, if a change since the last run may have
+     * freed one and no document session of the note is open (#141 PR6). Callers run it when a note
+     * unloads, after its undo history is gone.
+     */
+    suspend fun collectPendingAssetGarbage(noteId: Long) = Unit
+
     fun noteContentFileStore(): NoteContentFileStore? = null
 }
 

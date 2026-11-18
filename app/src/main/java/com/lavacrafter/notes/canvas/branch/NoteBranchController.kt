@@ -167,6 +167,10 @@ internal class NoteBranchController(
     }
 
     private suspend fun loadBranchState(branchId: String, branches: List<NoteBranchMeta>): Int {
+        // The image ID counter is per note; each branch's document starts its lasso IDs past it (#141 PR6).
+        branchDocumentStateProvider(branchId).raiseImageObjectIdFloor(runCatching { contentRepository.imageObjectIdFloor(noteId) }
+            .onFailure { if (it is java.util.concurrent.CancellationException) throw it }
+            .getOrDefault(0L))
         val pageSession = branchDocumentSessionProvider(branchId)
         if (pageSession == null) {
             val content = contentRepository.loadNoteBranchContent(noteId, branchId)

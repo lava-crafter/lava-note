@@ -54,6 +54,8 @@ class CanvasPageControllerTest {
         when (method.name) {
             "addStandardPage", "movePage", "deletePage", "copyPage" -> nextResult
             "loadNote" -> NoteLoadResult(strokes = emptyList(), pageContents = pages, pendingOperationCount = 0)
+            // The note counter after a copy took image IDs 7 and 8.
+            "imageObjectIdFloor" -> 9L
             else -> error("unexpected ${method.name}")
         }
     } as DocumentSource
@@ -156,9 +158,11 @@ class CanvasPageControllerTest {
         nextResult = PageOperationResult(reordered(1L, 4L, 5L, 2L, 3L), affectedPageId = 5L)
         pages.copyPage(4L) {}
 
-        assertEquals(listOf("addStandardPage", "copyPage"), calls)
+        assertEquals(listOf("addStandardPage", "copyPage", "imageObjectIdFloor"), calls)
         assertEquals(mapOf(1L to 0, 2L to 3, 3L to 4), strokeIndexes())
         assertEquals(setOf(1L, 2L, 3L), documentState.materializedPageIds())
+        // The copied page is left to the page demand, so its images may never load here; the lasso starts past them.
+        assertEquals(9L, documentState.imageObjectIdFloor)
     }
 
     @Test

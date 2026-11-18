@@ -133,6 +133,23 @@ internal object AssetDiagnostics {
         }
     }
 
+    /**
+     * One line per branch whose two stores disagree on which assets they reference, in every
+     * build: until PR11 this is evidence about the page store, and the GC keeps both sides' assets.
+     */
+    fun gcSourceDivergence(noteId: Long, branchId: String, legacy: BranchReferences, pageStore: BranchReferences) {
+        val legacyPaths = legacy.pdf.keys.map { "pdf/$it" } + legacy.images.keys.map { "images/$it" }
+        val pagePaths = pageStore.pdf.keys.map { "pdf/$it" } + pageStore.images.keys.map { "images/$it" }
+        val onlyLegacy = legacyPaths - pagePaths.toSet()
+        val onlyPageStore = pagePaths - legacyPaths.toSet()
+        if (onlyLegacy.isEmpty() && onlyPageStore.isEmpty()) return
+        Log.w(
+            TAG,
+            "assetGc divergence noteId=$noteId branchId=$branchId onlyLegacy=${onlyLegacy.size} " +
+                "onlyPageStore=${onlyPageStore.size} first=${(onlyLegacy + onlyPageStore).take(3)}",
+        )
+    }
+
     fun gcSkipped(noteId: Long, reason: String) {
         if (BuildConfig.DEBUG) {
             Log.w(TAG, "assetGc skipped noteId=$noteId reason=$reason")

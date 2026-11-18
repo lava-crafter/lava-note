@@ -100,9 +100,70 @@ class PageMetadataStore(
         writeCompressedAtomically(
             target = fileStore.pageIdAllocatorFile(noteId),
             serializer = PageIdAllocatorState.serializer(),
-            value = PageIdAllocatorState(nextPageId = next),
+            value = current.copy(nextPageId = next),
         )
         return List(count) { offset -> first + offset }
+    }
+
+    /**
+     * [count] new image object IDs (#141 I4, I7), each at least [floor]: the caller passes its
+     * branch's largest ID plus one, so a lagging counter (a branch unreadable when it was recovered,
+     * an ID the canvas chose) cannot collide within that branch. The counter is written before the
+     * caller writes any image, so a crash leaves only a gap. [recover] returns the largest image ID
+     * in the note plus one; it runs once per note.
+     */
+    @Synchronized
+    fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long, recover: () -> Long): List<Long> {
+        require(count >= 0)
+        if (count == 0) return emptyList()
+        fileStore.ensureNoteDir(noteId)
+        val file = fileStore.pageIdAllocatorFile(noteId)
+        val current = try {
+            readCompressed(file, PageIdAllocatorState.serializer()).allocatorOrRecovered(noteId)
+        } catch (error: IOException) {
+            // The page counter cannot be rebuilt, so this file is not rewritten; IDs come from the note's contents.
+            android.util.Log.w("PageMetadataStore", "image IDs without a counter noteId=$noteId", error)
+            val first = maxOf(floor, recover(), 1L)
+            return List(count) { offset -> first + offset }
+        }
+        val stored = if (current.nextImageObjectId > 0L) current.nextImageObjectId else recover()
+        val first = maxOf(stored, floor, 1L)
+        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = Math.addExact(first, count.toLong())))
+        return List(count) { offset -> first + offset }
+    }
+
+    /** Sets up the image counter if it has none (once per note) and returns its value; zero if it cannot. */
+    @Synchronized
+    fun initializeNextImageObjectId(noteId: Long, recover: () -> Long): Long {
+        val file = fileStore.pageIdAllocatorFile(noteId)
+        val current = try {
+            readCompressed(file, PageIdAllocatorState.serializer()).allocatorOrRecovered(noteId)
+        } catch (error: IOException) {
+            android.util.Log.w("PageMetadataStore", "no image counter noteId=$noteId", error)
+            return 0L
+        }
+        if (current.nextImageObjectId > 0L) return current.nextImageObjectId
+        val next = maxOf(recover(), 1L)
+        fileStore.ensureNoteDir(noteId)
+        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = next))
+        return next
+    }
+
+    /** The next image ID the counter would hand out, without moving it; zero when there is no counter yet. */
+    @Synchronized
+    fun peekNextImageObjectId(noteId: Long): Long {
+        val read = readCompressed(fileStore.pageIdAllocatorFile(noteId), PageIdAllocatorState.serializer())
+        return (read as? SnapshotReadResult.Present)?.value?.nextImageObjectId ?: 0L
+    }
+
+    /** Moves the counter past IDs chosen elsewhere (the canvas); writes only when it has to move. */
+    @Synchronized
+    fun ensureNextImageObjectIdAtLeast(noteId: Long, next: Long) {
+        val file = fileStore.pageIdAllocatorFile(noteId)
+        val read = readCompressed(file, PageIdAllocatorState.serializer())
+        val current = (read as? SnapshotReadResult.Present)?.value ?: return // recovered on the next allocation
+        if (current.nextImageObjectId >= next || current.nextImageObjectId == 0L) return
+        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = next))
     }
 
     @Synchronized
@@ -115,7 +176,7 @@ class PageMetadataStore(
         writeCompressedAtomically(
             target = file,
             serializer = PageIdAllocatorState.serializer(),
-            value = PageIdAllocatorState(nextPageId = targetNext),
+            value = current.copy(nextPageId = targetNext),
         )
     }
 

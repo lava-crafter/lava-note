@@ -121,7 +121,11 @@ internal class CanvasPageController(
 
     fun copyPage(pageId: Long, insertAtPageIndex: Int? = null, clearSelectionUi: () -> Unit): Job {
         return performPageOperationAndReload("copyPage pageId=$pageId", clearSelectionUi) {
-            contentRepository.copyPage(noteId, currentBranchId(), pageId, insertAtPageIndex)
+            contentRepository.copyPage(noteId, currentBranchId(), pageId, insertAtPageIndex).also {
+                // The copy's images took IDs from the note counter; the copied page may not stay loaded,
+                // so the lasso must start past them, not past the loaded maximum (#141 I4).
+                documentState.raiseImageObjectIdFloor(contentRepository.imageObjectIdFloor(noteId))
+            }
         }
     }
 

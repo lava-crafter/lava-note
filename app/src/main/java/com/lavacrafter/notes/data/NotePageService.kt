@@ -11,15 +11,21 @@ internal class NotePageService(
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
     private val branchContentMutationCoordinator: BranchContentMutationCoordinator,
-    private val assetGarbageCollector: NoteAssetGarbageCollector,
+    /** Records that an asset may have lost its last reference; the GC runs when the note unloads. */
+    private val markAssetGcPending: (noteId: Long) -> Unit,
+    /** (noteId, count, floor): see [PageMetadataStore.allocateImageObjectIds]. */
+    private val allocateImageObjectIds: (Long, Int, Long) -> List<Long>,
     private val strokeManager: StrokeManager,
 ) {
     fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
         branchPageContentStore.loadPageContents(noteId, branchId)
 
     suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
+        val before = runCatching { branchPageContentStore.loadPageContents(noteId, branchId) }.getOrNull()
+        if (before == null || assetPathsDropped(before.backgroundAssetPaths(), pageContents.backgroundAssetPaths())) {
+            markAssetGcPending(noteId)
+        }
         branchPageContentStore.savePageContents(noteId, branchId, pageContents)
-        collectUnreferencedAssets(noteId)
     }
 
     fun loadPageDefaults(noteId: Long): NotePageDefaults = sharedContentStore.readPageDefaults(noteId)
@@ -75,8 +81,8 @@ internal class NotePageService(
             )
         }
         val updated = remaining.withDerivedPageIndexes()
+        markAssetGcPending(noteId)
         branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
-        collectUnreferencedAssets(noteId)
         return PageOperationResult(updated, pageId)
     }
 
@@ -97,17 +103,27 @@ internal class NotePageService(
         val updated = (pages.take(targetIndex) + copiedPage + pages.drop(targetIndex)).withDerivedPageIndexes()
         val branchIds = branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId)
         var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
-        var nextImageId = imageBranchStore.maxPersistedImageObjectId(noteId, branchIds) + 1L
         val strokeIds = branchContentMutationCoordinator.copyPage(
             noteId, branchId, pageId, copiedPage, updated,
             nextStrokeId = { nextStrokeId++ },
-            nextImageId = { nextImageId++ },
+            allocateImageIds = { count, floor -> allocateImageObjectIds(noteId, count, floor) },
         )
         strokeManager.ensureNextIdAtLeast(nextStrokeId)
         return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)
     }
 
-    suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
+    /** [previous]: the branch's images before this save, when the caller has already read them. */
+    suspend fun saveImageObjects(
+        noteId: Long,
+        branchId: String,
+        imageObjects: List<ImageObjectData>,
+        previous: List<ImageObjectData>? = null,
+    ) {
+        val before = previous ?: runCatching { imageBranchStore.readImageObjects(noteId, branchId) }.getOrNull()
+        // Moving, resizing or cropping keeps every source path (I6); only a path that disappears can free an asset.
+        if (before == null || assetPathsDropped(before.map { it.sourcePath }, imageObjects.map { it.sourcePath })) {
+            markAssetGcPending(noteId)
+        }
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         imageBranchStore.writeImageObjects(
             noteId,
@@ -117,12 +133,15 @@ internal class NotePageService(
                 image.copy(pageId = pageId)
             },
         )
-        collectUnreferencedAssets(noteId)
     }
+}
 
-    private suspend fun collectUnreferencedAssets(noteId: Long) {
-        assetGarbageCollector.collect(noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId))
-    }
+private fun List<PageContentData>.backgroundAssetPaths(): List<String?> = map { it.background.assetPath }
+
+/** Whether a non-blank path present before is absent after. */
+private fun assetPathsDropped(before: List<String?>, after: List<String?>): Boolean {
+    val remaining = after.filterNotNull().toSet()
+    return before.any { !it.isNullOrBlank() && it !in remaining }
 }
 
 /** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */

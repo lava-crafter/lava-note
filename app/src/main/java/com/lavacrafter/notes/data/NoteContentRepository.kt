@@ -90,7 +90,10 @@ class NoteContentRepository internal constructor(
     private val quarantinedDamage = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
-        scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
+        scanner = NoteAssetReferenceScanner(
+            branchPageContentStore, imageBranchStore, branchPageStore,
+            legacySyncPending = { noteId, branchId -> fileStore.branchPageLegacySyncFile(noteId, branchId).exists() },
+        ),
     )
     private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
     /**
@@ -119,7 +122,7 @@ class NoteContentRepository internal constructor(
         branchMathEmbedStore = branchMathEmbedStore,
         pageMetadataStore = pageMetadataStore,
         documentLoader = documentLoader,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
     )
     private val imageImportService = ImageImportService(
         context = context,
@@ -128,6 +131,7 @@ class NoteContentRepository internal constructor(
         branchStore = branchStore,
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
+        allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
     )
     private val pdfImportService = PdfImportService(
         context = context,
@@ -144,7 +148,8 @@ class NoteContentRepository internal constructor(
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
         branchContentMutationCoordinator = branchContentMutationCoordinator,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
+        allocateImageObjectIds = ::allocateImageObjectIds,
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(
@@ -583,6 +588,8 @@ class NoteContentRepository internal constructor(
                 withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
                     notePageService.saveImageObjects(noteId, branchId, imageObjects)
                 }
+                // IDs a canvas chose (lasso paste, duplicate) move the counter past them (#141 PR6).
+                imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
             }
         }
     }
@@ -604,7 +611,8 @@ class NoteContentRepository internal constructor(
                 ) {
                     val existing = imageBranchStore.readImageObjects(noteId, branchId)
                     val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
-                    notePageService.saveImageObjects(noteId, branchId, merged)
+                    notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
+                    imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
                 }
             }
         }
@@ -807,6 +815,70 @@ class NoteContentRepository internal constructor(
             NotePreviewGenerationResult.Failed(error)
         } finally {
             diagnostic?.invoke(noteId, outcome)
+        }
+    }
+
+    private fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long): List<Long> =
+        pageMetadataStore.allocateImageObjectIds(noteId, count, floor) { recoverNextImageObjectId(noteId) }
+
+    /**
+     * The note's largest image ID plus one, from both stores of every branch. An unreadable branch
+     * is skipped: IDs only need to be unique within a branch, and each allocation's floor covers
+     * the branch it writes to.
+     */
+    private fun recoverNextImageObjectId(noteId: Long): Long {
+        var max = 0L
+        // Every branch directory, as the page ID recovery reads them.
+        fileStore.branchesDir(noteId).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.forEach { branchId ->
+            try {
+                max = maxOf(max, imageBranchStore.readImageObjects(noteId, branchId).maxOfOrNull { it.id } ?: 0L)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    max = maxOf(max, branchPageStore.readAssetSourcesForScan(noteId, branchId).images.maxOfOrNull { it.id } ?: 0L)
+                }
+            } catch (error: IOException) {
+                android.util.Log.w(TAG, "image ID recovery skipped noteId=$noteId branchId=$branchId", error)
+            }
+        }
+        return max + 1L
+    }
+
+    override suspend fun imageObjectIdFloor(noteId: Long): Long = withContext(Dispatchers.IO) {
+        // A read lock, so opening a document does not move the write generation (B3); only the
+        // first call for a note without a counter writes, recovering it from every branch.
+        mutexFor(noteId).readLocked { pageMetadataStore.peekNextImageObjectId(noteId) }.takeIf { it > 0L }
+            ?: mutexFor(noteId).withLock {
+                pageMetadataStore.initializeNextImageObjectId(noteId) { recoverNextImageObjectId(noteId) }
+            }
+    }
+
+    /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */
+    private fun markAssetGcPending(noteId: Long) {
+        val marker = fileStore.assetGcPendingFile(noteId)
+        if (marker.exists()) return
+        try {
+            marker.parentFile?.mkdirs()
+            StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker) { marker.createNewFile() }
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot mark asset GC pending noteId=$noteId", error)
+        }
+    }
+
+    override suspend fun collectPendingAssetGarbage(noteId: Long) {
+        runPendingAssetGc(noteId)
+    }
+
+    /** Null when nothing ran: no marker, or a document session of the note is still open. */
+    internal suspend fun runPendingAssetGc(noteId: Long): AssetGcResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            val marker = fileStore.assetGcPendingFile(noteId)
+            if (!marker.exists()) return@withLock null
+            // An open session's undo history can still restore a reference the stores no longer hold.
+            if (liveDocumentSessions[noteId].orEmpty().isNotEmpty()) return@withLock null
+            val result = assetGarbageCollector.collect(noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId))
+            if (result.skippedReason == null) {
+                StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) { marker.delete() }
+            }
+            result
         }
     }
 

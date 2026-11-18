@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.data
 
+import android.util.Log
 import java.io.File
+import java.io.IOException
 
 internal data class AssetReferenceSnapshot(
     val pdfReferences: Map<String, Int>,
@@ -12,9 +14,18 @@ internal sealed interface AssetReferenceScanResult {
     data class Incomplete(val reason: String) : AssetReferenceScanResult
 }
 
+/**
+ * Counts the asset references of every branch. A branch the page store holds (it has a
+ * `manifest.bin`) is read from both stores and the references are united: until the legacy files
+ * are retired (PR11) either side can lag the other, and a deletion cannot be undone (#141 A8).
+ * Anything unreadable makes the scan [AssetReferenceScanResult.Incomplete], so nothing is deleted.
+ */
 internal class NoteAssetReferenceScanner(
     private val pageContentStore: BranchPageContentStore,
     private val imageBranchStore: ImageBranchStore,
+    private val pageStore: BranchPageStore? = null,
+    /** True while the branch's page store may lack a mirrored write; then a divergence is expected. */
+    private val legacySyncPending: (noteId: Long, branchId: String) -> Boolean = { _, _ -> false },
 ) {
     fun scan(noteId: Long, branchIds: List<String>): AssetReferenceScanResult {
         val normalizedBranchIds = branchIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -30,46 +41,24 @@ internal class NoteAssetReferenceScanner(
                 ?: return AssetReferenceScanResult.Incomplete("page_state_unreadable:$branchId")
             val imageObjects = imageBranchStore.readImageObjectsForAssetScan(noteId, branchId)
                 ?: return AssetReferenceScanResult.Incomplete("image_state_unreadable:$branchId")
+            val legacy = BranchReferences()
+            legacy.add(pages, imageObjects, branchId)?.let { return AssetReferenceScanResult.Incomplete(it) }
 
-            pages.forEach pageLoop@ { page ->
-                val assetPath = page.background.assetPath?.takeIf { it.isNotBlank() } ?: return@pageLoop
-                val explicitPdfPath = assetPath.explicitAssetKey("pdf")
-                val explicitImagePath = assetPath.explicitAssetKey("images")
-                when {
-                    explicitPdfPath != null || explicitImagePath != null -> {
-                        explicitPdfPath?.let { pdfReferences.incrementReference(it) }
-                        explicitImagePath?.let { imageReferences.incrementReference(it) }
-                    }
-                    page.type == PageContentType.PDF || page.background.kind == PageBackgroundKind.PDF_PAGE -> {
-                        val reference = assetPath.assetKeyForDirectory("pdf")
-                            ?: return AssetReferenceScanResult.Incomplete("invalid_pdf_asset_path:$branchId")
-                        pdfReferences.incrementReference(reference)
-                    }
-                    page.background.kind == PageBackgroundKind.CUSTOM_IMAGE -> {
-                        val reference = assetPath.assetKeyForDirectory("images")
-                            ?: return AssetReferenceScanResult.Incomplete("invalid_image_background_path:$branchId")
-                        imageReferences.incrementReference(reference)
-                    }
-                    else -> {
-                        return AssetReferenceScanResult.Incomplete("unknown_page_asset_path:$branchId")
-                    }
+            var united = legacy
+            if (pageStore != null && pageStore.isActive(noteId, branchId)) {
+                val sources = try {
+                    pageStore.readAssetSourcesForScan(noteId, branchId)
+                } catch (error: IOException) {
+                    Log.w(TAG, "asset scan skipped unreadable page store noteId=$noteId branchId=$branchId", error)
+                    return AssetReferenceScanResult.Incomplete("page_store_unreadable:$branchId")
                 }
+                val paged = BranchReferences()
+                paged.add(sources.pages, sources.images, branchId)?.let { return AssetReferenceScanResult.Incomplete(it) }
+                if (!legacySyncPending(noteId, branchId)) AssetDiagnostics.gcSourceDivergence(noteId, branchId, legacy, paged)
+                united = legacy.union(paged)
             }
-
-            imageObjects.forEach imageLoop@ { image ->
-                val sourcePath = image.sourcePath.takeIf { it.isNotBlank() } ?: return@imageLoop
-                val explicitPdfPath = sourcePath.explicitAssetKey("pdf")
-                val explicitImagePath = sourcePath.explicitAssetKey("images")
-                when {
-                    explicitPdfPath != null -> pdfReferences.incrementReference(explicitPdfPath)
-                    explicitImagePath != null -> imageReferences.incrementReference(explicitImagePath)
-                    else -> {
-                        val reference = sourcePath.assetKeyForDirectory("images")
-                            ?: return AssetReferenceScanResult.Incomplete("invalid_image_asset_path:$branchId")
-                        imageReferences.incrementReference(reference)
-                    }
-                }
-            }
+            united.pdf.forEach { (path, count) -> pdfReferences[path] = (pdfReferences[path] ?: 0) + count }
+            united.images.forEach { (path, count) -> imageReferences[path] = (imageReferences[path] ?: 0) + count }
         }
 
         return AssetReferenceScanResult.Complete(
@@ -79,6 +68,64 @@ internal class NoteAssetReferenceScanner(
             )
         )
     }
+
+    private companion object {
+        const val TAG = "NoteAssets"
+    }
+}
+
+/** The asset references of one branch from one store, by path below `pdf/` or `images/`. */
+internal class BranchReferences(
+    val pdf: MutableMap<String, Int> = linkedMapOf(),
+    val images: MutableMap<String, Int> = linkedMapOf(),
+) {
+    /** Returns the reason the scan is incomplete, or null. */
+    fun add(pages: List<PageContentData>, imageObjects: List<ImageObjectData>, branchId: String): String? {
+        pages.forEach pageLoop@ { page ->
+            val assetPath = page.background.assetPath?.takeIf { it.isNotBlank() } ?: return@pageLoop
+            val explicitPdfPath = assetPath.explicitAssetKey("pdf")
+            val explicitImagePath = assetPath.explicitAssetKey("images")
+            when {
+                explicitPdfPath != null || explicitImagePath != null -> {
+                    explicitPdfPath?.let { pdf.incrementReference(it) }
+                    explicitImagePath?.let { images.incrementReference(it) }
+                }
+                page.type == PageContentType.PDF || page.background.kind == PageBackgroundKind.PDF_PAGE -> {
+                    val reference = assetPath.assetKeyForDirectory("pdf")
+                        ?: return "invalid_pdf_asset_path:$branchId"
+                    pdf.incrementReference(reference)
+                }
+                page.background.kind == PageBackgroundKind.CUSTOM_IMAGE -> {
+                    val reference = assetPath.assetKeyForDirectory("images")
+                        ?: return "invalid_image_background_path:$branchId"
+                    images.incrementReference(reference)
+                }
+                else -> return "unknown_page_asset_path:$branchId"
+            }
+        }
+
+        imageObjects.forEach imageLoop@ { image ->
+            val sourcePath = image.sourcePath.takeIf { it.isNotBlank() } ?: return@imageLoop
+            val explicitPdfPath = sourcePath.explicitAssetKey("pdf")
+            val explicitImagePath = sourcePath.explicitAssetKey("images")
+            when {
+                explicitPdfPath != null -> pdf.incrementReference(explicitPdfPath)
+                explicitImagePath != null -> images.incrementReference(explicitImagePath)
+                else -> {
+                    val reference = sourcePath.assetKeyForDirectory("images")
+                        ?: return "invalid_image_asset_path:$branchId"
+                    images.incrementReference(reference)
+                }
+            }
+        }
+        return null
+    }
+
+    /** Each path counted as often as the store that counts it more. */
+    fun union(other: BranchReferences): BranchReferences = BranchReferences(
+        pdf = (pdf.keys + other.pdf.keys).associateWithTo(linkedMapOf()) { maxOf(pdf[it] ?: 0, other.pdf[it] ?: 0) },
+        images = (images.keys + other.images.keys).associateWithTo(linkedMapOf()) { maxOf(images[it] ?: 0, other.images[it] ?: 0) },
+    )
 }
 
 internal data class AssetGcResult(
