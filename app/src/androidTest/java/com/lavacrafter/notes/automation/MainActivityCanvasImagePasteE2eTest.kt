@@ -256,6 +256,44 @@ class MainActivityCanvasImagePasteE2eTest {
         composeRule.waitUntil(30_000L) { !originalAsset.exists() && !pastedAsset.exists() && !gcPending.exists() }
     }
 
+    /**
+     * #141 PR6 review (doc 17.1, item 1): leaving right after an undo restored a deleted image. The
+     * unload must not collect the asset before the undo's queued save names it again.
+     */
+    @Test
+    fun leavingRightAfterUndoingADeleteKeepsTheRestoredImageAsset() {
+        val fixture = DeviceTestFixture()
+        val testId = "CANVAS-IMAGE-UNDO-UNLOAD-GC"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Undo delete then leave")
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        installTestImageInClipboard(fixture.context, width = 400, height = 240)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        val image = fixture.imageObjects(noteId).single()
+        val asset = File(fixture.fileStore.noteDir(noteId), image.sourcePath)
+        val gcPending = fixture.fileStore.assetGcPendingFile(noteId)
+        assertTrue(asset.isFile)
+
+        composeRule.onNodeWithText(text(R.string.canvas_delete)).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).isEmpty() && gcPending.isFile }
+        // Undo, then leave at once: the restoring save is still queued when the workspace prunes the note.
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_undo)).performClick()
+        leaveToHome()
+
+        composeRule.waitUntil(30_000L) { !gcPending.exists() }
+        assertEquals("the undo's save must reach storage", listOf(image.id), fixture.imageObjects(noteId).map { it.id })
+        assertEquals(image.sourcePath, fixture.imageObjects(noteId).single().sourcePath)
+        assertTrue("the GC must keep the asset the restored image names", asset.isFile)
+    }
+
     /** Back out of the canvas until Home shows; the workspace prune then unloads the document. */
     private fun leaveToHome() {
         repeat(4) {
