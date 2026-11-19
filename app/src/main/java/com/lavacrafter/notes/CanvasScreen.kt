@@ -23,7 +23,9 @@ import android.view.MotionEvent
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.net.Uri
+import com.lavacrafter.notes.canvas.clipboard.AppClipboardOriginalHold
 import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardCopyRequest
+import com.lavacrafter.notes.canvas.clipboard.PendingImageCopy
 import com.lavacrafter.notes.canvas.clipboard.choosePasteCandidate
 import java.io.File
 import android.util.Log
@@ -185,7 +187,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.drop
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
 
@@ -441,13 +442,14 @@ internal fun CanvasScreen(
     val imageObjects = documentState.imageObjects
     val selectionController = session.selectionController
     val strokeSelectionState = session.strokeSelectionState
-    // The original goes when this note's app clipboard moves off it (Delete clears it, another copy
-    // replaces it). Only changes count: a note opens with an empty app clipboard, and that must not
-    // release a snapshot copied in another note (#157).
-    LaunchedEffect(strokeSelectionState, clipboardWriter) {
-        snapshotFlow { strokeSelectionState.clipboardImageObject?.sourcePath }
-            .drop(1)
-            .collect { clipboardWriter.releaseOriginalUnless(it) }
+    // #157: this pane's own lease on the original behind its app clipboard image. The writer is
+    // shared, so a change in one pane must not free the original another pane copied.
+    val appClipboardHold = remember(strokeSelectionState, clipboardWriter) {
+        AppClipboardOriginalHold(clipboardWriter)
+    }
+    DisposableEffect(appClipboardHold) { onDispose { appClipboardHold.close() } }
+    LaunchedEffect(appClipboardHold) {
+        snapshotFlow { strokeSelectionState.clipboardImageObject }.collect(appClipboardHold::follow)
     }
     val historyController = session.historyController
     val imageSelectionController = session.imageSelectionController
@@ -547,7 +549,11 @@ internal fun CanvasScreen(
         } else {
             null
         }
-        return choosePasteCandidate(clipboardReader.currentSystemImage(), appCandidate, clipboardWriter::ownSnapshotImage)
+        return choosePasteCandidate(
+            clipboardReader.currentSystemImage(clipboardWriter::isOwnSnapshot),
+            appCandidate,
+            clipboardWriter::ownSnapshotImage,
+        )
     }
     var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
     var viewportFlingJob by routeViewportState::viewportFlingJob
@@ -1177,9 +1183,27 @@ internal fun CanvasScreen(
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
     // #157: the image copy still writing its snapshot; a paste tapped meanwhile waits for it.
-    var pendingImageCopy by remember(noteId) { mutableStateOf<Job?>(null) }
+    var pendingImageCopy by remember(noteId) { mutableStateOf<PendingImageCopy?>(null) }
     // At most one paste waits for that copy, so repeated taps cannot paste twice.
     val queuedPaste = remember(noteId) { arrayOfNulls<Job>(1) }
+    // Leaving or switching the note stops an unpublished copy (no clipboard change, no toast, no
+    // half-done cut) and drops a paste still waiting, which would land in the next note (#157).
+    DisposableEffect(noteId) {
+        onDispose {
+            pendingImageCopy?.let { copy ->
+                copy.request.cancel()
+                copy.accepted.complete(false)
+            }
+            queuedPaste[0]?.cancel()
+            queuedPaste[0] = null
+        }
+    }
+    /** A stroke copy or cut replaces any image copy still writing (#157). */
+    fun supersedeImageCopy() {
+        CanvasClipboardCopyRequest()
+        pendingImageCopy?.accepted?.complete(false)
+        pendingImageCopy = null
+    }
     fun markAppClipboardCopied() {
         strokeSelectionState.clipboardCopiedAtMillis = maxOf(
             System.currentTimeMillis(), clipboardReader.currentSystemImage()?.copiedAtMillis ?: 0L,
@@ -1188,6 +1212,8 @@ internal fun CanvasScreen(
     }
     fun retainImageClipboard(image: ImageObjectData) {
         selectionSessionController.copySelection(image, inkBackend::toStrokeData)
+        // Take this pane's lease now, before another pane's copy can replace the writer's original.
+        appClipboardHold.follow(strokeSelectionState.clipboardImageObject)
         markAppClipboardCopied()
     }
     val imageCropSession = selectionUiController.imageCropSession
@@ -1377,13 +1403,25 @@ internal fun CanvasScreen(
     /** Copies (or cuts) [image] to the clipboard; a paste tapped before it publishes waits for it (#157). */
     fun launchImageCopy(image: ImageObjectData, onAccepted: (ImageObjectData) -> Unit) {
         val request = CanvasClipboardCopyRequest()
-        pendingImageCopy = scope.launch {
+        val copy = PendingImageCopy(request)
+        pendingImageCopy = copy
+        scope.launch {
             try {
                 clipboardWriter.writeImage(noteId, image, noteContentFileStore, request)
-                    .onSuccess { clipboardImage -> request.complete { onAccepted(clipboardImage) } }
-                    .onFailure { if (request.isCurrent()) Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
+                    .onSuccess { clipboardImage ->
+                        request.complete {
+                            onAccepted(clipboardImage)
+                            copy.accepted.complete(true)
+                        }
+                    }
+                    .onFailure { error ->
+                        if (error !is CancellationException && request.isCurrent()) {
+                            Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show()
+                        }
+                    }
             } finally {
-                if (pendingImageCopy === coroutineContext[Job]) pendingImageCopy = null
+                copy.accepted.complete(false)
+                if (pendingImageCopy === copy) pendingImageCopy = null
             }
         }
     }
@@ -1424,7 +1462,7 @@ internal fun CanvasScreen(
             when (candidate) {
                 is PasteCandidate.Image -> {
                     val lease = if (candidate is PasteCandidate.AppImage) {
-                        clipboardWriter.acquireOriginal(candidate.image) ?: return
+                        appClipboardHold.acquire(candidate.image) ?: return
                     } else null
                     // Set before launching so a second paste in the same frame sees it.
                     imageImport.inFlight = true
@@ -1472,7 +1510,18 @@ internal fun CanvasScreen(
         val pending = pendingImageCopy ?: return paste()
         if (BuildConfig.DEBUG) Log.d("CanvasPaste", "paste waits for pending image copy")
         queuedPaste[0] = scope.launch {
-            pending.join()
+            var copy: PendingImageCopy = pending
+            // A failed or replaced copy must not let the older clipboard content paste instead;
+            // a newer image copy that replaced it is waited for in turn.
+            while (!copy.accepted.await()) {
+                val newer = pendingImageCopy
+                if (newer == null || newer === copy) {
+                    if (queuedPaste[0] === coroutineContext[Job]) queuedPaste[0] = null
+                    if (BuildConfig.DEBUG) Log.d("CanvasPaste", "queued paste dropped: image copy failed or was replaced")
+                    return@launch
+                }
+                copy = newer
+            }
             if (queuedPaste[0] === coroutineContext[Job]) queuedPaste[0] = null
             paste()
         }
@@ -2378,7 +2427,6 @@ internal fun CanvasScreen(
 
         val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
         val latestLongPressViewportTransform = rememberUpdatedState(viewportTransform)
-        val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
         val canvasLongPressDetector = remember(context, noteId) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent): Boolean =
@@ -2407,7 +2455,6 @@ internal fun CanvasScreen(
                         pageHeightPx = pageSpec.heightPx,
                         centerXOnPage = documentPoint.x - pageRect.left,
                         centerYOnPage = documentPoint.y - pageRect.top,
-                        candidate = latestLongPressPasteCandidate.value,
                     )
                 }
             })
@@ -2994,7 +3041,7 @@ internal fun CanvasScreen(
                             selectionUiController.deleteSelection(selectedImage.id, keepClipboard = true)
                         }
                     } else {
-                        CanvasClipboardCopyRequest() // Supersedes any image copy still writing.
+                        supersedeImageCopy()
                         if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) {
                             markAppClipboardCopied()
                             selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
@@ -3010,7 +3057,7 @@ internal fun CanvasScreen(
                             selectionUiController.openSelectionMenu()
                         }
                     } else {
-                        CanvasClipboardCopyRequest() // Supersedes any image copy still writing.
+                        supersedeImageCopy()
                         if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) markAppClipboardCopied()
                         selectionUiController.openSelectionMenu()
                     }
@@ -3034,8 +3081,9 @@ internal fun CanvasScreen(
                         onImageError = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                     )
                 },
-                // A pending image copy counts as a candidate: the paste waits for it (#157).
-                selectionPasteEnabled = pendingImageCopy != null || currentPasteCandidate() != null,
+                // A pending image copy counts as a candidate: the paste waits for it (#157). Both
+                // Paste buttons (selection menu and long-press menu) use this one value.
+                pasteEnabled = pendingImageCopy != null || currentPasteCandidate() != null,
                 onDeleteSelection = {
                     selectionUiController.deleteSelection(
                         selectedImageObjectId = selectedImageObjectId,

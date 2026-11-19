@@ -20,27 +20,36 @@ import kotlinx.coroutines.sync.withLock
 internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardManager.OnPrimaryClipChangedListener {
     private val appContext = context.applicationContext
     private val clipboard by lazy { appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
-    // Volatile so the paste-candidate lookup during composition reads them without the lock (#157).
-    @Volatile private var original: ClipboardOriginal? = null
+    private var original: ClipboardOriginal? = null
+    // Volatile so [isOwnSnapshot] can skip the content resolver without taking the lock (#157).
     @Volatile private var snapshot: PublishedSnapshot? = null
     private var listening = false
     private var closed = false
 
+    /** A lease on [image]'s original while this writer still holds it; each canvas pane keeps its own (#157). */
     @Synchronized
-    fun acquireOriginal(image: ImageObjectData): Closeable? =
+    fun acquireOriginal(image: ImageObjectData): ClipboardOriginal.Lease? =
         original?.takeIf { it.file.path == image.sourcePath }?.acquire()
 
+    /**
+     * Drops the writer's own hold on the original at [sourcePath], if it is the current one. Called
+     * when the pane that copied it clears its app clipboard (Delete, `0ea117dc`); a pane can only
+     * retire the original it held itself, and other panes' leases keep it on disk (#157).
+     */
     @Synchronized
-    fun releaseOriginalUnless(sourcePath: String?) {
-        if (original?.file?.path == sourcePath) return
-        original?.close()
-        original = null
+    fun retireOriginal(sourcePath: String) {
+        if (original?.file?.path == sourcePath) releaseOriginal()
     }
+
+    /** Cheap check, used before the clipboard reader opens a URI through the content resolver. */
+    fun isOwnSnapshot(uri: Uri): Boolean = snapshot?.uri == uri
 
     /**
      * #157: the image behind [uri] when it is the snapshot this writer published and its original
-     * is still held, so a paste of our own snapshot keeps the crop and the source asset.
+     * is still held, so a paste of our own snapshot keeps the crop and the source asset. Locked
+     * because a publish sets the snapshot and the original one after the other.
      */
+    @Synchronized
     fun ownSnapshotImage(uri: Uri): PasteCandidate.AppImage? {
         val published = snapshot?.takeIf { it.uri == uri } ?: return null
         // A held original is never deleted, so no disk check is needed here.
@@ -53,16 +62,23 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         val uri = snapshot?.uri ?: return
         val clip = runCatching { clipboard.primaryClip }.getOrElse { return }
         if (clip == null || (0 until clip.itemCount).none { clip.getItemAt(it).uri == uri }) {
-            releaseOriginalUnless(null)
+            releaseOriginal()
         }
     }
 
+    /** Tests only: the canvas writer from [shared] lives as long as the process (see there). */
     @Synchronized
     override fun close() {
         closed = true
+        releaseOriginal()
+    }
+
+    /** Lets go of the original and stops watching the clipboard until the next publish. */
+    private fun releaseOriginal() {
+        original?.close()
+        original = null
         if (listening) clipboard.removePrimaryClipChangedListener(this)
         listening = false
-        releaseOriginalUnless(null)
     }
 
     suspend fun writeImage(
@@ -151,7 +167,9 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
 
         /**
          * #157: the canvas uses one process-wide writer, so the link from our published snapshot to
-         * its original survives switching notes and activity recreation. It is never closed.
+         * its original survives switching notes and activity recreation. It is never closed: it stops
+         * listening once its original is released, and an original left at process death is deleted
+         * by [ClipboardOriginal.deleteOrphansOnApplicationStart].
          */
         fun shared(context: Context): CanvasClipboardWriter =
             shared ?: synchronized(this) { shared ?: CanvasClipboardWriter(context).also { shared = it } }

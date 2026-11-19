@@ -254,7 +254,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCutSelection: () -> Unit,
     onCopySelection: () -> Unit,
     onPasteSelection: () -> Unit,
-    selectionPasteEnabled: Boolean,
+    pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
     onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
     onSidebarVisibleChange: (Boolean) -> Unit,
@@ -430,7 +430,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             onCutSelection = onCutSelection,
             onCopySelection = onCopySelection,
             onPasteSelection = onPasteSelection,
-            pasteEnabled = selectionPasteEnabled,
+            pasteEnabled = pasteEnabled,
             onDeleteSelection = onDeleteSelection,
             onOpenSelectedMathEmbedSource = onOpenSelectedMathEmbedSource,
             onCropImage = onCropImage,
@@ -443,6 +443,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     if (!readingModeActive && !imageCropActive && pasteMenuState != null) {
         CanvasPasteContextMenu(
             state = pasteMenuState,
+            pasteEnabled = pasteEnabled,
             onPaste = onPasteFromContextMenu,
             onDismiss = onDismissPasteMenu,
         )
@@ -520,6 +521,7 @@ private fun BoxScope.BottomEdgePageCreationIndicator(progress: Float) {
 @Composable
 internal fun BoxScope.CanvasPasteContextMenu(
     state: CanvasPasteMenuState,
+    pasteEnabled: Boolean,
     onPaste: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -559,7 +561,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
         ) {
             Row(modifier = Modifier.padding(horizontal = 4.dp)) {
                 TextButton(
-                    enabled = state.candidate != null,
+                    enabled = pasteEnabled,
                     onClick = onPaste,
                 ) { Text(stringResource(R.string.canvas_paste)) }
             }
