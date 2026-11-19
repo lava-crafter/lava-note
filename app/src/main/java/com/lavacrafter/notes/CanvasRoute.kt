@@ -62,3 +62,14 @@ internal fun BoxWithConstraintsScope.CanvasRouteSlots(
         chromeLayer()
     }
 }
+
+/**
+ * A restart scope of its own (Phase 9B record §19). State read inside [content] while composing invalidates only
+ * [content], not the route content that calls this. Work that has to run on every viewport frame (the page demand
+ * motion sample, the fast scroll visibility timer) lives in one of these, so a pan or fling does not recompose the
+ * whole route content.
+ */
+@Composable
+internal fun CanvasRouteFrameScope(content: @Composable () -> Unit) {
+    content()
+}
