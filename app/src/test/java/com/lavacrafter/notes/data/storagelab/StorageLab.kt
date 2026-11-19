@@ -526,9 +526,10 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     }
 
     companion object {
-        /** Reads `pages=N` written by [pdfSource]; anything else is not a PDF. */
+        /** Reads `pages=N` written by [pdfSource] (bytes after the digits are padding); anything else is not a PDF. */
         private val FakePdfInspector = PdfSourceInspector { file ->
-            file.readText().removePrefix("pages=").toIntOrNull()?.takeIf { it > 0 }
+            val text = file.readText()
+            text.takeIf { it.startsWith("pages=") }?.removePrefix("pages=")?.takeWhile(Char::isDigit)?.toIntOrNull()?.takeIf { it > 0 }
                 ?.let { count -> List(count) { PdfSourcePageSize(595f, 842f) } }
         }
 
