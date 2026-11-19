@@ -219,7 +219,8 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
-    private var measuredLayerQuality: LayerQuality? = null
+    /** Profile only: computed off the UI thread (9B record §16); read through [measuredDisplayQuality]. */
+    private var measuredLayerQuality: com.lavacrafter.notes.performance.DeferredLayerQuality? = null
     private var measuredLayerStamp: List<Any?>? = null
     private var measuredLayerFrameToken = 0L
     internal var onMeasurementDemandPublished: ((String, Long, Long) -> Unit)? = null
@@ -236,7 +237,7 @@ class HistoryCanvasView : View {
     private fun measurementViewStamp(): List<Any?> = listOf(noteId, activeBranchId,
         drawingData?.contentRevision, hiddenStrokeIdentityGeneration, pageLayout?.renderSignature,
         viewportTransform, viewportRect?.toQualityRect(), if (renderPageBackgrounds) measurementPdfRevision else 0L)
-    internal fun measuredDisplayQuality(frameToken: Long = Long.MAX_VALUE): LayerQuality? =
+    internal fun measuredDisplayQuality(frameToken: Long = Long.MAX_VALUE): com.lavacrafter.notes.performance.DeferredLayerQuality? =
         measuredLayerQuality?.takeIf { measuredLayerFrameToken <= frameToken && measuredLayerStamp == measurementViewStamp() }
     internal fun measurementDisplayFailure(frameToken: Long): String? {
         if (measuredLayerQuality == null) return "no-measured-display-list"
@@ -251,12 +252,12 @@ class HistoryCanvasView : View {
         "drewThisTraversal" to (measuredLayerFrameToken == frameToken),
         "lastDrawFrameToken" to measuredLayerFrameToken,
         "stampViewport" to (measuredLayerStamp?.getOrNull(6) as? com.lavacrafter.notes.performance.QualityRect)?.asList(),
-        "previousDrawComplete" to measuredLayerQuality?.complete,
+        "previousDrawComplete" to measuredLayerQuality?.get()?.complete,
     )
     internal fun measurementDisplayState(): Map<String, Any?> = mapOf(
         "viewport" to measurementViewport().asList(), "liveScale" to measurementLiveScale,
         "failureReason" to measurementDisplayFailure(Long.MAX_VALUE), "lastDrawFrameToken" to measuredLayerFrameToken,
-        "lastDrawQuality" to measuredLayerQuality?.asMap(),
+        "lastDrawQuality" to measuredLayerQuality?.get()?.asMap(),
         "lastDrawViewport" to (measuredLayerStamp?.getOrNull(6) as? QualityRect)?.asList())
     internal val measurementContentRevision: Long get() = drawingData?.contentRevision ?: 0L
     internal fun measurementViewport(): com.lavacrafter.notes.performance.QualityRect {
@@ -1519,9 +1520,9 @@ class HistoryCanvasView : View {
                 capturesAfter.second - editCapturesBefore.second, hiddenStrokeIds.size))
         }
         if (collector != null) com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-finish") {
-            measuredLayerQuality = collector.finish()
-            measuredLayerStamp = measurementViewStamp()
             measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
+            measuredLayerQuality = collector.finishDeferred(measuredLayerFrameToken)
+            measuredLayerStamp = measurementViewStamp()
             CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
             onMeasurementDrawn?.invoke(measuredLayerFrameToken, renderEndedAtNanos)
         }

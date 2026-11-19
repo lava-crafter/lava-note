@@ -163,6 +163,105 @@ internal data class QualityDrawRegion(
     val contentValid: Boolean = true,
 )
 
+/**
+ * What a draw pass recorded for one layer, copied so a worker can compute its quality later (9B record §16). [compute]
+ * is the body [LayerQualityCollector.finish] had before: clip the required area, run [measureLayerQuality], then
+ * apply the collector's own flags and the final capacity.
+ */
+internal class QualityInputs(
+    private val layer: String, private val viewport: QualityRect, private val liveScale: Double,
+    private val required: List<QualityRect>?, private val clipRequired: Boolean, private val overflow: Boolean,
+    private val draws: List<QualityDrawRegion>, private val denominator: String,
+    private val allHighTilesComplete: Boolean, private val invalidOutput: Boolean,
+    private val finalCapacity: Map<String, Any?>, private val passCapacity: Map<String, Any?>,
+) {
+    fun compute(): LayerQuality {
+        val clipped = if (clipRequired) required?.takeIf { viewport.valid && it.all(QualityRect::valid) }
+            ?.mapNotNull { it.intersect(viewport) } else required
+        val result = MeasurementTrace.section("p9b:m-quality") {
+            measureLayerQuality(layer, if (overflow) null else clipped, draws, liveScale,
+                denominator, allHighTilesComplete, passCapacity, normalizedRequired = true)
+        }
+        return result.copy(allHighTilesComplete = allHighTilesComplete && result.complete && !invalidOutput,
+            applicability = if (invalidOutput && result.applicability == "not-applicable") "unknown" else result.applicability,
+            contentValid = result.contentValid && !invalidOutput,
+            unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
+            capacity = finalCapacity)
+    }
+}
+
+/** The single Profile-only thread that computes deferred layer qualities, in submission order. */
+internal object MeasurementWorker {
+    private val executor by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                // Below the UI thread and RenderThread; the stubbed android.jar of plain JVM tests may not have it.
+                try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+                catch (_: RuntimeException) {}
+                runnable.run()
+            }, "canvas-measurement").apply { isDaemon = true }
+        }
+    }
+    fun execute(task: Runnable) = executor.execute(task)
+}
+
+/**
+ * A layer quality that is either known or being computed by [MeasurementWorker]. [get] waits for it; a wait on the
+ * calling thread is reported as `draw-measurement-wait` against the frame, so time the UI thread still spends on
+ * measurement is not hidden. A failed computation gives an unknown quality instead of crashing the Profile run.
+ */
+internal class DeferredLayerQuality private constructor(
+    private val layer: String,
+    private val frameToken: Long?,
+    private val task: java.util.concurrent.FutureTask<LayerQuality>?,
+    @Volatile private var value: LayerQuality?,
+) {
+    val isDone get() = value != null || task?.isDone == true
+
+    fun get(): LayerQuality {
+        value?.let { return it }
+        val pending = checkNotNull(task)
+        val resolved = if (pending.isDone) resolve(pending) else {
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            MeasurementTrace.section("p9b:m-wait") { resolve(pending) }.also {
+                CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
+                    frameToken, "draw-measurement-wait")
+            }
+        }
+        value = resolved
+        return resolved
+    }
+
+    private fun resolve(pending: java.util.concurrent.FutureTask<LayerQuality>): LayerQuality = try {
+        pending.get()
+    } catch (failure: java.util.concurrent.ExecutionException) {
+        LayerQuality(layer, "unknown", "unknown", contentValid = false, unknownReason = "deferred-quality-failed",
+            unknownDetail = mapOf("error" to (failure.cause?.javaClass?.simpleName ?: "unknown")))
+    }
+
+    companion object {
+        fun done(quality: LayerQuality) = DeferredLayerQuality(quality.layer, null, null, quality)
+
+        fun submit(layer: String, frameToken: Long?, compute: () -> LayerQuality): DeferredLayerQuality {
+            val task = java.util.concurrent.FutureTask {
+                val started = android.os.SystemClock.elapsedRealtimeNanos()
+                try { compute() } finally {
+                    CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
+                        null, "draw-measurement-deferred")
+                }
+            }
+            MeasurementWorker.execute(task)
+            return DeferredLayerQuality(layer, frameToken, task, null)
+        }
+    }
+}
+
+/** A list of layer qualities that resolves each one when it is first read, so recorder code is unchanged. */
+internal class DeferredLayerList(private val items: List<DeferredLayerQuality>) : AbstractList<LayerQuality>() {
+    override val size get() = items.size
+    override fun get(index: Int): LayerQuality = items[index].get()
+}
+
 /** Lives only for a profile draw pass; renderers describe their existing, successful clip calls. */
 internal class LayerQualityCollector(val layer: String, val viewport: QualityRect, val liveScale: Double) {
     private var required: List<QualityRect>? = null
@@ -221,26 +320,30 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         missingTargetCount += total
         described.take((MAX_MISSING_TARGETS - missingTargets.size).coerceAtLeast(0)).let(missingTargets::addAll)
     }
-    fun finish(): LayerQuality {
-        // The provider reports its own cost (e.g. scene-content-bounds) and required() times itself:
-        // both stay outside this segment so each nanosecond is counted once (PR-8B review R4).
-        requiredProvider?.let { provider -> MeasurementTrace.section("p9b:m-required") { required(provider()) } }
+    /** The quality computed on the calling thread (tests, and anything that needs the value at once). */
+    fun finish(): LayerQuality = finishDeferred(frameToken = null, offThread = false).get()
+
+    /**
+     * Phase 9B record §16: on the UI thread only the inputs are taken (the required provider, which reads renderer
+     * state, and copies of what the draw pass recorded); clipping the required area to the viewport and the quality
+     * pass run on [MeasurementWorker]. The result is the one [finish] gives on the same inputs. [measurementNanos]
+     * keeps the UI-thread part only; the worker reports its time as `draw-measurement-deferred` (no frame token).
+     */
+    fun finishDeferred(frameToken: Long?, offThread: Boolean = true): DeferredLayerQuality {
+        // The provider reports its own cost (e.g. scene-content-bounds): it stays outside this segment so each
+        // nanosecond is counted once (PR-8B review R4).
+        val provided = requiredProvider?.let { provider -> MeasurementTrace.section("p9b:m-required") { provider() } }
+        val fromProvider = requiredProvider != null
         val started = android.os.SystemClock.elapsedRealtimeNanos()
-        val result = MeasurementTrace.section("p9b:m-quality") {
-            measureLayerQuality(layer, if (overflow) null else required, draws, liveScale,
-                denominator, allHighTilesComplete, capacity, normalizedRequired = true)
-        }
-        val finished = result.copy(allHighTilesComplete = allHighTilesComplete && result.complete && !invalidOutput,
-            applicability = if (invalidOutput && result.applicability == "not-applicable") "unknown" else result.applicability,
-            contentValid = result.contentValid && !invalidOutput,
-            unknownReason = if (overflow) "selected-region-fragment-budget" else result.unknownReason,
-             capacity = capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(),
-                 "actualRasterScale" to actualRasterScale) +
-                 (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())) +
-                 (if (missingTargetCount == 0) emptyMap() else mapOf("missingTargetCount" to missingTargetCount,
-                     "missingTargets" to missingTargets.toList())))
+        val inputs = QualityInputs(layer, viewport, liveScale, if (fromProvider) provided else required, fromProvider,
+            overflow, ArrayList(draws), denominator, allHighTilesComplete, invalidOutput,
+            capacity + mapOf("actualDisplayedBytes" to selectedResources.values.sum(), "actualRasterScale" to actualRasterScale) +
+                (if (pageOutcomes.isEmpty()) emptyMap() else mapOf("pageOutcomes" to pageOutcomes.toList())) +
+                (if (missingTargetCount == 0) emptyMap() else mapOf("missingTargetCount" to missingTargetCount,
+                    "missingTargets" to missingTargets.toList())), capacity)
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
-        return finished
+        return if (offThread) DeferredLayerQuality.submit(layer, frameToken) { inputs.compute() }
+            else DeferredLayerQuality.done(inputs.compute())
     }
     private companion object {
         const val MAX_PAGE_OUTCOMES = 16
@@ -288,59 +391,6 @@ internal data class LayerQuality(
 }
 
 /**
- * Which draws can overlap a rect: the draws' indices bucketed on a coarse document-space grid, so a small required
- * cell is tested against the few draws near it instead of all of them. [candidates] is a superset of the draws that
- * overlap the rect, in draw order. A draw that would span too many buckets is a candidate for every rect.
- */
-internal class QualityDrawIndex(private val rects: List<QualityRect>, private val bucket: Double = 256.0) {
-    private val buckets = HashMap<Long, MutableList<Int>>()
-    private val everywhere = ArrayList<Int>()
-    private val seen = IntArray(rects.size) { -1 }
-    private var query = 0
-
-    init {
-        rects.forEachIndexed { index, rect ->
-            val range = range(rect)
-            if (range == null) everywhere += index
-            else for (y in range[1]..range[3]) for (x in range[0]..range[2]) {
-                buckets.getOrPut(key(x, y)) { ArrayList(4) } += index
-            }
-        }
-    }
-
-    private fun key(x: Int, y: Int) = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
-
-    /** [x0, y0, x1, y1] buckets of a rect, or null when they are out of range or over [MAX_BUCKETS]. */
-    private fun range(rect: QualityRect): IntArray? {
-        val x0 = kotlin.math.floor(rect.left / bucket)
-        val y0 = kotlin.math.floor(rect.top / bucket)
-        val x1 = kotlin.math.floor(rect.right / bucket)
-        val y1 = kotlin.math.floor(rect.bottom / bucket)
-        if (!(x0 >= -LIMIT && y0 >= -LIMIT && x1 <= LIMIT && y1 <= LIMIT)) return null
-        if ((x1 - x0 + 1) * (y1 - y0 + 1) > MAX_BUCKETS) return null
-        return intArrayOf(x0.toInt(), y0.toInt(), x1.toInt(), y1.toInt())
-    }
-
-    fun candidates(rect: QualityRect): IntArray {
-        if (rects.isEmpty()) return IntArray(0)
-        val range = range(rect) ?: return IntArray(rects.size) { it }
-        query += 1
-        val found = ArrayList<Int>()
-        for (index in everywhere) if (seen[index] != query) { seen[index] = query; found += index }
-        for (y in range[1]..range[3]) for (x in range[0]..range[2]) {
-            buckets[key(x, y)]?.forEach { index -> if (seen[index] != query) { seen[index] = query; found += index } }
-        }
-        found.sort()
-        return found.toIntArray()
-    }
-
-    private companion object {
-        const val MAX_BUCKETS = 4096.0
-        const val LIMIT = 1e9
-    }
-}
-
-/**
  * Counts selected pixels, not resident resources. PDF is painter ordered; transparent ink takes
  * the worst contributing density, so a sharp appended vector cannot hide blurred older ink.
  * Inputs are the successful draw clips, including exclusions, with a bounded fragment budget.
@@ -365,46 +415,31 @@ internal fun measureLayerQuality(
     if (union.isEmpty()) return if (drawn.any { !it.contentValid }) unknown()
         else LayerQuality(layer, "not-applicable", denominator, capacity = capacity)
     data class Cell(val rect: QualityRect, val quality: DisplayQuality, val vector: Boolean, val valid: Boolean)
-    val qualities = drawn.map { draw ->
+    var cells = union.map { Cell(it, DisplayQuality.Missing, false, true) }
+    for (draw in drawn) {
         val q = draw.rasterScale / liveScale
-        when {
+        val quality = when {
             draw.vector || q + 1e-6 >= 1.0 -> DisplayQuality.High
             // Fast motion requires q strictly above 0.9; the tolerance may not round 0.9 up to it.
             q - 1e-6 > 0.9 -> DisplayQuality.NearHigh
             else -> DisplayQuality.Low
         }
-    }
-    // Each required cell is resolved on its own, through the draws in their order (Phase 9B record §14). A draw
-    // changes only the fragments of the cells it overlaps, so the result, including the order of the final cells
-    // and so the floating-point sums below, is the one a pass of every draw over every cell gives; a draw that
-    // misses a cell's bounds misses all of its fragments and is skipped. Fragments never decrease, so the
-    // fragment budget is exceeded here exactly when that pass would exceed it.
-    val index = QualityDrawIndex(drawn.map { it.rect })
-    val cells = ArrayList<Cell>(union.size)
-    for (required in union) {
-        var fragments: List<Cell> = listOf(Cell(required, DisplayQuality.Missing, false, true))
-        for (drawIndex in index.candidates(required)) {
-            val draw = drawn[drawIndex]
-            val quality = qualities[drawIndex]
-            val next = ArrayList<Cell>(fragments.size + 4)
-            for (cell in fragments) {
-                val overlap = cell.rect.intersect(draw.rect)
-                if (overlap == null) next += cell else {
-                    cell.rect.subtract(draw.rect).mapTo(next) { cell.copy(rect = it) }
-                    val compositeInk = layer == "ink" && cell.quality != DisplayQuality.Missing
-                    next += Cell(
-                        overlap,
-                        if (compositeInk) minOf(cell.quality, quality) else quality,
-                        if (compositeInk) cell.vector && draw.vector else draw.vector,
-                        draw.contentValid && (!compositeInk || cell.valid),
-                    )
-                }
+        val next = ArrayList<Cell>()
+        for (cell in cells) {
+            val overlap = cell.rect.intersect(draw.rect)
+            if (overlap == null) next += cell else {
+                next += cell.rect.subtract(draw.rect).map { cell.copy(rect = it) }
+                val compositeInk = layer == "ink" && cell.quality != DisplayQuality.Missing
+                next += Cell(
+                    overlap,
+                    if (compositeInk) minOf(cell.quality, quality) else quality,
+                    if (compositeInk) cell.vector && draw.vector else draw.vector,
+                    draw.contentValid && (!compositeInk || cell.valid),
+                )
             }
-            fragments = next
-            if (cells.size + fragments.size > fragmentLimit) return unknown()
+            if (next.size > fragmentLimit) return unknown()
         }
-        cells += fragments
-        if (cells.size > fragmentLimit) return unknown()
+        cells = next
     }
     fun area(quality: DisplayQuality) = cells.filter { it.quality == quality && it.valid }.sumOf { it.rect.area }
     val invalid = cells.filterNot { it.valid }.sumOf { it.rect.area }

@@ -44,6 +44,8 @@ import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasMeasurementIdentity
+import com.lavacrafter.notes.performance.DeferredLayerList
+import com.lavacrafter.notes.performance.DeferredLayerQuality
 import com.lavacrafter.notes.performance.LayerQuality
 import com.lavacrafter.notes.performance.PaneQualityFrame
 import com.lavacrafter.notes.performance.QualityRect
@@ -173,8 +175,8 @@ internal class CanvasPersistentLayerHost(
         val pdfFailure = backgroundView.measurementDisplayFailure(frameToken)
             ?: "layer-viewport-mismatch".takeIf { backgroundView.measurementViewport() != identity.viewport }
         val pdf = backgroundView.measuredDisplayQuality(frameToken)?.takeIf { pdfFailure == null }
-            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
-                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true })
+            ?: DeferredLayerQuality.done(LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
+                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true }))
         val scene = lastDispatchedScene
         val visibleIds = scene?.pageLayout?.visiblePageSpecs(RectF(identity.viewport.left.toFloat(), identity.viewport.top.toFloat(),
             identity.viewport.right.toFloat(), identity.viewport.bottom.toFloat()))?.map { it.pageId }
@@ -183,10 +185,11 @@ internal class CanvasPersistentLayerHost(
             ?: "layer-viewport-mismatch".takeIf { historyView.measurementViewport() != identity.viewport }
             ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
         val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
-            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
-                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true })
+            ?: DeferredLayerQuality.done(LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
+                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true }))
         CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
-        return PaneQualityFrame(identity, listOf(pdf, ink))
+        // The layers resolve when the recorder first reads them, normally at this frame's commit (9B record §16).
+        return PaneQualityFrame(identity, DeferredLayerList(listOf(pdf, ink)))
     }
 
     override fun dispatchDraw(canvas: Canvas) {
