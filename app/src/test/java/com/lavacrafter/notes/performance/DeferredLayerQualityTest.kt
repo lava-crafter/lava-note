@@ -70,6 +70,38 @@ class DeferredLayerQualityTest {
         assertEquals(expected, deferred.get())
     }
 
+    /**
+     * 9B record §17: the recorder reads layers inside its own monitor and waits for the worker there. A worker that
+     * reported its cost through the recorder waited for that monitor: a deadlock on the UI thread. Here the sink
+     * needs the monitor the reader holds; the worker must finish anyway, and every cost comes from the reader.
+     */
+    @Test(timeout = 10_000) fun theWorkerNeverReportsSoAReaderHoldingTheRecorderLockCannotDeadlock() {
+        val monitor = Object()
+        val threads = mutableListOf<String>()
+        val kinds = mutableListOf<String>()
+        val sink = MeasurementCostSink { _, _, kind -> synchronized(monitor) { threads += Thread.currentThread().name; kinds += kind } }
+        val release = CountDownLatch(1)
+        val expected = LayerQuality("ink", "not-applicable", "content-bounds")
+        val pending = DeferredLayerQuality.submit("ink", 9L, sink) { release.await(5, TimeUnit.SECONDS); expected }
+        val quality = synchronized(monitor) {
+            release.countDown()
+            pending.get()
+        }
+        assertEquals(expected, quality)
+        assertEquals(setOf(Thread.currentThread().name), threads.toSet())
+        assertTrue("draw-measurement-deferred" in kinds)
+        pending.get()
+        assertEquals("costs are reported once", kinds.size, kinds.toSet().size)
+    }
+
+    @Test(timeout = 10_000) fun aCollectorFinishedThroughTheSinkReportsOnlyOnTheReadingThread() {
+        val threads = mutableSetOf<String>()
+        val sink = MeasurementCostSink { _, _, _ -> synchronized(threads) { threads += Thread.currentThread().name } }
+        val deferred = inkCollector().finishDeferred(frameToken = 5L, sink = sink)
+        synchronized(threads) { deferred.get() }
+        assertEquals(setOf(Thread.currentThread().name), threads)
+    }
+
     @Test fun aFailedComputationIsAnUnknownLayerNotACrash() {
         val failed = DeferredLayerQuality.submit("ink", 3L) { error("boom") }.get()
         assertEquals("unknown", failed.applicability)

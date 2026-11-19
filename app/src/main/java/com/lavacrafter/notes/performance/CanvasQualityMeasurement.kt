@@ -205,53 +205,66 @@ internal object MeasurementWorker {
     fun execute(task: Runnable) = executor.execute(task)
 }
 
+/** Where measurement costs go; the recorder in Profile runs, a fake in tests. */
+internal fun interface MeasurementCostSink {
+    fun cost(nanos: Long, frameToken: Long?, kind: String)
+
+    companion object {
+        val Recorder = MeasurementCostSink { nanos, frameToken, kind ->
+            CanvasPerformanceMetrics.measurement?.cost(nanos, frameToken, kind)
+        }
+    }
+}
+
 /**
- * A layer quality that is either known or being computed by [MeasurementWorker]. [get] waits for it; a wait on the
- * calling thread is reported as `draw-measurement-wait` against the frame, so time the UI thread still spends on
- * measurement is not hidden. A failed computation gives an unknown quality instead of crashing the Profile run.
+ * A layer quality that is either known or being computed by [MeasurementWorker]. [get] waits for it.
+ *
+ * The worker takes no lock and reports nothing: the recorder reads layers inside its own monitor (frameCommitted),
+ * so a worker that called the recorder would wait on the thread that waits on it (the 9B record §17 deadlock).
+ * The reading thread reports instead, once: the worker's time as `draw-measurement-deferred` (no frame token), and
+ * a wait on the reading thread as `draw-measurement-wait` against the frame, so UI time spent on measurement is
+ * not hidden. A failed computation gives an unknown quality instead of crashing the Profile run.
  */
 internal class DeferredLayerQuality private constructor(
     private val layer: String,
     private val frameToken: Long?,
-    private val task: java.util.concurrent.FutureTask<LayerQuality>?,
+    private val task: java.util.concurrent.FutureTask<Timed>?,
     @Volatile private var value: LayerQuality?,
+    private val sink: MeasurementCostSink,
 ) {
+    /** What the worker hands back: the quality (null when it failed), its own time, and the failure's name. */
+    class Timed(val quality: LayerQuality?, val nanos: Long, val failure: String?)
+
     val isDone get() = value != null || task?.isDone == true
 
-    fun get(): LayerQuality {
+    @Synchronized fun get(): LayerQuality {
         value?.let { return it }
         val pending = checkNotNull(task)
-        val resolved = if (pending.isDone) resolve(pending) else {
+        val timed = if (pending.isDone) pending.get() else {
             val started = android.os.SystemClock.elapsedRealtimeNanos()
-            MeasurementTrace.section("p9b:m-wait") { resolve(pending) }.also {
-                CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
-                    frameToken, "draw-measurement-wait")
+            MeasurementTrace.section("p9b:m-wait") { pending.get() }.also {
+                sink.cost(android.os.SystemClock.elapsedRealtimeNanos() - started, frameToken, "draw-measurement-wait")
             }
         }
+        sink.cost(timed.nanos, null, "draw-measurement-deferred")
+        val resolved = timed.quality ?: LayerQuality(layer, "unknown", "unknown", contentValid = false,
+            unknownReason = "deferred-quality-failed", unknownDetail = mapOf("error" to timed.failure))
         value = resolved
         return resolved
     }
 
-    private fun resolve(pending: java.util.concurrent.FutureTask<LayerQuality>): LayerQuality = try {
-        pending.get()
-    } catch (failure: java.util.concurrent.ExecutionException) {
-        LayerQuality(layer, "unknown", "unknown", contentValid = false, unknownReason = "deferred-quality-failed",
-            unknownDetail = mapOf("error" to (failure.cause?.javaClass?.simpleName ?: "unknown")))
-    }
-
     companion object {
-        fun done(quality: LayerQuality) = DeferredLayerQuality(quality.layer, null, null, quality)
+        fun done(quality: LayerQuality) = DeferredLayerQuality(quality.layer, null, null, quality, MeasurementCostSink.Recorder)
 
-        fun submit(layer: String, frameToken: Long?, compute: () -> LayerQuality): DeferredLayerQuality {
+        fun submit(layer: String, frameToken: Long?, sink: MeasurementCostSink = MeasurementCostSink.Recorder,
+                   compute: () -> LayerQuality): DeferredLayerQuality {
             val task = java.util.concurrent.FutureTask {
                 val started = android.os.SystemClock.elapsedRealtimeNanos()
-                try { compute() } finally {
-                    CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
-                        null, "draw-measurement-deferred")
-                }
+                val (quality, failure) = try { compute() to null } catch (error: Exception) { null to error.javaClass.simpleName }
+                Timed(quality, android.os.SystemClock.elapsedRealtimeNanos() - started, failure)
             }
             MeasurementWorker.execute(task)
-            return DeferredLayerQuality(layer, frameToken, task, null)
+            return DeferredLayerQuality(layer, frameToken, task, null, sink)
         }
     }
 }
@@ -329,7 +342,8 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
      * pass run on [MeasurementWorker]. The result is the one [finish] gives on the same inputs. [measurementNanos]
      * keeps the UI-thread part only; the worker reports its time as `draw-measurement-deferred` (no frame token).
      */
-    fun finishDeferred(frameToken: Long?, offThread: Boolean = true): DeferredLayerQuality {
+    fun finishDeferred(frameToken: Long?, offThread: Boolean = true,
+                       sink: MeasurementCostSink = MeasurementCostSink.Recorder): DeferredLayerQuality {
         // The provider reports its own cost (e.g. scene-content-bounds): it stays outside this segment so each
         // nanosecond is counted once (PR-8B review R4).
         val provided = requiredProvider?.let { provider -> MeasurementTrace.section("p9b:m-required") { provider() } }
@@ -342,7 +356,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
                 (if (missingTargetCount == 0) emptyMap() else mapOf("missingTargetCount" to missingTargetCount,
                     "missingTargets" to missingTargets.toList())), capacity)
         addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
-        return if (offThread) DeferredLayerQuality.submit(layer, frameToken) { inputs.compute() }
+        return if (offThread) DeferredLayerQuality.submit(layer, frameToken, sink) { inputs.compute() }
             else DeferredLayerQuality.done(inputs.compute())
     }
     private companion object {
