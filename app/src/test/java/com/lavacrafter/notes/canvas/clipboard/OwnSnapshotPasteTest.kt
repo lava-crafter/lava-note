@@ -79,16 +79,37 @@ class OwnSnapshotPasteTest {
         }
     }
 
-    @Test fun publishDeletesOnlyOlderSnapshots() {
+    @Test fun publishDeletesEveryOtherFileButKeepsSubdirectories() {
         val directory = File(context.cacheDir, "canvas_clipboard").apply { mkdirs() }
-        val foreign = File(directory, "device-e2e-source.png").apply { writeBytes(byteArrayOf(9)) }
+        val stray = File(directory, "left-over.png").apply { writeBytes(byteArrayOf(9)) }
+        val fixture = File(directory, "e2e/device-e2e-source.png").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(9)) }
         CanvasClipboardWriter(context).use { writer ->
             runBlocking { writer.writeImage(1L, image, null) }.getOrThrow()
-            val first = directory.listFiles().orEmpty().single { it.name.startsWith("clipboard-") }
+            val first = directory.listFiles().orEmpty().single { it.isFile }
+            assertFalse("stray files are cleaned up", stray.exists())
             runBlocking { writer.writeImage(1L, image, null) }.getOrThrow()
             assertFalse("older snapshot is cleaned up", first.exists())
-            assertTrue("files we did not write are kept", foreign.isFile)
-            assertEquals(1, directory.listFiles().orEmpty().count { it.name.startsWith("clipboard-") })
+            assertTrue("test fixtures live in a subdirectory and are kept", fixture.isFile)
+            assertEquals(1, directory.listFiles().orEmpty().count { it.isFile })
         }
+    }
+
+    @Test fun supersededPublishedCopyStillPastesAsAppImageWhenNewerCopyFails() {
+        CanvasClipboardWriter(context).use { writer ->
+            val first = CanvasClipboardCopyRequest()
+            val copied = runBlocking { writer.writeImage(1L, image, null, first) }.getOrThrow()
+            val uri = requireNotNull(clipboard.primaryClip).getItemAt(0).uri
+            val second = CanvasClipboardCopyRequest()
+            first.complete { throw AssertionError("superseded copy must not be accepted") }
+            val missing = image.copy(sourcePath = File(context.cacheDir, "missing-source.png").path)
+            assertTrue(runBlocking { writer.writeImage(1L, missing, null, second) }.isFailure)
+            val own = requireNotNull(writer.ownSnapshotImage(uri))
+            assertEquals(copied, own.image)
+            assertTrue(File(copied.sourcePath).isFile)
+        }
+    }
+
+    @Test fun canvasSharesOneWriterPerProcess() {
+        assertSame(CanvasClipboardWriter.shared(context), CanvasClipboardWriter.shared(context))
     }
 }

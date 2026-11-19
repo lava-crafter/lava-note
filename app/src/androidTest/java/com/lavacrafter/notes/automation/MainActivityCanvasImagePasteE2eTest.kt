@@ -508,12 +508,91 @@ class MainActivityCanvasImagePasteE2eTest {
         val testId = "IMAGE-PASTE-RIGHT-AFTER-COPY"
         fixture.reset(TestRun.runId, testId)
         val noteId = fixture.seedNote(TestRun.runId, testId, "Paste right after copy")
+        openNote(noteId)
+        val cropped = pasteAndCropImage(fixture, noteId)
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
+        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
+        try {
+            composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            waitForImageCount(fixture, noteId, 2)
+        } finally {
+            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
+        }
+        val pasted = fixture.imageObjects(noteId).single { it.id != cropped.id }
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath))
+    }
+
+    /**
+     * #157 review items 1 and 5: Paste tapped twice while a Cut is still writing its snapshot. The
+     * paste must not be dropped when the cut clears the selection, and it must run only once.
+     */
+    @Test
+    fun pasteTappedTwiceDuringCutPastesOnceWithCrop() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-DURING-CUT"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Paste during cut")
+        openNote(noteId)
+        val cropped = pasteAndCropImage(fixture, noteId)
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
+        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
+        try {
+            composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            composeRule.waitUntil(20_000L) {
+                runCatching { fixture.imageObjects(noteId).let { it.size == 1 && it.single().id != cropped.id } }
+                    .getOrDefault(false)
+            }
+        } finally {
+            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
+        }
+        // A second queued paste would land within this wait.
+        SystemClock.sleep(2_000L)
+        composeRule.waitForIdle()
+        val images = fixture.imageObjects(noteId)
+        assertEquals("paste must run once, got ${images.map { it.id }}", 1, images.size)
+        val pasted = images.single()
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath))
+    }
+
+    /** #157 review item 2: our snapshot still pastes as the cropped app image in another note. */
+    @Test
+    fun croppedCopyPastesWithCropInAnotherNote() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-OTHER-NOTE"
+        fixture.reset(TestRun.runId, testId)
+        val sourceNote = fixture.seedNote(TestRun.runId, testId, "Copy from this note")
+        val targetNote = fixture.seedNote(TestRun.runId, testId, "Paste into this note")
+        openNote(sourceNote)
+        val cropped = pasteAndCropImage(fixture, sourceNote)
+        val originalBytes = File(fixture.fileStore.noteDir(sourceNote), cropped.sourcePath).readBytes()
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
+        composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
+        leaveToHome()
+
+        openNote(targetNote)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, targetNote, 1)
+        val pasted = fixture.imageObjects(targetNote).single()
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(targetNote), pasted.sourcePath))
+    }
+
+    private fun openNote(noteId: Long) {
         composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
+    }
+
+    /** Pastes the test image, crops its left quarter and leaves it selected with the menu open. */
+    private fun pasteAndCropImage(fixture: DeviceTestFixture, noteId: Long): com.lavacrafter.notes.data.ImageObjectData {
         installTestImageInClipboard(fixture.context, width = 320, height = 200)
         composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
         longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
@@ -526,28 +605,26 @@ class MainActivityCanvasImagePasteE2eTest {
             android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
         composeRule.onNodeWithTag("image-crop-done").performClick()
         composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
-        val cropped = fixture.imageObjects(noteId).single()
-        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
         if (composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isEmpty()) {
             val center = selectionHandleScreenPoint(SelectionHandle.MOVE)
             injectInputPath(center, center,
                 android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
         }
         composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithText(text(R.string.canvas_copy)).fetchSemanticsNodes().isNotEmpty() }
-        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
-        try {
-            composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
-            waitForImageCount(fixture, noteId, 2)
-        } finally {
-            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
-        }
-        val pasted = fixture.imageObjects(noteId).single { it.id != cropped.id }
+        return fixture.imageObjects(noteId).single()
+    }
+
+    private fun assertPastedCopyOf(
+        cropped: com.lavacrafter.notes.data.ImageObjectData,
+        originalBytes: ByteArray,
+        pasted: com.lavacrafter.notes.data.ImageObjectData,
+        pastedAsset: File,
+    ) {
         assertEquals(cropped.crop, pasted.crop)
         assertEquals(cropped.width, pasted.width, 0.1f)
         assertEquals(cropped.height, pasted.height, 0.1f)
         assertEquals(cropped.rotationDegrees, pasted.rotationDegrees, 0.01f)
-        org.junit.Assert.assertArrayEquals(originalBytes, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath).readBytes())
+        org.junit.Assert.assertArrayEquals(originalBytes, pastedAsset.readBytes())
     }
 
     @Test
@@ -661,7 +738,8 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     private fun installTestImageInClipboard(context: Context, width: Int = 80, height: Int = 50) {
-        val directory = File(context.cacheDir, "canvas_clipboard").apply { mkdirs() }
+        // A subdirectory: publishing a canvas copy deletes every other file at the top level.
+        val directory = File(context.cacheDir, "canvas_clipboard/e2e").apply { mkdirs() }
         val file = File(directory, "device-e2e-source.png")
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.argb(210, 230, 70, 40))

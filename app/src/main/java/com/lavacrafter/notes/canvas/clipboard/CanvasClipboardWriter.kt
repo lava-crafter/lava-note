@@ -20,10 +20,9 @@ import kotlinx.coroutines.sync.withLock
 internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardManager.OnPrimaryClipChangedListener {
     private val appContext = context.applicationContext
     private val clipboard by lazy { appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager }
-    private var original: ClipboardOriginal? = null
-    private var snapshotUri: Uri? = null
-    private var snapshotImage: ImageObjectData? = null
-    private var snapshotPublishedAtMillis = 0L
+    // Volatile so the paste-candidate lookup during composition reads them without the lock (#157).
+    @Volatile private var original: ClipboardOriginal? = null
+    @Volatile private var snapshot: PublishedSnapshot? = null
     private var listening = false
     private var closed = false
 
@@ -38,26 +37,20 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         original = null
     }
 
-    @Synchronized
-    fun releaseOriginal(image: ImageObjectData) {
-        if (original?.file?.path == image.sourcePath) releaseOriginalUnless(null)
-    }
-
     /**
      * #157: the image behind [uri] when it is the snapshot this writer published and its original
      * is still held, so a paste of our own snapshot keeps the crop and the source asset.
      */
-    @Synchronized
     fun ownSnapshotImage(uri: Uri): PasteCandidate.AppImage? {
-        if (uri != snapshotUri) return null
-        val image = snapshotImage ?: return null
-        if (original?.file?.path != image.sourcePath || !File(image.sourcePath).isFile) return null
-        return PasteCandidate.AppImage(image, snapshotPublishedAtMillis)
+        val published = snapshot?.takeIf { it.uri == uri } ?: return null
+        // A held original is never deleted, so no disk check is needed here.
+        if (original?.file?.path != published.image.sourcePath) return null
+        return PasteCandidate.AppImage(published.image, published.atMillis)
     }
 
     @Synchronized
     override fun onPrimaryClipChanged() {
-        val uri = snapshotUri ?: return
+        val uri = snapshot?.uri ?: return
         val clip = runCatching { clipboard.primaryClip }.getOrElse { return }
         if (clip == null || (0 until clip.itemCount).none { clip.getItemAt(it).uri == uri }) {
             releaseOriginalUnless(null)
@@ -89,33 +82,27 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                 val cropped = image.crop != ImageCropRect()
                 val extension = if (cropped) "png" else source.extension.takeIf { it.isNotBlank() } ?: "webp"
                 val copiedOriginal = ClipboardOriginal.copy(appContext, source)
-                var snapshot: File? = null
+                var snapshotFile: File? = null
                 try {
-                    snapshot = File.createTempFile(SNAPSHOT_PREFIX, ".$extension", directory)
-                    writeSnapshot(source, snapshot, image)
-                    if (snapshot.length() <= 0L) throw IOException("Clipboard snapshot is empty")
+                    snapshotFile = File.createTempFile(SNAPSHOT_PREFIX, ".$extension", directory)
+                    writeSnapshot(source, snapshotFile, image)
+                    if (snapshotFile.length() <= 0L) throw IOException("Clipboard snapshot is empty")
                     val uri = FileProvider.getUriForFile(
                         appContext,
                         "${appContext.packageName}.clipboard-files",
-                        snapshot,
+                        snapshotFile,
                     )
                     val clip = ClipData.newUri(appContext.contentResolver, "Lava Note image", uri)
                     val copiedImage = image.copy(sourcePath = copiedOriginal.file.absolutePath)
                     synchronized(this@CanvasClipboardWriter) {
                         check(!closed) { "Clipboard writer is closed" }
                         val publish = {
-                            val previousUri = snapshotUri
-                            val previousImage = snapshotImage
-                            val previousPublishedAt = snapshotPublishedAtMillis
-                            snapshotUri = uri
-                            snapshotImage = copiedImage
-                            snapshotPublishedAtMillis = System.currentTimeMillis()
+                            val previous = snapshot
+                            snapshot = PublishedSnapshot(uri, copiedImage, System.currentTimeMillis())
                             try {
                                 clipboard.setPrimaryClip(clip)
                             } catch (error: Throwable) {
-                                snapshotUri = previousUri
-                                snapshotImage = previousImage
-                                snapshotPublishedAtMillis = previousPublishedAt
+                                snapshot = previous
                                 throw error
                             }
                             original?.close()
@@ -127,14 +114,11 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
                         }
                         if (request == null) publish() else request.publish(publish)
                     }
-                    // Only our own older snapshots: other files here may still be on the clipboard (#157).
-                    directory.listFiles()
-                        ?.filter { it != snapshot && it.isFile && it.name.startsWith(SNAPSHOT_PREFIX) }
-                        ?.forEach { it.delete() }
+                    directory.listFiles()?.filter { it != snapshotFile && it.isFile }?.forEach { it.delete() }
                     copiedImage
                 } catch (error: Throwable) {
                     copiedOriginal.close()
-                    snapshot?.delete()
+                    snapshotFile?.delete()
                     throw error
                 }
             }
@@ -158,9 +142,19 @@ internal class CanvasClipboardWriter(context: Context) : Closeable, ClipboardMan
         return File(normalized).takeIf { it.isAbsolute && it.isFile }
     }
 
-    private companion object {
-        val copyMutex = Mutex()
-        const val SNAPSHOT_PREFIX = "clipboard-"
+    private class PublishedSnapshot(val uri: Uri, val image: ImageObjectData, val atMillis: Long)
+
+    companion object {
+        private val copyMutex = Mutex()
+        private const val SNAPSHOT_PREFIX = "clipboard-"
+        @Volatile private var shared: CanvasClipboardWriter? = null
+
+        /**
+         * #157: the canvas uses one process-wide writer, so the link from our published snapshot to
+         * its original survives switching notes and activity recreation. It is never closed.
+         */
+        fun shared(context: Context): CanvasClipboardWriter =
+            shared ?: synchronized(this) { shared ?: CanvasClipboardWriter(context).also { shared = it } }
     }
 }
 

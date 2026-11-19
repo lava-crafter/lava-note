@@ -1,7 +1,6 @@
 package com.lavacrafter.notes.canvas.clipboard
 
 import java.util.concurrent.CancellationException
-import com.lavacrafter.notes.data.ImageObjectData
 
 internal class CanvasClipboardCopyRequest {
     private val version = synchronized(lock) { ++latest }
@@ -10,8 +9,13 @@ internal class CanvasClipboardCopyRequest {
 
     fun ensureCurrent() { publish { } }
 
-    fun complete(writer: CanvasClipboardWriter, image: ImageObjectData, accept: () -> Unit) {
-        if (isCurrent()) accept() else writer.releaseOriginal(image)
+    /**
+     * Runs [accept] only while this is still the newest copy. A superseded copy that already
+     * published keeps its original: its snapshot stays on the clipboard until a newer copy
+     * publishes or the clipboard moves on, and the newer copy may still fail (#157).
+     */
+    fun complete(accept: () -> Unit) {
+        if (isCurrent()) accept()
     }
 
     fun <T> publish(block: () -> T): T = synchronized(lock) {
