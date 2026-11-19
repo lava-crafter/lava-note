@@ -5,11 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -22,10 +29,16 @@ import androidx.core.content.FileProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import androidx.lifecycle.ViewModelProvider
+import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.workspace.PaneId
+import com.lavacrafter.notes.workspace.SplitDirection
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SelectionHandle
 import com.lavacrafter.notes.SelectionOverlayView
+import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardTestHooks
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -432,8 +445,9 @@ class MainActivityCanvasImagePasteE2eTest {
         injectInputPath(reselectCenter, reselectCenter,
             android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
         verifyAllResizeHandles(fixture, noteId, resized)
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 2)
         val pasted = fixture.imageObjects(noteId).single { it.id != resized.id }
@@ -493,6 +507,230 @@ class MainActivityCanvasImagePasteE2eTest {
             composeRule.waitForIdle()
             SystemClock.sleep(16)
         }
+    }
+
+    /**
+     * #157: tapping Paste right after Copy, before the copy has published, must paste the copied
+     * image with its crop, not whatever the system clipboard held before the copy.
+     */
+    @Test
+    fun pasteImmediatelyAfterCopyKeepsCrop() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-RIGHT-AFTER-COPY"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Paste right after copy")
+        openNote(noteId)
+        val cropped = pasteAndCropImage(fixture, noteId)
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
+        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
+        try {
+            composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            waitForImageCount(fixture, noteId, 2)
+        } finally {
+            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
+        }
+        val pasted = fixture.imageObjects(noteId).single { it.id != cropped.id }
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath))
+    }
+
+    /**
+     * #157 review items 1 and 5: Paste tapped twice while a Cut is still writing its snapshot. The
+     * paste must not be dropped when the cut clears the selection, and it must run only once.
+     */
+    @Test
+    fun pasteTappedTwiceDuringCutPastesOnceWithCrop() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-DURING-CUT"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Paste during cut")
+        openNote(noteId)
+        val cropped = pasteAndCropImage(fixture, noteId)
+        val originalBytes = File(fixture.fileStore.noteDir(noteId), cropped.sourcePath).readBytes()
+        CanvasClipboardTestHooks.snapshotDelayMillis = 500L
+        try {
+            composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+            composeRule.waitUntil(20_000L) {
+                runCatching { fixture.imageObjects(noteId).let { it.size == 1 && it.single().id != cropped.id } }
+                    .getOrDefault(false)
+            }
+        } finally {
+            CanvasClipboardTestHooks.snapshotDelayMillis = 0L
+        }
+        // A second queued paste would land within this wait.
+        SystemClock.sleep(2_000L)
+        composeRule.waitForIdle()
+        val images = fixture.imageObjects(noteId)
+        assertEquals("paste must run once, got ${images.map { it.id }}", 1, images.size)
+        val pasted = images.single()
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath))
+    }
+
+    /** #157 review item 2: our snapshot still pastes as the cropped app image in another note. */
+    @Test
+    fun croppedCopyPastesWithCropInAnotherNote() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-OTHER-NOTE"
+        fixture.reset(TestRun.runId, testId)
+        val sourceNote = fixture.seedNote(TestRun.runId, testId, "Copy from this note")
+        val targetNote = fixture.seedNote(TestRun.runId, testId, "Paste into this note")
+        openNote(sourceNote)
+        val cropped = pasteAndCropImage(fixture, sourceNote)
+        val originalBytes = File(fixture.fileStore.noteDir(sourceNote), cropped.sourcePath).readBytes()
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
+        composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
+        leaveToHome()
+
+        openNote(targetNote)
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick()
+        longPressAtCenter(composeRule.onAllNodesWithTag("canvas-surface")[0].fetchSemanticsNode().boundsInRoot.center)
+        composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
+        waitForImageCount(fixture, targetNote, 1)
+        val pasted = fixture.imageObjects(targetNote).single()
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(targetNote), pasted.sourcePath))
+    }
+
+    /**
+     * #157 review 2, item 1: panes share one clipboard writer. Pane B copied image Z, pane A then
+     * copied cropped image X, and B deleting Z must not free X's original: A still pastes X as the
+     * app image, with its crop and the original bytes.
+     */
+    @Test
+    fun deleteInOtherPaneKeepsCopiedCropPastable() {
+        val fixture = DeviceTestFixture()
+        val testId = "IMAGE-PASTE-TWO-PANES"
+        fixture.reset(TestRun.runId, testId)
+        val noteB = fixture.seedNote(TestRun.runId, testId, "Other pane")
+        val noteA = fixture.seedNote(TestRun.runId, testId, "Copying pane")
+        openNote(noteB)
+        val workspace = ViewModelProvider(
+            composeRule.activity,
+            (composeRule.activity.application as LavaNoteApplication).appContainer.viewModelFactory,
+        )[WorkspaceViewModel::class.java]
+        val paneB = workspace.state.value.focusedPaneId
+
+        installTestImageInClipboard(fixture.context)
+        ensureLasso()
+        longPressAtCenter(paneSurfaceCenter(paneB))
+        paneNode(paneB, hasText(text(R.string.canvas_paste))).performClick()
+        waitForImageCount(fixture, noteB, 1)
+
+        // Split first: re-hosting B's canvas would clear an app clipboard copied before it.
+        var splitPane: PaneId? = null
+        composeRule.runOnIdle { splitPane = runBlocking { workspace.splitPaneWithNote(paneB, SplitDirection.Right, noteA) } }
+        val paneA = requireNotNull(splitPane) { "split failed" }
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodes(inPane(paneA, hasTestTag("canvas-surface"))).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.runOnIdle { workspace.focusPane(paneA) }
+        val cropped = pasteAndCropImage(fixture, noteA, paneA)
+        val originalBytes = File(fixture.fileStore.noteDir(noteA), cropped.sourcePath).readBytes()
+
+        // B copies its image Z, then A copies its cropped image X.
+        var clip = currentClipboardUri(fixture.context)
+        selectPaneImage(workspace, paneB, R.string.canvas_copy).performClick()
+        waitForReadableClipboardImage(fixture.context, clip)
+        clip = currentClipboardUri(fixture.context)
+        selectPaneImage(workspace, paneA, R.string.canvas_copy).performClick()
+        waitForReadableClipboardImage(fixture.context, clip)
+
+        // B deletes Z, which clears B's app clipboard.
+        selectPaneImage(workspace, paneB, R.string.canvas_delete).performClick()
+        waitForImageCount(fixture, noteB, 0)
+        SystemClock.sleep(500L)
+        composeRule.waitForIdle()
+
+        selectPaneImage(workspace, paneA, R.string.canvas_paste).performClick()
+        waitForImageCount(fixture, noteA, 2)
+        val pasted = fixture.imageObjects(noteA).single { it.id != cropped.id }
+        assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteA), pasted.sourcePath))
+    }
+
+    /** Focuses [pane] and returns its selection-menu [action], selecting the pane's image if needed. */
+    private fun selectPaneImage(workspace: WorkspaceViewModel, pane: PaneId, action: Int) =
+        inPane(pane, hasText(text(action))).let { matcher ->
+            composeRule.runOnIdle { workspace.focusPane(pane) }
+            composeRule.waitForIdle()
+            if (composeRule.onAllNodes(matcher).fetchSemanticsNodes().isEmpty()) {
+                // A stylus down on an image in lasso mode selects it; the image sits at the surface centre.
+                ensureLasso()
+                val (x, y) = screenPoint(paneSurfaceCenter(pane))
+                val imageCenter = androidx.compose.ui.geometry.Offset(x.toFloat(), y.toFloat())
+                injectInputPath(imageCenter, imageCenter,
+                    android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+                composeRule.waitUntil(5_000L) { composeRule.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            }
+            composeRule.onNode(matcher)
+        }
+
+    private fun inPane(pane: PaneId?, matcher: SemanticsMatcher): SemanticsMatcher =
+        if (pane == null) matcher else matcher and hasAnyAncestor(hasTestTag(AutomationTags.workspacePane(pane.value)))
+
+    private fun paneNode(pane: PaneId?, matcher: SemanticsMatcher) = composeRule.onNode(inPane(pane, matcher))
+
+    private fun paneSurfaceCenter(pane: PaneId?): androidx.compose.ui.geometry.Offset =
+        composeRule.onAllNodes(inPane(pane, hasTestTag("canvas-surface")))[0].fetchSemanticsNode().boundsInRoot.center
+
+    /** The lasso button toggles back to the pen, so press it only when the lasso is not active. */
+    private fun ensureLasso() {
+        val lasso = hasContentDescription(text(R.string.canvas_tool_lasso))
+        if (composeRule.onAllNodes(lasso and isSelected()).fetchSemanticsNodes().isEmpty()) {
+            composeRule.onNode(lasso).performClick()
+        }
+    }
+
+    private fun openNote(noteId: Long) {
+        composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+        composeRule.waitUntil(30_000L) {
+            composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    /** Pastes the test image, crops its left quarter and leaves it selected with the menu open. */
+    private fun pasteAndCropImage(
+        fixture: DeviceTestFixture,
+        noteId: Long,
+        pane: PaneId? = null,
+    ): com.lavacrafter.notes.data.ImageObjectData {
+        installTestImageInClipboard(fixture.context, width = 320, height = 200)
+        if (pane == null) composeRule.onNodeWithContentDescription(text(R.string.canvas_tool_lasso)).performClick() else ensureLasso()
+        longPressAtCenter(paneSurfaceCenter(pane))
+        paneNode(pane, hasText(text(R.string.canvas_paste))).performClick()
+        waitForImageCount(fixture, noteId, 1)
+        paneNode(pane, hasTestTag("image-crop")).performClick()
+        val left = selectionHandleScreenPoint(SelectionHandle.LEFT_CENTER, pane)
+        val right = selectionHandleScreenPoint(SelectionHandle.RIGHT_CENTER, pane)
+        injectInputPath(left, left + (right - left) * 0.25f,
+            android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        paneNode(pane, hasTestTag("image-crop-done")).performClick()
+        composeRule.waitUntil(15_000L) { fixture.imageObjects(noteId).single().crop.left > 0.1f }
+        val copyInPane = inPane(pane, hasText(text(R.string.canvas_copy)))
+        if (composeRule.onAllNodes(copyInPane).fetchSemanticsNodes().isEmpty()) {
+            val center = selectionHandleScreenPoint(SelectionHandle.MOVE, pane)
+            injectInputPath(center, center,
+                android.view.MotionEvent.TOOL_TYPE_STYLUS, android.view.InputDevice.SOURCE_STYLUS)
+        }
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodes(copyInPane).fetchSemanticsNodes().isNotEmpty() }
+        return fixture.imageObjects(noteId).single()
+    }
+
+    private fun assertPastedCopyOf(
+        cropped: com.lavacrafter.notes.data.ImageObjectData,
+        originalBytes: ByteArray,
+        pasted: com.lavacrafter.notes.data.ImageObjectData,
+        pastedAsset: File,
+    ) {
+        assertEquals(cropped.crop, pasted.crop)
+        assertEquals(cropped.width, pasted.width, 0.1f)
+        assertEquals(cropped.height, pasted.height, 0.1f)
+        assertEquals(cropped.rotationDegrees, pasted.rotationDegrees, 0.01f)
+        org.junit.Assert.assertArrayEquals(originalBytes, pastedAsset.readBytes())
     }
 
     @Test
@@ -578,8 +816,9 @@ class MainActivityCanvasImagePasteE2eTest {
         assertEquals(imageAfterResize.rotationDegrees, imageAfterMove.rotationDegrees, 0.5f)
         assertSelectionMenuDisplayed()
 
+        val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
         assertEquals(1, fixture.imageObjects(noteId).size)
         assertSelectionMenuDisplayed()
 
@@ -587,10 +826,11 @@ class MainActivityCanvasImagePasteE2eTest {
         waitForImageCount(fixture, noteId, 2)
         assertSelectionMenuDisplayed()
 
+        val clipBeforeCut = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
         waitForImageCount(fixture, noteId, 1)
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_cut)).fetchSemanticsNodes().isEmpty())
-        waitForReadableClipboardImage(fixture.context)
+        waitForReadableClipboardImage(fixture.context, clipBeforeCut)
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
@@ -604,7 +844,8 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     private fun installTestImageInClipboard(context: Context, width: Int = 80, height: Int = 50) {
-        val directory = File(context.cacheDir, "canvas_clipboard").apply { mkdirs() }
+        // A subdirectory: publishing a canvas copy deletes every other file at the top level.
+        val directory = File(context.cacheDir, "canvas_clipboard/e2e").apply { mkdirs() }
         val file = File(directory, "device-e2e-source.png")
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.argb(210, 230, 70, 40))
@@ -639,16 +880,23 @@ class MainActivityCanvasImagePasteE2eTest {
         )
     }
 
-    private fun waitForReadableClipboardImage(context: Context) {
+    private fun currentClipboardUri(context: Context): Uri? {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        return runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
+    }
+
+    /**
+     * #157: waits for the copy to publish a new clipboard image. The clipboard already holds a
+     * readable image (the test source) before the copy, so readability alone returns too early.
+     */
+    private fun waitForReadableClipboardImage(context: Context, previousUri: Uri?) {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val uri = runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
-            uri != null && runCatching {
+            val uri = currentClipboardUri(context)
+            uri != null && uri != previousUri && runCatching {
                 context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
             }.getOrDefault(false)
         }
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        assertNotNull(clipboard.primaryClip?.getItemAt(0)?.uri)
+        assertNotNull(currentClipboardUri(context))
     }
 
     private fun assertSelectionMenuDisplayed() {
@@ -793,12 +1041,23 @@ class MainActivityCanvasImagePasteE2eTest {
         )
     }
 
-    private fun selectionHandleScreenPoint(handle: SelectionHandle): androidx.compose.ui.geometry.Offset {
+    private fun selectionHandleScreenPoint(handle: SelectionHandle, pane: PaneId? = null): androidx.compose.ui.geometry.Offset {
         composeRule.waitForIdle()
+        // With two panes, take the overlay that covers this pane's centre.
+        val paneCenter = pane?.let {
+            val (x, y) = screenPoint(composeRule.onNode(hasTestTag(AutomationTags.workspacePane(it.value))).fetchSemanticsNode().boundsInRoot.center)
+            x to y
+        }
         var result: androidx.compose.ui.geometry.Offset? = null
         composeRule.runOnUiThread {
-            val view = findSelectionOverlayView(composeRule.activity.window.decorView)
-                ?: error("SelectionOverlayView is absent")
+            val view = if (paneCenter == null) {
+                findSelectionOverlayView(composeRule.activity.window.decorView)
+            } else {
+                findSelectionOverlayViews(composeRule.activity.window.decorView).firstOrNull { candidate ->
+                    val rect = android.graphics.Rect()
+                    candidate.getGlobalVisibleRect(rect) && rect.contains(paneCenter.first, paneCenter.second)
+                }
+            } ?: error("SelectionOverlayView is absent")
             val localPoint = view.selectionHandleScreenPoint(handle)
                 ?: error("Selection handle $handle is absent")
             val location = IntArray(2)
@@ -928,6 +1187,12 @@ class MainActivityCanvasImagePasteE2eTest {
         val location = IntArray(2)
         composeRule.activity.window.decorView.getLocationOnScreen(location)
         return (location[0] + centerInRoot.x.toInt()) to (location[1] + centerInRoot.y.toInt())
+    }
+
+    private fun findSelectionOverlayViews(root: View): List<SelectionOverlayView> = when (root) {
+        is SelectionOverlayView -> listOf(root)
+        is ViewGroup -> (0 until root.childCount).flatMap { findSelectionOverlayViews(root.getChildAt(it)) }
+        else -> emptyList()
     }
 
     private fun findSelectionOverlayView(root: View): SelectionOverlayView? {

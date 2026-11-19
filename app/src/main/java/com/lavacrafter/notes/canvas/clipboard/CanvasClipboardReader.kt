@@ -58,6 +58,16 @@ internal sealed interface PasteCandidate {
 internal fun newestPasteCandidate(candidates: Iterable<PasteCandidate>): PasteCandidate? =
     candidates.maxByOrNull(PasteCandidate::copiedAtMillis)
 
+/**
+ * #157: a system clipboard image that is our own published snapshot is pasted as the app image
+ * behind it (crop and source asset kept), with the publication time instead of the clip time.
+ */
+internal fun choosePasteCandidate(
+    system: PasteCandidate.SystemImage?,
+    app: PasteCandidate?,
+    ownSnapshot: (Uri) -> PasteCandidate.AppImage?,
+): PasteCandidate? = newestPasteCandidate(listOfNotNull(system?.let { ownSnapshot(it.uri) ?: it }, app))
+
 internal data class CanvasPasteMenuState(
     val anchorScreen: Offset,
     val anchorDocument: Offset,
@@ -67,7 +77,6 @@ internal data class CanvasPasteMenuState(
     val pageHeightPx: Float,
     val centerXOnPage: Float,
     val centerYOnPage: Float,
-    val candidate: PasteCandidate?,
 )
 
 internal class CanvasClipboardReader(
@@ -98,7 +107,11 @@ internal class CanvasClipboardReader(
         onChanged()
     }
 
-    fun currentSystemImage(): PasteCandidate.SystemImage? {
+    /**
+     * The first readable image on the system clipboard. A URI for which [isOwnSnapshot] holds is
+     * taken without opening it: it is a file this app just wrote (#157).
+     */
+    fun currentSystemImage(isOwnSnapshot: (Uri) -> Boolean = { false }): PasteCandidate.SystemImage? {
         val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return null
         val copiedAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             clip.description.timestamp.takeIf { it > 0L } ?: observedAtMillis
@@ -107,7 +120,7 @@ internal class CanvasClipboardReader(
         }
         for (index in 0 until clip.itemCount) {
             val uri = clip.getItemAt(index).uri ?: continue
-            if (isReadableImage(uri)) return PasteCandidate.SystemImage(uri, copiedAt)
+            if (isOwnSnapshot(uri) || isReadableImage(uri)) return PasteCandidate.SystemImage(uri, copiedAt)
         }
         return null
     }

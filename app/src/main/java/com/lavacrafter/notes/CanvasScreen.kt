@@ -23,7 +23,10 @@ import android.view.MotionEvent
 import android.os.SystemClock
 import android.view.ViewConfiguration
 import android.net.Uri
+import com.lavacrafter.notes.canvas.clipboard.AppClipboardOriginalHold
 import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardCopyRequest
+import com.lavacrafter.notes.canvas.clipboard.PendingImageCopy
+import com.lavacrafter.notes.canvas.clipboard.choosePasteCandidate
 import java.io.File
 import android.util.Log
 import android.widget.OverScroller
@@ -89,7 +92,6 @@ import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardReader
 import com.lavacrafter.notes.canvas.clipboard.CanvasClipboardWriter
 import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
 import com.lavacrafter.notes.canvas.clipboard.PasteCandidate
-import com.lavacrafter.notes.canvas.clipboard.newestPasteCandidate
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.WorkspaceInputTrace
@@ -273,14 +275,12 @@ internal fun CanvasScreen(
     val clipboardReader = remember(context) {
         CanvasClipboardReader(context, onChanged = { clipboardRevision += 1 })
     }
-    val clipboardWriter = remember(noteId, context) { CanvasClipboardWriter(context) }
+    // #157: process-wide, so our snapshot still pastes as the app image after switching notes.
+    val clipboardWriter = remember(context) { CanvasClipboardWriter.shared(context) }
     var pasteMenuState by remember(noteId) { mutableStateOf<CanvasPasteMenuState?>(null) }
-    DisposableEffect(clipboardReader, clipboardWriter) {
+    DisposableEffect(clipboardReader) {
         clipboardReader.start()
-        onDispose {
-            clipboardReader.stop()
-            clipboardWriter.close()
-        }
+        onDispose { clipboardReader.stop() }
     }
     val activity = context as? ComponentActivity
     // Use lifecycleScope for operations that should be cancelled when the screen is destroyed.
@@ -442,9 +442,14 @@ internal fun CanvasScreen(
     val imageObjects = documentState.imageObjects
     val selectionController = session.selectionController
     val strokeSelectionState = session.strokeSelectionState
-    val clipboardImagePath = strokeSelectionState.clipboardImageObject?.sourcePath
-    LaunchedEffect(clipboardWriter, clipboardImagePath) {
-        clipboardWriter.releaseOriginalUnless(clipboardImagePath)
+    // #157: this pane's own lease on the original behind its app clipboard image. The writer is
+    // shared, so a change in one pane must not free the original another pane copied.
+    val appClipboardHold = remember(strokeSelectionState, clipboardWriter) {
+        AppClipboardOriginalHold(clipboardWriter)
+    }
+    DisposableEffect(appClipboardHold) { onDispose { appClipboardHold.close() } }
+    LaunchedEffect(appClipboardHold) {
+        snapshotFlow { strokeSelectionState.clipboardImageObject }.collect(appClipboardHold::follow)
     }
     val historyController = session.historyController
     val imageSelectionController = session.imageSelectionController
@@ -544,7 +549,11 @@ internal fun CanvasScreen(
         } else {
             null
         }
-        return newestPasteCandidate(listOfNotNull(clipboardReader.currentSystemImage(), appCandidate))
+        return choosePasteCandidate(
+            clipboardReader.currentSystemImage(clipboardWriter::isOwnSnapshot),
+            appCandidate,
+            clipboardWriter::ownSnapshotImage,
+        )
     }
     var savedCanvasPageHeight by routeViewportState::savedCanvasPageHeight
     var viewportFlingJob by routeViewportState::viewportFlingJob
@@ -1173,6 +1182,28 @@ internal fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
+    // #157: the image copy still writing its snapshot; a paste tapped meanwhile waits for it.
+    var pendingImageCopy by remember(noteId) { mutableStateOf<PendingImageCopy?>(null) }
+    // At most one paste waits for that copy, so repeated taps cannot paste twice.
+    val queuedPaste = remember(noteId) { arrayOfNulls<Job>(1) }
+    // Leaving or switching the note stops an unpublished copy (no clipboard change, no toast, no
+    // half-done cut) and drops a paste still waiting, which would land in the next note (#157).
+    DisposableEffect(noteId) {
+        onDispose {
+            pendingImageCopy?.let { copy ->
+                copy.request.cancel()
+                copy.accepted.complete(false)
+            }
+            queuedPaste[0]?.cancel()
+            queuedPaste[0] = null
+        }
+    }
+    /** A stroke copy or cut replaces any image copy still writing (#157). */
+    fun supersedeImageCopy() {
+        CanvasClipboardCopyRequest()
+        pendingImageCopy?.accepted?.complete(false)
+        pendingImageCopy = null
+    }
     fun markAppClipboardCopied() {
         strokeSelectionState.clipboardCopiedAtMillis = maxOf(
             System.currentTimeMillis(), clipboardReader.currentSystemImage()?.copiedAtMillis ?: 0L,
@@ -1181,6 +1212,8 @@ internal fun CanvasScreen(
     }
     fun retainImageClipboard(image: ImageObjectData) {
         selectionSessionController.copySelection(image, inkBackend::toStrokeData)
+        // Take this pane's lease now, before another pane's copy can replace the writer's original.
+        appClipboardHold.follow(strokeSelectionState.clipboardImageObject)
         markAppClipboardCopied()
     }
     val imageCropSession = selectionUiController.imageCropSession
@@ -1365,6 +1398,134 @@ internal fun CanvasScreen(
     }
 
     val pageLayout = viewportController.currentPageLayout()
+    val latestPastePageLayout = rememberUpdatedState(pageLayout)
+
+    /** Copies (or cuts) [image] to the clipboard; a paste tapped before it publishes waits for it (#157). */
+    fun launchImageCopy(image: ImageObjectData, onAccepted: (ImageObjectData) -> Unit) {
+        val request = CanvasClipboardCopyRequest()
+        val copy = PendingImageCopy(request)
+        pendingImageCopy = copy
+        scope.launch {
+            try {
+                clipboardWriter.writeImage(noteId, image, noteContentFileStore, request)
+                    .onSuccess { clipboardImage ->
+                        request.complete {
+                            onAccepted(clipboardImage)
+                            copy.accepted.complete(true)
+                        }
+                    }
+                    .onFailure { error ->
+                        if (error !is CancellationException && request.isCurrent()) {
+                            Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+            } finally {
+                copy.accepted.complete(false)
+                if (pendingImageCopy === copy) pendingImageCopy = null
+            }
+        }
+    }
+
+    /**
+     * Pastes the current clipboard candidate centred on [anchorOnPage] of page [pageId]. The target is
+     * kept in page coordinates and resolved against the newest layout when the paste runs, because a
+     * paste tapped during an image copy runs only after that copy publishes (#157).
+     */
+    fun pasteAt(
+        entry: String,
+        pageId: Long,
+        anchorOnPage: Offset,
+        onImageImported: (ImageObjectData) -> Unit,
+        onImageError: (String) -> Unit,
+    ) {
+        fun paste() {
+            if (imageCropSession.draft != null) return
+            val candidate = currentPasteCandidate() ?: return
+            if (BuildConfig.DEBUG) {
+                Log.d(
+                    "CanvasPaste",
+                    "paste entry=$entry candidate=${candidate.javaClass.simpleName} " +
+                        "uri=${(candidate as? PasteCandidate.Image)?.uri} copiedAt=${candidate.copiedAtMillis}",
+                )
+            }
+            if (pdfImport.inFlight || imageImport.inFlight) {
+                Toast.makeText(context, importInProgressMessage, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val layout = latestPastePageLayout.value
+            val page = layout?.pageSpecById(pageId)
+            if (page == null) {
+                Toast.makeText(context, pasteFailedMessage, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val pageRect = layout.pageRect(page)
+            when (candidate) {
+                is PasteCandidate.Image -> {
+                    val lease = if (candidate is PasteCandidate.AppImage) {
+                        appClipboardHold.acquire(candidate.image) ?: return
+                    } else null
+                    // Set before launching so a second paste in the same frame sees it.
+                    imageImport.inFlight = true
+                    imageImportController.importImage(
+                        sourceUri = candidate.uri,
+                        pageIndex = page.index,
+                        pageWidthPx = page.widthPx,
+                        pageHeightPx = page.heightPx,
+                        pageId = page.pageId,
+                        centerXOnPage = anchorOnPage.x,
+                        centerYOnPage = anchorOnPage.y,
+                        assetPolicy = candidate.assetPolicy,
+                        placement = candidate.placement,
+                        sourceLease = lease,
+                        onStarted = {
+                            imageImport.inFlight = true
+                            imageImport.errorMessage = null
+                        },
+                        onImported = onImageImported,
+                        onError = onImageError,
+                        onFinished = { imageImport.inFlight = false },
+                    )
+                }
+                is PasteCandidate.AppElements -> {
+                    val pasted = selectionUiController.pasteSelectionAt(
+                        anchorDocument = Offset(pageRect.left + anchorOnPage.x, pageRect.top + anchorOnPage.y),
+                        targetPageIndex = page.index,
+                        targetPageId = page.pageId,
+                        targetPageRect = pageRect,
+                        sourcePageRectForIndex = { pageIndex -> latestPastePageLayout.value?.pageRect(pageIndex) },
+                        selectionBoundsFromStrokeData = ::selectionBoundsFromStrokeData,
+                        selectionBoundsFromStrokes = { strokes ->
+                            selectionBoundsFromStrokes(strokes) { stroke -> selectionPageRectForIndex(stroke.pageIndex) }
+                        },
+                        buildStrokeFromData = { data, dx, dy ->
+                            inkBackend.buildStrokeFromData(data, inkBackend.allocateStrokeId(), dx, dy)
+                        },
+                    )
+                    if (!pasted) Toast.makeText(context, pasteFailedMessage, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        queuedPaste[0]?.cancel()
+        queuedPaste[0] = null
+        val pending = pendingImageCopy ?: return paste()
+        if (BuildConfig.DEBUG) Log.d("CanvasPaste", "paste waits for pending image copy")
+        queuedPaste[0] = scope.launch {
+            var copy: PendingImageCopy = pending
+            // A failed or replaced copy must not let the older clipboard content paste instead;
+            // a newer image copy that replaced it is waited for in turn.
+            while (!copy.accepted.await()) {
+                val newer = pendingImageCopy
+                if (newer == null || newer === copy) {
+                    if (queuedPaste[0] === coroutineContext[Job]) queuedPaste[0] = null
+                    if (BuildConfig.DEBUG) Log.d("CanvasPaste", "queued paste dropped: image copy failed or was replaced")
+                    return@launch
+                }
+                copy = newer
+            }
+            if (queuedPaste[0] === coroutineContext[Job]) queuedPaste[0] = null
+            paste()
+        }
+    }
     val canvasDimensions = pageLayout?.let {
         android.util.Size(it.documentWidthPx.roundToInt(), it.documentHeightPx.roundToInt())
     } ?: if (savedCanvasWidth != null && savedCanvasHeight != null) {
@@ -2266,7 +2427,6 @@ internal fun CanvasScreen(
 
         val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
         val latestLongPressViewportTransform = rememberUpdatedState(viewportTransform)
-        val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
         val canvasLongPressDetector = remember(context, noteId) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDown(e: MotionEvent): Boolean =
@@ -2295,7 +2455,6 @@ internal fun CanvasScreen(
                         pageHeightPx = pageSpec.heightPx,
                         centerXOnPage = documentPoint.x - pageRect.left,
                         centerYOnPage = documentPoint.y - pageRect.top,
-                        candidate = latestLongPressPasteCandidate.value,
                     )
                 }
             })
@@ -2838,63 +2997,21 @@ internal fun CanvasScreen(
                 pasteMenuState = pasteMenuState,
                 onPasteFromContextMenu = {
                     val request = pasteMenuState ?: return@CanvasOverlayLayer
-                    val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
                     pasteMenuState = null
-                    if (pdfImport.inFlight || imageImport.inFlight) {
-                        Toast.makeText(context, importInProgressMessage, Toast.LENGTH_SHORT).show()
-                        return@CanvasOverlayLayer
-                    }
-                    when (candidate) {
-                        is PasteCandidate.Image -> {
-                            val lease = if (candidate is PasteCandidate.AppImage) {
-                                clipboardWriter.acquireOriginal(candidate.image) ?: return@CanvasOverlayLayer
-                            } else null
-                            imageImportController.importImage(
-                                sourceUri = candidate.uri,
-                                pageIndex = request.pageIndex,
-                                pageWidthPx = request.pageWidthPx,
-                                pageHeightPx = request.pageHeightPx,
-                                pageId = request.pageId,
-                                centerXOnPage = request.centerXOnPage,
-                                centerYOnPage = request.centerYOnPage,
-                                assetPolicy = candidate.assetPolicy,
-                                placement = candidate.placement,
-                                sourceLease = lease,
-                                onStarted = {
-                                    imageImport.inFlight = true
-                                    imageImport.errorMessage = null
-                                },
-                                onImported = { imageObject ->
-                                    com.lavacrafter.notes.canvas.activateImportedImageInteraction(
-                                        imageObject = imageObject,
-                                        selectTool = ::selectCanvasTool,
-                                        selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
-                                    )
-                                    Toast.makeText(context, imagePastedMessage, Toast.LENGTH_SHORT).show()
-                                },
-                                onError = { errorMessage -> imageImport.errorMessage = errorMessage },
-                                onFinished = { imageImport.inFlight = false },
+                    pasteAt(
+                        entry = "context_menu",
+                        pageId = request.pageId,
+                        anchorOnPage = Offset(request.centerXOnPage, request.centerYOnPage),
+                        onImageImported = { imageObject ->
+                            com.lavacrafter.notes.canvas.activateImportedImageInteraction(
+                                imageObject = imageObject,
+                                selectTool = ::selectCanvasTool,
+                                selectImageObject = { selectionUiController.selectImageObject(it, showMenu = true) },
                             )
-                        }
-                        is PasteCandidate.AppElements -> {
-                            val pageRect = pageLayout?.pageRect(request.pageIndex) ?: return@CanvasOverlayLayer
-                            val pasted = selectionUiController.pasteSelectionAt(
-                                anchorDocument = request.anchorDocument,
-                                targetPageIndex = request.pageIndex,
-                                targetPageId = request.pageId,
-                                targetPageRect = pageRect,
-                                sourcePageRectForIndex = { pageIndex -> pageLayout?.pageRect(pageIndex) },
-                                selectionBoundsFromStrokeData = ::selectionBoundsFromStrokeData,
-                                selectionBoundsFromStrokes = { strokes ->
-                                    selectionBoundsFromStrokes(strokes) { stroke -> selectionPageRectForIndex(stroke.pageIndex) }
-                                },
-                                buildStrokeFromData = { data, dx, dy ->
-                                    inkBackend.buildStrokeFromData(data, inkBackend.allocateStrokeId(), dx, dy)
-                                },
-                            )
-                            if (!pasted) Toast.makeText(context, pasteFailedMessage, Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                            Toast.makeText(context, imagePastedMessage, Toast.LENGTH_SHORT).show()
+                        },
+                        onImageError = { errorMessage -> imageImport.errorMessage = errorMessage },
+                    )
                 },
                 onDismissPasteMenu = { pasteMenuState = null },
                 imageCropActive = imageCropDraft != null,
@@ -2917,43 +3034,37 @@ internal fun CanvasScreen(
                 },
                 onCutSelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
-                    val request = CanvasClipboardCopyRequest()
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
-                    if (selectedImage != null) scope.launch {
-                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore, request)
-                            .onSuccess { clipboardImage ->
-                                request.complete(clipboardWriter, clipboardImage) {
-                                    retainImageClipboard(clipboardImage)
-                                    selectionUiController.deleteSelection(selectedImage.id, keepClipboard = true)
-                                }
-                            }
-                            .onFailure { if (request.isCurrent()) Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
-                    } else if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) {
-                        markAppClipboardCopied()
-                        selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
+                    if (selectedImage != null) {
+                        launchImageCopy(selectedImage) { clipboardImage ->
+                            retainImageClipboard(clipboardImage)
+                            selectionUiController.deleteSelection(selectedImage.id, keepClipboard = true)
+                        }
+                    } else {
+                        supersedeImageCopy()
+                        if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) {
+                            markAppClipboardCopied()
+                            selectionUiController.deleteSelection(selectedImageObjectId, keepClipboard = true)
+                        }
                     }
                 },
                 onCopySelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
-                    val request = CanvasClipboardCopyRequest()
                     val selectedImage = imageSelectionController.selectedImageObject(selectedImageObjectId)
-                    if (selectedImage != null) scope.launch {
-                        clipboardWriter.writeImage(noteId, selectedImage, noteContentFileStore, request)
-                            .onSuccess { clipboardImage ->
-                                request.complete(clipboardWriter, clipboardImage) {
-                                    retainImageClipboard(clipboardImage)
-                                    selectionUiController.openSelectionMenu()
-                                }
-                            }
-                            .onFailure { if (request.isCurrent()) Toast.makeText(context, copyImageFailedMessage, Toast.LENGTH_SHORT).show() }
+                    if (selectedImage != null) {
+                        launchImageCopy(selectedImage) { clipboardImage ->
+                            retainImageClipboard(clipboardImage)
+                            selectionUiController.openSelectionMenu()
+                        }
                     } else {
+                        supersedeImageCopy()
                         if (selectionUiController.copySelection(selectedImageObjectId, inkBackend::toStrokeData)) markAppClipboardCopied()
                         selectionUiController.openSelectionMenu()
                     }
                 },
                 onPasteSelection = {
                     if (imageCropSession.draft != null) return@CanvasOverlayLayer
-                    val candidate = currentPasteCandidate() ?: return@CanvasOverlayLayer
+                    // Resolve the target now: a cut still writing will clear the selection before the paste runs.
                     val bounds = selectionController.selectionBounds ?: return@CanvasOverlayLayer
                     val anchorDocument = Offset(
                         bounds.centerX + with(density) { 24.dp.toPx() } / viewportTransform.safeScale,
@@ -2962,47 +3073,17 @@ internal fun CanvasScreen(
                     val targetPage = pageLayout?.pageSpecForCanvasPoint(anchorDocument.x, anchorDocument.y)
                         ?: return@CanvasOverlayLayer
                     val targetRect = pageLayout.pageRect(targetPage)
-                    when (candidate) {
-                        is PasteCandidate.AppElements -> {
-                            selectionUiController.pasteSelectionAt(
-                                anchorDocument = anchorDocument,
-                                targetPageIndex = targetPage.index,
-                                targetPageId = targetPage.pageId,
-                                targetPageRect = targetRect,
-                                sourcePageRectForIndex = { pageIndex -> pageLayout?.pageRect(pageIndex) },
-                                selectionBoundsFromStrokeData = ::selectionBoundsFromStrokeData,
-                                selectionBoundsFromStrokes = { strokes ->
-                                    selectionBoundsFromStrokes(strokes) { stroke -> selectionPageRectForIndex(stroke.pageIndex) }
-                                },
-                                buildStrokeFromData = { data, dx, dy ->
-                                    inkBackend.buildStrokeFromData(data, inkBackend.allocateStrokeId(), dx, dy)
-                                },
-                            )
-                        }
-                        is PasteCandidate.Image -> {
-                            val lease = if (candidate is PasteCandidate.AppImage) {
-                                clipboardWriter.acquireOriginal(candidate.image) ?: return@CanvasOverlayLayer
-                            } else null
-                            imageImportController.importImage(
-                                sourceUri = candidate.uri,
-                                pageIndex = targetPage.index,
-                                pageWidthPx = targetPage.widthPx,
-                                pageHeightPx = targetPage.heightPx,
-                                pageId = targetPage.pageId,
-                                centerXOnPage = anchorDocument.x - targetRect.left,
-                                centerYOnPage = anchorDocument.y - targetRect.top,
-                                assetPolicy = candidate.assetPolicy,
-                                placement = candidate.placement,
-                                sourceLease = lease,
-                                onStarted = { imageImport.inFlight = true },
-                                onImported = { image -> selectionUiController.selectImageObject(image, showMenu = true) },
-                                onError = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
-                                onFinished = { imageImport.inFlight = false },
-                            )
-                        }
-                    }
+                    pasteAt(
+                        entry = "selection_menu",
+                        pageId = targetPage.pageId,
+                        anchorOnPage = Offset(anchorDocument.x - targetRect.left, anchorDocument.y - targetRect.top),
+                        onImageImported = { image -> selectionUiController.selectImageObject(image, showMenu = true) },
+                        onImageError = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+                    )
                 },
-                selectionPasteEnabled = currentPasteCandidate() != null,
+                // A pending image copy counts as a candidate: the paste waits for it (#157). Both
+                // Paste buttons (selection menu and long-press menu) use this one value.
+                pasteEnabled = pendingImageCopy != null || currentPasteCandidate() != null,
                 onDeleteSelection = {
                     selectionUiController.deleteSelection(
                         selectedImageObjectId = selectedImageObjectId,

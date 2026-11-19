@@ -9,18 +9,29 @@ internal class ClipboardOriginal private constructor(val file: File) : Closeable
     private var ownerClosed = false
 
     @Synchronized
-    fun acquire(): Closeable? {
-        if (ownerClosed) return null
-        references++
-        var closed = false
-        return Closeable {
-            synchronized(this) {
+    fun acquire(): Lease? = if (ownerClosed) null else newLease()
+
+    /** A reference that keeps [file] on disk until it is closed; it can hand out more references. */
+    inner class Lease internal constructor() : Closeable {
+        private var closed = false
+        val file: File get() = this@ClipboardOriginal.file
+
+        /** Another reference to the same file, even after the owner retired it (#157). */
+        fun acquire(): Lease? = synchronized(this@ClipboardOriginal) { if (closed) null else newLease() }
+
+        override fun close() {
+            synchronized(this@ClipboardOriginal) {
                 if (!closed) {
                     closed = true
                     release()
                 }
             }
         }
+    }
+
+    private fun newLease(): Lease {
+        references++
+        return Lease()
     }
 
     @Synchronized
