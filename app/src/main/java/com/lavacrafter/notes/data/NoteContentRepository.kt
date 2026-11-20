@@ -716,24 +716,25 @@ class NoteContentRepository internal constructor(
         assetPolicy: ImageImportAssetPolicy,
         placement: ImageObjectData?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
+        if (!ImageImportService.isValidPageSize(pageWidthPx, pageHeightPx)) return@withContext null
+        // I3 (#141 PR7): the copy or the WebP encoding runs without the note lock.
+        val staged = imageImportService.stage(noteId, sourceUri, assetPolicy) ?: return@withContext null
+        commitStagedImportLocked(noteId, staged) {
             // A failed import wrote nothing the page store holds (I2); a placement changes one page (I1).
             withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
                 shouldMirror = { it != null },
                 mirror = { branch, result -> mirrorImportedImageLocked(noteId, branch, requireNotNull(result)) },
             ) {
-                imageImportService.import(
-                    noteId = noteId,
+                imageImportService.commitLocked(
+                    staged = staged,
                     branchId = branchId,
-                    sourceUri = sourceUri,
                     pageIndex = pageIndex,
                     pageWidthPx = pageWidthPx,
                     pageHeightPx = pageHeightPx,
                     pageId = pageId,
                     centerXOnPage = centerXOnPage,
                     centerYOnPage = centerYOnPage,
-                    assetPolicy = assetPolicy,
                     placement = placement,
                 )
             }
@@ -743,10 +744,35 @@ class NoteContentRepository internal constructor(
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         importPdf(noteId, activeBranchIdForOperation(noteId), sourceUri, insertAtPageIndex)
 
-    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            // A failed import wrote nothing the page store holds (I2). The service also reports a
-            // page-list write that failed after its rename as null, so that case is checked.
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
+        importPdfStaged(noteId, branchId, sourceUri, canCommit = { true }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex)
+        }
+
+    override suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? =
+        // F2: one page-list write. The replaced page holds nothing, so the legacy strokes, images and
+        // math are not rewritten and no asset loses a reference (no GC mark); the page store drops
+        // the page as it drops any page leaving the list.
+        importPdfStaged(noteId, branchId, sourceUri, canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
+        }
+
+    /**
+     * F1 (#141 PR7): the copy and the Pdfium inspection run without the note lock; under it,
+     * [commit] publishes the asset and changes only the page list, unless [canCommit] says no.
+     */
+    private suspend fun importPdfStaged(
+        noteId: Long,
+        branchId: String,
+        sourceUri: Uri,
+        canCommit: () -> Boolean,
+        commit: (StagedPdf) -> PdfImportResult?,
+    ): PdfImportResult? = withContext(Dispatchers.IO) {
+        val staged = pdfImportService.stage(noteId, sourceUri) ?: return@withContext null
+        commitStagedImportLocked(noteId, staged) {
+            if (!canCommit()) return@commitStagedImportLocked null
+            // The service also reports a page-list write that failed after its rename as null, so
+            // that case is checked.
             var pagesBefore: List<PageContentData>? = null
             withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
@@ -754,8 +780,66 @@ class NoteContentRepository internal constructor(
                 mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
             ) {
                 pagesBefore = branchPageContentStore.loadPageContents(noteId, branchId)
-                pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
+                commit(staged)
             }
+        }
+    }
+
+    /**
+     * True when [pageId] is a standard page of [branchId] whose background references no asset and
+     * which holds no strokes, images or math in the legacy files (authoritative until PR11), and
+     * no strokes in the page store's stroke index when the branch has one.
+     */
+    private fun pageReplaceableLocked(noteId: Long, branchId: String, pageId: Long): Boolean {
+        val content = branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
+        val page = content.pages.firstOrNull { it.pageId == pageId } ?: return false
+        val empty = page.pageKind == NotePageKind.STANDARD &&
+            page.background.assetPath.isNullOrBlank() &&
+            content.strokes.none { it.pageId == pageId } &&
+            content.images.none { it.pageId == pageId } &&
+            content.mathWidgets.none { it.notePageId == pageId } &&
+            // A migrated branch has shards for every page, so "never written" is too strict; its
+            // stroke index is enough to catch strokes the legacy files lack.
+            (!branchPageStore.isActive(noteId, branchId) || pageId !in branchPageStore.readManifest(noteId, branchId).strokePageIndex.values)
+        if (!empty) android.util.Log.w(TAG, "Page not replaceable by an import noteId=$noteId branchId=$branchId pageId=$pageId")
+        return empty
+    }
+
+    /**
+     * Takes the note lock and runs [commit] for an import staged outside it (#141 PR7). The last
+     * cancellation point is taking the lock; [commit] does not suspend once it has published the
+     * asset. A note deleted while the import staged gets nothing: the staging file goes, and so do
+     * the directories staging recreated. [staged] is closed on every path, which deletes it unless
+     * [commit] published it.
+     */
+    private suspend inline fun <T : Any> commitStagedImportLocked(noteId: Long, staged: java.io.Closeable, commit: () -> T?): T? =
+        staged.use {
+            mutexFor(noteId).withLock {
+                currentCoroutineContext().ensureActive()
+                if (!noteFilesPresentLocked(noteId)) {
+                    staged.close()
+                    removeStagingDirectoriesLocked(noteId)
+                    return@withLock null
+                }
+                try {
+                    commit()
+                } finally {
+                    staged.close()
+                }
+            }
+        }
+
+    /** Tests only: runs [block] holding [noteId]'s lock, as a writer would. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun <T> withNoteLockForTest(noteId: Long, block: () -> T): T = mutexFor(noteId).withLock(block)
+
+    private fun noteFilesPresentLocked(noteId: Long): Boolean =
+        fileStore.branchesFile(noteId).exists() || fileStore.existingBranchIds(noteId).isNotEmpty()
+
+    /** For a note that has no files: removes the empty directories an import's staging created. */
+    private fun removeStagingDirectoriesLocked(noteId: Long) {
+        listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId), fileStore.noteDir(noteId)).forEach { directory ->
+            if (directory.isDirectory && directory.listFiles().isNullOrEmpty()) directory.delete()
         }
     }
 
@@ -870,6 +954,11 @@ class NoteContentRepository internal constructor(
     /** Null when nothing ran: no marker, or a document session of the note is still open. */
     internal suspend fun runPendingAssetGc(noteId: Long): AssetGcResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
+            // #141 PR7: staging files of imports a dead process left; never referenced, so safe even
+            // while a session is open. A live import's staging file is kept.
+            ImportStaging.removeLeftovers(listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId)))
+                .takeIf { it.isNotEmpty() }
+                ?.let { android.util.Log.i(TAG, "Removed ${it.size} leftover import staging files noteId=$noteId") }
             val marker = fileStore.assetGcPendingFile(noteId)
             if (!marker.exists()) return@withLock null
             // An open session's undo history can still restore a reference the stores no longer hold.

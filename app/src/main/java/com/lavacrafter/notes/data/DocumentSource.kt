@@ -272,6 +272,13 @@ interface AssetImportService {
     suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? =
         importPdf(noteId, sourceUri, insertAtPageIndex)
 
+    /**
+     * Imports a PDF in place of [replacePageId] in one commit (#141 PR7, F2): the PDF's pages take
+     * that page's position and the page goes. Null, changing nothing, when the page is gone, is
+     * not a standard page, references an asset, or holds strokes, images or math.
+     */
+    suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? = null
+
     suspend fun importImage(
         noteId: Long,
         branchId: String,
