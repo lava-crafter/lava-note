@@ -136,19 +136,23 @@ internal class ImageImportService(
             yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - imageObject.height * 0.5f)
                 .coerceIn(0f, (pageHeightPx - imageObject.height).coerceAtLeast(0f)),
         )
-        staged.asset.publish(target)
         try {
+            // Inside the try: publish can fail after its rename (the directory fsync), and the
+            // published file is then the one to delete; StagedImage.close keeps a published file.
+            staged.asset.publish(target)
             imageBranchStore.writeImageObjects(
                 noteId,
                 branchId,
                 (existingObjects + centeredImageObject).normalizedImageObjects(),
             )
         } catch (error: Throwable) {
-            // The snapshot write can fail after its own rename; only then is the asset referenced.
-            val referenced = runCatching {
-                imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
-            }.getOrDefault(true)
-            if (!referenced) target.delete()
+            if (staged.asset.published != null) {
+                // The snapshot write can fail after its own rename; only then is the asset referenced.
+                val referenced = runCatching {
+                    imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
+                }.getOrDefault(true)
+                if (!referenced) target.delete()
+            }
             throw error
         }
         Log.d(
@@ -202,7 +206,9 @@ internal class ImageImportService(
                 Bitmap.CompressFormat.WEBP
             }
             stageAsset(directory) { output -> decodedBitmap.compress(format, 100, CancellableOutputStream(output, job)) }
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            // Throwable, as before PR7: decoding a large bitmap can fail with OutOfMemoryError,
+            // which means "cannot import this image". stageAsset has already removed its file.
             if (error is CancellationException) throw error
             Log.e(TAG, "failed to encode clipboard image noteId=$noteId", error)
             null

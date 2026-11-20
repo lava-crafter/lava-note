@@ -5,11 +5,15 @@ import android.net.Uri
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StorageWriteProbe
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -166,6 +170,81 @@ class ImportPipelineTest {
         }
         assertTrue(requireNotNull(result).sourcePath.endsWith(".webp"))
         lab.assertPageStoreMatchesLegacy()
+    }
+
+    /**
+     * Another pane adds a page in front while the PDF stages without the lock: the PDF still goes
+     * between the two pages the user chose, not at the index that has since gone stale.
+     */
+    @Test
+    fun aPageAddedWhileAPdfStagesDoesNotMoveItsInsertionPoint() {
+        val repository = lab.newRepository()
+        val (first, second) = state.pages
+        val gate = Gate()
+        val uri = gatedSource("anchored.pdf", pdfBytes(2), gate)
+        val result = runBlocking {
+            val import = async(Dispatchers.IO) { repository.importPdf(lab.noteId, lab.branchId, uri, 1) }
+            try {
+                assertTrue("import never read its source", withContext(Dispatchers.IO) { gate.entered.await(10, TimeUnit.SECONDS) })
+                requireNotNull(withContext(Dispatchers.IO) { repository.addStandardPage(lab.noteId, lab.branchId, 0) })
+            } finally {
+                gate.release.countDown()
+            }
+            requireNotNull(import.await())
+        }
+        val pages = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }
+        assertEquals(
+            listOf(NotePageKind.STANDARD, NotePageKind.STANDARD, NotePageKind.PDF, NotePageKind.PDF, NotePageKind.STANDARD),
+            pages.map { it.pageKind },
+        )
+        assertEquals(listOf(first, second), listOf(pages[1].pageId, pages[4].pageId))
+        assertEquals(2, result.insertedPageStart)
+        lab.assertPageStoreMatchesLegacy()
+    }
+
+    /** Throws [failure] from the first [kind]/[phase] write event while [block] runs. */
+    private fun <T> failingAt(kind: StorageWriteKind, phase: StorageWritePhase, failure: () -> Throwable, block: () -> T): T {
+        val previous = StorageWriteProbe.observer
+        var fired = false
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (!fired && event.kind == kind && event.phase == phase) {
+                fired = true
+                throw failure()
+            }
+        }
+        try {
+            return block()
+        } finally {
+            StorageWriteProbe.observer = previous
+        }
+    }
+
+    /** The directory fsync fails after the image's rename: the published file goes, unreferenced. */
+    @Test
+    fun anImagePublishFailingAfterItsRenameLeavesNoFile() {
+        val repository = lab.newRepository()
+        val failure = runCatching {
+            failingAt(StorageWriteKind.ASSET_PUBLISH, StorageWritePhase.AFTER, { IOException("directory fsync failed") }) {
+                importImage(repository, lab.imageSource(), ImageImportAssetPolicy.PRESERVE_SOURCE)
+            }
+        }.exceptionOrNull()
+        assertTrue("expected the IOException, got $failure", failure is IOException)
+        assertEquals(emptyList<String>(), assetFiles("images"))
+    }
+
+    /** An Error once the PDF is published (OOM building the page list) still removes the file. */
+    @Test
+    fun anErrorAfterAPdfIsPublishedLeavesNoFile() {
+        val repository = lab.newRepository()
+        val before = lab.observe().pages
+        val failure = runCatching {
+            failingAt(StorageWriteKind.ASSET_PUBLISH, StorageWritePhase.AFTER, { OutOfMemoryError("simulated") }) {
+                runBlocking { repository.importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null) }
+            }
+        }.exceptionOrNull()
+        assertTrue("expected the Error, got $failure", failure is OutOfMemoryError)
+        assertEquals(emptyList<String>(), assetFiles("pdf"))
+        assertEquals(before, lab.observe().pages)
     }
 
     /** F1: cancelled while the PDF is copied, the import leaves neither pages nor files. */

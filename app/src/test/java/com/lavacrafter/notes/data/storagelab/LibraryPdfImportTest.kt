@@ -79,6 +79,30 @@ class LibraryPdfImportTest {
     @Test
     fun aNewNoteWithAPageStoreBecomesThePdfInOneCommit() = assertReplacedInOneCommit(activated = true)
 
+    /**
+     * The placeholder check reads only. It runs before the page store is marked for the commit, so
+     * a stroke the legacy files hold for no page is left for the next mirrored write or open to
+     * reconcile, instead of being quarantined and rewritten where the page store never sees it.
+     */
+    @Test
+    fun thePlaceholderCheckRewritesNoLegacyFile() {
+        lab.activatePageStore()
+        val repository = lab.newRepository()
+        val placeholder = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }.single()
+        runBlocking {
+            repository.appendMutations(
+                lab.noteId,
+                listOf(BranchNoteMutation(lab.branchId, OpType.ADD, StorageLab.stroke(7, placeholder.pageId + 1_000L, 0))),
+            )
+        }
+        val (result, stats) = lab.recording {
+            runBlocking { gateway(repository).importPdf(lab.noteId, lab.branchId, lab.pdfSource(2)) }
+        }
+        assertNotNull(result)
+        assertEquals("no legacy stroke rewrite or quarantine: ${stats.files}", 0,
+            stats.writesTo { it.endsWith("snapshot.bin") || it.contains("quarantine") })
+    }
+
     @Test
     fun aPlaceholderWithStrokesIsNotReplaced() = assertNotReplaced { repository, pageId ->
         repository.appendMutations(lab.noteId, listOf(BranchNoteMutation(lab.branchId, OpType.ADD, StorageLab.stroke(5, pageId, 0))))

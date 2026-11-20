@@ -105,6 +105,8 @@ class NoteContentRepository internal constructor(
     private val noteFileFreezer = NoteFileFreezer(fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
     private val liveDocumentSessions = ConcurrentHashMap<Long, MutableSet<PageBackedDocumentSession>>()
+    /** Notes whose import staging leftovers this process has already removed (#141 PR7). */
+    private val stagingLeftoversSwept: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val retainedPageModels = RetainedPageModelPool()
     private val documentLoader = NoteDocumentLoader(
         branchContentMutationCoordinator = branchContentMutationCoordinator,
@@ -744,9 +746,27 @@ class NoteContentRepository internal constructor(
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         importPdf(noteId, activeBranchIdForOperation(noteId), sourceUri, insertAtPageIndex)
 
-    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
-        importPdfStaged(noteId, branchId, sourceUri, canCommit = { true }) { staged ->
-            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex)
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? {
+        val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
+        return importPdfStaged(noteId, branchId, sourceUri, canCommit = { true }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, insertionAnchor = anchor)
+        }
+    }
+
+    /**
+     * The pages around [index] as the caller saw them, read before staging (#141 PR7). A plain
+     * read: no counter or repair write. Null, so the commit uses [index], when the list is unreadable.
+     */
+    private suspend fun pageInsertionAnchor(noteId: Long, branchId: String, index: Int): PageInsertionAnchor? =
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                try {
+                    PageInsertionAnchor.at(branchPageContentStore.readPageContents(noteId, branchId), index)
+                } catch (failure: IOException) {
+                    android.util.Log.w(TAG, "No insertion anchor noteId=$noteId branchId=$branchId", failure)
+                    null
+                }
+            }
         }
 
     override suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? =
@@ -791,13 +811,12 @@ class NoteContentRepository internal constructor(
      * no strokes in the page store's stroke index when the branch has one.
      */
     private fun pageReplaceableLocked(noteId: Long, branchId: String, pageId: Long): Boolean {
-        val content = branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
-        val page = content.pages.firstOrNull { it.pageId == pageId } ?: return false
+        // Reads only: this runs before the mirrored mutation marks the page store, so a
+        // reconciling read (loadAndReconcile) could rewrite legacy files the page store never sees.
+        val page = branchContentMutationCoordinator.readPages(noteId, branchId).firstOrNull { it.pageId == pageId } ?: return false
         val empty = page.pageKind == NotePageKind.STANDARD &&
             page.background.assetPath.isNullOrBlank() &&
-            content.strokes.none { it.pageId == pageId } &&
-            content.images.none { it.pageId == pageId } &&
-            content.mathWidgets.none { it.notePageId == pageId } &&
+            !branchContentMutationCoordinator.pageHasContent(noteId, branchId, pageId) &&
             // A migrated branch has shards for every page, so "never written" is too strict; its
             // stroke index is enough to catch strokes the legacy files lack.
             (!branchPageStore.isActive(noteId, branchId) || pageId !in branchPageStore.readManifest(noteId, branchId).strokePageIndex.values)
@@ -817,15 +836,12 @@ class NoteContentRepository internal constructor(
             mutexFor(noteId).withLock {
                 currentCoroutineContext().ensureActive()
                 if (!noteFilesPresentLocked(noteId)) {
+                    // Deleted first, so the directories staging recreated are empty again.
                     staged.close()
                     removeStagingDirectoriesLocked(noteId)
                     return@withLock null
                 }
-                try {
-                    commit()
-                } finally {
-                    staged.close()
-                }
+                commit()
             }
         }
 
@@ -955,10 +971,13 @@ class NoteContentRepository internal constructor(
     internal suspend fun runPendingAssetGc(noteId: Long): AssetGcResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             // #141 PR7: staging files of imports a dead process left; never referenced, so safe even
-            // while a session is open. A live import's staging file is kept.
-            ImportStaging.removeLeftovers(listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId)))
-                .takeIf { it.isNotEmpty() }
-                ?.let { android.util.Log.i(TAG, "Removed ${it.size} leftover import staging files noteId=$noteId") }
+            // while a session is open. A live import's staging file is kept. Only a dead process
+            // leaves them, so one sweep per note per process finds them all.
+            if (stagingLeftoversSwept.add(noteId)) {
+                ImportStaging.removeLeftovers(listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId)))
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { android.util.Log.i(TAG, "Removed ${it.size} leftover import staging files noteId=$noteId") }
+            }
             val marker = fileStore.assetGcPendingFile(noteId)
             if (!marker.exists()) return@withLock null
             // An open session's undo history can still restore a reference the stores no longer hold.

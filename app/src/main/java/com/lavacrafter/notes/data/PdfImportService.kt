@@ -45,6 +45,27 @@ internal class StagedPdf(
 ) : Closeable by asset
 
 /**
+ * Where an import's pages go, held as the pages on either side of the index the user chose. The
+ * PDF stages without the note lock (#141 PR7), so a page edit from another pane on the same note
+ * can commit first; resolving the neighbours under the lock keeps the pages where the user put
+ * them. Falls back to [index] when both neighbours are gone.
+ */
+internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, val beforePageId: Long?) {
+    fun resolve(pages: List<PageContentData>): Int {
+        afterPageId?.let { id -> pages.indexOfFirst { it.pageId == id }.takeIf { it >= 0 }?.let { return it + 1 } }
+        beforePageId?.let { id -> pages.indexOfFirst { it.pageId == id }.takeIf { it >= 0 }?.let { return it } }
+        return index.coerceIn(0, pages.size)
+    }
+
+    companion object {
+        fun at(pages: List<PageContentData>, index: Int): PageInsertionAnchor {
+            val at = index.coerceIn(0, pages.size)
+            return PageInsertionAnchor(at, pages.getOrNull(at - 1)?.pageId, pages.getOrNull(at)?.pageId)
+        }
+    }
+}
+
+/**
  * Imports a PDF in two steps (#141 PR7): [stage] copies and inspects it without the note lock;
  * [commitLocked] publishes the copy and commits the page list while the caller holds the lock.
  */
@@ -73,9 +94,11 @@ internal class PdfImportService(
             coroutineContext.ensureActive()
             // PdfiumBackend.getPageDimensions reads every page size in one native call whatever
             // indices it is given, so there is nothing to split; cancellation is checked around it.
+            // Throwable, as before PR7: Pdfium fails with Errors too (UnsatisfiedLinkError, OOM on a
+            // huge page count), and those mean "not importable", not a crash.
             val sizes = try {
                 sourceInspector.inspect(asset.file)
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 Log.e(TAG, "cannot inspect pdf noteId=$noteId", error)
                 null
             }
@@ -96,10 +119,10 @@ internal class PdfImportService(
      * list. The caller holds the note lock. Nothing here suspends, so a commit that started is not
      * cut short by cancellation between the rename and the page list.
      *
-     * [insertAtPageIndex]: where the pages go (null: the end). [replacePageId]: a page the PDF's
-     * pages replace, taking its position (the caller checked it holds nothing; null when it is
-     * gone). [sourcePageIndexes]: the source pages to commit, in order (null: all; #142 passes a
-     * selection).
+     * [insertAtPageIndex]: where the pages go (null: the end); [insertionAnchor], when given, takes
+     * its place. [replacePageId]: a page the PDF's pages replace, taking its position (the caller
+     * checked it holds nothing; null when it is gone). [sourcePageIndexes]: the source pages to
+     * commit, in order (null: all; #142 passes a selection).
      */
     fun commitLocked(
         staged: StagedPdf,
@@ -107,6 +130,7 @@ internal class PdfImportService(
         insertAtPageIndex: Int?,
         sourcePageIndexes: List<Int>? = null,
         replacePageId: Long? = null,
+        insertionAnchor: PageInsertionAnchor? = null,
     ): PdfImportResult? {
         val noteId = staged.noteId
         val selected = sourcePageIndexes ?: staged.pageSizes.indices.toList()
@@ -122,7 +146,9 @@ internal class PdfImportService(
             val replacedIndex = replacePageId?.let { id -> loadedPages.indexOfFirst { it.pageId == id } }
             if (replacedIndex != null && replacedIndex < 0) return null
             val existingPages = if (replacedIndex == null) loadedPages else loadedPages.filterIndexed { index, _ -> index != replacedIndex }
-            val insertedPageStart = replacedIndex ?: (insertAtPageIndex ?: existingPages.size).coerceIn(0, existingPages.size)
+            val insertedPageStart = replacedIndex
+                ?: insertionAnchor?.resolve(existingPages)
+                ?: (insertAtPageIndex ?: existingPages.size).coerceIn(0, existingPages.size)
             staged.asset.publish(target)
             val pageIds = pageMetadataStore.allocatePageIds(noteId, selected.size)
             val now = System.currentTimeMillis()
@@ -152,10 +178,13 @@ internal class PdfImportService(
             ).mapIndexed { index, page -> page.copy(pageIndex = index) }
             branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
             PdfImportResult(insertedPageStart, selected.size, relativePath)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
             // The page-list write can fail after its own rename; only then is the asset referenced.
+            // An Error (OOM building the page list) also gets here, so a published file is not
+            // left behind; it is then rethrown.
             if (staged.asset.published != null && !isAssetCommitted(noteId, branchId, relativePath)) target.delete()
+            if (error !is Exception) throw error
             null
         }
     }

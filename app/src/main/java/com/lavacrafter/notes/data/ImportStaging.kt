@@ -145,7 +145,8 @@ internal suspend fun stageCopy(context: Context, sourceUri: Uri, directory: File
                 true
             }
         }
-    } catch (failure: Exception) {
+    } catch (failure: Throwable) {
+        // Throwable, as before PR7; stageAsset has already removed the staging file.
         if (failure is CancellationException) throw failure
         Log.e(tag, "failed to copy source uri=$sourceUri", failure)
         null
