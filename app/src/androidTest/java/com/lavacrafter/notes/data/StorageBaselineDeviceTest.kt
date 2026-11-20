@@ -384,6 +384,8 @@ class StorageBaselineDeviceTest {
             )
             val librarySource = pdf(20)
             val libraryNotes = List(3) { System.nanoTime() and Long.MAX_VALUE }.onEach { noteIds += it }
+            // As LibraryRepository.createNote does before the import: one blank page 0 (outside the timing).
+            libraryNotes.forEach { PageMetadataStore(fileStore).initializeNote(it, NotePageDefaults()) }
             measure("library-import-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
                 val created = libraryNotes[r]
                 val createdBranch = requireNotNull(libraryGateway.activeBranchId(created))
