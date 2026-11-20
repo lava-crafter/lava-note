@@ -3,6 +3,7 @@ package com.lavacrafter.notes.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import java.io.Closeable
 import java.io.File
@@ -58,9 +59,17 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
     }
 
     companion object {
+        /**
+         * [pages] is the stored list as read, while [resolve] gets the canonical one the commit
+         * loads. Canonicalisation keeps order and count but gives a page with no ID or a repeated
+         * ID a new one, and fills an empty list with one page. So [index] is kept as given (the
+         * commit coerces it to the list it sees) and only IDs canonicalisation keeps anchor.
+         */
         fun at(pages: List<PageContentData>, index: Int): PageInsertionAnchor {
             val at = index.coerceIn(0, pages.size)
-            return PageInsertionAnchor(at, pages.getOrNull(at - 1)?.pageId, pages.getOrNull(at)?.pageId)
+            val idCounts = pages.groupingBy { it.pageId }.eachCount()
+            fun stableId(page: PageContentData?): Long? = page?.pageId?.takeIf { it > 0L && idCounts[it] == 1 }
+            return PageInsertionAnchor(index, stableId(pages.getOrNull(at - 1)), stableId(pages.getOrNull(at)))
         }
     }
 }
@@ -189,7 +198,11 @@ internal class PdfImportService(
         }
     }
 
-    /** [stage] and [commitLocked] in one go, for callers that serialize writers themselves (tests). */
+    /**
+     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
+     * page-store mirror. Tests only; production imports go through [NoteContentRepository.importPdf].
+     */
+    @VisibleForTesting
     suspend fun import(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         stage(noteId, sourceUri)?.use { staged -> commitLocked(staged, branchId, insertAtPageIndex) }
 

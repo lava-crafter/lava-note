@@ -722,6 +722,9 @@ class NoteContentRepository internal constructor(
         // I3 (#141 PR7): the copy or the WebP encoding runs without the note lock.
         val staged = imageImportService.stage(noteId, sourceUri, assetPolicy) ?: return@withContext null
         commitStagedImportLocked(noteId, staged) {
+            // Before the pending-sync marker: it suspends, and a cancellation after the marker
+            // would leave the marker set. The commit below does not suspend.
+            branchStore.ensureBranches(noteId)
             // A failed import wrote nothing the page store holds (I2); a placement changes one page (I1).
             withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
