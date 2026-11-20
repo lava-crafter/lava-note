@@ -1,0 +1,184 @@
+package com.lavacrafter.notes.data
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import java.io.Closeable
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Staging files of the imports running in this process (#141 PR7). An import writes its asset to
+ * `<asset dir>/import-<uuid>.tmp` outside the note lock and renames it under the lock. Only this
+ * process writes them, so a staging file nobody here owns is a leftover of a process that died.
+ * GC skips every `.tmp` ([isImmutableNoteAssetFile]) and [NoteFileFreezer] skips staging names,
+ * so a live one is never collected, backed up or copied with the note.
+ */
+internal object ImportStaging {
+    private const val PREFIX = "import-"
+    private const val SUFFIX = ".tmp"
+    private val live: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Registered before the file exists, so a cleanup can never see it unowned. */
+    fun newFile(directory: File): File =
+        File(directory, "$PREFIX${UUID.randomUUID()}$SUFFIX").also { live += it.absolutePath }
+
+    /** True for a name [newFile] gives, live or left over. */
+    fun isStagingFileName(name: String): Boolean = name.startsWith(PREFIX) && name.endsWith(SUFFIX)
+
+    fun release(file: File) {
+        live -= file.absolutePath
+    }
+
+    /**
+     * Deletes staging files in [directories] that no import of this process owns, and the
+     * `<name>.webp.tmp` files the clipboard encoder left before PR7. Call under the note lock.
+     */
+    fun removeLeftovers(directories: List<File>): List<File> = directories.flatMap { directory ->
+        directory.listFiles().orEmpty().filter { file ->
+            file.isFile && file.absolutePath !in live && (
+                isStagingFileName(file.name) ||
+                    (file.name.startsWith("image_") && file.name.endsWith(".webp$SUFFIX"))
+                )
+        }.filter { file ->
+            StorageWriteProbe.bracket(StorageWriteKind.DELETE_FILE, file) { file.delete() }
+        }
+    }
+}
+
+/**
+ * An asset written and fsynced to a staging file. [publish] renames it to its final name under the
+ * note lock; until then [close] deletes it. [close] is idempotent and safe after [publish].
+ */
+internal class StagedAsset(val file: File) : Closeable {
+    @Volatile
+    var published: File? = null
+        private set
+
+    /**
+     * Renames the staging file to [target] and fsyncs the directory, so a page list or image
+     * placement committed after this never references a file a power cut could lose. The caller
+     * holds the note lock and chose a [target] that does not exist.
+     */
+    fun publish(target: File) {
+        check(published == null) { "already published as $published" }
+        if (target.exists()) throw IOException("Refusing to overwrite immutable asset: ${target.absolutePath}")
+        StorageWriteProbe.bracket(StorageWriteKind.ASSET_PUBLISH, target, fsyncs = 1) {
+            if (!file.renameTo(target)) throw IOException("Cannot publish ${file.name} as ${target.absolutePath}")
+            published = target
+            ImportStaging.release(file)
+            fsyncDirectory(requireNotNull(target.parentFile))
+        }
+    }
+
+    override fun close() {
+        if (published == null) file.delete()
+        ImportStaging.release(file)
+    }
+}
+
+/**
+ * Writes an imported asset to a new staging file in [directory] through [write], then fsyncs it.
+ * Returns null when [write] reports failure; rethrows cancellation and I/O failures after
+ * deleting the staging file. Never takes the note lock.
+ */
+internal suspend fun stageAsset(directory: File, write: suspend (OutputStream) -> Boolean): StagedAsset? {
+    val staged = StagedAsset(ImportStaging.newFile(directory))
+    try {
+        if (!staged.file.createNewFile()) throw IOException("Staging file exists: ${staged.file.absolutePath}")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.BEFORE, staged.file) }
+        val written = FileOutputStream(staged.file).use { output ->
+            write(output).also { ok ->
+                if (ok) {
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+        }
+        if (!written) {
+            staged.close()
+            return null
+        }
+        coroutineContext.ensureActive()
+        StorageWriteProbe.emit {
+            StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.AFTER, staged.file, staged.file.length(), fsyncs = 1)
+        }
+        return staged
+    } catch (failure: Throwable) {
+        staged.close()
+        throw failure
+    }
+}
+
+/**
+ * Copies [sourceUri] into a staging file, checking for cancellation between 64 KiB chunks. Null
+ * when the source cannot be opened or read; cancellation propagates.
+ */
+internal suspend fun stageCopy(context: Context, sourceUri: Uri, directory: File, tag: String): StagedAsset? {
+    val job = coroutineContext[Job]
+    val input = try {
+        context.contentResolver.openInputStream(sourceUri)
+    } catch (failure: Exception) {
+        Log.w(tag, "cannot open source uri=$sourceUri", failure)
+        null
+    } ?: return null
+    return try {
+        input.use { source ->
+            stageAsset(directory) { output ->
+                val buffer = ByteArray(STAGING_COPY_BUFFER)
+                while (true) {
+                    job?.ensureActive()
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                true
+            }
+        }
+    } catch (failure: Throwable) {
+        // Throwable, as before PR7; stageAsset has already removed the staging file.
+        if (failure is CancellationException) throw failure
+        Log.e(tag, "failed to copy source uri=$sourceUri", failure)
+        null
+    }
+}
+
+internal const val STAGING_COPY_BUFFER = 64 * 1024
+
+/** Checks [job] before each read, so a decoder fed from it stops when the import is cancelled. */
+internal class CancellableInputStream(private val delegate: InputStream, private val job: Job) : InputStream() {
+    override fun read(): Int {
+        job.ensureActive()
+        return delegate.read()
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        job.ensureActive()
+        return delegate.read(buffer, offset, length)
+    }
+
+    override fun close() = delegate.close()
+}
+
+/** Checks [job] before each write, so an encoder writing to it stops when the import is cancelled. */
+internal class CancellableOutputStream(output: OutputStream, private val job: Job) : FilterOutputStream(output) {
+    override fun write(value: Int) {
+        job.ensureActive()
+        super.write(value)
+    }
+
+    override fun write(buffer: ByteArray, offset: Int, length: Int) {
+        job.ensureActive()
+        out.write(buffer, offset, length)
+    }
+}

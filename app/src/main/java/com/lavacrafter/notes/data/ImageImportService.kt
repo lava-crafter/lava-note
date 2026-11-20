@@ -5,21 +5,30 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
-import android.system.Os
 import android.util.Log
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
-import java.io.FilterOutputStream
 import java.io.InputStream
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
-/** Imports immutable image assets and creates branch-local image placements. */
+/** An image asset written outside the note lock (#141 PR7), waiting for [ImageImportService.commitLocked]. */
+internal class StagedImage(
+    val noteId: Long,
+    val asset: StagedAsset,
+    val extension: String,
+    val intrinsicWidth: Int,
+    val intrinsicHeight: Int,
+) : Closeable by asset
+
+/**
+ * Imports immutable image assets and creates branch-local image placements, in two steps
+ * (#141 PR7): [stage] copies or encodes the source without the note lock; [commitLocked]
+ * publishes the asset and writes the placement while the caller holds the lock.
+ */
 internal class ImageImportService(
     context: Context,
     private val fileStore: NoteContentFileStore,
@@ -32,6 +41,128 @@ internal class ImageImportService(
 ) {
     private val applicationContext = context.applicationContext
 
+    /**
+     * Writes the asset for [sourceUri] to a staging file of [noteId]'s `images/`: a copy of the
+     * source, or for [ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP] a lossless WebP encoding of it.
+     * Null when the source is unsupported, unreadable or not decodable; the staging file is then
+     * gone. Cancellation propagates. Must not be called with the note lock held.
+     */
+    suspend fun stage(noteId: Long, sourceUri: Uri, assetPolicy: ImageImportAssetPolicy): StagedImage? {
+        val sourceExtension = sharedContentStore.resolveSupportedImageExtension(sourceUri)
+        if (assetPolicy == ImageImportAssetPolicy.PRESERVE_SOURCE && sourceExtension == null) {
+            Log.w(TAG, "unsupported source uri=$sourceUri type=${applicationContext.contentResolver.getType(sourceUri)}")
+            return null
+        }
+        val extension = if (assetPolicy == ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP) "webp" else requireNotNull(sourceExtension)
+        val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
+        val asset = when (assetPolicy) {
+            ImageImportAssetPolicy.PRESERVE_SOURCE -> stageCopy(applicationContext, sourceUri, imageAssetsDir, TAG)
+            ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP -> stageLosslessWebp(sourceUri, imageAssetsDir, noteId)
+        } ?: return null
+        try {
+            val dimensions = sharedContentStore.readBitmapDimensions(asset.file)
+            if (dimensions == null) {
+                Log.w(TAG, "unable to decode bounds noteId=$noteId uri=$sourceUri")
+                asset.close()
+                return null
+            }
+            return StagedImage(noteId, asset, extension, dimensions.first, dimensions.second)
+        } catch (failure: Throwable) {
+            asset.close()
+            throw failure
+        }
+    }
+
+    /**
+     * Publishes [staged] and adds its placement to [branchId]. The caller holds the note lock.
+     * Every suspension point comes before the asset is published, so once published the placement
+     * is written whatever happens to the caller. Null, with the asset discarded by the caller's
+     * [StagedImage.close], when the target page is gone: [pageId] when given, else [pageIndex].
+     */
+    suspend fun commitLocked(
+        staged: StagedImage,
+        branchId: String,
+        pageIndex: Int,
+        pageWidthPx: Float,
+        pageHeightPx: Float,
+        pageId: Long?,
+        centerXOnPage: Float? = null,
+        centerYOnPage: Float? = null,
+        placement: ImageObjectData? = null,
+    ): ImageImportResult? {
+        val noteId = staged.noteId
+        branchStore.ensureBranches(noteId)
+        // Last suspension point: nothing after it suspends.
+        coroutineContext.ensureActive()
+        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+        val page = if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)
+        if (page == null) {
+            Log.w(TAG, "target page gone noteId=$noteId branchId=$branchId pageId=$pageId pageIndex=$pageIndex")
+            return null
+        }
+        val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
+        val nextId = allocateImageObjectId(noteId, (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
+        val targetFileName = imageAssetsDir.uniqueFileName("image_${UUID.randomUUID()}.${staged.extension}")
+        val target = File(imageAssetsDir, targetFileName)
+        val targetSize = sharedContentStore.fitImageSize(
+            intrinsicWidth = staged.intrinsicWidth,
+            intrinsicHeight = staged.intrinsicHeight,
+            pageWidthPx = pageWidthPx,
+            pageHeightPx = pageHeightPx,
+        )
+        val imageObject = ImageObjectData(
+            id = nextId,
+            pageIndex = page.pageIndex,
+            pageId = page.pageId,
+            sourcePath = "images/$targetFileName",
+            xOnPage = ((pageWidthPx - targetSize.first) * 0.5f).coerceAtLeast(0f),
+            yOnPage = ((pageHeightPx - targetSize.second) * 0.5f).coerceAtLeast(0f),
+            width = targetSize.first,
+            height = targetSize.second,
+            intrinsicWidth = staged.intrinsicWidth,
+            intrinsicHeight = staged.intrinsicHeight,
+        ).let { imported ->
+            if (placement == null) imported else imported.copy(
+                width = placement.width,
+                height = placement.height,
+                rotationDegrees = placement.rotationDegrees,
+                crop = placement.crop,
+            )
+        }
+        val centeredImageObject = imageObject.copy(
+            xOnPage = ((centerXOnPage ?: pageWidthPx * 0.5f) - imageObject.width * 0.5f)
+                .coerceIn(0f, (pageWidthPx - imageObject.width).coerceAtLeast(0f)),
+            yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - imageObject.height * 0.5f)
+                .coerceIn(0f, (pageHeightPx - imageObject.height).coerceAtLeast(0f)),
+        )
+        try {
+            // Inside the try: publish can fail after its rename (the directory fsync), and the
+            // published file is then the one to delete; StagedImage.close keeps a published file.
+            staged.asset.publish(target)
+            imageBranchStore.writeImageObjects(
+                noteId,
+                branchId,
+                (existingObjects + centeredImageObject).normalizedImageObjects(),
+            )
+        } catch (error: Throwable) {
+            if (staged.asset.published != null) {
+                // The snapshot write can fail after its own rename; only then is the asset referenced.
+                val referenced = runCatching {
+                    imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
+                }.getOrDefault(true)
+                if (!referenced) target.delete()
+            }
+            throw error
+        }
+        Log.d(
+            TAG,
+            "success noteId=$noteId branchId=$branchId path=${centeredImageObject.sourcePath} page=${centeredImageObject.pageIndex} size=${centeredImageObject.width}x${centeredImageObject.height}",
+        )
+        return ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath)
+    }
+
+    /** [stage] and [commitLocked] in one go, for callers that serialize writers themselves (tests). */
     suspend fun import(
         noteId: Long,
         branchId: String,
@@ -44,125 +175,20 @@ internal class ImageImportService(
         centerYOnPage: Float? = null,
         assetPolicy: ImageImportAssetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE,
         placement: ImageObjectData? = null,
-    ): ImageImportResult? = withContext(Dispatchers.IO) {
-        if (pageWidthPx <= 0f || pageHeightPx <= 0f) return@withContext null
-        val sourceExtension = sharedContentStore.resolveSupportedImageExtension(sourceUri)
-        if (assetPolicy == ImageImportAssetPolicy.PRESERVE_SOURCE && sourceExtension == null) {
-            Log.w(
-                TAG,
-                "unsupported source uri=$sourceUri type=${applicationContext.contentResolver.getType(sourceUri)}",
-            )
-            return@withContext null
-        }
-        val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
-        val extension = if (assetPolicy == ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP) "webp" else requireNotNull(sourceExtension)
-        val targetFileName = imageAssetsDir.uniqueFileName("image_${UUID.randomUUID()}.$extension")
-        val targetFile = File(imageAssetsDir, targetFileName)
-        try {
-            if (!materializeAsset(sourceUri, targetFile, noteId, assetPolicy)) return@withContext null
-
-            val dimensions = sharedContentStore.readBitmapDimensions(targetFile)
-                ?: run {
-                    Log.w(TAG, "unable to decode bounds file=${targetFile.absolutePath}")
-                    targetFile.delete()
-                    return@withContext null
-                }
-            val branches = branchStore.ensureBranches(noteId)
-            val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
-            val nextId = allocateImageObjectId(noteId, (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L)
-            val targetSize = sharedContentStore.fitImageSize(
-                intrinsicWidth = dimensions.first,
-                intrinsicHeight = dimensions.second,
-                pageWidthPx = pageWidthPx,
-                pageHeightPx = pageHeightPx,
-            )
-            val resolvedPageId = pageId
-                ?: branchPageContentStore.loadPageContents(noteId, branchId).getOrNull(pageIndex)?.pageId
-                ?: 0L
-            val imageObject = ImageObjectData(
-                id = nextId,
-                pageIndex = pageIndex.coerceAtLeast(0),
-                pageId = resolvedPageId,
-                sourcePath = "images/$targetFileName",
-                xOnPage = ((pageWidthPx - targetSize.first) * 0.5f).coerceAtLeast(0f),
-                yOnPage = ((pageHeightPx - targetSize.second) * 0.5f).coerceAtLeast(0f),
-                width = targetSize.first,
-                height = targetSize.second,
-                intrinsicWidth = dimensions.first,
-                intrinsicHeight = dimensions.second,
-            ).let { imported ->
-                if (placement == null) imported else imported.copy(
-                    width = placement.width,
-                    height = placement.height,
-                    rotationDegrees = placement.rotationDegrees,
-                    crop = placement.crop,
-                )
-            }
-            val centeredImageObject = imageObject.copy(
-                xOnPage = ((centerXOnPage ?: pageWidthPx * 0.5f) - imageObject.width * 0.5f)
-                    .coerceIn(0f, (pageWidthPx - imageObject.width).coerceAtLeast(0f)),
-                yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - imageObject.height * 0.5f)
-                    .coerceIn(0f, (pageHeightPx - imageObject.height).coerceAtLeast(0f)),
-            )
-            try {
-                imageBranchStore.writeImageObjects(
-                    noteId,
-                    branchId,
-                    (existingObjects + centeredImageObject).normalizedImageObjects(),
-                )
-            } catch (error: Throwable) {
-                targetFile.delete()
-                throw error
-            }
-            Log.d(
-                TAG,
-                "success noteId=$noteId branchId=$branchId path=${centeredImageObject.sourcePath} page=${centeredImageObject.pageIndex} size=${centeredImageObject.width}x${centeredImageObject.height}",
-            )
-            ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath)
-        } catch (error: Throwable) {
-            targetFile.delete()
-            throw error
+    ): ImageImportResult? {
+        if (!isValidPageSize(pageWidthPx, pageHeightPx)) return null
+        return stage(noteId, sourceUri, assetPolicy)?.use { staged ->
+            commitLocked(staged, branchId, pageIndex, pageWidthPx, pageHeightPx, pageId, centerXOnPage, centerYOnPage, placement)
         }
     }
 
-    private suspend fun materializeAsset(
-        sourceUri: Uri,
-        targetFile: File,
-        noteId: Long,
-        policy: ImageImportAssetPolicy,
-    ): Boolean {
-        if (policy == ImageImportAssetPolicy.PRESERVE_SOURCE) {
-            return copySource(sourceUri, targetFile, noteId)
-        }
-        if (tryLinkTrustedImmutableSource(sourceUri, targetFile, noteId)) {
-            return true
-        }
-        return writeLosslessWebp(sourceUri, targetFile, noteId)
-    }
-
-    private fun tryLinkTrustedImmutableSource(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
-        if (sourceUri.scheme != "file") return false
-        val source = sourceUri.path?.let(::File) ?: return false
-        return try {
-            val canonicalSource = source.canonicalFile
-            val trustedImagesDir = fileStore.imageAssetsDir(noteId).canonicalFile
-            if (!canonicalSource.isFile || canonicalSource.parentFile != trustedImagesDir || canonicalSource.extension.lowercase() != "webp") return false
-            Os.link(canonicalSource.absolutePath, targetFile.absolutePath)
-            true
-        } catch (_: Throwable) {
-            targetFile.delete()
-            false
-        }
-    }
-
-    private suspend fun writeLosslessWebp(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
+    private suspend fun stageLosslessWebp(sourceUri: Uri, directory: File, noteId: Long): StagedAsset? {
+        val job = coroutineContext[Job] ?: return null
         var bitmap: Bitmap? = null
-        val temporaryFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         return try {
-            val job = coroutineContext[Job] ?: return false
             val bounds = applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                 decodeBounds(input, job)
-            } ?: return false
+            } ?: return null
             val options = BitmapFactory.Options().apply {
                 inSampleSize = sampleSizeFor(bounds.first, bounds.second)
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -170,71 +196,24 @@ internal class ImageImportService(
             job.ensureActive()
             val decodedBitmap = applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
                 BitmapFactory.decodeStream(CancellableInputStream(input, job), null, options)
-            } ?: return false
+            } ?: return null
             bitmap = decodedBitmap
             job.ensureActive()
-            if (temporaryFile.exists() && !temporaryFile.delete()) return false
-            if (!temporaryFile.createNewFile()) return false
             val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Bitmap.CompressFormat.WEBP_LOSSLESS
             } else {
                 @Suppress("DEPRECATION")
                 Bitmap.CompressFormat.WEBP
             }
-            val written = FileOutputStream(temporaryFile).use { output ->
-                decodedBitmap.compress(format, 100, CancellableOutputStream(output, job))
-            }
-            job.ensureActive()
-            if (!written || sharedContentStore.readBitmapDimensions(temporaryFile) == null) {
-                temporaryFile.delete()
-                false
-            } else if (!temporaryFile.renameTo(targetFile)) {
-                temporaryFile.delete()
-                false
-            } else {
-                true
-            }
+            stageAsset(directory) { output -> decodedBitmap.compress(format, 100, CancellableOutputStream(output, job)) }
         } catch (error: Throwable) {
-            temporaryFile.delete()
-            targetFile.delete()
+            // Throwable, as before PR7: decoding a large bitmap can fail with OutOfMemoryError,
+            // which means "cannot import this image". stageAsset has already removed its file.
             if (error is CancellationException) throw error
             Log.e(TAG, "failed to encode clipboard image noteId=$noteId", error)
-            false
+            null
         } finally {
             bitmap?.recycle()
-        }
-    }
-
-    private suspend fun copySource(sourceUri: Uri, targetFile: File, noteId: Long): Boolean {
-        return try {
-            val job = coroutineContext[Job] ?: return false
-            if (!targetFile.createNewFile()) {
-                Log.w(TAG, "refused existing immutable target file=${targetFile.absolutePath}")
-                false
-            } else {
-                val copied = applicationContext.contentResolver.openInputStream(sourceUri)?.use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buffer = ByteArray(COPY_BUFFER_SIZE)
-                        while (true) {
-                            job.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                    true
-                } ?: false
-                if (!copied) {
-                    Log.w(TAG, "cannot open input stream uri=$sourceUri")
-                    targetFile.delete()
-                }
-                copied
-            }
-        } catch (error: Throwable) {
-            targetFile.delete()
-            if (error is CancellationException) throw error
-            Log.e(TAG, "failed during file copy noteId=$noteId", error)
-            false
         }
     }
 
@@ -252,35 +231,10 @@ internal class ImageImportService(
         return sample
     }
 
-    private class CancellableInputStream(private val delegate: InputStream, private val job: Job) : InputStream() {
-        override fun read(): Int {
-            job.ensureActive()
-            return delegate.read()
-        }
+    companion object {
+        private const val TAG = "ImageImportService"
+        private const val MAX_DECODE_PIXELS = 8_000_000L // 32 MiB at four bytes per pixel.
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            job.ensureActive()
-            return delegate.read(buffer, offset, length)
-        }
-
-        override fun close() = delegate.close()
-    }
-
-    private class CancellableOutputStream(output: java.io.OutputStream, private val job: Job) : FilterOutputStream(output) {
-        override fun write(value: Int) {
-            job.ensureActive()
-            super.write(value)
-        }
-
-        override fun write(buffer: ByteArray, offset: Int, length: Int) {
-            job.ensureActive()
-            out.write(buffer, offset, length)
-        }
-    }
-
-    private companion object {
-        const val TAG = "ImageImportService"
-        const val MAX_DECODE_PIXELS = 8_000_000L // 32 MiB at four bytes per pixel.
-        const val COPY_BUFFER_SIZE = 32 * 1024
+        fun isValidPageSize(pageWidthPx: Float, pageHeightPx: Float): Boolean = pageWidthPx > 0f && pageHeightPx > 0f
     }
 }

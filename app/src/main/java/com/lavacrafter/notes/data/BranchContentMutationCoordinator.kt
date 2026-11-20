@@ -76,6 +76,18 @@ internal class BranchContentMutationCoordinator(
         return math.readWidgets(noteId, branchId).mapNotNull(resolver::resolve).groupBy { requireNotNull(it.notePageId) }
     }
 
+    /**
+     * True when a stroke, image or math widget of [branchId] belongs to [pageId] as
+     * [loadAndReconcile] would assign it. Reads only: no orphan is quarantined and nothing is
+     * rewritten, so a caller may ask before it starts a mirrored mutation (#141 PR7).
+     */
+    fun pageHasContent(noteId: Long, branchId: String, pageId: Long): Boolean {
+        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
+        return strokes.readMergedStrokeData(noteId, branchId).values.any { resolver.resolve(it)?.pageId == pageId } ||
+            images.readImageObjects(noteId, branchId).any { resolver.resolve(it)?.pageId == pageId } ||
+            math.readWidgets(noteId, branchId).any { resolver.resolve(it)?.notePageId == pageId }
+    }
+
     /** Assigns content to a page of [pageList] (in order; indexes are derived) or to none. */
     private class PageResolver(pageList: List<PageContentData>) {
         private val pageIds = pageList.map(PageContentData::pageId)

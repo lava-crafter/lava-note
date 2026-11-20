@@ -120,6 +120,39 @@ class StorageBaselineDeviceTest {
         return file
     }
 
+    /**
+     * #141 PR7: a [pages]-page PDF whose first pages carry incompressible noise, so the file is about
+     * [targetBytes] and copying it costs what a large scanned PDF costs. Built once per run.
+     */
+    private fun largePdf(pages: Int, targetBytes: Long): File {
+        val file = File(context.cacheDir, "baseline-large-$pages.pdf")
+        if (file.isFile && file.length() >= targetBytes) return file
+        val random = java.util.Random(7)
+        val side = 2000
+        val noise = IntArray(side * side)
+        val document = PdfDocument()
+        try {
+            var noisePages = 0
+            repeat(pages) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(612, 792, index + 1).create())
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                // Opaque RGB noise: about 12 MB a page after compression; enough pages to reach the target.
+                if (noisePages * 12_000_000L < targetBytes) {
+                    for (i in noise.indices) noise[i] = random.nextInt() or (0xFF shl 24)
+                    val bitmap = Bitmap.createBitmap(noise, side, side, Bitmap.Config.ARGB_8888)
+                    page.canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, 612, 792), null)
+                    bitmap.recycle()
+                    noisePages += 1
+                }
+                document.finishPage(page)
+            }
+            file.outputStream().use(document::writeTo)
+        } finally {
+            document.close()
+        }
+        return file
+    }
+
     private suspend fun materializeAll(repo: NoteContentRepository, noteId: Long): String {
         val session = repo.openDocumentSession(noteId, branch)
         return try {
@@ -335,6 +368,29 @@ class StorageBaselineDeviceTest {
                     assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
                 )
             }
+            // #141 PR7: a large source shows whether the copy holds the note lock.
+            val large = largePdf(100, LARGE_PDF_BYTES)
+            emit("fixture", "name" to "import-pdf-large", "bytes" to large.length())
+            measure("import-pdf-large", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {
+                repository.importPdf(noteId, branch, Uri.fromFile(large), insertAtPageIndex = 0)
+            }
+            current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }.forEach { repository.deletePage(noteId, branch, it) }
+            // #141 PR7 (F2): the library flow on a note just created, as LibraryPdfImportCoordinator runs it.
+            val libraryGateway = com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway(
+                branchGateway = repository,
+                assetImportService = repository,
+                pageOperations = repository,
+                previewOperations = repository,
+            )
+            val librarySource = pdf(20)
+            val libraryNotes = List(3) { System.nanoTime() and Long.MAX_VALUE }.onEach { noteIds += it }
+            // As LibraryRepository.createNote does before the import: one blank page 0 (outside the timing).
+            libraryNotes.forEach { PageMetadataStore(fileStore).initializeNote(it, NotePageDefaults()) }
+            measure("library-import-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                val created = libraryNotes[r]
+                val createdBranch = requireNotNull(libraryGateway.activeBranchId(created))
+                requireNotNull(libraryGateway.importPdf(created, createdBranch, Uri.fromFile(librarySource)))
+            }
             // #141 PR4: a backup or a note copy holds the note's lock only for the capture. Keep a
             // 100-page PDF in the note so its largest file is an asset.
             repository.importPdf(noteId, branch, Uri.fromFile(pdf(100)), insertAtPageIndex = null)
@@ -390,5 +446,6 @@ class StorageBaselineDeviceTest {
     private companion object {
         const val TAG = "STORAGE_BASELINE"
         const val LOG_CHUNK = 3000
+        const val LARGE_PDF_BYTES = 64L * 1024 * 1024
     }
 }
