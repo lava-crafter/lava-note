@@ -265,6 +265,7 @@ class HistoryEditCostActivity : Activity() {
                 put("prepareFirstSequence", s.prepareFirstSequence); put("prepareLastSequence", s.prepareLastSequence)
                 put("prepareFirstRevision", s.prepareFirstRevision); put("prepareLastRevision", s.prepareLastRevision)
                 put("prepareRevisionChangeCount", s.prepareRevisionChangeCount)
+                put("confirmationPlanDrawMissCount", s.confirmationPlanDrawMissCount)
             }
         } }))
         put("frames", org.json.JSONArray(frameRecords().map { f -> JSONObject().apply {

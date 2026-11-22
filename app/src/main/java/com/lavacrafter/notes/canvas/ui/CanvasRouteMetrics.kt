@@ -40,31 +40,56 @@ internal data class CanvasRouteMetrics(
             currentCanvasScale: Float,
             topAnchorY: Float,
         ): CanvasRouteMetrics {
-            val minCanvasScale = pageLayout
-                ?.minScaleToFit(viewportWidth, viewportHeight, topAnchorY)
-                ?.coerceAtLeast(0.1f)
-                ?: 1f
-            val pageCount = pageLayout?.pageCount ?: 0
+            val viewportRect = viewportRect(
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                screenOriginDocumentX = screenOriginDocumentX,
+                screenOriginDocumentY = screenOriginDocumentY,
+                viewportScale = viewportScale,
+            )
+            return CanvasRouteMetrics(
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                topAnchorY = topAnchorY,
+                minCanvasScale = minCanvasScale(pageLayout, viewportWidth, viewportHeight, topAnchorY),
+                pageCount = pageLayout?.pageCount ?: 0,
+                currentPageIndex = currentPageIndex(pageLayout, viewportRect),
+                currentScale = currentCanvasScale,
+                viewportRect = viewportRect,
+            )
+        }
+
+        // The parts below are also read one by one by the route content (Phase 9B record §19): the ones that do not
+        // depend on the viewport position are computed while composing, the others as derived states.
+        fun minCanvasScale(
+            pageLayout: PageLayout?,
+            viewportWidth: Float,
+            viewportHeight: Float,
+            topAnchorY: Float,
+        ): Float = pageLayout
+            ?.minScaleToFit(viewportWidth, viewportHeight, topAnchorY)
+            ?.coerceAtLeast(0.1f)
+            ?: 1f
+
+        fun viewportRect(
+            viewportWidth: Float,
+            viewportHeight: Float,
+            screenOriginDocumentX: Double,
+            screenOriginDocumentY: Double,
+            viewportScale: Float,
+        ): RectF {
             val safeScale = viewportScale.coerceAtLeast(0.001f)
             val visibleWidth = viewportWidth / safeScale
             val visibleHeight = viewportHeight / safeScale
-            val viewportRect = RectF(
+            return RectF(
                 screenOriginDocumentX.toFloat(),
                 screenOriginDocumentY.toFloat(),
                 (screenOriginDocumentX + visibleWidth.toDouble()).toFloat(),
                 (screenOriginDocumentY + visibleHeight.toDouble()).toFloat(),
             )
-            val currentPageIndex = pageLayout?.nearestPageSpecForCanvasY(viewportRect.centerY())?.index ?: 0
-            return CanvasRouteMetrics(
-                viewportWidth = viewportWidth,
-                viewportHeight = viewportHeight,
-                topAnchorY = topAnchorY,
-                minCanvasScale = minCanvasScale,
-                pageCount = pageCount,
-                currentPageIndex = currentPageIndex,
-                currentScale = currentCanvasScale,
-                viewportRect = viewportRect,
-            )
         }
+
+        fun currentPageIndex(pageLayout: PageLayout?, viewportRect: RectF): Int =
+            pageLayout?.nearestPageSpecForCanvasY(viewportRect.centerY())?.index ?: 0
     }
 }

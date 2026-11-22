@@ -222,9 +222,12 @@ internal class PdfRenderCoordinator(
                 memoryConsumer?.cancelWaitingReservation()
                 presentationGeneration += 1L
             }
-            demand.requestsByKey.values.distinctBy { it.key.identity }.forEach { request ->
-                request.pageRect?.let { rect ->
-                    highCache.invalidateGeometry(request.key.identity, rect)
+            // Profile-only slice (Phase 9B stage B): the per-demand cost of this scan, before deciding on an early return.
+            com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:pdf-invalidate-geometry") {
+                demand.requestsByKey.values.distinctBy { it.key.identity }.forEach { request ->
+                    request.pageRect?.let { rect ->
+                        highCache.invalidateGeometry(request.key.identity, rect)
+                    }
                 }
             }
             probe.demand(demand.revision)

@@ -150,6 +150,9 @@ internal open class PdfBitmapCache<K : PdfHighTileKey>(
         val invalid = synchronized(lock) {
             byPage[identity].orEmpty().values.filter { it.pageRect != pageRect }.mapTo(hashSetOf()) { it.key }
         }
+        // The usual case: nothing of this page changed geometry. invalidate() would still test every entry of every
+        // page under the lock, once per page of every demand.
+        if (invalid.isEmpty()) return
         invalidate { it in invalid }
     }
 

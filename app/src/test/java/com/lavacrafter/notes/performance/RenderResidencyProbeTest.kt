@@ -93,6 +93,22 @@ class RenderResidencyProbeTest {
     }
 
     @Test
+    fun finishCountsMeasurementCostOnceAndLeavesTheLazyProviderToReportItsOwn() {
+        val full = QualityRect(0.0, 0.0, 10.0, 10.0)
+        val collector = LayerQualityCollector("ink", full, 1.0)
+        // The provider reports its own cost (scene-content-bounds); it must not also land in draw-measurement.
+        collector.requiredLazy {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20))
+            listOf(full)
+        }
+        collector.draw(full, 1.0)
+        val quality = collector.finish()
+        assertEquals(100.0, quality.requiredArea, 0.0)
+        assertTrue("collector cost ${collector.measurementNanos} includes the provider",
+            collector.measurementNanos < 20_000_000L)
+    }
+
+    @Test
     fun aFrameCollectorKeepsABoundedListButCountsEveryMissingTarget() {
         val collector = LayerQualityCollector("pdf", QualityRect(0.0, 0.0, 10.0, 10.0), 1.0)
         collector.required(listOf(QualityRect(0.0, 0.0, 10.0, 10.0)))

@@ -90,12 +90,18 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         recordSettled(fixture, testId, settled, fastRevision, tapStopAt)
         // A completion redraw can publish later revisions/generations of the same stopped
         // viewport. The newer exact-HIGH draw may reuse tiles rasterized by the stop demand.
+        // The visible tiles may also have been rasterized under the last motion demand, just
+        // before the stop demand was published; completion evidence is only recorded under the
+        // then-current revision, so none exists for the stop revision although the stopped view is
+        // exact HIGH. The requirement here is the stopped view catching up, so evidence is optional
+        // (record 9B §21.7); the thumb-release case keeps it to prove a cold raster.
         val complete = awaitHighComplete(
             opened.noteId,
             settled,
             notBeforeUptimeMs = tapStopAt,
             completionNotBeforeUptimeMs = tapStopAt,
             completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+            requireCompletionEvidence = false,
         )
         assertExactHighConvergence(complete)
         record(
@@ -283,12 +289,16 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
             settledPublishedAt - flingReleasedAt in 0L..STOP_CONVERGENCE_TIMEOUT_MS,
         )
         recordSettled(fixture, testId, settled, fastRevision, flingReleasedAt)
+        // Tiles of the stopping pages are usually rasterized during the deceleration, under demand
+        // revisions that were already superseded when they completed, so no completion evidence is
+        // recorded for them; the stopped view is still exact HIGH. See the tap-stop case.
         val complete = awaitHighComplete(
             opened.noteId,
             settled,
             notBeforeUptimeMs = flingReleasedAt,
             completionNotBeforeUptimeMs = flingReleasedAt,
             completionPolicy = HighCompletionPolicy.POST_STOP_GENERATION_REVISION_RANGE,
+            requireCompletionEvidence = false,
         )
         assertExactHighConvergence(complete)
         record(
@@ -504,6 +514,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         completionPolicy: HighCompletionPolicy = HighCompletionPolicy.SAME_REVISION,
         completionNotBeforeUptimeMs: Long = notBeforeUptimeMs,
         minimumCompletionRevision: Long? = null,
+        requireCompletionEvidence: Boolean = true,
     ): List<PdfRenderDebugSnapshot> {
         var result = emptyList<PdfRenderDebugSnapshot>()
         require(settled.isNotEmpty()) { "A non-empty stop snapshot is required for HIGH convergence" }
@@ -548,7 +559,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                     val expectedPages = snapshots.mapNotNull(PdfRenderDebugSnapshot::pageIndex).toSet()
                     expectedPages.isNotEmpty() &&
                         snapshots.all(::isExactHighConverged) &&
-                        visibleHighCompletions.any { completion ->
+                        (!requireCompletionEvidence || visibleHighCompletions.any { completion ->
                             completionPolicy.matches(
                                 completionRevision = completion.demandRevision,
                                 minimumRevision = completionRevisionFloor,
@@ -561,7 +572,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
                                     generation,
                                 ) &&
                                 completion.pageIndex in expectedPages
-                        }
+                        })
                 }
                 .orEmpty()
                 result.isNotEmpty()

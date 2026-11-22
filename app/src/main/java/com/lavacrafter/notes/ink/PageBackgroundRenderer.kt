@@ -199,6 +199,11 @@ class PageBackgroundRenderer internal constructor(
     internal fun setMeasurementOwner(ownerId: String) { pdfCoordinator?.setMeasurementOwner(ownerId) }
     internal fun populateMeasurementCapacity(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
                                               state: InkHistoryRenderState) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-capacity") { populateMeasurementCapacityTraced(collector, state) }
+    }
+
+    private fun populateMeasurementCapacityTraced(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
+                                                  state: InkHistoryRenderState) {
         val started = SystemClock.elapsedRealtimeNanos()
         val coordinator = pdfCoordinator ?: return
         val snapshot = coordinator.snapshot()
@@ -857,14 +862,30 @@ class PageBackgroundRenderer internal constructor(
             }
 
             val claimed = mutableListOf<PdfPageTileRect>()
+            // Debug diagnostics only (9B record §23): why a settled draw presents fewer exact tiles than its plan.
+            val drawTrace = if (pdfDiagnosticsEnabled && exactPlan && plan.motionState == PdfViewportMotionState.SETTLED) {
+                ArrayList<String>(coverage.size)
+            } else null
             coverage.forEach { snapshot ->
-                val rect = PdfTilePlanner.tileRect(plan.pageRectLocal, snapshot.key) ?: return@forEach
+                val rect = PdfTilePlanner.tileRect(plan.pageRectLocal, snapshot.key)
+                if (rect == null) {
+                    drawTrace?.add("${pdfDiagnosticKey(snapshot.key)}:no-tile-rect")
+                    return@forEach
+                }
+                lastPdfBitmapDrawReason = null
                 val regions = drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, rect, state, canonicalPageRect, outerClip, claimed)
+                drawTrace?.add("${pdfDiagnosticKey(snapshot.key)}@${snapshot.renderScale}" +
+                    "${if (snapshot.key in plan.targetVisibleTileKeys) "T" else "-"}:" +
+                    "${lastPdfBitmapDrawReason ?: "?"}/${regions.size}")
                 if (regions.isNotEmpty()) {
                     successfulDraws += PdfRenderCoordinator.PresentationDraw(snapshot.key, regions)
                     if (snapshot.key in plan.targetVisibleTileKeys) highDrawCount += 1
                 }
                 claimed += rect
+            }
+            if (drawTrace != null && highDrawCount < plan.targetTiles.size) {
+                logPdfDrawShortfall(canvas, noteId, pageIndex, plan, highDrawCount, drawTrace, pageRect, visibleRect,
+                    outerClip, coverage.size)
             }
             coordinator.acknowledgePresentationRegions(token, successfulDraws)
             if (publishedPdfDrawPlans !== publishedPlans) {
@@ -914,7 +935,8 @@ class PageBackgroundRenderer internal constructor(
                             scale + 1e-6 >= state.viewportTransform.safeScale } == true }
                     }
                     val missing = plan.targetVisibleTileKeys.filter { it !in drawnAtTarget }
-                    collector.missingTargets(coordinator.measurementKeyStates(missing).map { it + ("pageIndex" to pageIndex) },
+                    collector.missingTargets(com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-missing-targets") {
+                        coordinator.measurementKeyStates(missing) }.map { it + ("pageIndex" to pageIndex) },
                         missing.size)
                 }
             }
@@ -943,6 +965,37 @@ class PageBackgroundRenderer internal constructor(
             drawnBucket = null,
             visibleTiles = maxOf(1, plan?.targetTiles?.size ?: 0),
             drawnTiles = 0,
+        )
+    }
+
+    /** Debug diagnostics only: outcome of the last [drawPdfBitmap] call on the UI thread (9B record §23). */
+    private var lastPdfBitmapDrawReason: String? = null
+
+    private fun pdfDiagnosticKey(key: PdfHighTileKey): String =
+        "p${key.identity.pageIndex}b${key.scaleBucketId.scalePermille}x${key.tileX}y${key.tileY}"
+
+    private fun logPdfDrawShortfall(
+        canvas: Canvas,
+        noteId: Long,
+        pageIndex: Int,
+        plan: PdfDrawPlan,
+        highDrawCount: Int,
+        drawTrace: List<String>,
+        pageRect: RectF,
+        visibleRect: RectF,
+        outerClip: QualityRect?,
+        coverageSize: Int,
+    ) {
+        val deviceClip = android.graphics.Rect()
+        val hasClip = canvas.getClipBounds(deviceClip)
+        Log.w(
+            TAG,
+            "pdfDrawShortfall noteId=$noteId page=$pageIndex gen=${plan.viewportGeneration} rev=${plan.demandRevision} " +
+                "uptimeNanos=${SystemClock.uptimeNanos()} canvas=${System.identityHashCode(canvas)} " +
+                "hw=${canvas.isHardwareAccelerated} drawnExact=$highDrawCount/${plan.targetTiles.size} " +
+                "targets=${plan.targetTiles.map { pdfDiagnosticKey(it.key) }} coverage=$coverageSize " +
+                "tiles=$drawTrace pageRect=$pageRect visibleRect=$visibleRect outerClip=$outerClip " +
+                "localClip=${if (hasClip) deviceClip.toShortString() else "none"}",
         )
     }
 
@@ -981,14 +1034,25 @@ class PageBackgroundRenderer internal constructor(
                                outerClip: QualityRect?,
                                 excluded: List<PdfPageTileRect>): List<QualityRect> {
         val destination = RectF(coreRect)
-        if (!destination.intersect(visibleRect) || !destination.intersect(bitmapRect)) return emptyList()
+        if (!destination.intersect(visibleRect)) {
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "outside-visible"
+            return emptyList()
+        }
+        if (!destination.intersect(bitmapRect)) {
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "outside-bitmap"
+            return emptyList()
+        }
         val regions = pdfClippedDrawRegions(outerClip, destination, pageRect, excluded)
         val save = canvas.save()
         try {
             canvas.clipRect(destination)
             excluded.forEach { canvas.clipOutRect(RectF(pageRect.left + it.left, pageRect.top + it.top,
                 pageRect.left + it.right, pageRect.top + it.bottom)) }
-            if (canvas.quickReject(destination)) return emptyList()
+            if (canvas.quickReject(destination)) {
+                if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "quick-reject"
+                return emptyList()
+            }
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = if (regions.isEmpty()) "drawn-no-region" else "drawn"
             canvas.drawBitmap(snapshot.bitmap, null, bitmapRect, bitmapPaint)
             regions.forEach { region ->
                 state.qualityCollector?.draw(QualityRect(region.left + documentPageRect.left,

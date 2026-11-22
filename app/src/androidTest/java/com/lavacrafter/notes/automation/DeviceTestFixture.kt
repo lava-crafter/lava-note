@@ -125,6 +125,11 @@ class DeviceTestFixture(
         branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).size
     }
 
+    /** Page ids in page order. */
+    fun pageIds(noteId: Long): List<Long> = runBlocking {
+        branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).sortedBy { it.pageIndex }.map { it.pageId }
+    }
+
     fun imageObjects(noteId: Long): List<ImageObjectData> = runBlocking {
         ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
     }

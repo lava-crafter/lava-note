@@ -126,17 +126,30 @@ internal class BaseHighInkHistoryRenderer(
     private var successfulPresentationDraws: MutableList<HistoryRenderCoordinator.PresentationDraw>? = null
     private var pendingPlanRebuildCount = 0
     private var activeDrawViewport: HistoryRect? = null
+    /**
+     * The strokes a bitmap shows in its core outside [excluded] (inside [included], when given). Deliberately not
+     * scoped to a viewport: the draw confirms a candidate only if the canvas clip (core minus exclusions, inside the
+     * view) does not reject it, so the same plan serves every frame of a pan over the same tiles (PR-8B review R2).
+     */
     private data class ConfirmationPlan(
         val snapshot: HistoryBitmapSnapshot<*>, val pageIdentity: HistoryPageIdentity,
-        val viewport: HistoryRect, val excluded: List<HistoryRect>, val included: List<HistoryRect>?,
+        val excluded: List<HistoryRect>, val included: List<HistoryRect>?,
         val candidates: List<HistoryVectorCandidate>,
     )
     private data class ConfirmationKey(val key: HistoryRasterKey, val insideDirty: Boolean)
     private val confirmationPlans = LinkedHashMap<ConfirmationKey, ConfirmationPlan>()
+    /** Tests only: the prepared confirmation plans, compared by identity to see what a prepare rebuilt. */
+    internal fun confirmationPlansForTest(): List<Any> = confirmationPlans.values.toList()
     private var preparedInkTileCount = 0
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
-    private var measuredBoundsIdentity: HistoryContentIdentity? = null
-    private var measuredBoundsByPage: Map<Long, List<QualityRect>?> = emptyMap()
+    /** Measurement-only content bounds of one page; [chunks] are the stroke blocks they were built from. */
+    private class MeasuredPageBounds(
+        val documentRect: HistoryRect,
+        val chunks: List<List<HistoryStrokeSnapshot>>,
+        val chunkRects: List<List<QualityRect>?>,
+        val rects: List<QualityRect>?,
+    )
+    private val measuredBoundsByPage = HashMap<Long, MeasuredPageBounds>()
     private var activeQualityCollector: LayerQualityCollector? = null
 
     override fun measurementDemandRevision(): Long = demand?.revision ?: 0L
@@ -407,9 +420,17 @@ internal class BaseHighInkHistoryRenderer(
             }
         }
         // Confirmation records are scoped to this region plan, not every tile that once appeared
-        // in the viewport. A replaced region must shed both its candidates and its old records.
-        if (previous != preparedVectors) confirmationPlans.clear()
-        else confirmationPlans.entries.removeIf { (_, plan) -> plan.pageIdentity !in preparedVectors || plan.viewport != viewport }
+        // in the viewport. A replaced region (new dirty or append set) must shed both its candidates and its old
+        // records. A viewport-only change keeps them: confirmation plans span the bitmap core, not the viewport, and
+        // confirmationPlan() still checks snapshot, page, exclusions and inclusions before reusing one. Comparing the
+        // vector plans themselves cleared on every pan frame, since a new viewport builds new plan instances
+        // (PR-9B review).
+        val regionReplaced = preparedVectors.any { (identity, plan) ->
+            val old = previous[identity]
+            old != null && old !== plan && (old.dirtyRects != plan.dirtyRects || old.appendIds != plan.appendIds)
+        }
+        if (regionReplaced) confirmationPlans.clear()
+        else confirmationPlans.entries.removeIf { (_, plan) -> plan.pageIdentity !in preparedVectors }
         prepareConfirmationPlans(captured, viewport, selected)
         costProbe?.planned(System.nanoTime() - started)
     }
@@ -445,16 +466,17 @@ internal class BaseHighInkHistoryRenderer(
                 ?.let(coordinator::getBase)
             val continuity = coordinator.getContinuityBase(page.identity)
             for (snapshot in listOfNotNull(base, continuity).distinct()) {
-                if (snapshot.isDrawable) confirmationPlan(snapshot, page, viewport, allRects + dirty, null)
+                if (snapshot.isDrawable) confirmationPlan(snapshot, page, allRects + dirty, null)
             }
             if (base?.isDrawable == true && dirty.isNotEmpty() &&
                 base.renderScale + HistoryTileQualityContract.DENSITY_EPSILON >= (demand?.minimumRepairScale ?: 0f)) {
-                confirmationPlan(base, page, viewport, currentRects, dirty)
+                confirmationPlan(base, page, currentRects, dirty)
             }
-            highDraws(current + emptyCurrent, fallback, dirty, page.identity, targetScale = demand?.takeIf {
+            // The viewport being prepared, not the previous one (preparedViewport is assigned after this runs).
+            highDraws(current + emptyCurrent, fallback, dirty, page.identity, viewport, targetScale = demand?.takeIf {
                 presentation.mutationKind == HistoryMutationKind.NONE && it.mutationKind == HistoryMutationKind.NONE
             }?.targetHighBucket?.rasterScale).forEach { draw ->
-                confirmationPlan(draw.snapshot, page, viewport, draw.excluded, null)
+                confirmationPlan(draw.snapshot, page, draw.excluded, null)
             }
         }
     }
@@ -481,7 +503,7 @@ internal class BaseHighInkHistoryRenderer(
         pendingPlanRebuildCount = 0
         activeDrawViewport = state.viewportRect?.let(HistoryRect::from)
         activeQualityCollector = state.qualityCollector
-        state.qualityCollector?.let { collector ->
+        state.qualityCollector?.let { collector -> com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-capacity") {
             val started = android.os.SystemClock.elapsedRealtimeNanos()
             val snapshot = coordinator.snapshot()
             val layout = state.pageLayout
@@ -504,7 +526,7 @@ internal class BaseHighInkHistoryRenderer(
                 pages, collector.viewport, maxOf(collector.liveScale, demand?.targetHighBucket?.rasterScale?.toDouble() ?: collector.liveScale),
                 padding = HistoryTilePlanner.HIGH_RENDER_PADDING_PX)
             collector.addMeasurementCost(android.os.SystemClock.elapsedRealtimeNanos() - started)
-        }
+        } }
     }
 
     private fun renderFrame(canvas: Canvas, state: InkHistoryRenderState,
@@ -820,7 +842,7 @@ internal class BaseHighInkHistoryRenderer(
                 val keys = uncommittedTargetKeys.orEmpty()
                 val aheadUnknown = viewportAheadOfPlan && actualVisibleKeys == null
                 collector.missingTargets(
-                    coordinator.measurementKeyStates(keys) +
+                    com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-missing-targets") { coordinator.measurementKeyStates(keys) } +
                         if (aheadUnknown) listOf(mapOf("state" to "viewport-ahead-of-plan-keys-unknown")) else emptyList(),
                     keys.size + if (aheadUnknown) 1 else 0,
                 )
@@ -955,8 +977,7 @@ internal class BaseHighInkHistoryRenderer(
         successfulPresentationDraws = null
         activeQualityCollector = null
         activeDrawViewport = null
-        measuredBoundsIdentity = null
-        measuredBoundsByPage = emptyMap()
+        measuredBoundsByPage.clear()
         vectorRendererCache = null
         constructionTicket?.let { constructionDiagnostic?.rendererClosed(it) }
         constructionTicket = null
@@ -997,23 +1018,44 @@ internal class BaseHighInkHistoryRenderer(
      * Content bounds of the visible pages for the quality denominator. Called when the frame's quality is
      * finished, after the draw stamp: computing them while preparing put several milliseconds of
      * measurement-only work into every edit's response (Phase 8B §9.2).
+     *
+     * Cached per page and, inside a page, per immutable stroke chunk (PR-8B review R1): a content change
+     * rebuilds only the chunks it replaced on the pages now visible, instead of every stroke in the scene.
      */
     private fun measuredRequired(scene: HistoryInkSceneSnapshot, visiblePages: List<HistoryPageSnapshot>): List<QualityRect>? {
-        if (measuredBoundsIdentity != scene.identity) {
-            val started = android.os.SystemClock.elapsedRealtimeNanos()
-            measuredBoundsIdentity = scene.identity
-            measuredBoundsByPage = scene.pages.associate { page ->
-                val rects = page.strokeSequence().map { stroke ->
-                    (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect()
-                }.toList()
-                page.identity.pageId to com.lavacrafter.notes.performance.pageClippedQualityRects(
-                    rects, page.identity.documentRect.toRectF().toQualityRect())
-            }
+        var started = 0L
+        val bounds = visiblePages.map { page ->
+            val chunks = page.chunkedStrokes().chunks
+            val cached = measuredBoundsByPage[page.identity.pageId]
+            if (cached != null && cached.documentRect == page.identity.documentRect && cached.chunks.size == chunks.size &&
+                cached.chunks.indices.all { cached.chunks[it] === chunks[it] }) return@map cached.rects
+            if (started == 0L) started = android.os.SystemClock.elapsedRealtimeNanos()
+            measurePageBounds(page, chunks, cached).also { measuredBoundsByPage[page.identity.pageId] = it }.rects
+        }
+        if (started != 0L) {
+            measuredBoundsByPage.keys.retainAll(scene.pagesById.keys)
             CanvasPerformanceMetrics.measurement?.cost(android.os.SystemClock.elapsedRealtimeNanos() - started,
                 kind = "scene-content-bounds")
         }
-        val bounds = visiblePages.map { measuredBoundsByPage[it.identity.pageId] }
         return if (bounds.any { it == null }) null else bounds.filterNotNull().flatten()
+    }
+
+    private fun measurePageBounds(page: HistoryPageSnapshot, chunks: List<List<HistoryStrokeSnapshot>>,
+                                  previous: MeasuredPageBounds?): MeasuredPageBounds {
+        val pageRect = page.identity.documentRect.toRectF().toQualityRect()
+        val reusable = java.util.IdentityHashMap<List<HistoryStrokeSnapshot>, List<QualityRect>?>()
+        if (previous != null && previous.documentRect == page.identity.documentRect) {
+            previous.chunks.forEachIndexed { index, chunk -> reusable[chunk] = previous.chunkRects[index] }
+        }
+        val chunkRects = chunks.map { chunk ->
+            if (reusable.containsKey(chunk)) reusable[chunk] else com.lavacrafter.notes.performance.pageClippedQualityRects(
+                chunk.map { stroke -> (stroke.documentBounds ?: page.identity.documentRect).toRectF().toQualityRect() },
+                pageRect)
+        }
+        // The union of the chunks' disjoint unions is the page's union; one sweep merges them.
+        val rects = if (!pageRect.valid || chunkRects.any { it == null }) null
+            else com.lavacrafter.notes.performance.disjointQualityRects(chunkRects.flatMap { it.orEmpty() })
+        return MeasuredPageBounds(page.identity.documentRect, chunks, chunkRects, rects)
     }
 
     private fun measuredContentValid(identity: HistoryPageIdentity): Boolean {
@@ -1618,28 +1660,49 @@ internal class BaseHighInkHistoryRenderer(
                                  excluded: List<HistoryRect>, included: List<HistoryRect>?, confirmed: MutableSet<Int>) {
         val started = if (costProbe != null) System.nanoTime() else 0L
         val viewport = activeDrawViewport ?: return
-        val plan = confirmationPlan(snapshot, page, viewport, excluded, included)
+        val plan = confirmationPlan(snapshot, page, excluded, included, drawPath = true)
         costProbe?.let { it.confirmationCandidateCount += plan.candidates.size }
+        // The plan spans the bitmap's whole core (a page BASE: the whole page), so the viewport test comes first:
+        // it is plain arithmetic, while quickReject crosses into native code for every candidate.
         plan.candidates.forEach { candidate ->
-            if (!canvas.quickReject(candidate.bounds)) confirmed += candidate.snapshot.stroke.id
+            val bounds = candidate.bounds
+            if (bounds.left < viewport.right && bounds.right > viewport.left &&
+                bounds.top < viewport.bottom && bounds.bottom > viewport.top &&
+                !canvas.quickReject(bounds)) confirmed += candidate.snapshot.stroke.id
         }
         costProbe?.let { it.confirmationNanos += System.nanoTime() - started }
     }
 
-    private fun confirmationPlan(snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot, viewport: HistoryRect,
-                                 excluded: List<HistoryRect>, included: List<HistoryRect>?): ConfirmationPlan {
+    /**
+     * [drawPath]: called while drawing. A rebuild there is work [prepareConfirmationPlans] should have done
+     * ahead of the draw; it is counted and traced so the draw path's misses can be read (PR-8B review R2).
+     */
+    private fun confirmationPlan(snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot,
+                                 excluded: List<HistoryRect>, included: List<HistoryRect>?,
+                                 drawPath: Boolean = false): ConfirmationPlan {
         val key = ConfirmationKey(snapshot.key, included != null)
         val existing = confirmationPlans[key]
         return existing?.takeIf { it.snapshot === snapshot && it.pageIdentity == page.identity &&
-            it.viewport == viewport && it.excluded == excluded && it.included == included }
-            ?: run {
+            it.excluded == excluded && it.included == included }
+            ?: if (drawPath) {
+                costProbe?.let { it.confirmationPlanDrawMissCount++ }
+                com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:confirmation-plan-draw-miss") {
+                    buildConfirmationPlan(key, snapshot, page, excluded, included)
+                }
+            } else buildConfirmationPlan(key, snapshot, page, excluded, included)
+    }
+
+    private fun buildConfirmationPlan(key: ConfirmationKey, snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot,
+                                      excluded: List<HistoryRect>,
+                                      included: List<HistoryRect>?): ConfirmationPlan {
+        return run {
                 val clips = (included ?: listOf(snapshot.coreDocumentRect)).mapNotNull {
-                    it.intersection(snapshot.coreDocumentRect)?.intersection(viewport)
+                    it.intersection(snapshot.coreDocumentRect)
                 }
                 val remaining = remainingHistoryRects(clips, excluded)
                 val candidates = page.chunkedStrokes().queryRegions(remaining.rects, snapshot.renderedStrokeIds)
                     .map { HistoryVectorCandidate(it, (it.coverageBounds ?: page.identity.documentRect).toRectF()) }
-                ConfirmationPlan(snapshot, page.identity, viewport, excluded, included, candidates).also {
+                ConfirmationPlan(snapshot, page.identity, excluded, included, candidates).also {
                     if (confirmationPlans.size >= MAX_DRAW_LOOKUP_KEYS * 2) {
                         confirmationPlans.remove(confirmationPlans.keys.first())
                     }

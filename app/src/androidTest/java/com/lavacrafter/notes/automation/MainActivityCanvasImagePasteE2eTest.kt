@@ -447,7 +447,7 @@ class MainActivityCanvasImagePasteE2eTest {
         verifyAllResizeHandles(fixture, noteId, resized)
         val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
+        waitForAppImageCopy(fixture.context, clipBeforeCopy)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
         waitForImageCount(fixture, noteId, 2)
         val pasted = fixture.imageObjects(noteId).single { it.id != resized.id }
@@ -818,7 +818,7 @@ class MainActivityCanvasImagePasteE2eTest {
 
         val clipBeforeCopy = currentClipboardUri(fixture.context)
         composeRule.onNodeWithText(text(R.string.canvas_copy)).performClick()
-        waitForReadableClipboardImage(fixture.context, clipBeforeCopy)
+        waitForAppImageCopy(fixture.context, clipBeforeCopy)
         assertEquals(1, fixture.imageObjects(noteId).size)
         assertSelectionMenuDisplayed()
 
@@ -830,7 +830,7 @@ class MainActivityCanvasImagePasteE2eTest {
         composeRule.onNodeWithText(text(R.string.canvas_cut)).performClick()
         waitForImageCount(fixture, noteId, 1)
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_cut)).fetchSemanticsNodes().isEmpty())
-        waitForReadableClipboardImage(fixture.context, clipBeforeCut)
+        waitForAppImageCopy(fixture.context, clipBeforeCut)
 
         longPressAtCenter(surface.fetchSemanticsNode().boundsInRoot.center)
         composeRule.onNodeWithText(text(R.string.canvas_paste)).performClick()
@@ -883,6 +883,32 @@ class MainActivityCanvasImagePasteE2eTest {
     private fun currentClipboardUri(context: Context): Uri? {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         return runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
+    }
+
+    /**
+     * Waits until the app's own image copy (copy or cut) can be pasted.
+     *
+     * A readable image on the system clipboard is not enough: the clipboard may still hold the test image
+     * installed at the start or an earlier copy, and then a paste races the copy and picks the old image.
+     * So the clip must be a new URI, and CanvasClipboardWriter must have finished its IO step, whose last
+     * action is deleting every other file in cacheDir/canvas_clipboard. The app records its own clipboard
+     * entry in the main-thread continuation right after that step; waitForIdle plus a short settle cover
+     * that hop (there is no test-visible signal for it).
+     */
+    private fun waitForAppImageCopy(context: Context, previousUri: android.net.Uri?) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val directory = File(context.cacheDir, "canvas_clipboard")
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            val uri = runCatching { clipboard.primaryClip?.getItemAt(0)?.uri }.getOrNull()
+            uri != null && uri != previousUri &&
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true }
+                    .getOrDefault(false) &&
+                directory.listFiles().orEmpty().filter(File::isFile).all { it.name == uri.lastPathSegment }
+        }
+        composeRule.waitForIdle()
+        SystemClock.sleep(APP_CLIPBOARD_SETTLE_MS)
+        composeRule.waitForIdle()
+        assertNotNull(clipboard.primaryClip?.getItemAt(0)?.uri)
     }
 
     /**
@@ -1041,6 +1067,11 @@ class MainActivityCanvasImagePasteE2eTest {
         )
     }
 
+    /**
+     * The selection is a precondition here, not the thing under test. After an import, the image row is in the
+     * database before the main-thread continuation adds it to the scene and selects it, and waitForIdle does
+     * not wait for that IO coroutine, so wait for the handle to appear.
+     */
     private fun selectionHandleScreenPoint(handle: SelectionHandle, pane: PaneId? = null): androidx.compose.ui.geometry.Offset {
         composeRule.waitForIdle()
         // With two panes, take the overlay that covers this pane's centre.
@@ -1049,25 +1080,38 @@ class MainActivityCanvasImagePasteE2eTest {
             x to y
         }
         var result: androidx.compose.ui.geometry.Offset? = null
-        composeRule.runOnUiThread {
-            val view = if (paneCenter == null) {
-                findSelectionOverlayView(composeRule.activity.window.decorView)
-            } else {
-                findSelectionOverlayViews(composeRule.activity.window.decorView).firstOrNull { candidate ->
-                    val rect = android.graphics.Rect()
-                    candidate.getGlobalVisibleRect(rect) && rect.contains(paneCenter.first, paneCenter.second)
+        var absence = "SelectionOverlayView is absent"
+        val deadline = SystemClock.uptimeMillis() + SELECTION_HANDLE_TIMEOUT_MS
+        while (result == null && SystemClock.uptimeMillis() < deadline) {
+            composeRule.runOnUiThread {
+                val view = if (paneCenter == null) {
+                    findSelectionOverlayView(composeRule.activity.window.decorView)
+                } else {
+                    findSelectionOverlayViews(composeRule.activity.window.decorView).firstOrNull { candidate ->
+                        val rect = android.graphics.Rect()
+                        candidate.getGlobalVisibleRect(rect) && rect.contains(paneCenter.first, paneCenter.second)
+                    }
                 }
-            } ?: error("SelectionOverlayView is absent")
-            val localPoint = view.selectionHandleScreenPoint(handle)
-                ?: error("Selection handle $handle is absent")
-            val location = IntArray(2)
-            view.getLocationOnScreen(location)
-            result = androidx.compose.ui.geometry.Offset(
-                location[0] + localPoint.x,
-                location[1] + localPoint.y,
-            )
+                val localPoint = view?.selectionHandleScreenPoint(handle)
+                if (view == null) {
+                    absence = "SelectionOverlayView is absent"
+                } else if (localPoint == null) {
+                    absence = "Selection handle $handle is absent"
+                } else {
+                    val location = IntArray(2)
+                    view.getLocationOnScreen(location)
+                    result = androidx.compose.ui.geometry.Offset(
+                        location[0] + localPoint.x,
+                        location[1] + localPoint.y,
+                    )
+                }
+            }
+            if (result == null) {
+                SystemClock.sleep(50L)
+                composeRule.waitForIdle()
+            }
         }
-        return requireNotNull(result)
+        return result ?: error(absence)
     }
 
     private fun captureCrop(label: String) {
@@ -1202,5 +1246,10 @@ class MainActivityCanvasImagePasteE2eTest {
             findSelectionOverlayView(root.getChildAt(index))?.let { return it }
         }
         return null
+    }
+
+    private companion object {
+        const val SELECTION_HANDLE_TIMEOUT_MS = 5_000L
+        const val APP_CLIPBOARD_SETTLE_MS = 200L
     }
 }

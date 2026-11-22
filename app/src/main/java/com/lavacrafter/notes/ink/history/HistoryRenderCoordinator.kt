@@ -396,10 +396,17 @@ internal class HistoryRenderCoordinator(
             // selection already lets it own its pixels (the renderer reads the same committed set), and canFinish below
             // already accepts it as done. Without this a coarser source whose footprint overlaps an empty tile is never
             // replaced and the repair transition never ends (Phase 8B C4).
-            fun emptyCurrentRegions(sourceScale: Float): List<HistoryRect> = committedHighKeys.mapNotNull { key ->
-                if (key.pageIdentity != token.page) return@mapNotNull null
-                highCache.get(key)?.takeIf { it.bitmap == null && it.renderScale + 1e-6f >= sourceScale }?.coreDocumentRect
+            // Read once per acknowledgement, on first use: replaced() runs for every protected, fallback and continuity
+            // source, and reading every committed tile again for each of them was sources x committed cache lookups
+            // under this lock on every drawn frame of a transition (PR-8B review R3).
+            val emptyCurrentTiles by lazy(LazyThreadSafetyMode.NONE) {
+                committedHighKeys.mapNotNull { key ->
+                    if (key.pageIdentity != token.page) return@mapNotNull null
+                    highCache.get(key)?.takeIf { it.bitmap == null }?.let { it.coreDocumentRect to it.renderScale }
+                }
             }
+            fun emptyCurrentRegions(sourceScale: Float): List<HistoryRect> =
+                emptyCurrentTiles.mapNotNull { (rect, scale) -> rect.takeIf { scale + 1e-6f >= sourceScale } }
             fun replaced(key: HistoryRasterKey): Boolean {
                 if (key in successful || !key.pageIdentity.sameStablePage(token.page)) return false
                 val snapshot = when (key) {
