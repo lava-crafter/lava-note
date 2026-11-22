@@ -79,6 +79,8 @@ internal class CanvasImageImportController(
                 } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
 
                 if (documentState.activeNoteBranchId == branchId) {
+                    // Storage took this ID from the note counter; the image's page may later unload (#141 I4).
+                    documentState.raiseImageObjectIdFloor(result.imageObject.id + 1L)
                     documentState.imageObjects.add(result.imageObject)
                     documentState.bumpLayoutRevision("image-import")
                     synchronized(documentState.drawingData.lock) {

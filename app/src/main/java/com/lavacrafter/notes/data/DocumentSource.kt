@@ -272,6 +272,13 @@ interface AssetImportService {
     suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int? = null): PdfImportResult? =
         importPdf(noteId, sourceUri, insertAtPageIndex)
 
+    /**
+     * Imports a PDF in place of [replacePageId] in one commit (#141 PR7, F2): the PDF's pages take
+     * that page's position and the page goes. Null, changing nothing, when the page is gone, is
+     * not a standard page, references an asset, or holds strokes, images or math.
+     */
+    suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? = null
+
     suspend fun importImage(
         noteId: Long,
         branchId: String,
@@ -304,6 +311,19 @@ enum class ImageImportAssetPolicy {
 
 interface NoteFileOperations {
     fun deleteNoteFiles(noteId: Long)
+
+    /**
+     * The note's next image object ID, at least past every stored image (#141 PR6); a canvas starts
+     * its own IDs there. Zero when the source keeps no counter.
+     */
+    suspend fun imageObjectIdFloor(noteId: Long): Long = 0L
+
+    /**
+     * Deletes the assets nothing references any more, if a change since the last run may have
+     * freed one and no document session of the note is open (#141 PR6). Callers run it when a note
+     * unloads, after its undo history is gone.
+     */
+    suspend fun collectPendingAssetGarbage(noteId: Long) = Unit
 
     fun noteContentFileStore(): NoteContentFileStore? = null
 }

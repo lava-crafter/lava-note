@@ -39,6 +39,15 @@ internal class CanvasLoadController(
     private val documentSession: DocumentSession? = null,
     private val documentDemandOwnerId: String = "canvas-load-$noteId",
 ) {
+    /**
+     * Whether the last load was served by the page session. False until a load finishes, and after
+     * one that fell back to the aggregate source because the session it was given had closed: the
+     * session object is still there then, but nothing can be loaded through it.
+     */
+    @Volatile
+    var pageSessionServedLastLoad: Boolean = false
+        private set
+
     suspend fun loadNote(): CanvasLoadResult {
         val noteEntity = noteDao.getNoteById(noteId)
         val savedCanvasWidth = noteEntity?.canvasWidth
@@ -96,8 +105,14 @@ internal class CanvasLoadController(
             )
         }
 
+        pageSessionServedLastLoad = materialization != null
         if (materialization != null) documentState.applyMaterialization(materialization)
         else documentState.applyLoadResult(loadResult)
+        if (contentLoaded) {
+            documentState.raiseImageObjectIdFloor(runCatching { contentRepository.imageObjectIdFloor(noteId) }
+                .onFailure { if (it is java.util.concurrent.CancellationException) throw it }
+                .getOrDefault(0L))
+        }
         historyController.clearHistory()
         selectionController.clearSelection()
         strokeSelectionState.clearSelectedStrokes()

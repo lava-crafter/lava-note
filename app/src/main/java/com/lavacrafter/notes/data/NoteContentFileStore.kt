@@ -103,6 +103,9 @@ class NoteContentFileStore(
     /** Exists while saved content may be newer than [previewFile]; survives process restart. */
     fun previewStaleMarkerFile(noteId: Long): File = File(noteDir(noteId), "preview.stale")
 
+    /** Present while an asset may have lost its last reference (#141 PR6); not fsynced, losing it only keeps files. */
+    fun assetGcPendingFile(noteId: Long): File = File(noteDir(noteId), "asset_gc.pending")
+
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")
 
     fun imageAssetsDir(noteId: Long): File = File(noteDir(noteId), "images")

@@ -52,6 +52,11 @@ class ImageImportServiceTest {
             branchStore = branchStore,
             imageBranchStore = imageStore,
             branchPageContentStore = pageStore,
+            allocateImageObjectId = { note, floor ->
+                pageMetadataStore.allocateImageObjectIds(note, 1, floor) {
+                    (imageStore.readImageObjects(note, DEFAULT_NOTE_BRANCH_ID).maxOfOrNull { it.id } ?: 0L) + 1L
+                }.single()
+            },
         )
         pageMetadataStore.initializeNote(noteId, NotePageDefaults())
     }

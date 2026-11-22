@@ -24,6 +24,9 @@ internal object StorageScripts {
         setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), AddStrokes(2, listOf(4, 5))),
         ops = listOf(
             AddPage(1),
+            // The new page has no shard files yet: its first stroke materializes it.
+            AddStrokes(1, listOf(21)),
+            AddPage(null),
             MovePage(0, 3),
             CopyPage(2),
             DeletePage(1),
@@ -56,5 +59,49 @@ internal object StorageScripts {
         ),
     )
 
-    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction)
+    /** Images, math and PDF pages around page changes, and imports that fail. */
+    val content = Script(
+        name = "content",
+        setup = seeded(AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), ImportImage(1), SaveMath(0, listOf("a"))),
+        ops = listOf(
+            ImportImage(0),
+            ImportImage(1, unreadable = true),
+            // The page with the setup's image moves; a second image lands on it at its new index.
+            MovePage(1, 0),
+            ImportImage(0),
+            SaveMath(1, listOf("b", "c")),
+            SaveMath(0, listOf("d"), full = true),
+            ImportPdf(1, pageCount = 2),
+            // First content on each new PDF page: an image on one, math on the other.
+            ImportImage(1),
+            SaveMath(2, listOf("p")),
+            ImportPdf(null, pageCount = 1, unreadable = true),
+            CopyPage(0),
+            DeletePage(3),
+            SaveMath(1, emptyList()),
+            AddStrokes(1, listOf(10)),
+        ),
+    )
+
+    /**
+     * Document-global strokes (kept in the global shard) and logged, uncompacted strokes on pages
+     * that are copied and deleted, and a copy of a page that was never written.
+     */
+    val globalStrokes = Script(
+        name = "global-strokes",
+        setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(0, listOf(3), global = true), Compact),
+        ops = listOf(
+            AddStrokes(0, listOf(4)),
+            AddStrokes(1, listOf(5), global = true),
+            CopyPage(0),
+            RemoveStrokes(listOf(3, 6)),
+            CopyPage(3),
+            DeletePage(0),
+            CopyPage(2),
+            DeletePage(1),
+            AddStrokes(0, listOf(30), global = true),
+        ),
+    )
+
+    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content, globalStrokes)
 }

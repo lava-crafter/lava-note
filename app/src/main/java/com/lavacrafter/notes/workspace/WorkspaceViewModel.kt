@@ -31,6 +31,7 @@ class WorkspaceViewModel(
     private val appPreferences: AppPreferences,
     private val workspaceRepository: WorkspaceRepository,
     val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
+    onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) : ViewModel() {
     private data class ViewportSessionOwner(
         val workspaceId: WorkspaceId?,
@@ -52,7 +53,7 @@ class WorkspaceViewModel(
     )
 
     private var controller = WorkspaceController()
-    internal val sessionRegistry = WorkspaceSessionRegistry()
+    internal val sessionRegistry = WorkspaceSessionRegistry(onDocumentUnloaded = onDocumentUnloaded)
     private val _state = MutableStateFlow(controller.state)
     val state = _state.asStateFlow()
     private val _managerState = MutableStateFlow(WorkspaceManagerState(null, emptyMap()))

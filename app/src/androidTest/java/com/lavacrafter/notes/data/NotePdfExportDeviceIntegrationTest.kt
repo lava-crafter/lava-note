@@ -166,7 +166,7 @@ class NotePdfExportDeviceIntegrationTest {
         writeSourcePdf(source)
         val result = requireNotNull(
             PdfImportService(context, fixture.fileStore, metadataStore, pageStore)
-                .import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
+                .importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
         ) { "import failed" }
         assertEquals(sourcePages.size, result.insertedPageCount)
         val contents = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
@@ -196,7 +196,7 @@ class NotePdfExportDeviceIntegrationTest {
         val noteId = fixture.seedNote(TestRun.runId, testId, "Reopened export")
         val result = requireNotNull(
             PdfImportService(context, fixture.fileStore, metadataStore, pageStore)
-                .import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(exported), insertAtPageIndex = 0)
+                .importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(exported), insertAtPageIndex = 0)
         ) { "reimport of the exported file failed" }
         val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).filter { it.pageKind == NotePageKind.PDF }
         check(pages.all { it.background.pdfSourceMetricsVersion == 1 }) { "reimported pages lack pdfSourceMetricsVersion 1" }

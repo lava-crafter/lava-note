@@ -129,6 +129,12 @@ internal class WorkspaceRetainedDocumentState {
         runtimeHooks[runtimeId] = hooks
     }
 
+    /** Waits for every attached canvas's queued writes; the hooks are captured now, before an unload. */
+    fun journalBarrier(): suspend () -> Unit {
+        val hooks = runtimeHooks.values.distinct()
+        return { hooks.forEach { it.flushJournalBarrier() } }
+    }
+
     fun pinReasons(): Set<WorkspaceDocumentPinReason> = buildSet {
         if (status == WorkspaceDocumentSessionStatus.Active) add(WorkspaceDocumentPinReason.ActivePane)
         runtimeHooks.values.forEach { hooks -> addAll(hooks.pinReasons()) }

@@ -50,6 +50,10 @@ internal class MatrixResult(
  *  3. The crashed op is atomic: before, after, or - for stroke batches - a prefix of the batch.
  *  4. The legacy files (still the authoritative copy) agree with the page store.
  *  5. A stroke written after recovery survives a second reboot, and nothing else appears.
+ *
+ * Without a crash, every op must also leave the page store item for item as a rebuild from the
+ * legacy files would ([StorageLab.pageStoreDifferencesFromRebuild]); the next crash recovery
+ * would otherwise change what the user sees.
  */
 internal class CrashMatrix(private val lab: StorageLab) {
     companion object {
@@ -89,6 +93,9 @@ internal class CrashMatrix(private val lab: StorageLab) {
             val observed = lab.observe()
             if (!state.matches(observed)) {
                 baselineProblems += "${script.name} op#$index '${op.label}' (no crash): expected $state but found $observed"
+            }
+            lab.pageStoreDifferencesFromRebuild().forEach { difference ->
+                baselineProblems += "${script.name} op#$index '${op.label}' (no crash): $difference"
             }
         }
 
@@ -178,6 +185,8 @@ internal class CrashMatrix(private val lab: StorageLab) {
             val lostAcked = before.strokes.keys.filter { it !in recovered.strokes && it !in removedBy(op, before) }
             when {
                 !pagesOk -> report("A?pages", "page list ${recovered.pages} not in ${allowed.map { it.pages }.distinct()}")
+                allowed.any { it.pages == recovered.pages && it.strokes == recovered.strokes } ->
+                    report("A?content", "images or math recovered=$recovered not in allowed ${allowed.size} states (before=$before after=$after)")
                 // Appended log bytes were never fsynced, so a power cut can drop them: acknowledged
                 // strokes vanish, or acknowledged erasures are undone.
                 kind == CrashKind.POWER_LOSS -> report("A6", "acknowledged edits lost (missing=${lostAcked.sorted()}); recovered=$recovered")
@@ -188,6 +197,12 @@ internal class CrashMatrix(private val lab: StorageLab) {
         }
         if (recovered.legacyStrokes != null && recovered.legacyStrokes != recovered.strokes) {
             report(if (kind == CrashKind.POWER_LOSS) "A6" else "A?legacy", "legacy ${recovered.legacyStrokes} differs from page store ${recovered.strokes}")
+        }
+        if (recovered.legacyImages != null && recovered.legacyImages != recovered.images) {
+            report("A?legacy", "legacy images ${recovered.legacyImages} differ from page store ${recovered.images}")
+        }
+        if (recovered.legacyMath != null && recovered.legacyMath != recovered.math) {
+            report("A?legacy", "legacy math ${recovered.legacyMath} differs from page store ${recovered.math}")
         }
         // Keep working after recovery. A stroke acknowledged now, followed by a page operation
         // (which rebuilds the page store from the legacy files), must survive another reboot.

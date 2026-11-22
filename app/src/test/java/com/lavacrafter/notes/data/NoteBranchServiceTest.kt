@@ -42,7 +42,6 @@ class NoteBranchServiceTest {
         val sharedStore = SharedNoteContentStore(context, fileStore, ProtoBuf)
         pageStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
         val mathStore = BranchMathEmbedStore(fileStore, ProtoBuf)
-        val scanner = NoteAssetReferenceScanner(pageStore, imageStore)
         val loader = NoteDocumentLoader(
             branchContentMutationCoordinator = BranchContentMutationCoordinator(
                 pages = pageStore,
@@ -64,7 +63,7 @@ class NoteBranchServiceTest {
             branchMathEmbedStore = mathStore,
             pageMetadataStore = pageMetadataStore,
             documentLoader = loader,
-            assetGarbageCollector = NoteAssetGarbageCollector(fileStore, scanner),
+            markAssetGcPending = {},
         )
         pageMetadataStore.initializeNote(noteId, NotePageDefaults())
     }

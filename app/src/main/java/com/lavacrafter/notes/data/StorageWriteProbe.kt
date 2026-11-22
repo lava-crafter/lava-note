@@ -47,6 +47,15 @@ internal enum class StorageWriteKind {
 
     /** Read-time recovery: a .new/.bak/.tmp snapshot renamed over its missing or unreadable target. */
     RESTORE,
+
+    /**
+     * An imported asset written to its staging file outside the note lock and fsynced (#141 PR7).
+     * [StorageWriteEvent.file] is the staging file.
+     */
+    ASSET_STAGE,
+
+    /** A staged asset renamed to its final name under the note lock, then its directory fsynced. */
+    ASSET_PUBLISH,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */

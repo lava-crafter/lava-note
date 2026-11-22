@@ -12,7 +12,7 @@ internal class NoteBranchService(
     private val branchMathEmbedStore: BranchMathEmbedStore,
     private val pageMetadataStore: PageMetadataStore,
     private val documentLoader: NoteDocumentLoader,
-    private val assetGarbageCollector: NoteAssetGarbageCollector,
+    private val markAssetGcPending: (noteId: Long) -> Unit,
 ) {
     suspend fun list(noteId: Long): List<NoteBranchMeta> = branchStore.ensureBranches(noteId)
 
@@ -80,8 +80,8 @@ internal class NoteBranchService(
     suspend fun delete(noteId: Long, branchId: String): List<NoteBranchMeta> {
         val result = branchStore.deleteBranch(noteId, branchId)
         if (result.deletedBranchId != null) {
+            markAssetGcPending(noteId)
             fileStore.deleteBranchDir(noteId, result.deletedBranchId)
-            assetGarbageCollector.collect(noteId, result.branches.map { it.branchId })
         }
         return result.branches
     }

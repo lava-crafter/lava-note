@@ -50,7 +50,7 @@ class PdfImportServiceTest {
     }
 
     @Test
-    fun importCopiesAssetAndInsertsPagesWithVerifiedMetrics() {
+    fun importCopiesAssetAndInsertsPagesWithVerifiedMetrics() = runBlocking {
         val sourceBytes = byteArrayOf(3, 1, 4, 1, 5)
         val source = File(sourceRoot, "lecture.pdf").apply { writeBytes(sourceBytes) }
         var inspectedCopy: ByteArray? = null
@@ -90,7 +90,7 @@ class PdfImportServiceTest {
     }
 
     @Test
-    fun inspectionFailureDeletesUncommittedAsset() {
+    fun inspectionFailureDeletesUncommittedAsset() = runBlocking {
         val source = File(sourceRoot, "broken.pdf").apply { writeBytes(byteArrayOf(9, 9, 9)) }
         val service = serviceWithInspector(
             inspector = { null },
@@ -109,7 +109,7 @@ class PdfImportServiceTest {
     }
 
     @Test
-    fun genericImportWithNoInsertionIndexStillAppendsToExistingPages() {
+    fun genericImportWithNoInsertionIndexStillAppendsToExistingPages() = runBlocking {
         val source = File(sourceRoot, "append.pdf").apply { writeBytes(byteArrayOf(8, 6, 7, 5, 3, 0, 9)) }
         val service = serviceWithInspector { listOf(PdfSourcePageSize(612f, 792f)) }
 
@@ -157,6 +157,23 @@ class PdfImportServiceTest {
         assertEquals(0, pages.single().background.pdfSourcePageIndex)
     }
 
+    /** #142: a selection of source pages is committed in the given order, keeping source page numbers. */
+    @Test
+    fun aSelectionOfSourcePagesKeepsItsSourceNumbers() = runBlocking {
+        val source = File(sourceRoot, "select.pdf").apply { writeBytes(byteArrayOf(4, 4, 4)) }
+        val service = serviceWithInspector { List(4) { PdfSourcePageSize(600f + it, 800f) } }
+
+        val result = requireNotNull(service.stage(noteId, Uri.fromFile(source))).use { staged ->
+            service.commitLocked(staged, DEFAULT_NOTE_BRANCH_ID, insertAtPageIndex = 0, sourcePageIndexes = listOf(2, 0))
+        }
+
+        assertEquals(2, requireNotNull(result).insertedPageCount)
+        val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        assertEquals(listOf(2, 0), pages.take(2).map { it.background.pdfSourcePageIndex })
+        assertEquals(listOf(602f, 600f), pages.take(2).map { it.pageSize.width })
+        assertEquals(NotePageKind.STANDARD, pages[2].pageKind)
+    }
+
     private fun libraryGateway(
         service: PdfImportService,
         refreshedPageKinds: MutableList<List<NotePageKind>>,
@@ -188,6 +205,15 @@ class PdfImportServiceTest {
                     sourceUri: Uri,
                     insertAtPageIndex: Int?,
                 ): PdfImportResult? = service.import(noteId, branchId, sourceUri, insertAtPageIndex)
+
+                override suspend fun importPdfReplacingPage(
+                    noteId: Long,
+                    branchId: String,
+                    sourceUri: Uri,
+                    replacePageId: Long,
+                ): PdfImportResult? = service.stage(noteId, sourceUri)?.use { staged ->
+                    service.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
+                }
             },
             pageOperations = object : NotePageOperations {
                 override suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =

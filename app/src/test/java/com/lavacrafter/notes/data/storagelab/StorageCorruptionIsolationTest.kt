@@ -65,8 +65,10 @@ class StorageCorruptionIsolationTest {
 
     private fun pageStore() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
 
+    /** Two pages with shard files: a new page has none until written (D3), so the second is written (no math). */
     private fun twoPages(): Pair<PageContentData, PageContentData> = runBlocking {
-        lab.newRepository().addStandardPage(noteId, branchId, null)
+        val second = lab.newRepository().addStandardPage(noteId, branchId, null).affectedPageId
+        pageStore().replaceMathPage(noteId, branchId, 1, emptyList())
         val pages = pageStore().readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }
         pages[0] to pages[1]
     }
@@ -421,15 +423,20 @@ class StorageCorruptionIsolationTest {
         val quarantineRoot = lab.fileStore.quarantineDir(noteId)
         assertTrue(quarantineRoot.mkdirs() || quarantineRoot.isDirectory)
         assertTrue(quarantineRoot.setWritable(false))
+        // Saving the page list rebuilds the page store: a new generation, and the old one cleaned up.
+        // (Page operations no longer rebuild since PR5.)
+        fun republish() = runBlocking {
+            val repository = lab.newRepository()
+            repository.savePageContents(noteId, branchId, repository.loadPageContents(noteId, branchId))
+        }
         try {
-            // A page operation publishes a new generation and cleans up the old one.
-            runBlocking { lab.newRepository().addStandardPage(noteId, branchId, null) }
+            republish()
             assertTrue(oldGeneration.isDirectory)
         } finally {
             quarantineRoot.setWritable(true)
         }
 
-        runBlocking { lab.newRepository().addStandardPage(noteId, branchId, null) }
+        republish()
 
         assertFalse(oldGeneration.exists())
         val entry = quarantineEntries("dropped-tail").single()

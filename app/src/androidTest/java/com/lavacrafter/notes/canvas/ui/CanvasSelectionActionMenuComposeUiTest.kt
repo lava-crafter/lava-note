@@ -21,9 +21,7 @@ import com.lavacrafter.notes.SelectionMenuAnchor
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import android.net.Uri
 import com.lavacrafter.notes.canvas.clipboard.CanvasPasteMenuState
-import com.lavacrafter.notes.canvas.clipboard.PasteCandidate
 
 class CanvasSelectionActionMenuComposeUiTest {
     @get:Rule
@@ -244,7 +242,8 @@ class CanvasSelectionActionMenuComposeUiTest {
         composeRule.setContent {
             Box(Modifier.size(width = 320.dp, height = 200.dp)) {
                 CanvasPasteContextMenu(
-                    state = pasteMenuState(candidate = null),
+                    state = pasteMenuState(),
+                    pasteEnabled = false,
                     onPaste = {},
                     onDismiss = {},
                 )
@@ -270,10 +269,8 @@ class CanvasSelectionActionMenuComposeUiTest {
                     y = viewportHeightPx * 0.72f,
                 )
                 CanvasPasteContextMenu(
-                    state = pasteMenuState(
-                        anchor = anchor,
-                        candidate = PasteCandidate.SystemImage(Uri.parse("content://test/image"), 1L),
-                    ),
+                    state = pasteMenuState(anchor = anchor),
+                    pasteEnabled = true,
                     onPaste = {},
                     onDismiss = {},
                 )
@@ -295,7 +292,6 @@ class CanvasSelectionActionMenuComposeUiTest {
 
     private fun pasteMenuState(
         anchor: Offset = Offset(160f, 120f),
-        candidate: PasteCandidate.SystemImage?,
     ) = CanvasPasteMenuState(
         anchorScreen = anchor,
         anchorDocument = Offset.Zero,
@@ -305,6 +301,5 @@ class CanvasSelectionActionMenuComposeUiTest {
         pageHeightPx = 100f,
         centerXOnPage = 50f,
         centerYOnPage = 50f,
-        candidate = candidate,
     )
 }

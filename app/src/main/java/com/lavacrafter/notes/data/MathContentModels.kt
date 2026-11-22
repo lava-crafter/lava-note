@@ -40,6 +40,9 @@ data class MathSnapshot(
     val widgets: List<MathWidgetData> = emptyList(),
     val workspaces: List<MathWorkspaceData> = emptyList(),
     val workspacePages: List<MathWorkspacePageData> = emptyList(),
+    /** Next workspace and workspace-page IDs (#141 I7); zero means "max + 1", as before these fields. */
+    val nextWorkspaceId: Long = 0L,
+    val nextWorkspacePageId: Long = 0L,
 )
 
 @Serializable

@@ -43,10 +43,14 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
 @OptIn(ExperimentalSerializationApi::class)
-class NoteContentRepository(
+class NoteContentRepository internal constructor(
     private val context: Context,
-    private val strokeManager: StrokeManager
+    private val strokeManager: StrokeManager,
+    /** Null reads PDFs with Pdfium, which is device-only; host tests pass their own. */
+    pdfSourceInspector: PdfSourceInspector?,
 ) : DocumentSource, NoteFileSnapshots {
+    constructor(context: Context, strokeManager: StrokeManager) : this(context, strokeManager, null)
+
     /**
      * The repository uses a hybrid persistence strategy:
      * 1. Full Snapshot: Periodically saved as a compressed binary file (`snapshot.bin`).
@@ -86,7 +90,10 @@ class NoteContentRepository(
     private val quarantinedDamage = ConcurrentHashMap<String, Pair<Long, Long>>()
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
-        scanner = NoteAssetReferenceScanner(branchPageContentStore, imageBranchStore),
+        scanner = NoteAssetReferenceScanner(
+            branchPageContentStore, imageBranchStore, branchPageStore,
+            legacySyncPending = { noteId, branchId -> fileStore.branchPageLegacySyncFile(noteId, branchId).exists() },
+        ),
     )
     private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
     /**
@@ -98,6 +105,8 @@ class NoteContentRepository(
     private val noteFileFreezer = NoteFileFreezer(fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
     private val liveDocumentSessions = ConcurrentHashMap<Long, MutableSet<PageBackedDocumentSession>>()
+    /** Notes whose import staging leftovers this process has already removed (#141 PR7). */
+    private val stagingLeftoversSwept: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val retainedPageModels = RetainedPageModelPool()
     private val documentLoader = NoteDocumentLoader(
         branchContentMutationCoordinator = branchContentMutationCoordinator,
@@ -115,7 +124,7 @@ class NoteContentRepository(
         branchMathEmbedStore = branchMathEmbedStore,
         pageMetadataStore = pageMetadataStore,
         documentLoader = documentLoader,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
     )
     private val imageImportService = ImageImportService(
         context = context,
@@ -124,12 +133,14 @@ class NoteContentRepository(
         branchStore = branchStore,
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
+        allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
     )
     private val pdfImportService = PdfImportService(
         context = context,
         fileStore = fileStore,
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
+        sourceInspector = pdfSourceInspector ?: PdfiumSourceInspector(context),
     )
     private val notePageService = NotePageService(
         branchStore = branchStore,
@@ -139,7 +150,8 @@ class NoteContentRepository(
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
         branchContentMutationCoordinator = branchContentMutationCoordinator,
-        assetGarbageCollector = assetGarbageCollector,
+        markAssetGcPending = ::markAssetGcPending,
+        allocateImageObjectIds = ::allocateImageObjectIds,
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(
@@ -347,13 +359,10 @@ class NoteContentRepository(
 
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
                 mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
             }
-            android.util.Log.d(
-                TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}"
-            )
+            android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId incoming=${widgets.size}")
             generatePreviewSafely(noteId, branchId, "full math save", previewContent)
         }
     }
@@ -366,7 +375,7 @@ class NoteContentRepository(
     ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             if (pageIds.isEmpty()) return@withLock NotePreviewGenerationResult.Empty
-            val previewContent = withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
                 mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
             }
             generatePreviewSafely(noteId, branchId, "materialized math pages save", previewContent)
@@ -459,7 +468,7 @@ class NoteContentRepository(
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
+            withMathMirrorLocked(
                 noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
                 shouldMirror = MathWorkspaceDeleteResult::deleted,
             ) {
@@ -475,7 +484,7 @@ class NoteContentRepository(
         confirmReferencedEmbeds: Boolean,
     ): MathWorkspaceDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
+            withMathMirrorLocked(
                 noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId),
                 shouldMirror = MathWorkspaceDeleteResult::deleted,
             ) {
@@ -524,7 +533,7 @@ class NoteContentRepository(
 
     override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
+            withMirroredLegacyMutationLocked(noteId, listOf(branchId), mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) }) {
                 notePageService.addStandardPage(noteId, branchId, insertAtPageIndex)
             }
         }
@@ -535,7 +544,11 @@ class NoteContentRepository(
 
     override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
+            ) {
                 notePageService.movePage(noteId, branchId, pageId, targetPageIndex)
             }
         }
@@ -546,7 +559,11 @@ class NoteContentRepository(
 
     override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
+            ) {
                 notePageService.deletePage(noteId, branchId, pageId)
             }
         }
@@ -557,9 +574,13 @@ class NoteContentRepository(
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), shouldMirror = { it != null }) {
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, copied -> mirrorCopiedPageLocked(noteId, branch, requireNotNull(copied)) },
+            ) {
                 notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex)
-            }
+            }?.result
         }
     }
 
@@ -569,6 +590,8 @@ class NoteContentRepository(
                 withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
                     notePageService.saveImageObjects(noteId, branchId, imageObjects)
                 }
+                // IDs a canvas chose (lasso paste, duplicate) move the counter past them (#141 PR6).
+                imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
             }
         }
     }
@@ -584,13 +607,14 @@ class NoteContentRepository(
             mutexFor(noteId).withLock {
                 withMirroredLegacyMutationLocked(
                     noteId, listOf(branchId),
-                    mirror = { branch ->
+                    mirror = { branch, _ ->
                         mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceImagePages(noteId, branch, pageIds, imageObjects) }
                     },
                 ) {
                     val existing = imageBranchStore.readImageObjects(noteId, branchId)
                     val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
-                    notePageService.saveImageObjects(noteId, branchId, merged)
+                    notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
+                    imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
                 }
             }
         }
@@ -694,19 +718,25 @@ class NoteContentRepository(
         assetPolicy: ImageImportAssetPolicy,
         placement: ImageObjectData?,
     ): ImageImportResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
-                imageImportService.import(
-                    noteId = noteId,
+        if (!ImageImportService.isValidPageSize(pageWidthPx, pageHeightPx)) return@withContext null
+        // I3 (#141 PR7): the copy or the WebP encoding runs without the note lock.
+        val staged = imageImportService.stage(noteId, sourceUri, assetPolicy) ?: return@withContext null
+        commitStagedImportLocked(noteId, staged) {
+            // A failed import wrote nothing the page store holds (I2); a placement changes one page (I1).
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { it != null },
+                mirror = { branch, result -> mirrorImportedImageLocked(noteId, branch, requireNotNull(result)) },
+            ) {
+                imageImportService.commitLocked(
+                    staged = staged,
                     branchId = branchId,
-                    sourceUri = sourceUri,
                     pageIndex = pageIndex,
                     pageWidthPx = pageWidthPx,
                     pageHeightPx = pageHeightPx,
                     pageId = pageId,
                     centerXOnPage = centerXOnPage,
                     centerYOnPage = centerYOnPage,
-                    assetPolicy = assetPolicy,
                     placement = placement,
                 )
             }
@@ -716,11 +746,116 @@ class NoteContentRepository(
     override suspend fun importPdf(noteId: Long, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         importPdf(noteId, activeBranchIdForOperation(noteId), sourceUri, insertAtPageIndex)
 
-    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
-                pdfImportService.import(noteId, branchId, sourceUri, insertAtPageIndex)
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? {
+        val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
+        return importPdfStaged(noteId, branchId, sourceUri, canCommit = { true }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, insertionAnchor = anchor)
+        }
+    }
+
+    /**
+     * The pages around [index] as the caller saw them, read before staging (#141 PR7). A plain
+     * read: no counter or repair write. Null, so the commit uses [index], when the list is unreadable.
+     */
+    private suspend fun pageInsertionAnchor(noteId: Long, branchId: String, index: Int): PageInsertionAnchor? =
+        withContext(Dispatchers.IO) {
+            mutexFor(noteId).withLock {
+                try {
+                    PageInsertionAnchor.at(branchPageContentStore.readPageContents(noteId, branchId), index)
+                } catch (failure: IOException) {
+                    android.util.Log.w(TAG, "No insertion anchor noteId=$noteId branchId=$branchId", failure)
+                    null
+                }
             }
+        }
+
+    override suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? =
+        // F2: one page-list write. The replaced page holds nothing, so the legacy strokes, images and
+        // math are not rewritten and no asset loses a reference (no GC mark); the page store drops
+        // the page as it drops any page leaving the list.
+        importPdfStaged(noteId, branchId, sourceUri, canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
+        }
+
+    /**
+     * F1 (#141 PR7): the copy and the Pdfium inspection run without the note lock; under it,
+     * [commit] publishes the asset and changes only the page list, unless [canCommit] says no.
+     */
+    private suspend fun importPdfStaged(
+        noteId: Long,
+        branchId: String,
+        sourceUri: Uri,
+        canCommit: () -> Boolean,
+        commit: (StagedPdf) -> PdfImportResult?,
+    ): PdfImportResult? = withContext(Dispatchers.IO) {
+        val staged = pdfImportService.stage(noteId, sourceUri) ?: return@withContext null
+        commitStagedImportLocked(noteId, staged) {
+            if (!canCommit()) return@commitStagedImportLocked null
+            // The service also reports a page-list write that failed after its rename as null, so
+            // that case is checked.
+            var pagesBefore: List<PageContentData>? = null
+            withMirroredLegacyMutationLocked(
+                noteId, listOf(branchId),
+                shouldMirror = { result -> result != null || branchPageContentStore.loadPageContents(noteId, branchId) != pagesBefore },
+                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
+            ) {
+                pagesBefore = branchPageContentStore.loadPageContents(noteId, branchId)
+                commit(staged)
+            }
+        }
+    }
+
+    /**
+     * True when [pageId] is a standard page of [branchId] whose background references no asset and
+     * which holds no strokes, images or math in the legacy files (authoritative until PR11), and
+     * no strokes in the page store's stroke index when the branch has one.
+     */
+    private fun pageReplaceableLocked(noteId: Long, branchId: String, pageId: Long): Boolean {
+        // Reads only: this runs before the mirrored mutation marks the page store, so a
+        // reconciling read (loadAndReconcile) could rewrite legacy files the page store never sees.
+        val page = branchContentMutationCoordinator.readPages(noteId, branchId).firstOrNull { it.pageId == pageId } ?: return false
+        val empty = page.pageKind == NotePageKind.STANDARD &&
+            page.background.assetPath.isNullOrBlank() &&
+            !branchContentMutationCoordinator.pageHasContent(noteId, branchId, pageId) &&
+            // A migrated branch has shards for every page, so "never written" is too strict; its
+            // stroke index is enough to catch strokes the legacy files lack.
+            (!branchPageStore.isActive(noteId, branchId) || pageId !in branchPageStore.readManifest(noteId, branchId).strokePageIndex.values)
+        if (!empty) android.util.Log.w(TAG, "Page not replaceable by an import noteId=$noteId branchId=$branchId pageId=$pageId")
+        return empty
+    }
+
+    /**
+     * Takes the note lock and runs [commit] for an import staged outside it (#141 PR7). The last
+     * cancellation point is taking the lock; [commit] does not suspend once it has published the
+     * asset. A note deleted while the import staged gets nothing: the staging file goes, and so do
+     * the directories staging recreated. [staged] is closed on every path, which deletes it unless
+     * [commit] published it.
+     */
+    private suspend inline fun <T : Any> commitStagedImportLocked(noteId: Long, staged: java.io.Closeable, commit: () -> T?): T? =
+        staged.use {
+            mutexFor(noteId).withLock {
+                currentCoroutineContext().ensureActive()
+                if (!noteFilesPresentLocked(noteId)) {
+                    // Deleted first, so the directories staging recreated are empty again.
+                    staged.close()
+                    removeStagingDirectoriesLocked(noteId)
+                    return@withLock null
+                }
+                commit()
+            }
+        }
+
+    /** Tests only: runs [block] holding [noteId]'s lock, as a writer would. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun <T> withNoteLockForTest(noteId: Long, block: () -> T): T = mutexFor(noteId).withLock(block)
+
+    private fun noteFilesPresentLocked(noteId: Long): Boolean =
+        fileStore.branchesFile(noteId).exists() || fileStore.existingBranchIds(noteId).isNotEmpty()
+
+    /** For a note that has no files: removes the empty directories an import's staging created. */
+    private fun removeStagingDirectoriesLocked(noteId: Long) {
+        listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId), fileStore.noteDir(noteId)).forEach { directory ->
+            if (directory.isDirectory && directory.listFiles().isNullOrEmpty()) directory.delete()
         }
     }
 
@@ -731,16 +866,13 @@ class NoteContentRepository(
         mutexFor(noteId).withLock {
             val previewContent = withMirroredLegacyMutationLocked(
                 noteId, listOf(branchId),
-                mirror = { branch ->
+                mirror = { branch, _ ->
                     mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceMathPage(noteId, branch, pageIndex, widgets) }
                 },
             ) {
                 mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
             }
-            android.util.Log.d(
-                TAG,
-                "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size} pagesForPreview=${previewContent.pageContents.size} strokesForPreview=${previewContent.strokes.size}",
-            )
+            android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size}")
             generatePreviewSafely(noteId, branchId, "math", previewContent)
         }
     }
@@ -750,12 +882,20 @@ class NoteContentRepository(
         branchId: String,
         operation: String,
         previewContent: NotePreviewContent,
+    ): NotePreviewGenerationResult = generatePreviewSafely(noteId, branchId, operation) { previewContent }
+
+    /** [previewContent] runs inside the guard: failing to build preview input fails only the preview. */
+    private suspend fun generatePreviewSafely(
+        noteId: Long,
+        branchId: String,
+        operation: String,
+        previewContent: () -> NotePreviewContent,
     ): NotePreviewGenerationResult {
         val diagnostic = com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer
         diagnostic?.invoke(noteId, "started")
         var outcome = "cancelled"
         return try {
-            previewGenerator.generate(noteId, previewContent).also { result ->
+            previewGenerator.generate(noteId, previewContent()).also { result ->
                 when (result) {
                     is NotePreviewGenerationResult.Generated,
                     NotePreviewGenerationResult.Empty -> {
@@ -775,6 +915,78 @@ class NoteContentRepository(
             NotePreviewGenerationResult.Failed(error)
         } finally {
             diagnostic?.invoke(noteId, outcome)
+        }
+    }
+
+    private fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long): List<Long> =
+        pageMetadataStore.allocateImageObjectIds(noteId, count, floor) { recoverNextImageObjectId(noteId) }
+
+    /**
+     * The note's largest image ID plus one, from both stores of every branch. An unreadable branch
+     * is skipped: IDs only need to be unique within a branch, and each allocation's floor covers
+     * the branch it writes to.
+     */
+    private fun recoverNextImageObjectId(noteId: Long): Long {
+        var max = 0L
+        // Every branch directory, as the page ID recovery reads them.
+        fileStore.branchesDir(noteId).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.forEach { branchId ->
+            try {
+                max = maxOf(max, imageBranchStore.readImageObjects(noteId, branchId).maxOfOrNull { it.id } ?: 0L)
+                if (branchPageStore.isActive(noteId, branchId)) {
+                    max = maxOf(max, branchPageStore.readAssetSourcesForScan(noteId, branchId).images.maxOfOrNull { it.id } ?: 0L)
+                }
+            } catch (error: IOException) {
+                android.util.Log.w(TAG, "image ID recovery skipped noteId=$noteId branchId=$branchId", error)
+            }
+        }
+        return max + 1L
+    }
+
+    override suspend fun imageObjectIdFloor(noteId: Long): Long = withContext(Dispatchers.IO) {
+        // A read lock, so opening a document does not move the write generation (B3); only the
+        // first call for a note without a counter writes, recovering it from every branch.
+        mutexFor(noteId).readLocked { pageMetadataStore.peekNextImageObjectId(noteId) }.takeIf { it > 0L }
+            ?: mutexFor(noteId).withLock {
+                pageMetadataStore.initializeNextImageObjectId(noteId) { recoverNextImageObjectId(noteId) }
+            }
+    }
+
+    /** Not durable: a lost marker only leaves unreferenced assets until the next possible reduction. */
+    private fun markAssetGcPending(noteId: Long) {
+        val marker = fileStore.assetGcPendingFile(noteId)
+        if (marker.exists()) return
+        try {
+            marker.parentFile?.mkdirs()
+            StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker) { marker.createNewFile() }
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot mark asset GC pending noteId=$noteId", error)
+        }
+    }
+
+    override suspend fun collectPendingAssetGarbage(noteId: Long) {
+        runPendingAssetGc(noteId)
+    }
+
+    /** Null when nothing ran: no marker, or a document session of the note is still open. */
+    internal suspend fun runPendingAssetGc(noteId: Long): AssetGcResult? = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            // #141 PR7: staging files of imports a dead process left; never referenced, so safe even
+            // while a session is open. A live import's staging file is kept. Only a dead process
+            // leaves them, so one sweep per note per process finds them all.
+            if (stagingLeftoversSwept.add(noteId)) {
+                ImportStaging.removeLeftovers(listOf(fileStore.pdfAssetsDir(noteId), fileStore.imageAssetsDir(noteId)))
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { android.util.Log.i(TAG, "Removed ${it.size} leftover import staging files noteId=$noteId") }
+            }
+            val marker = fileStore.assetGcPendingFile(noteId)
+            if (!marker.exists()) return@withLock null
+            // An open session's undo history can still restore a reference the stores no longer hold.
+            if (liveDocumentSessions[noteId].orEmpty().isNotEmpty()) return@withLock null
+            val result = assetGarbageCollector.collect(noteId, branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId))
+            if (result.skippedReason == null) {
+                StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) { marker.delete() }
+            }
+            result
         }
     }
 
@@ -1237,22 +1449,115 @@ class NoteContentRepository(
         }
     }
 
-    /** Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open. */
+    /**
+     * Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open.
+     * [mirror] gets the mutation's result (D1): the legacy side computes the outcome, the page store
+     * applies it. Any exception leaves the marker, so the next open rebuilds (D2).
+     */
     private suspend fun <T> withMirroredLegacyMutationLocked(
         noteId: Long,
         branchIds: List<String>,
         shouldMirror: (T) -> Boolean = { true },
-        mirror: (String) -> Unit = { branchId -> syncPageStoreFromLegacyLocked(noteId, branchId) },
+        mirror: (String, T) -> Unit = { branchId, _ -> syncPageStoreFromLegacyLocked(noteId, branchId) },
         mutation: suspend () -> T,
     ): T {
         val activeBranches = branchIds.distinct().filter { pageStoreReadyLocked(noteId, it) }
         activeBranches.forEach { writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, it)) }
         val result = mutation()
         activeBranches.forEach { branchId ->
-            if (shouldMirror(result)) mirror(branchId)
+            if (shouldMirror(result)) mirror(branchId, result)
             clearPendingPageSyncLocked(noteId, branchId)
         }
         return result
+    }
+
+    /**
+     * An insert, a move, a PDF import (5b-2) or a delete (5b-3, D6) changes only the page list. The
+     * page store takes the legacy list as a rebuild would read it; new pages have no shard files
+     * until written, and a deleted page's strokes, index entries and directory go.
+     */
+    private fun mirrorPageListLocked(noteId: Long, branchId: String) {
+        mirrorOrRebuildLocked(noteId, branchId) {
+            branchPageStore.applyPageList(noteId, branchId, branchContentMutationCoordinator.readPages(noteId, branchId))
+        }
+    }
+
+    /**
+     * D4: the copy gets the legacy copy's stroke IDs. Its images and math are read from the legacy
+     * files by page, exactly as a rebuild writes them. When the page store's strokes on the source
+     * page are not the ones the legacy copy mapped, the whole store is rebuilt instead.
+     */
+    private fun mirrorCopiedPageLocked(noteId: Long, branchId: String, copied: CopiedPage) {
+        mirrorOrRebuildLocked(noteId, branchId) {
+            val target = copied.result.affectedPageId
+            val copiedIncrementally = branchPageStore.copyPage(
+                noteId, branchId,
+                pages = branchContentMutationCoordinator.readPages(noteId, branchId),
+                sourcePageId = copied.sourcePageId,
+                targetPageId = target,
+                strokeIds = copied.strokeIds,
+                images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[target].orEmpty(),
+                math = branchContentMutationCoordinator.readPageMath(noteId, branchId)[target].orEmpty(),
+            )
+            if (!copiedIncrementally) {
+                android.util.Log.w(TAG, "Page copy differs from the page store; rebuilding noteId=$noteId branchId=$branchId")
+                syncPageStoreFromLegacyLocked(noteId, branchId)
+            }
+        }
+    }
+
+    /**
+     * D5: a mutation that changes only branch math. Each branch's math by page is read before and
+     * after it, as a rebuild would assign it, and only pages whose math differs are written, with
+     * one manifest write per branch. A branch whose math could not be read beforehand is rebuilt.
+     */
+    private suspend fun <T> withMathMirrorLocked(
+        noteId: Long,
+        branchIds: List<String>,
+        shouldMirror: (T) -> Boolean = { true },
+        mutation: suspend () -> T,
+    ): T {
+        var before: Map<String, Map<Long, List<MathWidget>>?> = emptyMap()
+        return withMirroredLegacyMutationLocked(
+            noteId, branchIds, shouldMirror,
+            mirror = { branchId, _ -> mirrorMathLocked(noteId, branchId, before[branchId]) },
+        ) {
+            before = branchIds.distinct().filter { branchPageStore.isActive(noteId, it) }.associateWith { branchId ->
+                try {
+                    branchContentMutationCoordinator.readPageMath(noteId, branchId)
+                } catch (failure: IOException) {
+                    android.util.Log.w(TAG, "Math before a save unreadable; rebuilding after it noteId=$noteId branchId=$branchId", failure)
+                    null
+                }
+            }
+            mutation()
+        }
+    }
+
+    private fun mirrorMathLocked(noteId: Long, branchId: String, before: Map<Long, List<MathWidget>>?) {
+        if (before == null) return syncPageStoreFromLegacyLocked(noteId, branchId)
+        val after = branchContentMutationCoordinator.readPageMath(noteId, branchId)
+        val changed = (before.keys + after.keys).filter { pageId ->
+            before[pageId].orEmpty().map(MathWidget::toSnapshot) != after[pageId].orEmpty().map(MathWidget::toSnapshot)
+        }
+        if (changed.isEmpty()) return
+        mirrorOrRebuildLocked(noteId, branchId) {
+            branchPageStore.replaceMathPages(noteId, branchId, changed.associateWith { after[it].orEmpty() })
+        }
+    }
+
+    /**
+     * I1: an import adds one placement, so only its page's images are rewritten, as a rebuild would
+     * write them. The placement's page is the one the legacy side resolved; without one the legacy
+     * write kept nothing it could place, and the whole store is rebuilt as before.
+     */
+    private fun mirrorImportedImageLocked(noteId: Long, branchId: String, result: ImageImportResult) {
+        val pageId = result.imageObject.pageId
+        if (pageId <= 0L) return syncPageStoreFromLegacyLocked(noteId, branchId)
+        mirrorOrRebuildLocked(noteId, branchId) {
+            val images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[pageId].orEmpty()
+            branchPageStore.replaceImagePages(noteId, branchId, setOf(pageId), images)
+        }
     }
 
     private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {

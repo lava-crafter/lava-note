@@ -35,30 +35,10 @@ internal class BranchContentMutationCoordinator(
             noteId,
             rawPages.mapIndexed { index, page -> page.copy(pageIndex = index) },
         )
-        val indexById = normalizedPages.mapIndexed { index, page -> page.pageId to index }.toMap()
-        fun resolvePageId(pageId: Long, pageIndex: Int): Long? {
-            // A positive page ID is authoritative.  Falling back to its former visual index
-            // would attach orphaned content to whichever page later occupies that index.
-            if (pageId > 0L) return pageId.takeIf(indexById::containsKey)
-            return normalizedPages.getOrNull(pageIndex)?.pageId
-        }
-        val normalizedStrokes = rawStrokes.mapNotNull { stroke ->
-            val pageId = resolvePageId(stroke.pageId, stroke.pageIndex) ?: return@mapNotNull null
-            stroke.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
-        }
-        val normalizedImages = rawImages.mapNotNull { image ->
-            val pageId = resolvePageId(image.pageId, image.pageIndex) ?: return@mapNotNull null
-            image.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
-        }
-        val normalizedMath = rawMath.mapNotNull { widget ->
-            val explicitPageId = widget.notePageId?.takeIf { it > 0L }
-            val pageId = if (explicitPageId != null) {
-                explicitPageId.takeIf(indexById::containsKey)
-            } else {
-                widget.notePageIndexForCanvas()?.let(normalizedPages::getOrNull)?.pageId
-            } ?: return@mapNotNull null
-            widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(indexById.getValue(pageId)))
-        }
+        val resolver = PageResolver(normalizedPages)
+        val normalizedStrokes = rawStrokes.mapNotNull(resolver::resolve)
+        val normalizedImages = rawImages.mapNotNull(resolver::resolve)
+        val normalizedMath = rawMath.mapNotNull(resolver::resolve)
         // No reconciliation write happens before all four snapshots were read successfully, and
         // none before the content it removes is safely in quarantine (A5).
         quarantineOrphans(
@@ -72,6 +52,73 @@ internal class BranchContentMutationCoordinator(
         if (normalizedImages != rawImages) images.writeImageObjects(noteId, branchId, normalizedImages)
         if (normalizedMath != rawMath) math.writeWidgets(noteId, branchId, normalizedMath)
         return Snapshot(normalizedPages, normalizedStrokes, normalizedImages, normalizedMath)
+    }
+
+    /** [branchId]'s page list as [loadAndReconcile] hands it to the page store. Reads only. */
+    fun readPages(noteId: Long, branchId: String): List<PageContentData> =
+        pages.refreshPdfPageDimensionsIfNeeded(
+            noteId,
+            pages.readPageContentsStrict(noteId, branchId).mapIndexed { index, page -> page.copy(pageIndex = index) },
+        )
+
+    /**
+     * [branchId]'s images by page, as [loadAndReconcile] hands them to the page store, in the same
+     * order. Reads only: an incremental mirror writes exactly what a rebuild would.
+     */
+    fun readPageImages(noteId: Long, branchId: String): Map<Long, List<ImageObjectData>> {
+        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
+        return images.readImageObjects(noteId, branchId).mapNotNull(resolver::resolve).groupBy(ImageObjectData::pageId)
+    }
+
+    /** As [readPageImages], for math. Widgets that resolve to no page (workspace ones) are left out. */
+    fun readPageMath(noteId: Long, branchId: String): Map<Long, List<MathWidget>> {
+        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
+        return math.readWidgets(noteId, branchId).mapNotNull(resolver::resolve).groupBy { requireNotNull(it.notePageId) }
+    }
+
+    /**
+     * True when a stroke, image or math widget of [branchId] belongs to [pageId] as
+     * [loadAndReconcile] would assign it. Reads only: no orphan is quarantined and nothing is
+     * rewritten, so a caller may ask before it starts a mirrored mutation (#141 PR7).
+     */
+    fun pageHasContent(noteId: Long, branchId: String, pageId: Long): Boolean {
+        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
+        return strokes.readMergedStrokeData(noteId, branchId).values.any { resolver.resolve(it)?.pageId == pageId } ||
+            images.readImageObjects(noteId, branchId).any { resolver.resolve(it)?.pageId == pageId } ||
+            math.readWidgets(noteId, branchId).any { resolver.resolve(it)?.notePageId == pageId }
+    }
+
+    /** Assigns content to a page of [pageList] (in order; indexes are derived) or to none. */
+    private class PageResolver(pageList: List<PageContentData>) {
+        private val pageIds = pageList.map(PageContentData::pageId)
+        private val indexById = pageIds.withIndex().associate { (index, id) -> id to index }
+
+        private fun pageIdOf(pageId: Long, pageIndex: Int): Long? {
+            // A positive page ID is authoritative.  Falling back to its former visual index
+            // would attach orphaned content to whichever page later occupies that index.
+            if (pageId > 0L) return pageId.takeIf(indexById::containsKey)
+            return pageIds.getOrNull(pageIndex)
+        }
+
+        fun resolve(stroke: StrokeData): StrokeData? {
+            val pageId = pageIdOf(stroke.pageId, stroke.pageIndex) ?: return null
+            return stroke.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
+        }
+
+        fun resolve(image: ImageObjectData): ImageObjectData? {
+            val pageId = pageIdOf(image.pageId, image.pageIndex) ?: return null
+            return image.copy(pageId = pageId, pageIndex = indexById.getValue(pageId))
+        }
+
+        fun resolve(widget: MathWidget): MathWidget? {
+            val explicitPageId = widget.notePageId?.takeIf { it > 0L }
+            val pageId = if (explicitPageId != null) {
+                explicitPageId.takeIf(indexById::containsKey)
+            } else {
+                widget.notePageIndexForCanvas()?.let(pageIds::getOrNull)
+            } ?: return null
+            return widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(indexById.getValue(pageId)))
+        }
     }
 
     /**
@@ -108,17 +155,23 @@ internal class BranchContentMutationCoordinator(
         }
     }
 
+    /** Returns each copied stroke's new ID by its source ID (D4: the page store copies with the same IDs). */
     fun copyPage(
         noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
-        targetPages: List<PageContentData>, nextStrokeId: () -> Int, nextImageId: () -> Long,
-    ) {
+        targetPages: List<PageContentData>, nextStrokeId: () -> Int,
+        /** (count, floor): new image IDs, each at least floor, the branch's largest ID plus one. */
+        allocateImageIds: (Int, Long) -> List<Long>,
+    ): Map<Int, Int> {
         val source = loadAndReconcile(noteId, branchId)
         if (source.pages.none { it.pageId == sourcePageId }) throw IOException("Source page is absent: $sourcePageId")
+        val strokeIds = linkedMapOf<Int, Int>()
         val copiedStrokes = source.strokes.filter { it.pageId == sourcePageId }.map {
-            it.copy(id = nextStrokeId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+            it.copy(id = nextStrokeId().also { copy -> strokeIds[it.id] = copy }, pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
         }
-        val copiedImages = source.images.filter { it.pageId == sourcePageId }.map {
-            it.copy(id = nextImageId(), pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+        val sourceImages = source.images.filter { it.pageId == sourcePageId }
+        val imageIds = allocateImageIds(sourceImages.size, (source.images.maxOfOrNull { it.id } ?: 0L) + 1L)
+        val copiedImages = sourceImages.mapIndexed { index, image ->
+            image.copy(id = imageIds[index], pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
         }
         val copiedMath = source.mathWidgets.filter { it.notePageId == sourcePageId }.map {
             it.copy(id = nextMathWidgetId(), notePageId = targetPage.pageId,
@@ -136,6 +189,7 @@ internal class BranchContentMutationCoordinator(
             runCatching { math.writeWidgets(noteId, branchId, source.mathWidgets) }
             throw failure
         }
+        return strokeIds
     }
 
     fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>) {
