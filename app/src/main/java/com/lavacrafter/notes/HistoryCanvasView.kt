@@ -1521,7 +1521,7 @@ class HistoryCanvasView : View {
         }
         if (collector != null) com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-finish") {
             measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
-            measuredLayerQuality = collector.finishDeferred(measuredLayerFrameToken)
+            measuredLayerQuality = collector.finishDeferred()
             measuredLayerStamp = measurementViewStamp()
             CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
             onMeasurementDrawn?.invoke(measuredLayerFrameToken, renderEndedAtNanos)

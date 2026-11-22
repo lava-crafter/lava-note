@@ -459,7 +459,9 @@ internal fun CanvasScreen(
     val selectionState = canvasUiState.selection
     val inputState = canvasUiState.input
     val transientState = canvasUiState.transient
-    val routeViewportState = CanvasRouteViewportState.from(viewportState, transientState)
+    // Remembered: it keys the viewport derived states below, and a new wrapper per composition would rebuild them
+    // on every recomposition (PR-9B review).
+    val routeViewportState = remember(viewportState, transientState) { CanvasRouteViewportState.from(viewportState, transientState) }
     val inputRouteState = CanvasInputRouteState.from(inputState, transientState)
 
     // Versioning to trigger redraws when content is loaded from disk.
@@ -2314,7 +2316,8 @@ internal fun CanvasScreen(
         val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
         // The derived state itself, not rememberUpdatedState(viewportTransform): reading the value here would recompose
         // this content on every viewport frame (Phase 9B record §19).
-        val latestLongPressViewportTransform = viewportTransformState
+        // Wrapped so the detector follows a rebuilt state; reading .value.value in the callback subscribes nothing.
+        val latestLongPressViewportTransform = rememberUpdatedState(viewportTransformState)
         val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
         val canvasLongPressDetector = remember(context, noteId) {
             GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -2326,7 +2329,7 @@ internal fun CanvasScreen(
                     if (selectionController.mode == SelectionMode.TRANSFORMING) return
                     if (selectionController.hasSelection()) return
                     val layout = latestLongPressPageLayout.value ?: return
-                    val documentPoint = latestLongPressViewportTransform.value.screenToDocument(Offset(e.x, e.y))
+                    val documentPoint = latestLongPressViewportTransform.value.value.screenToDocument(Offset(e.x, e.y))
                     val pageSpec = layout.pageSpecForCanvasPoint(documentPoint.x, documentPoint.y)
                     pageSpec ?: return
                     val pageRect = layout.pageRect(pageSpec)
@@ -3339,6 +3342,8 @@ internal fun CanvasScreen(
         chromeLayer = {
             com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-chrome")
             if ((!showWorkspaceChrome && !hostWorkspaceChrome) || toolbarConfig == null) {
+                // Every path after begin must end the section (MeasurementTrace.begin KDoc).
+                com.lavacrafter.notes.performance.MeasurementTrace.end()
                 return@CanvasRouteSlots
             }
             val toolbarActions = rememberCanvasToolbarActions(

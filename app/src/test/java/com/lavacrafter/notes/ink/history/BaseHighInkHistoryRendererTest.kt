@@ -492,6 +492,13 @@ class BaseHighInkHistoryRendererTest {
                 onRenderedStrokeIds = { rendered.addAll(it.strokeIds) })
             renderer.render(Canvas(bitmap), panned) // No prepare for this viewport.
             assertEquals("a pan over the same tiles reuses every plan", 0, probe.latest()!!.confirmationPlanDrawMissCount)
+            // PR-9B review: a prepare for a viewport-only change keeps the plans it already built.
+            val beforePrepare = renderer.confirmationPlansForTest()
+            assertTrue(beforePrepare.isNotEmpty())
+            renderer.prepare(panned)
+            val afterPrepare = renderer.confirmationPlansForTest()
+            assertTrue("a viewport-only prepare does not discard confirmation plans",
+                beforePrepare.all { old -> afterPrepare.any { it === old } })
             assertEquals("the bitmap still confirms the stroke it shows", setOf(42), rendered)
             val pannedAway = settled.copy(viewportRect = RectF(640f, 0f, 740f, 100f),
                 viewportTransform = CanvasViewportTransform(1f, -640f, 0f),

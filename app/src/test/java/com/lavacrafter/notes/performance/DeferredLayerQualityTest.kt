@@ -36,7 +36,7 @@ class DeferredLayerQualityTest {
     @Test fun theWorkerGivesExactlyTheQualityComputedInPlace() {
         for (collector in listOf(inkCollector(), pdfCollector())) {
             val inPlace = collector.finish()
-            val deferred = collector.finishDeferred(frameToken = 7L).get()
+            val deferred = collector.finishDeferred().get()
             assertEquals(inPlace, deferred)
             assertEquals("applicable", deferred.applicability)
         }
@@ -58,13 +58,13 @@ class DeferredLayerQualityTest {
             capacity = capacity + mapOf("actualDisplayedBytes" to 0L, "actualRasterScale" to 1.0) +
                 mapOf("pageOutcomes" to listOf(mapOf("pageIndex" to 0, "outcome" to "drawn", "highTilesDrawn" to 3,
                     "planMatchesViewport" to true))))
-        assertEquals(expected, inkCollector().finishDeferred(frameToken = 2L).get())
+        assertEquals(expected, inkCollector().finishDeferred().get())
     }
 
     @Test fun drawsRecordedAfterFinishDoNotReachTheDeferredQuality() {
         val collector = inkCollector()
         val expected = collector.finish()
-        val deferred = collector.finishDeferred(frameToken = 1L)
+        val deferred = collector.finishDeferred()
         collector.draw(QualityRect(0.0, 0.0, 400.0, 300.0), 0.1)
         collector.pageOutcome(1, "late", 0, false)
         assertEquals(expected, deferred.get())
@@ -82,7 +82,7 @@ class DeferredLayerQualityTest {
         val sink = MeasurementCostSink { _, _, kind -> synchronized(monitor) { threads += Thread.currentThread().name; kinds += kind } }
         val release = CountDownLatch(1)
         val expected = LayerQuality("ink", "not-applicable", "content-bounds")
-        val pending = DeferredLayerQuality.submit("ink", 9L, sink) { release.await(5, TimeUnit.SECONDS); expected }
+        val pending = DeferredLayerQuality.submit("ink", sink) { release.await(5, TimeUnit.SECONDS); expected }
         val quality = synchronized(monitor) {
             release.countDown()
             pending.get()
@@ -97,22 +97,42 @@ class DeferredLayerQualityTest {
     @Test(timeout = 10_000) fun aCollectorFinishedThroughTheSinkReportsOnlyOnTheReadingThread() {
         val threads = mutableSetOf<String>()
         val sink = MeasurementCostSink { _, _, _ -> synchronized(threads) { threads += Thread.currentThread().name } }
-        val deferred = inkCollector().finishDeferred(frameToken = 5L, sink = sink)
+        val deferred = inkCollector().finishDeferred(sink = sink)
         synchronized(threads) { deferred.get() }
         assertEquals(setOf(Thread.currentThread().name), threads)
     }
 
     @Test fun aFailedComputationIsAnUnknownLayerNotACrash() {
-        val failed = DeferredLayerQuality.submit("ink", 3L) { error("boom") }.get()
+        val failed = DeferredLayerQuality.submit("ink") { error("boom") }.get()
         assertEquals("unknown", failed.applicability)
         assertEquals("deferred-quality-failed", failed.unknownReason)
         assertFalse(failed.contentValid)
     }
 
+    @Test fun anErrorInTheWorkerIsAnUnknownLayerNotACrash() {
+        val failed = DeferredLayerQuality.submit("ink") { throw OutOfMemoryError("dense page") }.get()
+        assertEquals("deferred-quality-failed", failed.unknownReason)
+        assertEquals(mapOf("error" to "OutOfMemoryError"), failed.unknownDetail)
+    }
+
+    /** PR-9B review: a wait belongs to the frame that reads the layer, not the draw that created it. */
+    @Test(timeout = 10_000) fun aWaitIsChargedToTheReadingFrame() {
+        val waits = mutableListOf<Long?>()
+        val sink = MeasurementCostSink { _, token, kind -> if (kind == "draw-measurement-wait") synchronized(waits) { waits += token } }
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val quality = LayerQuality("ink", "not-applicable", "content-bounds")
+        val pending = DeferredLayerQuality.submit("ink", sink) { started.countDown(); release.await(5, TimeUnit.SECONDS); quality }
+        started.await(5, TimeUnit.SECONDS)
+        Thread { Thread.sleep(50); release.countDown() }.start()
+        DeferredLayerList(listOf(pending)).resolve(readerFrameToken = 42L)
+        assertEquals(listOf<Long?>(42L), waits)
+    }
+
     @Test fun getWaitsForAComputationStillRunning() {
         val release = CountDownLatch(1)
         val quality = LayerQuality("pdf", "not-applicable", "visible-page")
-        val pending = DeferredLayerQuality.submit("pdf", 4L) { release.await(5, TimeUnit.SECONDS); quality }
+        val pending = DeferredLayerQuality.submit("pdf") { release.await(5, TimeUnit.SECONDS); quality }
         assertFalse(pending.isDone)
         release.countDown()
         assertEquals(quality, pending.get())
@@ -124,7 +144,7 @@ class DeferredLayerQualityTest {
         val pdf = pdfCollector()
         val ink = inkCollector()
         val plain = PaneQualityFrame(identity, listOf(pdf.finish(), ink.finish()))
-        val deferred = PaneQualityFrame(identity, DeferredLayerList(listOf(pdf.finishDeferred(1L), ink.finishDeferred(1L))))
+        val deferred = PaneQualityFrame(identity, DeferredLayerList(listOf(pdf.finishDeferred(), ink.finishDeferred())))
         assertEquals(plain, deferred)
         assertEquals(plain.complete, deferred.complete)
         assertEquals(plain.asMap(), deferred.asMap())

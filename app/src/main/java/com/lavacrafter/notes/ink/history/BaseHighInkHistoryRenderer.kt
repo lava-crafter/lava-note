@@ -138,6 +138,8 @@ internal class BaseHighInkHistoryRenderer(
     )
     private data class ConfirmationKey(val key: HistoryRasterKey, val insideDirty: Boolean)
     private val confirmationPlans = LinkedHashMap<ConfirmationKey, ConfirmationPlan>()
+    /** Tests only: the prepared confirmation plans, compared by identity to see what a prepare rebuilt. */
+    internal fun confirmationPlansForTest(): List<Any> = confirmationPlans.values.toList()
     private var preparedInkTileCount = 0
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
     /** Measurement-only content bounds of one page; [chunks] are the stroke blocks they were built from. */
@@ -418,8 +420,16 @@ internal class BaseHighInkHistoryRenderer(
             }
         }
         // Confirmation records are scoped to this region plan, not every tile that once appeared
-        // in the viewport. A replaced region must shed both its candidates and its old records.
-        if (previous != preparedVectors) confirmationPlans.clear()
+        // in the viewport. A replaced region (new dirty or append set) must shed both its candidates and its old
+        // records. A viewport-only change keeps them: confirmation plans span the bitmap core, not the viewport, and
+        // confirmationPlan() still checks snapshot, page, exclusions and inclusions before reusing one. Comparing the
+        // vector plans themselves cleared on every pan frame, since a new viewport builds new plan instances
+        // (PR-9B review).
+        val regionReplaced = preparedVectors.any { (identity, plan) ->
+            val old = previous[identity]
+            old != null && old !== plan && (old.dirtyRects != plan.dirtyRects || old.appendIds != plan.appendIds)
+        }
+        if (regionReplaced) confirmationPlans.clear()
         else confirmationPlans.entries.removeIf { (_, plan) -> plan.pageIdentity !in preparedVectors }
         prepareConfirmationPlans(captured, viewport, selected)
         costProbe?.planned(System.nanoTime() - started)
