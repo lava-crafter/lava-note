@@ -193,7 +193,9 @@ fun PdfExportScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         item {
+                            // The LazyColumn already scrolls; a nested verticalScroll gets an infinite height and throws.
                             PdfExportForm(
+                                scrollable = false,
                                 state = state,
                                 pageCount = pageLayout.pageCount,
                                 pageSelectionResult = pageSelectionResult.getOrNull(),
@@ -272,6 +274,7 @@ fun PdfExportScreen(
 @Composable
 private fun PdfExportForm(
     modifier: Modifier = Modifier,
+    scrollable: Boolean = true,
     state: PdfExportScreenState,
     pageCount: Int,
     pageSelectionResult: PdfPageSelectionResult?,
@@ -281,7 +284,7 @@ private fun PdfExportForm(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+            .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
@@ -511,9 +514,12 @@ private fun PdfExportPreviewPage(
             }
         }
     }
-    DisposableEffect(bitmapState) {
+    // Capture the bitmap this effect was keyed on. Reading the delegated state inside onDispose would see the
+    // new value, so replacing null with a bitmap recycled the bitmap that was just about to be drawn.
+    val shownBitmap = bitmapState
+    DisposableEffect(shownBitmap) {
         onDispose {
-            bitmapState?.let { bitmap ->
+            shownBitmap?.let { bitmap ->
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
         }
