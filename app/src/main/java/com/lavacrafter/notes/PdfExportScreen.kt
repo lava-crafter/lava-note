@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -59,6 +62,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.DrawingData
@@ -337,22 +341,26 @@ private fun PdfExportForm(
             fontWeight = FontWeight.SemiBold,
         )
         PdfExportDpiPreset.entries.forEach { preset ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(
-                    selected = !state.customDpiEnabled && state.selectedDpiPreset == preset,
-                    onClick = {
-                        state.customDpiEnabled = false
-                        state.selectedDpiPreset = preset
-                    },
-                )
-                Text(stringResource(R.string.canvas_pdf_dpi_value, preset.dpi))
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(
-                checked = state.customDpiEnabled,
-                onCheckedChange = { state.customDpiEnabled = it },
+            PdfExportRadioRow(
+                label = stringResource(R.string.canvas_pdf_dpi_value, preset.dpi),
+                selected = !state.customDpiEnabled && state.selectedDpiPreset == preset,
+                onSelect = {
+                    state.customDpiEnabled = false
+                    state.selectedDpiPreset = preset
+                },
             )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = state.customDpiEnabled,
+                    role = Role.Checkbox,
+                    onValueChange = { state.customDpiEnabled = it },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = state.customDpiEnabled, onCheckedChange = null)
             Text(stringResource(R.string.canvas_pdf_custom_dpi))
         }
         if (state.customDpiEnabled) {
@@ -375,20 +383,35 @@ private fun PdfExportForm(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
+        Column(
+            modifier = Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            PdfExportRadioRow(
+                label = stringResource(R.string.canvas_pdf_color),
                 selected = state.colorMode == PdfExportColorMode.COLOR,
-                onClick = { state.colorMode = PdfExportColorMode.COLOR },
+                onSelect = { state.colorMode = PdfExportColorMode.COLOR },
             )
-            Text(stringResource(R.string.canvas_pdf_color))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
+            PdfExportRadioRow(
+                label = stringResource(R.string.canvas_pdf_grayscale),
                 selected = state.colorMode == PdfExportColorMode.GRAYSCALE,
-                onClick = { state.colorMode = PdfExportColorMode.GRAYSCALE },
+                onSelect = { state.colorMode = PdfExportColorMode.GRAYSCALE },
             )
-            Text(stringResource(R.string.canvas_pdf_grayscale))
         }
+    }
+}
+
+/** The whole row, label included, is the touch target; the RadioButton only shows the state. */
+@Composable
+private fun PdfExportRadioRow(label: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Text(label)
     }
 }
 
