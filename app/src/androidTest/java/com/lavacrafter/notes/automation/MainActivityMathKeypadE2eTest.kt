@@ -86,6 +86,8 @@ class MainActivityMathKeypadE2eTest {
         clickTextWithKeyboardShown(R.string.math_add_to_page)
         compose.waitUntil(30_000) { runCatching { saved().any { (it.geoObjects.singleOrNull() as? GeoObject.FunctionGraph)?.rawInput == expected } }.getOrDefault(false) }
         waitKeyboardClosed()
+        // P7-D3: the new (selected) function's equation label is typeset, not raw text.
+        compose.waitUntil(10_000) { equationLabels().contains("y=$expected" to true) }
         screenshot("2-added.png")
     }
 

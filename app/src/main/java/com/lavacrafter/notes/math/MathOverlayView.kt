@@ -23,6 +23,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import com.lavacrafter.notes.math.input.draw
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -214,8 +215,27 @@ class MathOverlayView @JvmOverloads constructor(
 
     private data class ScreenPointCoordinateLabel(
         val screenPoint: Offset,
-        val text: String
+        val text: String,
+        /** P7-D3: an equation, drawn typeset when the formula model can show it. */
+        val equation: Boolean = false,
     )
+
+    private val formulaMetrics by lazy { com.lavacrafter.notes.math.input.PaintMathMetrics() }
+    private val formulaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Laid-out equation labels by text (null: shown as text); drawing runs every frame. */
+    private val formulaLabels = HashMap<String, com.lavacrafter.notes.math.input.MathFormulaLayout?>()
+    /** The equation labels of the last frame and whether each was typeset (device tests read it). */
+    @Volatile internal var drawnEquationLabels: List<Pair<String, Boolean>> = emptyList()
+        private set
+
+    private fun formulaLabel(text: String, size: Float): com.lavacrafter.notes.math.input.MathFormulaLayout? {
+        if (formulaLabels.size > 64) formulaLabels.clear()
+        return formulaLabels.getOrPut(text) {
+            com.lavacrafter.notes.math.input.MathFormulaParser.parse(text)?.let {
+                com.lavacrafter.notes.math.input.MathFormulaLayout.of(it, size, formulaMetrics, context.getString(com.lavacrafter.notes.R.string.math_cases_otherwise))
+            }
+        }
+    }
     var viewportRect: RectF? = null
         set(value) {
             if (field == value) {
@@ -577,12 +597,14 @@ class MathOverlayView @JvmOverloads constructor(
             }
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = (geoObject as? GeoObject.FunctionGraph)?.let { widget.equationLabel(it) } ?: (geoObject as GeoObject.Curve).rawInput
+                text = (geoObject as? GeoObject.FunctionGraph)?.let { widget.equationLabel(it) } ?: (geoObject as GeoObject.Curve).rawInput,
+                equation = true,
             )
         }
     }
 
     private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
+        if (labels.none { it.equation }) drawnEquationLabels = emptyList()
         if (labels.isEmpty()) {
             return
         }
@@ -593,8 +615,14 @@ class MathOverlayView @JvmOverloads constructor(
         val offsetY = 10f * density
         val minMargin = 6f * density
         pointCoordinateTextPaint.textSize = textSize
+        val drawnEquations = ArrayList<Pair<String, Boolean>>()
 
         labels.forEach { label ->
+            if (label.equation && drawFormulaLabel(canvas, label, density, offsetX, offsetY, minMargin)) {
+                drawnEquations += label.text to true
+                return@forEach
+            }
+            if (label.equation) drawnEquations += label.text to false
             // A long equation (a complicated function) is cut to the view's width; wider than the view it
             // made the clamp range empty, which threw while drawing.
             val text = fitLabel(label.text, pointCoordinateTextPaint, width - 2 * minMargin)
@@ -603,6 +631,34 @@ class MathOverlayView @JvmOverloads constructor(
             val y = (label.screenPoint.y - offsetY).clampWithin(textSize + minMargin, height.toFloat() - minMargin)
             canvas.drawText(text, x, y, pointCoordinateTextPaint)
         }
+        drawnEquationLabels = drawnEquations
+    }
+
+    /**
+     * P7-D3: an equation label typeset with the math field's layout, scaled down (to 60%) to fit the
+     * view; false when it cannot be shown that way and is drawn as text instead.
+     */
+    private fun drawFormulaLabel(canvas: Canvas, label: ScreenPointCoordinateLabel, density: Float, offsetX: Float, offsetY: Float, minMargin: Float): Boolean {
+        val layout = formulaLabel(label.text, 15f * density) ?: return false
+        val room = width - 2 * minMargin
+        val scale = if (layout.width <= room) 1f else room / layout.width
+        if (scale < .6f) return false
+        val w = layout.width * scale
+        val x = (label.screenPoint.x + offsetX).clampWithin(minMargin, width.toFloat() - w - minMargin)
+        val baseline = (label.screenPoint.y - offsetY - layout.descent * scale)
+            .clampWithin(layout.ascent * scale + minMargin, height.toFloat() - layout.descent * scale - minMargin)
+        // A translucent box, as the renderer gives point labels, keeps the formula clear of grid numbers.
+        val pad = 3f * density
+        formulaPaint.style = Paint.Style.FILL
+        formulaPaint.color = Color.argb(220, 255, 255, 255)
+        canvas.drawRoundRect(x - pad, baseline - layout.ascent * scale - pad, x + w + pad, baseline + layout.descent * scale + pad, 4f * density, 4f * density, formulaPaint)
+        val saved = canvas.save()
+        canvas.translate(x, baseline)
+        canvas.scale(scale, scale)
+        val ink = pointCoordinateTextPaint.color
+        layout.draw(canvas, 0f, 0f, formulaMetrics, ink, Color.argb(Color.alpha(ink), 110, 110, 110), formulaPaint)
+        canvas.restoreToCount(saved)
+        return true
     }
 
 

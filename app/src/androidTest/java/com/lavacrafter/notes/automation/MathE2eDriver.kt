@@ -371,6 +371,13 @@ class MathE2eDriver(
     }
 
     /** The hole coordinates the math page previews under a hovering pen, if any. */
+    /** P7-D3: the equation labels the shown math overlay drew last, and whether each was typeset. */
+    fun equationLabels(): List<Pair<String, Boolean>> {
+        var result: List<Pair<String, Boolean>> = emptyList()
+        instrumentation.runOnMainSync { result = mathOverlay().drawnEquationLabels }
+        return result
+    }
+
     fun hoveredHoleText(): String? {
         var result: String? = null
         instrumentation.runOnMainSync { result = mathOverlay().hoveredHole?.second }
