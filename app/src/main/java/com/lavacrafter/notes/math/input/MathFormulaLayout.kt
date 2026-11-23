@@ -47,6 +47,12 @@ class MathFormulaLayout private constructor(
         return MathCaret(x, row.top, row.bottom)
     }
 
+    /** The caret in the row at [path] nearest to [x] (up/down keep the caret's horizontal place). */
+    fun nearest(path: List<MathSlotRef>, x: Float): MathCursor? {
+        val row = rows[path] ?: return null
+        return MathCursor(path, row.gaps.indices.minBy { abs(row.gaps[it] - x) })
+    }
+
     /** The caret nearest to a tap at ([x], [y]) in layout coordinates. */
     fun hitTest(x: Float, y: Float): MathCursor {
         // The innermost row under the point (the smallest box), else the nearest row by distance.

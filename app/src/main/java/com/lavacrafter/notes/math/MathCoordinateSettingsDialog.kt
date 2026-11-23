@@ -70,8 +70,8 @@ internal fun MathCoordinateSettingsDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("math_coordinate_settings"),
         title = { Text(stringResource(R.string.math_coordinates_title)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        text = { com.lavacrafter.notes.math.input.MathKeypadHost {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !polar, onClick = { polar = false }, label = { Text(stringResource(R.string.math_coordinates_rectangular)) })
                     FilterChip(selected = polar, onClick = { polar = true }, label = { Text(stringResource(R.string.math_coordinates_polar)) })
@@ -92,7 +92,7 @@ internal fun MathCoordinateSettingsDialog(
                     }
                 }
             }
-        },
+        } },
         confirmButton = {
             TextButton(enabled = ready, onClick = {
                 fun MathStepInput.step() = (this as? MathStepInput.Ready)?.step
@@ -129,9 +129,8 @@ private fun rememberStepInput(text: String, saved: MathStep?, evaluate: suspend 
 @Composable
 private fun StepField(label: String, text: String, input: MathStepInput, onChange: (String) -> Unit) {
     Column {
-        OutlinedTextField(value = text, onValueChange = onChange, label = { Text(label) }, singleLine = true,
-            placeholder = { Text(stringResource(R.string.math_coordinates_automatic)) },
-            keyboardOptions = MathInputKeyboardOptions, modifier = Modifier.fillMaxWidth())
+        com.lavacrafter.notes.math.input.MathTextField(value = text, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+            placeholder = { Text(stringResource(R.string.math_coordinates_automatic)) }, modifier = Modifier.fillMaxWidth())
         val status = when (input) {
             MathStepInput.Automatic -> stringResource(R.string.math_coordinates_automatic)
             MathStepInput.Pending -> stringResource(R.string.math_coordinates_pending)

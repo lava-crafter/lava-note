@@ -129,11 +129,11 @@ internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: Strin
     val last = numbers.scalar(end)?.doubleValue
     val ordered = first == null || last == null || validCurveRange(first, last)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(value = start, onValueChange = onStart, label = { Text(stringResource(R.string.math_curve_range_start, kind.parameter)) },
-            singleLine = true, keyboardOptions = MathInputKeyboardOptions, isError = !ordered || (numbers.ready && first == null),
+        com.lavacrafter.notes.math.input.MathTextField(value = start, onValueChange = onStart, label = { Text(stringResource(R.string.math_curve_range_start, kind.parameter)) },
+            singleLine = true, isError = !ordered || (numbers.ready && first == null),
             supportingText = { MathNumericSupportingText(start, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_start"))
-        OutlinedTextField(value = end, onValueChange = onEnd, label = { Text(stringResource(R.string.math_curve_range_end, kind.parameter)) },
-            singleLine = true, keyboardOptions = MathInputKeyboardOptions, isError = !ordered || (numbers.ready && last == null),
+        com.lavacrafter.notes.math.input.MathTextField(value = end, onValueChange = onEnd, label = { Text(stringResource(R.string.math_curve_range_end, kind.parameter)) },
+            singleLine = true, isError = !ordered || (numbers.ready && last == null),
             supportingText = { MathNumericSupportingText(end, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_end"))
     }
     if (!ordered) Text(stringResource(R.string.math_curve_range_invalid), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -872,27 +872,25 @@ fun MathEditorDialog(
                         emitRequest()
                     }
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = pointX,
                     onValueChange = {
                         pointX = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_x)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(pointX, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (pointX.isNotBlank() && numbers.coordinate(pointX) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = pointY,
                     onValueChange = {
                         pointY = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_y)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(pointY, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (pointY.isNotBlank() && numbers.coordinate(pointY) == null),
                     singleLine = true,
@@ -950,27 +948,25 @@ fun MathEditorDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 if (lineMode == MathLineDefinitionMode.ANGLE) {
-                    OutlinedTextField(
+                    com.lavacrafter.notes.math.input.MathTextField(
                         value = lineAngleDegrees,
                         onValueChange = {
                             lineAngleDegrees = it
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_angle)) },
-                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(lineAngleDegrees, numbers) },
                         isError = numbers.ready && !numbers.unavailable && (lineAngleDegrees.isNotBlank() && numbers.scalar(lineAngleDegrees) == null),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
+                    com.lavacrafter.notes.math.input.MathTextField(
                         value = lineLengthInput,
                         onValueChange = {
                             lineLengthInput = it
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_length)) },
-                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(lineLengthInput, numbers, positive = true) },
                         isError = numbers.ready && !numbers.unavailable && (lineLengthInput.isNotBlank() &&
                             (numbers.scalar(lineLengthInput, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
@@ -1009,7 +1005,7 @@ fun MathEditorDialog(
                     }
                 )
                 if (circleMode == MathCircleDefinitionMode.RADIUS) {
-                    OutlinedTextField(
+                    com.lavacrafter.notes.math.input.MathTextField(
                         value = circleRadius,
                         onValueChange = {
                             circleRadius = it
@@ -1018,7 +1014,6 @@ fun MathEditorDialog(
                             emitRequest()
                         },
                         label = { Text(stringResource(R.string.math_radius_value)) },
-                        keyboardOptions = MathInputKeyboardOptions,
                         supportingText = { MathNumericSupportingText(circleRadius, numbers, positive = true) },
                         isError = numbers.ready && !numbers.unavailable && (circleRadius.isNotBlank() &&
                             (numbers.scalar(circleRadius, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
@@ -1029,27 +1024,25 @@ fun MathEditorDialog(
             }
 
             if (operation == MathEditorOperation.NEW_PAGE) {
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = frameWidth,
                     onValueChange = {
                         frameWidth = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_width)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(frameWidth, numbers, positive = true) },
                     isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = frameHeight,
                     onValueChange = {
                         frameHeight = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_height)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(frameHeight, numbers, positive = true) },
                     isError = numbers.ready && !numbers.unavailable && ((numbers.scalar(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue ?: -1.0) <= 0.0),
                     singleLine = true,
@@ -1076,15 +1069,14 @@ fun MathEditorDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                LatexFormulaPreview(expression)
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = expression,
+                    preview = true,
                     onValueChange = {
                         expression = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_latex_equation)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = false,
                     supportingText = { MathFunctionSupportingText(functionInput) },
                     isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE),
@@ -1151,53 +1143,49 @@ fun MathEditorDialog(
                         }
                     )
                 }
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = searchStartValue,
                     onValueChange = {
                         searchStartValue = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_start_value)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(searchStartValue, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (searchStartValue.isNotBlank() && numbers.coordinate(searchStartValue) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = searchEndValue,
                     onValueChange = {
                         searchEndValue = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_search_end_value)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(searchEndValue, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (searchEndValue.isNotBlank() && numbers.coordinate(searchEndValue) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = guessX,
                     onValueChange = {
                         guessX = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_x)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(guessX, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (guessX.isNotBlank() && numbers.coordinate(guessX) == null),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = guessY,
                     onValueChange = {
                         guessY = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_guess_y)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(guessY, numbers, coordinate = true) },
                     isError = numbers.ready && !numbers.unavailable && (guessY.isNotBlank() && numbers.coordinate(guessY) == null),
                     singleLine = true,
@@ -1206,14 +1194,13 @@ fun MathEditorDialog(
             }
 
             if (operation == MathEditorOperation.ROTATE) {
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = angleValue,
                     onValueChange = {
                         angleValue = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_angle)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     supportingText = { MathNumericSupportingText(angleValue, numbers) },
                     isError = numbers.ready && !numbers.unavailable && (angleValue.isNotBlank() && numbers.scalar(angleValue) == null),
                     singleLine = true,
@@ -1229,47 +1216,43 @@ fun MathEditorDialog(
             }
 
             if (operation == MathEditorOperation.MIRROR_AXIS) {
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = axisStartX,
                     onValueChange = {
                         axisStartX = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_start_x)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = axisStartY,
                     onValueChange = {
                         axisStartY = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_start_y)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = axisEndX,
                     onValueChange = {
                         axisEndX = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_end_x)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                com.lavacrafter.notes.math.input.MathTextField(
                     value = axisEndY,
                     onValueChange = {
                         axisEndY = it
                         emitRequest()
                     },
                     label = { Text(stringResource(R.string.math_axis_end_y)) },
-                    keyboardOptions = MathInputKeyboardOptions,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1460,15 +1443,14 @@ internal fun MathFunctionSettingsDialog(
                 }
             )
 
-            LatexFormulaPreview(expressionText)
-            OutlinedTextField(
+            com.lavacrafter.notes.math.input.MathTextField(
                 value = expressionText,
+                    preview = true,
                 onValueChange = {
                     expressionText = it
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_latex_equation)) },
-                keyboardOptions = MathInputKeyboardOptions,
                 singleLine = false,
                 // A derivative's text is the plugin's and follows its source.
                 readOnly = isDerivative,
@@ -1488,9 +1470,9 @@ internal fun MathFunctionSettingsDialog(
             }
             if (graph != null && onTangent != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(value = tangentAt, onValueChange = { tangentAt = it },
+                    com.lavacrafter.notes.math.input.MathTextField(value = tangentAt, onValueChange = { tangentAt = it },
                         label = { Text(stringResource(R.string.math_tangent_at, graph.variableName)) },
-                        singleLine = true, keyboardOptions = MathInputKeyboardOptions,
+                        singleLine = true,
                         isError = tangentAt.isNotBlank() && tangentNumbers.ready && tangentInput == null,
                         supportingText = { MathNumericSupportingText(tangentAt, tangentNumbers) },
                         modifier = Modifier.weight(1f).testTag("math_function_tangent_at"))

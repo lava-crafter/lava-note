@@ -152,7 +152,7 @@ class MathE2eDriver(
      * the button even after its panel is scrolled (C4-3).
      */
     fun clickTextWithKeyboardShown(id: Int) {
-        check(imeVisible()) { "the keyboard is not shown" }
+        check(imeVisible() || keypadVisible()) { "the keyboard is not shown" }
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (true) {
             val node = compose.onNodeWithText(label(id)).scrolledIntoView()
@@ -164,7 +164,7 @@ class MathE2eDriver(
             }
             SystemClock.sleep(150)
         }
-        check(imeVisible()) { "the keyboard closed before the tap" }
+        check(imeVisible() || keypadVisible()) { "the keyboard closed before the tap" }
         tapNode(compose.onNodeWithText(label(id)))
     }
 
@@ -180,9 +180,13 @@ class MathE2eDriver(
         tapNode(compose.onNodeWithText(fieldLabel).scrolledIntoView())
         compose.waitForIdle()
         // A field in a dialog has its own window: the activity's decor view holds no focus then.
-        var inActivity = false
-        instrumentation.runOnMainSync { inActivity = compose.activity.window.decorView.findFocus() != null }
-        if (!inActivity) {
+        // P7-D2: a math field on the math page has no input connection (it is typed with the math keypad);
+        // like a field in a dialog's window, its whole text is set through its semantics.
+        var textInput = false
+        instrumentation.runOnMainSync {
+            textInput = compose.activity.window.decorView.findFocus()?.onCreateInputConnection(android.view.inputmethod.EditorInfo()) != null
+        }
+        if (!textInput) {
             compose.onNodeWithText(fieldLabel).performTextReplacement(text)
             compose.waitForIdle()
             compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
@@ -219,10 +223,17 @@ class MathE2eDriver(
         return visible
     }
 
-    fun waitKeyboardClosed() = compose.waitUntil(5_000) { !imeVisible() }
+    /** P7-D2: the math keypad of a focused math field (it replaces the system keyboard on the math page). */
+    fun keypadVisible() = compose.onAllNodesWithTag("math_keypad").fetchSemanticsNodes().isNotEmpty()
 
-    /** System Back, which closes a shown keyboard (and only that while it is shown). */
+    fun waitKeyboardClosed() = compose.waitUntil(5_000) { !imeVisible() && !keypadVisible() }
+
+    /** The math keypad's hide key, or system Back, which closes a shown keyboard (and only that while it is shown). */
     fun hideKeyboard() {
+        if (keypadVisible()) {
+            tapSemantics(compose.onNodeWithTag("math_key_hide").fetchSemanticsNode())
+            compose.waitUntil(5_000) { !keypadVisible() }
+        }
         if (!imeVisible()) return
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         waitKeyboardClosed()
@@ -241,7 +252,9 @@ class MathE2eDriver(
             flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
         val keyboard = automation.windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        val keyboardTop = keyboard?.let { android.graphics.Rect().also(it::getBoundsInScreen).top } ?: Int.MAX_VALUE
+        val imeTop = keyboard?.let { android.graphics.Rect().also(it::getBoundsInScreen).top } ?: Int.MAX_VALUE
+        val keypadTop = compose.onAllNodesWithTag("math_keypad").fetchSemanticsNodes().minOfOrNull { it.layoutInfo.coordinates.positionOnScreen().y.toInt() } ?: Int.MAX_VALUE
+        val keyboardTop = minOf(imeTop, keypadTop)
         val center = node.layoutInfo.coordinates.positionOnScreen().y + node.layoutInfo.coordinates.size.height / 2f
         return keyboardTop to center
     }

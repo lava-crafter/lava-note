@@ -1136,9 +1136,13 @@ internal fun MathPaperEditor(
     val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(imeDensity)
     val windowHeight = androidx.compose.ui.platform.LocalView.current.rootView.height
     var paneBottomInWindow by remember { mutableIntStateOf(0) }
+    val mathKeypad = remember { com.lavacrafter.notes.math.input.MathKeypadController() }
+    var mathKeypadHeight by remember { mutableIntStateOf(0) }
     val keyboardOverlap = with(imeDensity) {
-        if (imeBottom == 0) 0.dp else (paneBottomInWindow - (windowHeight - imeBottom)).coerceAtLeast(0).toDp()
+        val ime = if (imeBottom == 0) 0.dp else (paneBottomInWindow - (windowHeight - imeBottom)).coerceAtLeast(0).toDp()
+        if (mathKeypad.visible) maxOf(ime, mathKeypadHeight.toDp()) else ime
     }
+    androidx.compose.runtime.CompositionLocalProvider(com.lavacrafter.notes.math.input.LocalMathKeypad provides mathKeypad) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -2250,6 +2254,12 @@ internal fun MathPaperEditor(
             },
             modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
+        // P7-D2: the math keypad of the focused math field, docked under the panels (they shrink above it).
+        if (mathKeypad.visible) {
+            com.lavacrafter.notes.math.input.MathKeypad(mathKeypad, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .onSizeChanged { mathKeypadHeight = it.height })
+        }
+    }
     }
 }
 

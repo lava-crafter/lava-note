@@ -1,0 +1,140 @@
+package com.lavacrafter.notes.automation
+
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.filters.LargeTest
+import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathStepKind
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * P7-D2: math fields on the production math page are typed with the in-app math keypad: the system
+ * keyboard stays closed, keys and templates build the formula, the panel stays usable above the
+ * keypad, the LaTeX key switches to text with the system keyboard and back, and a dialog (coordinate
+ * settings) has its own keypad.
+ */
+@LargeTest
+class MainActivityMathKeypadE2eTest {
+    @get:Rule(order = 0) val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-p7-keypad")
+
+    private fun MathE2eDriver.key(id: String) {
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("math_key_$id").fetchSemanticsNodes().isNotEmpty() }
+        tapSemantics(compose.onNodeWithTag("math_key_$id").fetchSemanticsNode())
+        compose.waitForIdle()
+    }
+    private fun MathE2eDriver.page(name: String) { tapSemantics(compose.onNodeWithTag("math_keypad_page_$name").fetchSemanticsNode()); compose.waitForIdle() }
+    /** The equation field's own text (its value: the raw dialect text). */
+    private fun MathE2eDriver.fieldText(field: Int = R.string.math_latex_equation) = runCatching {
+        compose.onNodeWithText(label(field)).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+    }.getOrNull()
+    private fun MathE2eDriver.waitFieldText(text: String, field: Int = R.string.math_latex_equation) =
+        compose.waitUntil(5_000) { fieldText(field) == text }
+    /** The function editor starts with \sin(x): backspace enters the call, deletes x, then the empty call. */
+    private fun MathE2eDriver.clearDefaultFunction() {
+        waitFieldText("\\sin(x)")
+        repeat(3) { key("backspace") }
+        waitFieldText("")
+    }
+
+    private fun MathE2eDriver.openPage(title: String): Pair<Long, NoteContentRepository> {
+        val fixture = DeviceTestFixture()
+        val testId = "MATH-P7-KEYPAD-$title"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Math keypad $title")
+        openNote(noteId)
+        openMathWorkspaceFromCanvasMenu()
+        return noteId to NoteContentRepository(context, StrokeManager())
+    }
+
+    @Test fun aFunctionIsTypedWithTheKeypad() = with(driver) {
+        val (noteId, repository) = openPage("01")
+        val pageId = runBlocking { repository.loadMathWorkspacePages(noteId, DEFAULT_MATH_WORKSPACE_ID) }.first().workspacePageId
+        fun saved() = runBlocking { repository.loadMathWorkspaceWidgets(noteId, DEFAULT_MATH_WORKSPACE_ID, pageId) }
+
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        android.os.SystemClock.sleep(500)
+        assertFalse("the system keyboard opened for a math field", imeVisible())
+        clearDefaultFunction()
+
+        // x² + 1/x + sin(x): power, caret out, fraction with an empty numerator, down into the denominator.
+        listOf("x", "power", "2", "right", "plus", "fraction", "1", "down", "x", "right", "plus").forEach { key(it) }
+        page("functions"); key("sin")
+        page("numbers"); key("x")
+        val expected = "x^{2}+\\frac{1}{x}+\\sin(x)"
+        waitFieldText(expected)
+        // Backspace removes the x, then retype it.
+        key("backspace"); waitFieldText("x^{2}+\\frac{1}{x}+\\sin()"); key("x"); waitFieldText(expected)
+        waitEnabled(R.string.math_add_to_page)
+        screenshot("1-keypad.png")
+        // The editor panel stays above the keypad: Add is reached without closing it.
+        clickTextWithKeyboardShown(R.string.math_add_to_page)
+        compose.waitUntil(30_000) { runCatching { saved().any { (it.geoObjects.singleOrNull() as? GeoObject.FunctionGraph)?.rawInput == expected } }.getOrDefault(false) }
+        waitKeyboardClosed()
+        screenshot("2-added.png")
+    }
+
+    @Test fun templatesPiecewiseAndTheLatexSwitch() = with(driver) {
+        openPage("02")
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        clearDefaultFunction()
+
+        // y = { x if x < 0, then a new row x² if 0 ≤ x < 1, otherwise 1 }.
+        page("letters"); key("y"); key("equals")
+        page("templates"); key("cases")
+        page("numbers"); key("x"); key("right"); key("x"); key("lt"); key("0")
+        key("enter")
+        key("x"); key("power"); key("2"); key("right"); key("right"); key("0"); key("le"); key("x"); key("lt"); key("1")
+        key("right"); key("1")
+        val piecewise = "y=\\begin{cases} x & x<0 \\\\ x^{2} & 0\\le x<1 \\\\ 1 & \\text{otherwise} \\end{cases}"
+        waitFieldText(piecewise)
+        waitEnabled(R.string.math_add_to_page)
+        screenshot("1-piecewise.png")
+
+        // LaTeX: the same text in a text field with the system keyboard; the formula button returns.
+        key("raw")
+        compose.waitUntil(5_000) { !keypadVisible() && imeVisible() }
+        screenshot("2-latex.png")
+        compose.onNodeWithContentDescription(label(R.string.math_keypad_formula)).let { tapNode(it) }
+        compose.waitUntil(5_000) { keypadVisible() && !imeVisible() }
+        waitFieldText(piecewise)
+        key("hide")
+        compose.waitUntil(5_000) { !keypadVisible() }
+        assertEquals(piecewise, fieldText())
+    }
+
+    @Test fun theCoordinateDialogHasItsOwnKeypad() = with(driver) {
+        val (noteId, repository) = openPage("03")
+        fun page() = runBlocking { repository.loadMathWorkspacePages(noteId, DEFAULT_MATH_WORKSPACE_ID) }.first()
+        clickText(R.string.math_toolbar_coordinates)
+        waitText(R.string.math_coordinates_title)
+        tapNode(compose.onNodeWithText(label(R.string.math_coordinates_x_step)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        assertFalse(imeVisible())
+        key("pi"); key("fraction"); key("2")
+        waitFieldText("\\frac{\\pi}{2}", R.string.math_coordinates_x_step)
+        waitEnabled(R.string.math_coordinates_apply)
+        screenshot("1-dialog-keypad.png")
+        clickText(R.string.math_coordinates_apply)
+        compose.waitUntil(15_000) { runCatching { page().coordinates?.xStep?.kind == MathStepKind.PI }.getOrDefault(false) }
+        assertEquals("\\frac{\\pi}{2}", page().coordinates!!.xStep!!.raw)
+    }
+}

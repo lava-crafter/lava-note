@@ -145,27 +145,25 @@ fun MathPointSettingsDialog(
                 }
             )
 
-            OutlinedTextField(
+            com.lavacrafter.notes.math.input.MathTextField(
                 value = xText,
                 onValueChange = {
                     xText = it
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_x)) },
-                keyboardOptions = MathInputKeyboardOptions,
                 supportingText = { MathNumericSupportingText(xText, numbers, coordinate = true) },
                 singleLine = true,
                 isError = numbers.ready && !numbers.unavailable && numbers.coordinate(xText) == null,
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
+            com.lavacrafter.notes.math.input.MathTextField(
                 value = yText,
                 onValueChange = {
                     yText = it
                     onDraftStateChange(currentDraft())
                 },
                 label = { Text(stringResource(R.string.math_y)) },
-                keyboardOptions = MathInputKeyboardOptions,
                 supportingText = { MathNumericSupportingText(yText, numbers, coordinate = true) },
                 singleLine = true,
                 isError = numbers.ready && !numbers.unavailable && numbers.coordinate(yText) == null,
