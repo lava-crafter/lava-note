@@ -211,6 +211,7 @@
     <string name="math_render_stale">结果已过期</string>
     <string name="math_render_source_missing">数学源缺失</string>
     <string name="math_latex_preview">LaTeX 预览</string>
+    <string name="math_cases_otherwise">其他情况</string>
     <string name="math_default_label_intersection">交点</string>
     <string name="math_default_label_zero">零点</string>
     <string name="math_default_label_minimum">极小值</string>

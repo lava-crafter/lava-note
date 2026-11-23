@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.math.input.draw
 import kotlin.math.max
 
 @Composable
@@ -29,8 +30,20 @@ fun LatexFormulaPreview(rawInput: String) {
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val typeface = remember { Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
-    val formula = remember(rawInput) { LatexPreviewParser(stripPreviewDelimiters(rawInput.ifBlank { "0" })).parse() }
-    val layout = remember(formula, textColor, density.density) { buildPreviewFormulaLayout(formula, 22f * density.density, textColor, typeface) }
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val otherwise = androidx.compose.ui.res.stringResource(com.lavacrafter.notes.R.string.math_cases_otherwise)
+    // P7-D1: text the formula model can show is drawn by its layout; anything else by the old preview.
+    val metrics = remember { com.lavacrafter.notes.math.input.PaintMathMetrics() }
+    val model = remember(rawInput) { com.lavacrafter.notes.math.input.MathFormulaParser.parse(rawInput.ifBlank { "0" }) }
+    val layout = remember(rawInput, model, textColor, mutedColor, density.density, otherwise) {
+        val size = 22f * density.density
+        if (model != null) {
+            val formula = com.lavacrafter.notes.math.input.MathFormulaLayout.of(model, size, metrics, otherwise)
+            PreviewFormulaLayout(formula.width, formula.ascent, formula.descent) { canvas, x, baseline, _ ->
+                formula.draw(canvas, x, baseline, metrics, textColor, mutedColor)
+            }
+        } else buildPreviewFormulaLayout(LatexPreviewParser(stripPreviewDelimiters(rawInput.ifBlank { "0" })).parse(), size, textColor, typeface)
+    }
     // The 12dp padding on each side is in dp: adding it as pixels clipped wide formulas (cases rows).
     val width = (with(density) { layout.width.toDp() } + 32.dp).coerceIn(150.dp, 340.dp)
     val height = (with(density) { layout.height.toDp() } + 30.dp).coerceIn(56.dp, 150.dp)

@@ -211,6 +211,7 @@
     <string name="math_render_stale">Result out of date</string>
     <string name="math_render_source_missing">Math source missing</string>
     <string name="math_latex_preview">LaTeX preview</string>
+    <string name="math_cases_otherwise">otherwise</string>
     <string name="math_default_label_intersection">Intersection</string>
     <string name="math_default_label_zero">Zero</string>
     <string name="math_default_label_minimum">Minimum</string>
