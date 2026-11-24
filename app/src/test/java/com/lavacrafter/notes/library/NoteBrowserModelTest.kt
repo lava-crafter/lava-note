@@ -44,8 +44,8 @@ class NoteBrowserModelTest {
     }
     @Test fun activationPromotesExistingNoteAndBoundsStoredHistory() {
         assertEquals(listOf(2L, 3L, 1L), updatedRecentNoteIds(listOf(3, 2, 1, 2), 2))
-        val ids = updatedRecentNoteIds((30L downTo 1L).toList(), 31)
-        assertEquals(20, ids.size)
-        assertEquals((31L downTo 12L).toList(), ids)
+        val ids = updatedRecentNoteIds((130L downTo 1L).toList(), 131)
+        assertEquals(RECENT_OPENED_HISTORY_LIMIT, ids.size)
+        assertEquals((131L downTo 32L).toList(), ids)
     }
 }

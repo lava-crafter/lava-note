@@ -52,6 +52,7 @@
     <string name="home_details_view">Details view</string>
     <string name="home_sort_name">Name</string>
     <string name="home_sort_created">Created</string>
+    <string name="home_sort_recently_opened">Recently opened</string>
     <string name="home_import_pdf">Import PDF</string>
     <string name="home_import_summary">%1$d imported, %2$d failed</string>
     <string name="home_toggle_sidebar">Toggle Sidebar</string>

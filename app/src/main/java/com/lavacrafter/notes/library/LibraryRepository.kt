@@ -20,8 +20,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -50,10 +54,21 @@ class LibraryRepository(
     fun notesForSelection(folderId: Long?): Flow<List<NoteEntity>> = when (folderId) {
         null -> noteDao.getAllNotes()
         HOME_FOLDER_ID -> noteDao.getRootNotes()
-        RECENT_FOLDER_ID -> noteDao.getRecentNotes()
+        RECENT_FOLDER_ID -> recentNotes()
         TRASH_FOLDER_ID -> notesForTrashFolder(null)
         else -> noteDao.getNotesInFolder(folderId)
     }
+
+    /** Recently opened notes first, filled up with recently created ones; see [recentNotesInOpenOrder]. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun recentNotes(): Flow<List<NoteEntity>> = appPreferences.recentOpenedNoteIds
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            // One query, so a trash or rename never shows a mix of old and new rows.
+            noteDao.observeRecentCandidates(ids, RECENT_NOTES_LIMIT).map { candidates ->
+                recentNotesInOpenOrder(ids, candidates)
+            }
+        }
 
     fun notesForTrashFolder(folderId: Long?): Flow<List<NoteEntity>> = if (folderId == null)
         noteDao.getRootTrashNotes() else noteDao.getTrashNotesInFolder(folderId)

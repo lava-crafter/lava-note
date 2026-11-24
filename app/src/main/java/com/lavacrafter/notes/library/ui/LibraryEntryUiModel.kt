@@ -22,7 +22,8 @@ data class LibraryEntryUiModel(
     val selectionEnabled: Boolean = true,
 )
 
-enum class LibrarySort { NAME, CREATED }
+/** [RECENTLY_OPENED] keeps the input order, so it is only offered where the caller supplies open order (Recent). */
+enum class LibrarySort { NAME, CREATED, RECENTLY_OPENED }
 
 internal fun List<LibraryEntryUiModel>.filteredAndSorted(
     query: String,
@@ -35,5 +36,7 @@ internal fun List<LibraryEntryUiModel>.filteredAndSorted(
             .thenBy(NaturalNameOrder) { it.title })
         LibrarySort.CREATED -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
             .thenByDescending { it.createdAt ?: Long.MIN_VALUE })
+        // sortedWith is stable: folders first, notes stay in the order the repository delivered.
+        LibrarySort.RECENTLY_OPENED -> matching.sortedWith(compareBy { it.kind != LibraryEntryKind.FOLDER })
     }
 }

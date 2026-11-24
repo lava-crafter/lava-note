@@ -59,6 +59,24 @@ class LibraryEntryUiModelTest {
     }
 
     @Test
+    fun recentlyOpenedSortKeepsTheDeliveredOrderAfterFiltering() {
+        val recent = listOf(
+            noteEntry(id = 7L, title = "Plan B", createdAt = 1L),
+            noteEntry(id = 5L, title = "Diary", createdAt = 3L),
+            noteEntry(id = 6L, title = "Plan A", createdAt = 2L),
+        )
+
+        assertEquals(
+            listOf("note:7", "note:5", "note:6"),
+            recent.filteredAndSorted(query = "", sort = LibrarySort.RECENTLY_OPENED).map(LibraryEntryUiModel::id),
+        )
+        assertEquals(
+            listOf("note:7", "note:6"),
+            recent.filteredAndSorted(query = "plan", sort = LibrarySort.RECENTLY_OPENED).map(LibraryEntryUiModel::id),
+        )
+    }
+
+    @Test
     fun blankOrWhitespaceQueryReturnsTheCurrentScopeBeforeSorting() {
         assertEquals(
             entries.filteredAndSorted(query = "", sort = LibrarySort.NAME),
