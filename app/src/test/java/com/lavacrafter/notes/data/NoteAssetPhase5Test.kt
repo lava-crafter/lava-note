@@ -102,7 +102,8 @@ class NoteAssetPhase5Test {
             context = context,
             notesRootOverride = notesRoot,
             immutableAssetCopier = { source, target ->
-                copiedAssets += source.relativeTo(notesRoot).invariantSeparatorsPath
+                // The source is the capture taken under the note's lock (#141 PR4), so record targets.
+                copiedAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = false)
                 AssetCopyMode.COPY
@@ -122,7 +123,7 @@ class NoteAssetPhase5Test {
         copyingStore.copyNoteFiles(sourceNoteId, targetNoteId)
 
         assertEquals(
-            setOf("10/pdf/document.pdf", "10/images/image.png"),
+            setOf("20/pdf/document.pdf", "20/images/image.png"),
             copiedAssets.toSet(),
         )
         assertEquals("pdf", File(copyingStore.pdfAssetsDir(targetNoteId), "document.pdf").readText())
@@ -191,10 +192,14 @@ class NoteAssetPhase5Test {
             val copiedBranch = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
             val copiedPage = repository.loadPageContents(noteId).single()
             repository.deletePage(noteId, copiedPage.pageId)
+            repository.runPendingAssetGc(noteId)
             assertTrue(imageAsset.exists())
 
             repository.setActiveNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID)
             repository.deletePage(noteId, mainPage.pageId)
+            // #141 PR6: the GC waits for the note to unload.
+            assertTrue(imageAsset.exists())
+            repository.runPendingAssetGc(noteId)
             assertFalse(imageAsset.exists())
             assertTrue(repository.loadNoteBranches(noteId).any { it.branchId == copiedBranch.branchId })
         } finally {
@@ -214,6 +219,8 @@ class NoteAssetPhase5Test {
 
             repository.setActiveNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID)
             repository.deleteNoteBranch(noteId, copiedBranch.branchId)
+            assertTrue(pdfAsset.exists())
+            repository.runPendingAssetGc(noteId)
 
             assertFalse(pdfAsset.exists())
         } finally {

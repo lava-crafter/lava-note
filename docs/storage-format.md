@@ -57,6 +57,15 @@ Drafts whose files (including `.bak`/`.new`) were last modified more than seven 
 are deleted by the startup retention cleanup unless an open editor holds them, including
 drafts with unsaved edits. The period is fixed.
 
+Each note's files are captured while the note's lock is held and packed after it is released
+(#141 PR4): files that writers only ever replace by rename or delete (snapshots, the preview, PDF
+and image assets) are opened and held, so later writes cannot change what is read; everything else
+(operation logs, markers, `.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied into
+`no_backup/note-freeze/<uuid>/` under the lock. Hard links are not used: Android denies them to
+apps. The capture is a crash-consistent state, so recovery files are kept. Backups include
+`quarantine/`; copying a note leaves it out. The scratch directory is removed after each use and,
+for captures a killed process left behind, once it is a day old.
+
 Manifest metadata is read in one Room transaction before streaming files. It includes
 task and directory recycle bins, directory deletion batches, and a versioned task
 library whose references explicitly separate source identity, target kind/identity,
@@ -78,6 +87,9 @@ notes/<noteId>/
   page_id_allocator.bin
   page_defaults.bin
   preview.png
+  quarantine/<epochMillis>-<reason>[-n]/
+    reason.txt
+    ...
   math/
     math_snapshot.bin
   pdf/
@@ -151,7 +163,7 @@ Current payloads:
 The page-demand format adds:
 
 - `manifest.bin` → stable page IDs, current order, generation, clear epoch, stroke-to-page index,
-  pending operation count, and transaction sequence.
+  pending operation count, transaction sequence, and (since PR5) the pages never written.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `page_transactions/` → committed cross-page stroke operations and crash-recovery metadata.
@@ -164,7 +176,34 @@ committed, and finally update the manifest/index. Opening the manifest repairs a
 transaction whose final manifest write was interrupted.
 
 Page-store compaction consumes one shard at a time. Snapshot publication precedes operation-log
-truncation, so replay after interruption remains idempotent.
+truncation, so replay after interruption remains idempotent. A shard that cannot be read is
+skipped; its log and the transaction files stay until the shard is rebuilt.
+
+Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current generation, except
+the pages in the manifest's `unwrittenPageIds` (PR5): pages that never had content of their own,
+such as inserted blank pages and imported PDF pages. Their directory is not read, and files an
+interrupted first write left there are ignored; their strokes in `global/` still count. The first
+write to such a page writes all three files, then its transaction (if any), then a manifest
+without it. A missing file of any other page is damage, not an empty page. `strokes.ops` exists
+only once something was appended. An operation log with a corrupt record refuses appends.
+
+Since PR5, page operations no longer rebuild a generation: inserting, moving and importing PDF
+pages write only the manifest; deleting a page removes its global strokes by a transaction,
+publishes the manifest, then deletes `pages/<pageId>/`; copying writes the copy's shard files and,
+for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
+manifest are removed by compaction. Each page's images are stored in ID order.
+
+A reader older than `unwrittenPageIds` ignores the field, finds an unwritten page's files missing,
+treats that as damage and rebuilds from the legacy files.
+
+## Damage and quarantine
+
+Damaged page-store files are rebuilt from the legacy files (a new generation), damaged legacy
+stroke files from the page store. Before either rebuild deletes or overwrites anything, the
+damaged files are copied to `quarantine/`. Reconciliation also writes content whose page is not
+in the page list there (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
+`math.bin` = `MathSnapshot`, uncompressed protobuf), and log tails an append drops go there as
+`<log>.dropped-<offset>`. Nothing reads quarantine back or deletes it.
 
 ## Current Room metadata
 

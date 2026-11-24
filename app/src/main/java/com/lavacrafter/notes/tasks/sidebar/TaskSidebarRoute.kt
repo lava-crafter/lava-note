@@ -23,6 +23,7 @@ import com.lavacrafter.notes.tasks.domain.TaskBoard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
+import com.lavacrafter.notes.library.NaturalNameOrder
 
 /** Composed through the existing focused PaneId registration, with no global sidebar state. */
 @Composable
@@ -61,7 +62,7 @@ internal fun TaskSidebarRoute(
             try {
                 val snapshot = vm.repository.snapshot()
                 chosenBoard = snapshot.roles.globalBoardId
-                boards = snapshot.boards.values.sortedBy { it.name }
+                boards = snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { localError = failure.message ?: operationFailed }
         } },

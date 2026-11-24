@@ -111,7 +111,7 @@ class NotePdfExporter(
                 } ?: drawingData
                 val pageMathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(streamedPage?.mathWidgets ?: mathWidgets)
                 val pageImageObjects = streamedPage?.imageObjects ?: imageObjects
-                val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.index, pageLayout.pageRect(pageSpec))
+                val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.pageId, pageSpec.index, pageLayout.pageRect(pageSpec))
                 val preparedWidgets = renderWidgets.filterNot { it.id in computedMathContent }
                 val preparedFunctions = functionPreparer.prepareViewport(preparedWidgets, pageLayout.pageRect(pageSpec), 1f, isolateFailures = true)
                 // Review H1: the PDF is still all or nothing (never silently without a function), but it says which.

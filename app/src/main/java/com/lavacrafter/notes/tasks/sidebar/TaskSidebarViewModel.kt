@@ -9,7 +9,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import java.util.Locale
+import com.lavacrafter.notes.library.NaturalNameOrder
 
 class TaskSidebarViewModel(
     val repository: TaskRepository,
@@ -69,7 +69,7 @@ class TaskSidebarViewModel(
                     boardsByTask[id].orEmpty().mapNotNull { snapshot.boards[it.boardId] }.distinctBy { it.id },
                     roles[id].orEmpty(), other, otherRefs.size)
             }.sortedWith(compareBy<TaskSidebarEntry> { it.task.dueAtUtcMillis ?: Long.MAX_VALUE }
-                .thenBy { it.task.title.lowercase(Locale.ROOT) }.thenBy { it.task.id })
+                .thenBy(NaturalNameOrder) { it.task.title }.thenBy { it.task.id })
             currentCoroutineContext().ensureActive()
             if (refreshes.value == generation && mutableState.value.noteId == note && mutableState.value.mode == request.mode && mutableState.value.includeCompleted == request.includeCompleted)
                 // A successful refresh must not silently dismiss an action failure.

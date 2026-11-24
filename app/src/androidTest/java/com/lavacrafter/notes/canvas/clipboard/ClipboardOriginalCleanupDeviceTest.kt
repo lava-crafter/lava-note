@@ -46,9 +46,9 @@ class ClipboardOriginalCleanupDeviceTest {
             val second = writer.writeImage(1L, image(source), null).getOrThrow()
             assertFalse(File(first.sourcePath).exists())
             assertTrue(File(second.sourcePath).isFile)
-            writer.releaseOriginalUnless(second.sourcePath)
-            assertTrue(File(second.sourcePath).isFile)
-            writer.releaseOriginalUnless(null)
+            writer.retireOriginal(first.sourcePath)
+            assertTrue("retiring an older original leaves the current one", File(second.sourcePath).isFile)
+            writer.retireOriginal(second.sourcePath)
             assertFalse(File(second.sourcePath).exists())
         }
         source.delete()

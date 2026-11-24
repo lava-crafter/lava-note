@@ -133,6 +133,8 @@ class SharedNoteContentStore(
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             workspaces = snapshot.workspaces + workspace,
             workspacePages = snapshot.workspacePages + page,
+            nextWorkspaceId = workspace.workspaceId + 1L,
+            nextWorkspacePageId = page.workspacePageId + 1L,
         ))
         return@transaction workspace
     }
@@ -149,7 +151,10 @@ class SharedNoteContentStore(
             createdAt = now,
             updatedAt = now,
         )
-        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(workspacePages = snapshot.workspacePages + page))
+        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
+            workspacePages = snapshot.workspacePages + page,
+            nextWorkspacePageId = page.workspacePageId + 1L,
+        ))
         return@transaction page
     }
 
@@ -195,6 +200,9 @@ class SharedNoteContentStore(
             workspaces = snapshot.workspaces.filterNot { it.workspaceId == workspaceId }.withWorkspaceOrder(),
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId },
             widgets = snapshot.widgets.filterNot { widget -> widget.workspaceId == workspaceId },
+            // Recorded before the IDs leave the snapshot: a note older than the counters has zero here (I7).
+            nextWorkspaceId = nextWorkspaceId(snapshot),
+            nextWorkspacePageId = nextWorkspacePageId(snapshot),
         ))
     }
 
@@ -203,6 +211,7 @@ class SharedNoteContentStore(
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId },
             widgets = snapshot.widgets.filterNot { widget -> widget.workspaceId == workspaceId && widget.workspacePageId == workspacePageId },
+            nextWorkspacePageId = nextWorkspacePageId(snapshot),
         ))
     }
 
@@ -285,9 +294,18 @@ class SharedNoteContentStore(
         workspace.copy(orderIndex = index)
     }
 
-    private fun nextWorkspaceId(snapshot: MathSnapshot): Long = (snapshot.workspaces.maxOfOrNull { it.workspaceId } ?: 0L) + 1L
+    /** Never reuses a deleted workspace's ID (#141 I7): undo, drafts and viewports still name it. */
+    private fun nextWorkspaceId(snapshot: MathSnapshot): Long = maxOf(
+        snapshot.nextWorkspaceId,
+        (snapshot.workspaces.maxOfOrNull { it.workspaceId } ?: 0L) + 1L,
+        DEFAULT_MATH_WORKSPACE_ID + 1L,
+    )
 
-    private fun nextWorkspacePageId(snapshot: MathSnapshot): Long = (snapshot.workspacePages.maxOfOrNull { it.workspacePageId } ?: 0L) + 1L
+    private fun nextWorkspacePageId(snapshot: MathSnapshot): Long = maxOf(
+        snapshot.nextWorkspacePageId,
+        (snapshot.workspacePages.maxOfOrNull { it.workspacePageId } ?: 0L) + 1L,
+        DEFAULT_MATH_WORKSPACE_PAGE_ID + 1L,
+    )
 
     fun resolveSupportedImageExtension(uri: Uri): String? {
         val sourceName = runCatching { resolveSourceFileName(uri) }.getOrNull().orEmpty()

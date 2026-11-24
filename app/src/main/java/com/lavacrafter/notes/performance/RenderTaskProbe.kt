@@ -22,6 +22,32 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
         recorder.task(layer, ownerId, revision, 0, "demand", timestampNanos = publishedAt)
         demandPublishedAtNanos = publishedAt
     }
+    /** True while a measurement recorder is installed (Profile builds only); diagnostics are computed only then. */
+    val isRecording: Boolean get() = recorderProvider() != null
+
+    private val lastPendingEvidence = HashMap<Any, Map<String, Any?>>()
+
+    /**
+     * Phase 8B §15 diagnostic: a bounded mutation is still waiting after a presentation of [pageKey] was acknowledged.
+     * Recorded only when that page's evidence changes, so a stuck transition costs a handful of records per page,
+     * not one per frame. The comparison is per page: with two visible pages a single "last evidence" alternates
+     * between them, never matches and records every frame.
+     */
+    @Synchronized fun transitionPending(pageKey: Any, revision: Long, mutationKind: String, evidence: Map<String, Any?>) {
+        val recorder = recorderProvider() ?: return
+        if (lastPendingEvidence[pageKey] == evidence) return
+        lastPendingEvidence[pageKey] = evidence
+        recorder.task(layer, ownerId, revision, 0, "transition-pending", timestampNanos = clock(),
+            evidence = evidence + mapOf("mutationKind" to mutationKind))
+    }
+
+    /** A bounded mutation's repair ended: the fallbacks are retired and every visible HIGH tile of the new content is displayed. */
+    @Synchronized fun transitionFinished(revision: Long, mutationKind: String) {
+        val recorder = recorderProvider() ?: return
+        lastPendingEvidence.clear()
+        recorder.task(layer, ownerId, revision, 0, "transition-finished", timestampNanos = clock(),
+            evidence = mapOf("mutationKind" to mutationKind))
+    }
     @Synchronized fun queued(key: Any, revision: Long, bytes: Long, workClass: String? = null) {
         val recorder = recorderProvider() ?: return
         if (key in attempts) return
@@ -84,13 +110,11 @@ internal object NativeRasterProbe {
 
     private fun rasterRegion(key: Any): Map<String, Any?> {
         return when (key) {
-            is com.lavacrafter.notes.ink.pdf.PdfRasterKey -> {
-                val high = key as? com.lavacrafter.notes.ink.pdf.PdfHighTileKey
-                mapOf("kind" to if (high == null) "page-base" else "high-tile", "noteId" to key.identity.noteId,
+            is com.lavacrafter.notes.ink.pdf.PdfHighTileKey ->
+                mapOf("kind" to "high-tile", "noteId" to key.identity.noteId,
                     "pageIndex" to key.identity.pageIndex, "sourcePath" to key.sourceRevision.canonicalPath,
                     "sourceLength" to key.sourceRevision.fileLength, "sourceModified" to key.sourceRevision.lastModified,
-                    "tileX" to high?.tileX, "tileY" to high?.tileY, "rasterScale" to high?.scaleBucketId?.rasterScale)
-            }
+                    "tileX" to key.tileX, "tileY" to key.tileY, "rasterScale" to key.scaleBucketId.rasterScale)
             is com.lavacrafter.notes.ink.history.HistoryRasterKey -> {
                 val page = key.pageIdentity
                 val high = key as? com.lavacrafter.notes.ink.history.HistoryHighKey

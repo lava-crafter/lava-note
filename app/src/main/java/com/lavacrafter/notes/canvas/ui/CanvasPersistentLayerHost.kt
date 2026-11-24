@@ -44,6 +44,8 @@ import com.lavacrafter.notes.ink.HistorySnapshotUiUpdatePolicy
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.CanvasMeasurementIdentity
+import com.lavacrafter.notes.performance.DeferredLayerList
+import com.lavacrafter.notes.performance.DeferredLayerQuality
 import com.lavacrafter.notes.performance.LayerQuality
 import com.lavacrafter.notes.performance.PaneQualityFrame
 import com.lavacrafter.notes.performance.QualityRect
@@ -60,15 +62,40 @@ internal class CanvasPersistentLayerHost(
         // UI-thread registry. Reused RenderNodes are revalidated at this traversal, never blindly
         // copied from a latest per-page gauge. A changed child stamp produces unknown coverage.
         private val measuredHosts = linkedSetOf<CanvasPersistentLayerHost>()
-        private data class RootMeasurement(val observer: android.view.ViewTreeObserver,
-            val listener: android.view.ViewTreeObserver.OnDrawListener, var hosts: Int = 1)
+        private class RootMeasurement(val observer: android.view.ViewTreeObserver,
+            val listener: android.view.ViewTreeObserver.OnDrawListener,
+            val preDrawListener: android.view.ViewTreeObserver.OnPreDrawListener, var hosts: Int = 1) {
+            val commits = com.lavacrafter.notes.performance.CanvasFrameCommitBinding()
+        }
         private val measuredRoots = java.util.WeakHashMap<View, RootMeasurement>()
+
+        private fun measuredTraversal(root: View) =
+            measuredHosts.any { it.rootView === root && it.runtimeState.renderingActive }
+
+        /**
+         * Phase 9 record §12.12: `performDraw` captures commit callbacks before `draw()` dispatches
+         * `OnDrawListener`, so the callback is registered here, before `performDraw`, and the draw binds its token.
+         */
+        private fun armFrameCommit(root: View) {
+            val commits = measuredRoots[root]?.commits ?: return
+            commits.clear()
+            val recorder = CanvasPerformanceMetrics.measurement ?: return
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !root.isHardwareAccelerated || !measuredTraversal(root)) return
+            val slot = commits.arm()
+            root.viewTreeObserver.registerFrameCommitCallback {
+                val committedAt = SystemClock.elapsedRealtimeNanos()
+                // Recorder is synchronized and does not access Views. A second UI post
+                // could let a new input supersede a frame that was already committed.
+                if (slot.frameToken != 0L) recorder.frameCommitted(slot.frameToken, committedAt)
+            }
+        }
 
         private fun observeTraversal(root: View) {
             val recorder = CanvasPerformanceMetrics.measurement ?: return
-            if (measuredHosts.none { it.rootView === root && it.runtimeState.renderingActive }) return
+            if (!measuredTraversal(root)) return
             val started = SystemClock.elapsedRealtimeNanos()
             val token = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.begin(root)
+            measuredRoots[root]?.commits?.bind(token)
             // Sample reused RenderNodes before this traversal, not from a posted callback that
             // may already see the next input's View state. Dirty hosts replace this sample after
             // their children actually draw below, using the same root token.
@@ -76,14 +103,6 @@ internal class CanvasPersistentLayerHost(
                 host.measurePane(token)?.let { recorder.recordPane(token, it, SystemClock.elapsedRealtimeNanos()) }
             }
             recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && root.isHardwareAccelerated) {
-                root.viewTreeObserver.registerFrameCommitCallback {
-                    val committedAt = SystemClock.elapsedRealtimeNanos()
-                    // Recorder is synchronized and does not access Views. A second UI post
-                    // could let a new input supersede a frame that was already committed.
-                    recorder.frameCommitted(token, committedAt)
-                }
-            }
         }
     }
     private var measurementOwnerId: String? = null
@@ -156,8 +175,8 @@ internal class CanvasPersistentLayerHost(
         val pdfFailure = backgroundView.measurementDisplayFailure(frameToken)
             ?: "layer-viewport-mismatch".takeIf { backgroundView.measurementViewport() != identity.viewport }
         val pdf = backgroundView.measuredDisplayQuality(frameToken)?.takeIf { pdfFailure == null }
-            ?: LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
-                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true })
+            ?: DeferredLayerQuality.done(LayerQuality("pdf", "unknown", "unknown", contentValid = false, unknownReason = pdfFailure,
+                unknownDetail = backgroundView.measurementStampDetail(frameToken).takeIf { pdfFailure?.startsWith("display-stamp-") == true }))
         val scene = lastDispatchedScene
         val visibleIds = scene?.pageLayout?.visiblePageSpecs(RectF(identity.viewport.left.toFloat(), identity.viewport.top.toFloat(),
             identity.viewport.right.toFloat(), identity.viewport.bottom.toFloat()))?.map { it.pageId }
@@ -166,10 +185,11 @@ internal class CanvasPersistentLayerHost(
             ?: "layer-viewport-mismatch".takeIf { historyView.measurementViewport() != identity.viewport }
             ?: "layer-scale-mismatch".takeIf { historyView.measurementLiveScale != identity.liveScale }
         val ink = historyView.measuredDisplayQuality(frameToken)?.takeIf { inkFailure == null }
-            ?: LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
-                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true })
+            ?: DeferredLayerQuality.done(LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
+                unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true }))
         CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
-        return PaneQualityFrame(identity, listOf(pdf, ink))
+        // The layers resolve when the recorder first reads them, normally at this frame's commit (9B record §16).
+        return PaneQualityFrame(identity, DeferredLayerList(listOf(pdf, ink)))
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -177,14 +197,28 @@ internal class CanvasPersistentLayerHost(
         recordDrawnPane(com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView))
     }
 
-    private fun recordDrawnPane(token: Long) {
+    private var lastChildDrawToken = 0L
+    private var lastChildDrawEndedAtNanos = 0L
+
+    /**
+     * [childDrawEndedAtNanos] is set when a child view reports its own draw: the traversal's draw stamp is then the
+     * last child's end of recording, taken before that child's Profile-only quality bookkeeping. Without it (this
+     * host's own dispatchDraw) the stamp is the last child's, or now when no child drew this traversal.
+     */
+    private fun recordDrawnPane(token: Long, childDrawEndedAtNanos: Long? = null) {
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         if (token == 0L) return
         val started = SystemClock.elapsedRealtimeNanos()
+        if (childDrawEndedAtNanos != null) {
+            lastChildDrawEndedAtNanos = if (lastChildDrawToken == token) maxOf(lastChildDrawEndedAtNanos, childDrawEndedAtNanos)
+                else childDrawEndedAtNanos
+            lastChildDrawToken = token
+        }
+        val drawnAt = if (lastChildDrawToken == token) lastChildDrawEndedAtNanos else started
         // This frame's vsync on the recorder clock (Phase 7 §17.13 first-input split): drawingTime is the
         // Choreographer frame time in uptime milliseconds while the tree draws, so it is up to 1ms early.
         val vsyncAt = started - (System.nanoTime() - drawingTime * 1_000_000L) // uptime is CLOCK_MONOTONIC too
-        measurePane(token)?.let { recorder.recordPane(token, it, started, vsyncAt) }
+        measurePane(token)?.let { recorder.recordPane(token, it, drawnAt, vsyncAt) }
         recorder.cost(SystemClock.elapsedRealtimeNanos() - started, token, "traversal-measurement")
     }
 
@@ -196,7 +230,9 @@ internal class CanvasPersistentLayerHost(
         val old = measuredRoots[root]
         if (old != null) old.hosts++ else {
             val listener = android.view.ViewTreeObserver.OnDrawListener { observeTraversal(root) }
-            measuredRoots[root] = RootMeasurement(root.viewTreeObserver, listener)
+            val preDrawListener = android.view.ViewTreeObserver.OnPreDrawListener { armFrameCommit(root); true }
+            measuredRoots[root] = RootMeasurement(root.viewTreeObserver, listener, preDrawListener)
+            root.viewTreeObserver.addOnPreDrawListener(preDrawListener)
             root.viewTreeObserver.addOnDrawListener(listener)
         }
     }
@@ -336,6 +372,8 @@ internal class CanvasPersistentLayerHost(
         addFullSize(backgroundView)
         addFullSize(contentView)
         addFullSize(historyView)
+        backgroundView.traceRole = "pdf"
+        historyView.traceRole = "ink"
         backgroundView.requireCanvasRenderMotion()
         historyView.requireCanvasRenderMotion()
         backgroundView.onCoordinatedPdfViewportTrigger = ::requestCoordinatedPdfViewportPlan
@@ -349,8 +387,9 @@ internal class CanvasPersistentLayerHost(
         historyView.onMeasurementHistoryUiRejected = { reason -> measuredInkUiDrop("ui-rejected", reason) }
         // Android may refresh a dirty child's RenderNode without re-recording this FrameLayout's
         // dispatchDraw. The last child draw replaces the pre-traversal reused-node sample too.
-        backgroundView.onMeasurementDrawn = ::recordDrawnPane
-        historyView.onMeasurementDrawn = ::recordDrawnPane
+        backgroundView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
+        contentView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
+        historyView.onMeasurementDrawn = { token, endedAt -> recordDrawnPane(token, endedAt) }
         renderCoordinator.register(historyParticipant)
         renderCoordinator.register(pdfParticipant)
         renderCoordinator.register(imageParticipant)
@@ -485,7 +524,11 @@ internal class CanvasPersistentLayerHost(
         measurementRoot?.let { root ->
             measuredRoots[root]?.let { registration ->
                 if (--registration.hosts == 0) {
-                    if (registration.observer.isAlive) registration.observer.removeOnDrawListener(registration.listener)
+                    if (registration.observer.isAlive) {
+                        registration.observer.removeOnDrawListener(registration.listener)
+                        registration.observer.removeOnPreDrawListener(registration.preDrawListener)
+                    }
+                    registration.commits.clear()
                     measuredRoots.remove(root)
                     com.lavacrafter.notes.performance.CanvasMeasurementTraversal.remove(root)
                 }

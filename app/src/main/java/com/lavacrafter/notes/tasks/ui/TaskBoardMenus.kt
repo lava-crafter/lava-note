@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.ui.design.component.*
+import com.lavacrafter.notes.library.NaturalNameOrder
 
 @Composable
 internal fun TaskBoardMenu(snapshot: TaskSnapshot?, selected: String?, busy: Boolean,
@@ -30,7 +31,7 @@ internal fun TaskBoardMenu(snapshot: TaskSnapshot?, selected: String?, busy: Boo
             Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp))
         }
         LavaMenu(expanded, { expanded = false }, actions =
-            snapshot?.boards?.values.orEmpty().sortedWith(compareBy({ it.id != snapshot?.roles?.globalBoardId }, { it.name })).map { board ->
+            snapshot?.boards?.values.orEmpty().sortedWith(compareBy<TaskBoard> { it.id != snapshot?.roles?.globalBoardId }.thenBy(NaturalNameOrder) { it.name }).map { board ->
                 LavaContextAction(board.id, board.name, { onSelect(board.id) }, selectable = true, selected = board.id == selected)
             } + LavaContextAction("new-board", stringResource(R.string.task_board_create), onCreate))
     }
@@ -109,7 +110,7 @@ internal fun TaskMembershipDialog(snapshot: TaskSnapshot, taskId: String, curren
                     }
                 }
                 Text(stringResource(R.string.task_actions_destination))
-                snapshot.boards.values.sortedBy { it.name }.filter { it.id != snapshot.roles.globalBoardId && (adding || it.id != from) }.forEach { board ->
+                snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name }).filter { it.id != snapshot.roles.globalBoardId && (adding || it.id != from) }.forEach { board ->
                     Row { RadioButton(target == board.id, { target = board.id }, enabled = !busy,
                         modifier = Modifier.testTag("membership-target-${board.id}")); Text(board.name) }
                 }

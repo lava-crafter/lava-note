@@ -40,8 +40,8 @@ import com.lavacrafter.notes.ink.pdf.PdfDrawPlan
 import com.lavacrafter.notes.ink.pdf.PdfRenderScalePolicy
 import com.lavacrafter.notes.ink.pdf.PdfViewportMotionState
 import com.lavacrafter.notes.ink.pdf.PdfSourceRevision
-import com.lavacrafter.notes.ink.pdf.PdfBaseKey
 import com.lavacrafter.notes.ink.pdf.PdfHighTileKey
+import com.lavacrafter.notes.ink.pdf.PdfVisiblePage
 import com.lavacrafter.notes.ink.pdf.PdfScaleBucketId
 import com.lavacrafter.notes.ink.pdf.PdfMotionPolicy
 import com.lavacrafter.notes.ink.pdf.PdfBitmapSnapshot
@@ -81,7 +81,6 @@ class PageBackgroundRenderer internal constructor(
         val sourcePageIndex: Int,
         val identity: PdfPageIdentity,
         val sourceRevision: PdfSourceRevision,
-        val baseKey: PdfBaseKey,
         val targetScaleBucket: PdfScaleBucketId,
         val scaleBucket: PdfScaleBucketId,
         val visibleHighKeys: List<PdfHighTileKey>,
@@ -97,10 +96,9 @@ class PageBackgroundRenderer internal constructor(
         val viewportGeneration: Long,
         val motionState: PdfViewportMotionState,
         val selectedBucket: PdfScaleBucketId,
-        val visibleBase: List<PdfRasterRequest>,
         val visibleHigh: List<PdfRasterRequest>,
         val guardHigh: List<PdfRasterRequest>,
-        val nearPageBase: List<PdfRasterRequest>,
+        val visiblePages: Set<PdfVisiblePage>,
     ) {
         fun sameRasterWorkAs(other: PdfDemandSignature): Boolean =
             copy(viewportGeneration = other.viewportGeneration) == other
@@ -170,6 +168,8 @@ class PageBackgroundRenderer internal constructor(
     private var lastPdfStateSignature: String? = null
     private var lastPdfDemandDrawMismatchSignature: String? = null
     private var lastPdfDemandSignature: PdfDemandSignature? = null
+    /** Shared-raster keys already reported, so a persistent conflict logs once, not per viewport event. */
+    private val reportedRasterGeometryConflicts = HashSet<PdfHighTileKey>()
     @Volatile
     private var pdfPlannedTileEdgePx = PdfTilePlanner.DEFAULT_HIGH_TILE_EDGE_PX
     @Volatile
@@ -199,6 +199,11 @@ class PageBackgroundRenderer internal constructor(
     internal fun setMeasurementOwner(ownerId: String) { pdfCoordinator?.setMeasurementOwner(ownerId) }
     internal fun populateMeasurementCapacity(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
                                               state: InkHistoryRenderState) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-capacity") { populateMeasurementCapacityTraced(collector, state) }
+    }
+
+    private fun populateMeasurementCapacityTraced(collector: com.lavacrafter.notes.performance.LayerQualityCollector,
+                                                  state: InkHistoryRenderState) {
         val started = SystemClock.elapsedRealtimeNanos()
         val coordinator = pdfCoordinator ?: return
         val snapshot = coordinator.snapshot()
@@ -208,7 +213,7 @@ class PageBackgroundRenderer internal constructor(
         collector.allHighTilesComplete = pages.isNotEmpty()
         collector.capacity = mapOf(
             "localCacheCapBytes" to snapshot.highCacheBudgetBytes,
-            "residentBytes" to snapshot.baseCacheBytes + snapshot.highCacheBytes,
+            "residentBytes" to snapshot.highCacheBytes,
             "displayProtectedBytes" to (pdfCoordinator?.displayProtectedBytes() ?: 0L), "displayProtectionSupported" to true,
             "processCapBytes" to snapshot.allocatorCapBytes, "allocatorGrantedBytes" to snapshot.allocatorGrantedBytes,
             "queuedCount" to snapshot.queuedCount, "missingVisibleCount" to snapshot.missingVisibleCount,
@@ -238,8 +243,8 @@ class PageBackgroundRenderer internal constructor(
         lastPdfDemandSignature = null
         pdfDemandRevision = pdfCoordinator?.snapshot()?.demandRevision ?: pdfDemandRevision
         val snapshot = pdfCoordinator?.snapshot()
-        return mapOf("pdfRasterEntries" to ((snapshot?.baseCacheEntries ?: 0) + (snapshot?.highCacheEntries ?: 0)),
-            "pdfRasterBytes" to ((snapshot?.baseCacheBytes ?: 0L) + (snapshot?.highCacheBytes ?: 0L)),
+        return mapOf("pdfRasterEntries" to (snapshot?.highCacheEntries ?: 0),
+            "pdfRasterBytes" to (snapshot?.highCacheBytes ?: 0L),
             "nativeHandleState" to "canvas-native-handle-cache-retained")
     }
 
@@ -253,7 +258,7 @@ class PageBackgroundRenderer internal constructor(
         }
     }
 
-    /** Stops viewport work while retaining reusable BASE/HIGH cache entries. */
+    /** Stops viewport work while retaining reusable HIGH cache entries. */
     fun clearDemandForInactive() {
         if (!renderingActive) return
         renderingActive = false
@@ -369,7 +374,7 @@ class PageBackgroundRenderer internal constructor(
 
     /**
      * Phase 6 event-only PDF Tile producer. The canvas draw path performs cache reads only;
-     * every BASE/HIGH raster request starts from this viewport event.
+     * every HIGH raster request starts from this viewport event.
      */
     private fun schedulePdfViewport(state: InkHistoryRenderState) {
         val coordinator = pdfCoordinator ?: return invalidatePdfDrawPlans()
@@ -391,10 +396,8 @@ class PageBackgroundRenderer internal constructor(
             return
         }
 
-        val visibleBase = ArrayList<PdfRasterRequest>()
         val visibleHigh = ArrayList<PdfRasterRequest>()
         val guardHigh = ArrayList<PdfRasterRequest>()
-        val nearPageBase = ArrayList<PdfRasterRequest>()
         val scheduledPages = ArrayList<ScheduledPdfPage>(visiblePdfPages.size)
         val highTileEdgePx = pdfRasterTileEdgeForMotion(
             currentTileEdgePx = pdfPlannedTileEdgePx,
@@ -441,19 +444,12 @@ class PageBackgroundRenderer internal constructor(
             if (!visibleDocument.intersect(viewport)) return@forEach
             val identity = PdfPageIdentity(noteId, data.sourcePath, data.sourcePageIndex)
             val sourceRevision = data.sourceRevision
-            val baseKey = PdfBaseKey(identity, sourceRevision)
             val pageLocal = PdfPageTileRect(0f, 0f, data.pageRectLocal.width(), data.pageRectLocal.height())
             val visibleLocal = PdfPageTileRect(
                 left = visibleDocument.left - data.pageRectDocument.left,
                 top = visibleDocument.top - data.pageRectDocument.top,
                 right = visibleDocument.right - data.pageRectDocument.left,
                 bottom = visibleDocument.bottom - data.pageRectDocument.top,
-            )
-            visibleBase += PdfRasterRequest.base(
-                key = baseKey,
-                sourceFile = data.sourceFile,
-                pageWidthPoints = pageLocal.width,
-                pageHeightPoints = pageLocal.height,
             )
             CanvasPerformanceMetrics.recordPdfTilePlan()
             val planned = PdfTilePlanner.plan(
@@ -499,7 +495,6 @@ class PageBackgroundRenderer internal constructor(
                 sourcePageIndex = data.sourcePageIndex,
                 identity = identity,
                 sourceRevision = sourceRevision,
-                baseKey = baseKey,
                 targetScaleBucket = normalBucket,
                 scaleBucket = selectedBucket,
                 visibleHighKeys = planned.visibleTileKeys,
@@ -515,11 +510,15 @@ class PageBackgroundRenderer internal constructor(
             ))
         }
 
-        // The band the motion enters next, including pages not yet visible (P7-G, §17.36): planned at the
-        // selected bucket as guard HIGH, after every visible request. No BASE and no draw plan for it.
-        PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state, state.pdfMotion.highRequiredWhileMoving,
-            speculativeWorkAllowed, guardDirection)?.let { band ->
-            val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+        // The band the motion enters next, including pages not yet visible (P7-G, §17.36), and settled, one tile
+        // row of each adjacent page (record §12.36): planned at the selected bucket as guard HIGH, after every
+        // visible request. No draw plan for them.
+        val guardBands = listOfNotNull(PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state,
+            state.pdfMotion.highRequiredWhileMoving, speculativeWorkAllowed, guardDirection)) +
+            PdfMotionPolicy.settledAdjacentBands(viewport, state.pdfMotion.state, speculativeWorkAllowed,
+                tileEdgeDocument = highTileEdgePx / selectedBucket.rasterScale)
+        val demandedHigh = (visibleHigh + guardHigh).mapTo(HashSet()) { it.key }
+        guardBands.forEach { band ->
             layout.visiblePageSpecs(band).forEach { spec ->
                 val data = resolvePageRequestData(state, spec.index) ?: return@forEach
                 val bandDocument = RectF(data.pageRectDocument)
@@ -544,36 +543,24 @@ class PageBackgroundRenderer internal constructor(
             }
         }
 
-        if (motionPlan.prefetchAdjacentBase) {
-            val firstVisible = visiblePageIndices.minOrNull()
-            val lastVisible = visiblePageIndices.maxOrNull()
-            val demandedBaseKeys = visibleBase.mapTo(LinkedHashSet()) { it.key }
-            listOfNotNull(firstVisible?.minus(1), lastVisible?.plus(1))
-                .filter { it in 0 until layout.pageCount && it !in visiblePageIndices }
-                .distinct()
-                .forEach { pageIndex ->
-                    val data = resolvePageRequestData(state, pageIndex) ?: return@forEach
-                    val identity = PdfPageIdentity(noteId, data.sourcePath, data.sourcePageIndex)
-                    val key = PdfBaseKey(identity, data.sourceRevision)
-                    if (!demandedBaseKeys.add(key)) return@forEach
-                    nearPageBase += PdfRasterRequest.base(
-                        key = key,
-                        sourceFile = data.sourceFile,
-                        pageWidthPoints = data.pageRectLocal.width(),
-                        pageHeightPoints = data.pageRectLocal.height(),
-                    )
-                }
-        }
+        // Pages sharing a PDF source page (duplicates) share raster keys; the demand holds each
+        // once while every page keeps its own draw plan below (issue #129).
+        val dedupedDemand = PdfTileDemand.of(
+            revision = 0L,
+            visibleHigh = visibleHigh,
+            guardHigh = guardHigh,
+            visiblePages = scheduledPages.mapTo(linkedSetOf()) { PdfVisiblePage(it.identity, it.sourceRevision) },
+            onGeometryConflict = ::reportSharedRasterGeometryConflict,
+        )
 
         val signature = PdfDemandSignature(
             viewportId = state.pdfViewportId,
             viewportGeneration = state.viewportGeneration,
             motionState = state.pdfMotion.state,
             selectedBucket = selectedBucket,
-            visibleBase = visibleBase,
-            visibleHigh = visibleHigh,
-            guardHigh = guardHigh,
-            nearPageBase = nearPageBase,
+            visibleHigh = dedupedDemand.visibleHigh,
+            guardHigh = dedupedDemand.guardHigh,
+            visiblePages = dedupedDemand.visiblePages,
         )
         val demandChanged = lastPdfDemandSignature?.sameRasterWorkAs(signature) != true
         lastPdfDemandSignature = signature
@@ -588,7 +575,6 @@ class PageBackgroundRenderer internal constructor(
                 pageContentUpdatedAt = page.pageContentUpdatedAt,
                 identity = page.identity,
                 sourceRevision = page.sourceRevision,
-                baseKey = page.baseKey,
                 viewportId = state.pdfViewportId,
                 viewportGeneration = state.viewportGeneration,
                 demandRevision = demandRevision,
@@ -610,15 +596,7 @@ class PageBackgroundRenderer internal constructor(
         measuredSourceRevision = drawPlans.values.map { it.sourceRevision }.distinct().sortedBy { it.canonicalPath }
             .fold(0L) { hash, revision -> 31L * hash + revision.hashCode() }
         if (demandChanged) {
-            coordinator.publishDemand(
-                PdfTileDemand(
-                    revision = demandRevision,
-                    visibleBase = visibleBase,
-                    visibleHigh = visibleHigh,
-                    guardHigh = guardHigh,
-                    nearPageBase = nearPageBase,
-                ),
-            )
+            coordinator.publishDemand(dedupedDemand.copy(revision = demandRevision))
         }
         // A fully warm demand has no ResourceReady callback. Keep diagnostics at the latest
         // viewport generation even when its raster work set was unchanged.
@@ -644,6 +622,17 @@ class PageBackgroundRenderer internal constructor(
         // Draw-plan publication still invalidates even if raster work is unchanged: a content or
         // layout event can change what is drawn without moving the viewport.
         onPdfDemandPublished?.invoke()
+    }
+
+    /**
+     * Two document pages share a raster key but disagree on geometry, so the cache cannot hold a
+     * raster for both. The first claim is kept; the other page will not find its raster. Say so.
+     */
+    private fun reportSharedRasterGeometryConflict(claimed: PdfRasterRequest, rejected: PdfRasterRequest) {
+        if (!reportedRasterGeometryConflicts.add(rejected.key)) return
+        Log.w(TAG, "sharedRasterGeometryConflict key=${rejected.key} " +
+            "claimed=${claimed.widthPx}x${claimed.heightPx}@${claimed.pageRect} " +
+            "rejected=${rejected.widthPx}x${rejected.heightPx}@${rejected.pageRect}")
     }
 
     private fun pdfGuardDirection(scrollDirection: ScrollDirection): PdfTileGuardDirection = when (scrollDirection) {
@@ -678,7 +667,7 @@ class PageBackgroundRenderer internal constructor(
     private fun applyPdfResourceReady(event: PdfResourceReady) {
         if (!renderingActive) return
         pdfCacheRevision += 1L
-        if (pdfDiagnosticsEnabled && event.key is PdfHighTileKey) {
+        if (pdfDiagnosticsEnabled) {
             val identity = event.key.identity
             val signature = lastPdfDemandSignature
             if (signature != null && event.demandRevision == pdfDemandRevision) {
@@ -717,7 +706,7 @@ class PageBackgroundRenderer internal constructor(
             replan.demandRevision == pdfLastPressureReplanRevision
         ) return
         pdfLastPressureReplanRevision = replan.demandRevision
-        val failedBucket = (replan.failedKey as? PdfHighTileKey)?.scaleBucketId ?: return
+        val failedBucket = replan.failedKey.scaleBucketId
         pdfPressureOriginBucket = pdfPressureOriginBucketForReplan(
             pressureBucket = pdfPressureBucket,
             pressureOriginBucket = pdfPressureOriginBucket,
@@ -742,7 +731,7 @@ class PageBackgroundRenderer internal constructor(
         renderPdfPage(canvas, pageIndex, pageRect, viewportRect, state)
     }
 
-    /** Draw-only PDF canvas path: paper, then BASE/HIGH cache reads from a matching draw plan. */
+    /** Draw-only PDF canvas path: paper, then HIGH cache reads from a matching draw plan. */
     private fun renderPdfPage(
         canvas: Canvas,
         pageIndex: Int,
@@ -756,7 +745,6 @@ class PageBackgroundRenderer internal constructor(
             ?: state.pageContentsByPageIndex[pageIndex]
         val coordinator = pdfCoordinator
         var drawPass: AutoCloseable? = null
-        var baseDrawCount = 0
         var highDrawCount = 0
         var measuredHighPageComplete = false
         var drawOutcome = "drawn"
@@ -836,30 +824,21 @@ class PageBackgroundRenderer internal constructor(
                 return
             }
 
-            drawPass = coordinator.acquireDrawPass()
             val canPresentHigh = publishedPlans.highEnabled && publishedPdfDrawPlans === publishedPlans &&
                 plan.canPresentHighIn(state.pdfViewportId)
-            val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
-                plan.pageRectLocal, visibleLocal, plan.baseKey, canPresentHigh)
-            val base = token?.base
-            val coverage = token?.high.orEmpty()
-            val successfulDraws = mutableListOf<PdfRenderCoordinator.PresentationDraw>()
-            val outerClip = pdfCanvasClipBounds(canvas)
-            val coverageRects = coverage.mapNotNull { PdfTilePlanner.tileRect(plan.pageRectLocal, it.key) }
-            if (base != null) {
-                val regions = drawBaseBitmap(canvas, base, pageRect, visibleRect, state, canonicalPageRect, outerClip, coverageRects)
-                if (regions.isNotEmpty()) {
-                    baseDrawCount = 1
-                    successfulDraws += PdfRenderCoordinator.PresentationDraw(base.key, regions)
-                }
-            }
-            // Finish this immutable frame selection under its draw pass. Rechecking publication
-            // after clipping BASE could otherwise leave holes when a new plan wins mid-frame.
+            // Nothing to present: do not select (a selection replaces this page's presentation hold).
             if (!canPresentHigh) {
-                drawOutcome = if (base == null) "high-not-presentable-no-base" else "high-not-presentable"
+                drawOutcome = "high-not-presentable"
                 recordPdfPlanPending(noteId, pageIndex, plan)
                 return
             }
+            drawPass = coordinator.acquireDrawPass()
+            // Finish this immutable frame selection under its draw pass.
+            val token = coordinator.selectPresentation(plan.demandRevision, plan.identity, plan.sourceRevision,
+                plan.pageRectLocal, visibleLocal, owner = plan.viewportId to plan.documentPageIndex)
+            val coverage = token?.high.orEmpty()
+            val successfulDraws = mutableListOf<PdfRenderCoordinator.PresentationDraw>()
+            val outerClip = pdfCanvasClipBounds(canvas)
 
             val exactPlan = plan.matchesViewport(
                 state.pdfViewportId,
@@ -883,14 +862,30 @@ class PageBackgroundRenderer internal constructor(
             }
 
             val claimed = mutableListOf<PdfPageTileRect>()
+            // Debug diagnostics only (9B record §23): why a settled draw presents fewer exact tiles than its plan.
+            val drawTrace = if (pdfDiagnosticsEnabled && exactPlan && plan.motionState == PdfViewportMotionState.SETTLED) {
+                ArrayList<String>(coverage.size)
+            } else null
             coverage.forEach { snapshot ->
-                val rect = PdfTilePlanner.tileRect(plan.pageRectLocal, snapshot.key) ?: return@forEach
+                val rect = PdfTilePlanner.tileRect(plan.pageRectLocal, snapshot.key)
+                if (rect == null) {
+                    drawTrace?.add("${pdfDiagnosticKey(snapshot.key)}:no-tile-rect")
+                    return@forEach
+                }
+                lastPdfBitmapDrawReason = null
                 val regions = drawHighTileBitmap(canvas, snapshot, pageRect, visibleRect, rect, state, canonicalPageRect, outerClip, claimed)
+                drawTrace?.add("${pdfDiagnosticKey(snapshot.key)}@${snapshot.renderScale}" +
+                    "${if (snapshot.key in plan.targetVisibleTileKeys) "T" else "-"}:" +
+                    "${lastPdfBitmapDrawReason ?: "?"}/${regions.size}")
                 if (regions.isNotEmpty()) {
                     successfulDraws += PdfRenderCoordinator.PresentationDraw(snapshot.key, regions)
                     if (snapshot.key in plan.targetVisibleTileKeys) highDrawCount += 1
                 }
                 claimed += rect
+            }
+            if (drawTrace != null && highDrawCount < plan.targetTiles.size) {
+                logPdfDrawShortfall(canvas, noteId, pageIndex, plan, highDrawCount, drawTrace, pageRect, visibleRect,
+                    outerClip, coverage.size)
             }
             coordinator.acknowledgePresentationRegions(token, successfulDraws)
             if (publishedPdfDrawPlans !== publishedPlans) {
@@ -940,21 +935,22 @@ class PageBackgroundRenderer internal constructor(
                             scale + 1e-6 >= state.viewportTransform.safeScale } == true }
                     }
                     val missing = plan.targetVisibleTileKeys.filter { it !in drawnAtTarget }
-                    collector.missingTargets(coordinator.measurementKeyStates(missing).map { it + ("pageIndex" to pageIndex) },
+                    collector.missingTargets(com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-missing-targets") {
+                        coordinator.measurementKeyStates(missing) }.map { it + ("pageIndex" to pageIndex) },
                         missing.size)
                 }
             }
         } finally {
             if (pageContent?.type == PageContentType.PDF) state.qualityCollector?.let {
                 it.allHighTilesComplete = it.allHighTilesComplete && measuredHighPageComplete
-                it.pageOutcome(pageIndex, drawOutcome, baseDrawCount > 0, highDrawCount, planMatchesViewport)
+                it.pageOutcome(pageIndex, drawOutcome, highDrawCount, planMatchesViewport)
             }
             drawPass?.close()
             if (recordDrawTiming && pageContent?.type == PageContentType.PDF) {
                 val drawDurationMs = (SystemClock.elapsedRealtimeNanos() - drawStartedNanos) / 1_000_000.0
                 Log.d(
                     TAG,
-                    "pdfDrawResult baseDrawCount=$baseDrawCount highTileDrawCount=$highDrawCount " +
+                    "pdfDrawResult highTileDrawCount=$highDrawCount " +
                         "drawDurationMs=$drawDurationMs",
                 )
             }
@@ -972,21 +968,35 @@ class PageBackgroundRenderer internal constructor(
         )
     }
 
-    private fun drawBaseBitmap(
+    /** Debug diagnostics only: outcome of the last [drawPdfBitmap] call on the UI thread (9B record §23). */
+    private var lastPdfBitmapDrawReason: String? = null
+
+    private fun pdfDiagnosticKey(key: PdfHighTileKey): String =
+        "p${key.identity.pageIndex}b${key.scaleBucketId.scalePermille}x${key.tileX}y${key.tileY}"
+
+    private fun logPdfDrawShortfall(
         canvas: Canvas,
-        snapshot: PdfBitmapSnapshot<PdfBaseKey>,
+        noteId: Long,
+        pageIndex: Int,
+        plan: PdfDrawPlan,
+        highDrawCount: Int,
+        drawTrace: List<String>,
         pageRect: RectF,
         visibleRect: RectF,
-        state: InkHistoryRenderState,
-        documentPageRect: RectF,
         outerClip: QualityRect?,
-        excluded: List<PdfPageTileRect> = emptyList(),
-    ): List<QualityRect> {
-        val scale = snapshot.renderScale
-        if (snapshot.bitmap.isRecycled) return emptyList()
-        return drawPdfBitmap(canvas, snapshot, RectF(pageRect.left, pageRect.top,
-            pageRect.left + snapshot.bitmap.width / scale, pageRect.top + snapshot.bitmap.height / scale),
-            pageRect, pageRect, visibleRect, state, documentPageRect, outerClip, excluded)
+        coverageSize: Int,
+    ) {
+        val deviceClip = android.graphics.Rect()
+        val hasClip = canvas.getClipBounds(deviceClip)
+        Log.w(
+            TAG,
+            "pdfDrawShortfall noteId=$noteId page=$pageIndex gen=${plan.viewportGeneration} rev=${plan.demandRevision} " +
+                "uptimeNanos=${SystemClock.uptimeNanos()} canvas=${System.identityHashCode(canvas)} " +
+                "hw=${canvas.isHardwareAccelerated} drawnExact=$highDrawCount/${plan.targetTiles.size} " +
+                "targets=${plan.targetTiles.map { pdfDiagnosticKey(it.key) }} coverage=$coverageSize " +
+                "tiles=$drawTrace pageRect=$pageRect visibleRect=$visibleRect outerClip=$outerClip " +
+                "localClip=${if (hasClip) deviceClip.toShortString() else "none"}",
+        )
     }
 
     private fun drawHighTileBitmap(
@@ -1024,14 +1034,25 @@ class PageBackgroundRenderer internal constructor(
                                outerClip: QualityRect?,
                                 excluded: List<PdfPageTileRect>): List<QualityRect> {
         val destination = RectF(coreRect)
-        if (!destination.intersect(visibleRect) || !destination.intersect(bitmapRect)) return emptyList()
+        if (!destination.intersect(visibleRect)) {
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "outside-visible"
+            return emptyList()
+        }
+        if (!destination.intersect(bitmapRect)) {
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "outside-bitmap"
+            return emptyList()
+        }
         val regions = pdfClippedDrawRegions(outerClip, destination, pageRect, excluded)
         val save = canvas.save()
         try {
             canvas.clipRect(destination)
             excluded.forEach { canvas.clipOutRectCompat(RectF(pageRect.left + it.left, pageRect.top + it.top,
                 pageRect.left + it.right, pageRect.top + it.bottom)) }
-            if (canvas.quickRejectCompat(destination)) return emptyList()
+            if (canvas.quickRejectCompat(destination)) {
+                if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = "quick-reject"
+                return emptyList()
+            }
+            if (pdfDiagnosticsEnabled) lastPdfBitmapDrawReason = if (regions.isEmpty()) "drawn-no-region" else "drawn"
             canvas.drawBitmap(snapshot.bitmap, null, bitmapRect, bitmapPaint)
             regions.forEach { region ->
                 state.qualityCollector?.draw(QualityRect(region.left + documentPageRect.left,
@@ -1095,8 +1116,6 @@ class PageBackgroundRenderer internal constructor(
                 coordinatorStaleHighCompletionCount = coordinatorSnapshot.staleHighCompletionCount,
                 coordinatorAdmissionFailureCount = coordinatorSnapshot.admissionFailureCount,
                 coordinatorLastAdmissionFailureReason = coordinatorSnapshot.lastAdmissionFailureReason,
-                baseCacheEntries = coordinatorSnapshot.baseCacheEntries,
-                baseCacheBytes = coordinatorSnapshot.baseCacheBytes,
                 highCacheEntries = coordinatorSnapshot.highCacheEntries,
                 highCacheBytes = coordinatorSnapshot.highCacheBytes,
                 highCacheBudgetBytes = coordinatorSnapshot.highCacheBudgetBytes,
@@ -1213,9 +1232,6 @@ class PageBackgroundRenderer internal constructor(
             snapshot.missingVisibleCount,
             snapshot.queuedCount,
             snapshot.renderingKey != null,
-            snapshot.baseCacheHitCount,
-            snapshot.baseCacheMissCount,
-            snapshot.baseCacheEvictionCount,
             snapshot.highCacheHitCount,
             snapshot.highCacheMissCount,
             snapshot.highCacheEvictionCount,
@@ -1232,9 +1248,6 @@ class PageBackgroundRenderer internal constructor(
                 "pdfState demandRevision=${snapshot.demandRevision} " +
                     "visibleRequired=${snapshot.visibleRequiredCount} missingVisible=${snapshot.missingVisibleCount} " +
                     "queued=${snapshot.queuedCount} rendering=${snapshot.renderingKey != null} " +
-                    "baseCacheEntries=${snapshot.baseCacheEntries} baseCacheBytes=${snapshot.baseCacheBytes} " +
-                    "baseCacheHitCount=${snapshot.baseCacheHitCount} baseCacheMissCount=${snapshot.baseCacheMissCount} " +
-                    "baseCacheEvictionCount=${snapshot.baseCacheEvictionCount} " +
                     "highCacheEntries=${snapshot.highCacheEntries} highCacheBytes=${snapshot.highCacheBytes} " +
                     "highCacheHitCount=${snapshot.highCacheHitCount} highCacheMissCount=${snapshot.highCacheMissCount} " +
                     "highCacheEvictionCount=${snapshot.highCacheEvictionCount} " +

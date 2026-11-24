@@ -54,10 +54,14 @@ class AppContainer(context: Context) {
     private val contentFileStore = NoteContentFileStore(applicationContext)
     val appPreferences = AppPreferences(applicationContext)
     internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
+    val strokeManager = StrokeManager()
+    /** The only instance in the process: its per-note locks are what backups and copies wait for (A7). */
+    val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,
         fileStore = contentFileStore,
+        noteFiles = noteContentRepository,
     )
     private val libraryRepository = LibraryRepository(
         noteDao = noteDao,
@@ -65,10 +69,8 @@ class AppContainer(context: Context) {
         appPreferences = appPreferences,
         database = database,
         targetLifecycle = targetLifecycle,
+        noteFiles = noteContentRepository,
     )
-
-    val strokeManager = StrokeManager()
-    val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
     val mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(noteContentRepository, workspaceRepository)
     internal val mathInputClient by lazy { com.lavacrafter.notes.math.compute.MathInputClient(applicationContext) }
     internal val mathConstructionSolver by lazy { com.lavacrafter.notes.math.compute.MathConstructionSolver(mathInputClient) }
@@ -115,6 +117,22 @@ class AppContainer(context: Context) {
         targetResolvers = targetResolvers,
         targetChoiceSources = targetChoiceSources,
         targetPresentations = targetPresentations,
+        // Outlives the screen that unloaded the note; a cancelled run leaves its marker for the next unload.
+        onDocumentUnloaded = { noteId, saved ->
+            backgroundScope.launch {
+                // The canvas persistence runs on the main thread. If its writes cannot be confirmed,
+                // keep the marker: an asset a queued write still references must not be collected.
+                try {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { saved() }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    Log.w("LavaNote", "Asset GC deferred: canvas writes not confirmed noteId=$noteId", error)
+                    return@launch
+                }
+                noteContentRepository.collectPendingAssetGarbage(noteId)
+            }
+        },
     )
 
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO +

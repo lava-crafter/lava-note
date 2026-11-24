@@ -148,7 +148,22 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         postInvalidateOnAnimation()
     }
 
+    /**
+     * Profile only: (traversal token, end of this view's recording). The layer host's draw stamp is the last
+     * child's end of recording; without this, a traversal that redrew PDF and images but not ink stamped at the
+     * PDF's end and left this view's recording out (PR-8B review R5).
+     */
+    internal var onMeasurementDrawn: ((Long, Long) -> Unit)? = null
+
     override fun onDraw(canvas: Canvas) {
+        com.lavacrafter.notes.performance.MeasurementTrace.section("p8b:content-onDraw") { drawContentLayer(canvas) }
+        val drawn = onMeasurementDrawn ?: return
+        if (CanvasPerformanceMetrics.measurement == null) return
+        drawn(com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView),
+            android.os.SystemClock.elapsedRealtimeNanos())
+    }
+
+    private fun drawContentLayer(canvas: Canvas) {
         super.onDraw(canvas)
         val scene = snapshot ?: return
         val viewportRect = visibleDocumentRect ?: scene.viewport.documentRect

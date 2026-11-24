@@ -26,6 +26,7 @@ import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfImportService
+import com.lavacrafter.notes.data.importBlocking
 import java.io.File
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -199,7 +200,7 @@ class PdfStationaryConvergenceDeviceTest {
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
                 branchPageContentStore = pageStore,
-            ).import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0),
+            ).importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0),
         )
         assertEquals(2, result.insertedPageCount)
     }

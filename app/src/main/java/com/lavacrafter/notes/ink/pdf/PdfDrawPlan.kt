@@ -26,7 +26,6 @@ internal data class PdfDrawPlan(
     val pageContentUpdatedAt: Long,
     val identity: PdfPageIdentity,
     val sourceRevision: PdfSourceRevision,
-    val baseKey: PdfBaseKey,
     val viewportId: Long,
     val viewportGeneration: Long,
     val demandRevision: Long,
@@ -45,7 +44,6 @@ internal data class PdfDrawPlan(
 ) {
     init {
         require(identity.noteId == noteId)
-        require(baseKey.identity == identity && baseKey.sourceRevision == sourceRevision)
         require(targetTiles.all { tile ->
             tile.key.identity == identity &&
                 tile.key.sourceRevision == sourceRevision &&
@@ -65,7 +63,7 @@ internal data class PdfDrawPlan(
     val fallbackVisibleTileKeys: List<PdfHighTileKey>
         get() = fallbackTiles.map(PdfDrawTile::key)
 
-    /** Source/layout compatibility is enough to retain the full-page BASE transition. */
+    /** Source/layout compatibility is enough to keep presenting resident HIGH tiles of the page. */
     fun matchesSourceAndLayout(
         noteId: Long,
         branchId: String?,

@@ -9,6 +9,7 @@ acceptance records are indexed under [`plans`](./archive/plans/README.md).
 
 - [`performance/canvas-joint-optimization-plan.md`](./performance/canvas-joint-optimization-plan.md) — the single sequential execution plan, including prerequisites, scope, validation, and stop conditions for each phase.
 - [`performance/README.md`](./performance/README.md) — evidence and historical-method index; it does not define a second execution contract.
+- [`storage-optimization-plan.md`](./storage-optimization-plan.md) — phased PR plan for storage durability, page operations and imports (#141).
 
 ## Math plugin migration proposal
 

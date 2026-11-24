@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -153,7 +154,11 @@ fun HomeRoute(
     var searchQuery by remember { mutableStateOf("") }
     val searchTextFieldState = rememberTextFieldState()
     val searchBarState = rememberSearchBarWithGapState()
-    var sort by remember { mutableStateOf(LibrarySort.NAME) }
+    // Recent keeps its own sort so it always opens in open order without changing the folders' choice (#163).
+    var librarySort by rememberSaveable { mutableStateOf(LibrarySort.NAME) }
+    var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
+    val inRecent = selectedFolderId == RECENT_FOLDER_ID
+    val sort = if (inRecent) recentSort else librarySort
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
@@ -309,7 +314,8 @@ fun HomeRoute(
                     mode = contentMode,
                     onModeChange = viewModel::setContentMode,
                     sort = sort,
-                    onSortChange = { sort = it },
+                    onSortChange = { if (inRecent) recentSort = it else librarySort = it },
+                    showRecentlyOpenedSort = inRecent,
                     windowWidthClass = windowClass.width,
                     onToggleSidebar = onToggleSidebar,
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,

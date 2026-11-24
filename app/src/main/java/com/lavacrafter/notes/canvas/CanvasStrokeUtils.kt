@@ -10,6 +10,7 @@ import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.canvas.history.CanvasHistoryController
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.performance.MeasurementTrace
 import kotlin.math.max
 
 
@@ -27,33 +28,59 @@ internal fun eraseStrokesAt(
 ): List<Stroke> {
     synchronized(drawingData.lock) {
         val documentSelectionRect = RectF(x - radius, y - radius, x + radius, y + radius)
-        val pageStrokes = drawingData.strokesInPage(pageIndex).toList()
+        // The loop below mutates the page bucket, so it iterates a copy; the copy is only the strokes that can reach
+        // the eraser, not the whole page (Phase 8B C3).
+        val pageStrokes = MeasurementTrace.section("p8c:eraser-candidates") {
+            eraserCandidateStrokes(drawingData, pageIndex, x, y, radius, pageRectResolver(pageIndex))
+        }
         val removedStrokes = mutableListOf<Stroke>()
-        pageStrokes.forEach { stroke ->
-            val strokePageRect = pageRectResolver(stroke.pageIndex)
-            val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, strokePageRect)
-            if (documentBounds != null && !documentBounds.intersectsCircle(x, y, radius)) {
-                return@forEach
-            }
-            val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, strokePageRect)
-                ?: return@forEach
-            if (stroke.inkStroke.shape.intersectsCircle(
-                    centerX = selectionRect.centerX(),
-                    centerY = selectionRect.centerY(),
-                    radius = max(selectionRect.width(), selectionRect.height()) / 2f,
-                )
-            ) {
-                historyController.removeStrokeById(stroke.id)
-                removedStrokes.add(stroke)
+        // Phase 8C slices (Profile only): candidates / per-stroke test / removal split the 8B hit-test slice.
+        MeasurementTrace.section("p8c:eraser-shape-test") {
+            pageStrokes.forEach { stroke ->
+                val strokePageRect = pageRectResolver(stroke.pageIndex)
+                val documentBounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, strokePageRect)
+                if (documentBounds != null && !documentBounds.intersectsCircle(x, y, radius)) {
+                    return@forEach
+                }
+                val selectionRect = StrokeSpaceHelper.documentRectToStrokeSpace(documentSelectionRect, stroke, strokePageRect)
+                    ?: return@forEach
+                if (stroke.inkStroke.shape.intersectsCircle(
+                        centerX = selectionRect.centerX(),
+                        centerY = selectionRect.centerY(),
+                        radius = max(selectionRect.width(), selectionRect.height()) / 2f,
+                    )
+                ) {
+                    removedStrokes.add(stroke)
+                }
             }
         }
         if (removedStrokes.isNotEmpty()) {
-            historyController.addUndoAction(com.lavacrafter.notes.data.HistoryAction.RemoveStrokes(removedStrokes))
-            historyController.clearRedo()
+            // One pass per index for all hits instead of one linear removal per stroke (Phase 8B C3b).
+            historyController.eraseStrokes(removedStrokes)
         }
         return removedStrokes
     }
 }
+
+/**
+ * The strokes of [pageIndex], in page order, that the per-stroke eraser test below can still select: a superset of
+ * those whose document bounds touch the circle or that have no usable bounds. The query rectangle is one document
+ * unit wider than the circle's square so float edge cases (bounds touching the circle) cannot drop a stroke.
+ * Caller holds [DrawingData.lock] and copies the result before mutating the page.
+ */
+internal fun eraserCandidateStrokes(
+    drawingData: DrawingData,
+    pageIndex: Int,
+    x: Float,
+    y: Float,
+    radius: Float,
+    pageRect: RectF?,
+): List<Stroke> {
+    val margin = radius + ERASER_CANDIDATE_MARGIN
+    return drawingData.strokesNear(pageIndex, RectF(x - margin, y - margin, x + margin, y + margin), pageRect).toList()
+}
+
+private const val ERASER_CANDIDATE_MARGIN = 1f
 
 private fun RectF.intersectsCircle(centerX: Float, centerY: Float, radius: Float): Boolean {
     if (radius <= 0f) return contains(centerX, centerY)

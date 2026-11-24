@@ -40,6 +40,11 @@ data class MathSnapshot(
     val widgets: List<MathWidgetData> = emptyList(),
     val workspaces: List<MathWorkspaceData> = emptyList(),
     val workspacePages: List<MathWorkspacePageData> = emptyList(),
+    /** Next workspace and workspace-page IDs (#141 I7); zero means "max + 1", as before these fields. */
+    val nextWorkspaceId: Long = 0L,
+    val nextWorkspacePageId: Long = 0L,
+    // Math plugin migration (v8+). After main's fields: kotlinx ProtoBuf numbers fields by position, and
+    // files written by main already use positions 5-6 for the next-id fields.
     val sourceId: String = "",
     val sourceRevision: Long = 0,
     val legacySourceSha256: String = "",

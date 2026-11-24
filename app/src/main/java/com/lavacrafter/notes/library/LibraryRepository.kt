@@ -7,6 +7,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.PaperStyle
@@ -19,8 +20,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -39,6 +44,8 @@ class LibraryRepository(
     private val clearPdfOverviewCache: (Long) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val newBatchId: () -> String = { UUID.randomUUID().toString() },
+    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so a copy is captured under the source's lock (A7). */
+    private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(contentFileStore),
 ) : LibraryPdfImportStore {
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val trashFolders: Flow<List<FolderEntity>> = noteDao.getTrashFolders()
@@ -47,10 +54,21 @@ class LibraryRepository(
     fun notesForSelection(folderId: Long?): Flow<List<NoteEntity>> = when (folderId) {
         null -> noteDao.getAllNotes()
         HOME_FOLDER_ID -> noteDao.getRootNotes()
-        RECENT_FOLDER_ID -> noteDao.getRecentNotes()
+        RECENT_FOLDER_ID -> recentNotes()
         TRASH_FOLDER_ID -> notesForTrashFolder(null)
         else -> noteDao.getNotesInFolder(folderId)
     }
+
+    /** Recently opened notes first, filled up with recently created ones; see [recentNotesInOpenOrder]. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun recentNotes(): Flow<List<NoteEntity>> = appPreferences.recentOpenedNoteIds
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            // One query, so a trash or rename never shows a mix of old and new rows.
+            noteDao.observeRecentCandidates(ids, RECENT_NOTES_LIMIT).map { candidates ->
+                recentNotesInOpenOrder(ids, candidates)
+            }
+        }
 
     fun notesForTrashFolder(folderId: Long?): Flow<List<NoteEntity>> = if (folderId == null)
         noteDao.getRootTrashNotes() else noteDao.getTrashNotesInFolder(folderId)
@@ -506,7 +524,7 @@ class LibraryRepository(
         try {
             onTargetCreated(newId)
             val previewPath = withContext(ioDispatcher) {
-                contentFileStore.copyNoteFiles(note.id, newId)
+                noteFiles.copyNoteFiles(note.id, newId)
                 contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
             }
             database.withTransaction {

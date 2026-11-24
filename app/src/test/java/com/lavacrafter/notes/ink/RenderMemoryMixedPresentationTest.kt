@@ -67,7 +67,7 @@ class RenderMemoryMixedPresentationTest {
         val pdf = PdfRenderCoordinator(object : PdfRasterizer {
             override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean) =
                 PdfBackendRenderResult.Success(bitmap(request.widthPx, request.heightPx, Color.BLUE))
-        }, cap, newPdf.sumOf { it.estimatedBytes },
+        }, newPdf.sumOf { it.estimatedBytes },
             scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "mixed-pdf")
         val ink = HistoryRenderCoordinator(HistoryRasterizer { request, _ ->
             HistoryRasterResult.Success(bitmap(request.widthPx, request.heightPx, Color.GREEN), emptySet())
@@ -82,7 +82,7 @@ class RenderMemoryMixedPresentationTest {
                 if (condition()) return
                 // Hold each owner's second output before coroutine entry, irrespective of which
                 // owner wins admission first. Never mistake two completions for a partial draw.
-                val pdfRan = if (!firstOnly || newPdf.none { pdf.getHigh(it.key as PdfHighTileKey) != null })
+                val pdfRan = if (!firstOnly || newPdf.none { pdf.getHigh(it.key) != null })
                     pdfDispatcher.runNext() else false
                 val inkRan = if (!firstOnly || newInk.none { ink.getHigh(it.key as HistoryHighKey) != null })
                     inkDispatcher.runNext() else false
@@ -95,7 +95,7 @@ class RenderMemoryMixedPresentationTest {
             HistoryTileDemand(revision, 1, content, HistoryScaleBucketId(1_000), visibleHigh = requests))
         fun drawPdf() {
             val token = pdf.selectPresentation(pdf.snapshot().demandRevision, pdfIdentity, revision,
-                pdfPage, pdfPage, PdfBaseKey(pdfIdentity, revision), true)!!
+                pdfPage, pdfPage)!!
             val canvas = Canvas(pdfFrame)
             pdfFrame.eraseColor(Color.TRANSPARENT)
             val claimed = mutableListOf<QualityRect>()
@@ -142,7 +142,7 @@ class RenderMemoryMixedPresentationTest {
             pdfDispatcher.runAll(); inkDispatcher.runAll()
             pdf.acquireDrawPass().use { drawPdf() }
             ink.acquireDrawPass().use { drawInk(listOf(oldInk)) }
-            val pdfSource = pdf.getHigh(oldPdf.key as PdfHighTileKey)!!.bitmap
+            val pdfSource = pdf.getHigh(oldPdf.key)!!.bitmap
             val inkSource = ink.getHigh(oldInk.key as HistoryHighKey)!!.bitmap!!
             held = (holder.reserve(RenderMemoryAllocator.Request("mixed-holder", "pane", null,
                 RenderMemoryAllocator.ResourceKind.SCRATCH, RenderMemoryAllocator.Priority.VISIBLE_EXACT_HIGH,
@@ -153,15 +153,15 @@ class RenderMemoryMixedPresentationTest {
             assertTrue(allocator.snapshot().deniedCount >= 2)
             assertFalse(pdfSource.isRecycled); assertFalse(inkSource.isRecycled)
             holder.release(held); held = null
-            until(firstOnly = true) { newPdf.any { pdf.getHigh(it.key as PdfHighTileKey) != null } &&
+            until(firstOnly = true) { newPdf.any { pdf.getHigh(it.key) != null } &&
                 newInk.any { ink.getHigh(it.key as HistoryHighKey) != null } }
-            assertEquals(1, newPdf.count { pdf.getHigh(it.key as PdfHighTileKey) != null })
+            assertEquals(1, newPdf.count { pdf.getHigh(it.key) != null })
             assertEquals(1, newInk.count { ink.getHigh(it.key as HistoryHighKey) != null })
             pdf.acquireDrawPass().use { drawPdf() }
             ink.acquireDrawPass().use { drawInk(listOf(oldInk) + newInk) }
             assertFalse("first region cannot retire a two-region PDF source", pdfSource.isRecycled)
             assertFalse("first region cannot retire a two-region ink source", inkSource.isRecycled)
-            until { newPdf.all { pdf.getHigh(it.key as PdfHighTileKey) != null } &&
+            until { newPdf.all { pdf.getHigh(it.key) != null } &&
                 newInk.all { ink.getHigh(it.key as HistoryHighKey) != null } }
             assertFalse("raster completion is not display retirement", pdfSource.isRecycled)
             assertFalse(inkSource.isRecycled)
@@ -173,7 +173,7 @@ class RenderMemoryMixedPresentationTest {
                 observe()
             } finally { pdfPass.close(); inkPass.close() }
             pdfDispatcher.runAll(); inkDispatcher.runAll()
-            assertEquals(0L, pdf.displayProtectedBytes() - newPdf.sumOf { pdf.getHigh(it.key as PdfHighTileKey)!!.allocationBytes })
+            assertEquals(0L, pdf.displayProtectedBytes() - newPdf.sumOf { pdf.getHigh(it.key)!!.allocationBytes })
             assertEquals(newInk.sumOf { ink.getHigh(it.key as HistoryHighKey)!!.allocationBytes }, ink.displayProtectedBytes())
             assertTrue("a real overlap peak was observed", peak > newPdf.sumOf { it.estimatedBytes } + newInk.sumOf { it.estimatedBytes })
         } finally {
@@ -220,7 +220,7 @@ class RenderMemoryMixedPresentationTest {
                 pdfCalls += 1
                 return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
             }
-        }, cap, cap, scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "fair-pdf")
+        }, cap, scope = CoroutineScope(SupervisorJob() + pdfDispatcher), memoryAllocator = allocator, memoryOwnerId = "fair-pdf")
         val guardPane = ink(guardDispatcher, "fair-guard-pane") { guardCalls += 1 }
         val visiblePane = ink(visibleDispatcher, "fair-visible-pane") {}
         try {

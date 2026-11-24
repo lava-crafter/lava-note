@@ -16,16 +16,23 @@ internal class MathWorkspaceService(
     private val branchMathEmbedStore: BranchMathEmbedStore,
     private val documentLoader: NoteDocumentLoader,
 ) {
-    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    /**
+     * The returned preview input builds the branch's ink when called. The repository calls it
+     * after the write is mirrored and acknowledged: building ink is not part of the write, and
+     * failing to build it must not fail the write.
+     */
+    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
         branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
-        return@mathTransaction NotePreviewContent(
-            strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-            pageContents = pages,
-            mathWidgets = resolvedWidgets,
-        )
+        return@mathTransaction {
+            NotePreviewContent(
+                strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
+                pageContents = pages,
+                mathWidgets = resolvedWidgets,
+            )
+        }
     }
 
     fun saveMathWidgetsForPages(
@@ -33,7 +40,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIds: Set<Long>,
         widgets: List<MathWidget>,
-    ): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    ): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val validPageIds = pageIds.intersect(pages.mapTo(hashSetOf(), PageContentData::pageId))
         val existing = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -77,9 +84,9 @@ internal class MathWorkspaceService(
         workspacePageId: Long,
         widgets: List<MathWidget>,
         previewBranchId: String,
-    ): NotePreviewContent {
+    ): () -> NotePreviewContent {
         saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
-        return previewContentForBranch(noteId, previewBranchId)
+        return { previewContentForBranch(noteId, previewBranchId) }
     }
 
     fun saveMathWorkspaceContent(
@@ -136,7 +143,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIndex: Int,
         widgets: List<MathWidget>,
-    ): NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    ): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val pageId = pages.getOrNull(pageIndex)?.pageId
         val existingBranchWidgets = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -144,11 +151,14 @@ internal class MathWorkspaceService(
             if (pageId != null) widget.notePageId == pageId else widget.notePageIndexForCanvas() == pageIndex
         } + widgets.map { it.withResolvedNotePageIdentity(pages) }
         branchMathEmbedStore.writeWidgets(noteId, branchId, mergedBranchWidgets)
-        return@mathTransaction NotePreviewContent(
-            strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-            pageContents = pages,
-            mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets, sharedContentStore.readMathPageSettings(noteId)),
-        )
+        val pageSettings = sharedContentStore.readMathPageSettings(noteId)
+        return@mathTransaction {
+            NotePreviewContent(
+                strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
+                pageContents = pages,
+                mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets, pageSettings),
+            )
+        }
     }
 
     internal fun previewContentForBranch(noteId: Long, branchId: String): NotePreviewContent {

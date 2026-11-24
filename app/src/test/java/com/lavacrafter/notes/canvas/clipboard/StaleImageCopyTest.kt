@@ -37,20 +37,23 @@ class StaleImageCopyTest {
         val image = ImageObjectData(1L, 0, 1L, source.path, 0f, 0f, 10f, 10f)
         val request = CanvasClipboardCopyRequest()
         PausedImageProvider.resume.countDown()
-        CanvasClipboardWriter(context).use { writer ->
+        val copied = CanvasClipboardWriter(context).use { writer ->
             val copied = writer.writeImage(1L, image, null, request).getOrThrow()
             val state = com.lavacrafter.notes.StrokeSelectionState()
             CanvasClipboardCopyRequest()
             val strokes = listOf(com.lavacrafter.notes.data.StrokeData(1, emptyList(), 0, 1f, 0, pageIndex = 0))
             state.clipboardStrokeData = strokes
-            request.complete(writer, copied) {
+            request.complete {
                 state.clipboardStrokeData = emptyList()
                 state.clipboardImageObject = copied
             }
             assertEquals(strokes, state.clipboardStrokeData)
             org.junit.Assert.assertNull(state.clipboardImageObject)
-            assertFalse(File(copied.sourcePath).exists())
+            // #157: its snapshot is still the system clip, so the original stays until the clip moves on.
+            assertTrue(File(copied.sourcePath).isFile)
+            copied
         }
+        assertFalse("closing the writer releases the original", File(copied.sourcePath).exists())
         source.delete()
     }
 

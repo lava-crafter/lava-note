@@ -37,7 +37,7 @@ class PdfImportDeviceIntegrationTest {
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
                 branchPageContentStore = pageStore,
-            ).import(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
+            ).importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
         )
 
         val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)

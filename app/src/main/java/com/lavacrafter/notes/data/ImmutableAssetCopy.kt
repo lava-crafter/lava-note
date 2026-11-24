@@ -31,6 +31,8 @@ internal fun linkOrCopyImmutableAsset(
 
     return try {
         hardLink(source.absolutePath, target.absolutePath)
+        // A link call that reports success must have produced the file (Robolectric's does not).
+        if (!target.isFile) throw IOException("Hard link left no target: ${target.absolutePath}")
         AssetDiagnostics.copy(
             mode = AssetCopyMode.HARD_LINK,
             target = target,
@@ -70,6 +72,10 @@ internal fun File.isImmutableNoteAssetFile(): Boolean {
 internal object AssetDiagnostics {
     private const val TAG = "NoteAssets"
 
+    /**
+     * Per file, debug builds only: a large copy would flood the log. Every build records the
+     * fallbacks of a whole operation through [linkSummary] (D6).
+     */
     fun copy(mode: AssetCopyMode, target: File, fallback: Throwable?) {
         if (!BuildConfig.DEBUG) return
         when (mode) {
@@ -81,6 +87,31 @@ internal object AssetDiagnostics {
                 TAG,
                 "assetCopy mode=copy fallback=${fallback?.javaClass?.simpleName ?: "unknown"} path=${target.absolutePath}",
             )
+        }
+    }
+
+    /**
+     * One line per note copy or capture. A hard link that fell back to a copy (another file
+     * system, a link limit) costs space and time without failing, so it is logged in release
+     * builds too (D6); [firstFallback] is the first such path below the note directory.
+     */
+    fun linkSummary(
+        operation: String,
+        noteId: Long,
+        linked: Int,
+        copied: Int,
+        fallbacks: Int,
+        firstFallback: String?,
+        millis: Long? = null,
+    ) {
+        val timing = millis?.let { " millis=$it" }.orEmpty()
+        if (fallbacks > 0) {
+            Log.w(
+                TAG,
+                "$operation noteId=$noteId linked=$linked copied=$copied linkFallbacks=$fallbacks first=$firstFallback$timing",
+            )
+        } else if (BuildConfig.DEBUG) {
+            Log.d(TAG, "$operation noteId=$noteId linked=$linked copied=$copied$timing")
         }
     }
 
@@ -100,6 +131,23 @@ internal object AssetDiagnostics {
         if (BuildConfig.DEBUG) {
             Log.w(TAG, "assetGc failed=${file.absolutePath} reason=delete_failed")
         }
+    }
+
+    /**
+     * One line per branch whose two stores disagree on which assets they reference, in every
+     * build: until PR11 this is evidence about the page store, and the GC keeps both sides' assets.
+     */
+    fun gcSourceDivergence(noteId: Long, branchId: String, legacy: BranchReferences, pageStore: BranchReferences) {
+        val legacyPaths = legacy.pdf.keys.map { "pdf/$it" } + legacy.images.keys.map { "images/$it" }
+        val pagePaths = pageStore.pdf.keys.map { "pdf/$it" } + pageStore.images.keys.map { "images/$it" }
+        val onlyLegacy = legacyPaths - pagePaths.toSet()
+        val onlyPageStore = pagePaths - legacyPaths.toSet()
+        if (onlyLegacy.isEmpty() && onlyPageStore.isEmpty()) return
+        Log.w(
+            TAG,
+            "assetGc divergence noteId=$noteId branchId=$branchId onlyLegacy=${onlyLegacy.size} " +
+                "onlyPageStore=${onlyPageStore.size} first=${(onlyLegacy + onlyPageStore).take(3)}",
+        )
     }
 
     fun gcSkipped(noteId: Long, reason: String) {

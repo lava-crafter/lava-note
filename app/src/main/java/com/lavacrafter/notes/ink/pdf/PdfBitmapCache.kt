@@ -9,7 +9,7 @@ internal enum class PdfCacheAdmission {
     PROTECTED_NO_SPACE,
 }
 
-internal open class PdfBitmapCache<K : PdfRasterKey>(
+internal open class PdfBitmapCache<K : PdfHighTileKey>(
     val budgetBytes: Long,
     private val recycleGuard: PdfBitmapRecycleGuard,
     private val preferGuardVictims: Boolean,
@@ -102,9 +102,6 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         return result
     }
 
-    fun evictGuard(guardKeys: Set<K>, protectedKeys: Set<K>): Int =
-        evictMatching(protectedKeys) { it in guardKeys }
-
     fun evictUnprotected(protectedKeys: Set<K>): Int = evictMatching(protectedKeys) { true }
 
     fun trimToBytes(targetBytes: Long, protectedKeys: Set<K>): Int {
@@ -153,6 +150,9 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         val invalid = synchronized(lock) {
             byPage[identity].orEmpty().values.filter { it.pageRect != pageRect }.mapTo(hashSetOf()) { it.key }
         }
+        // The usual case: nothing of this page changed geometry. invalidate() would still test every entry of every
+        // page under the lock, once per page of every demand.
+        if (invalid.isEmpty()) return
         invalidate { it in invalid }
     }
 
@@ -161,11 +161,10 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
                      pageRect: PdfPageTileRect, region: PdfPageTileRect): List<PdfBitmapSnapshot<K>> = synchronized(lock) {
         byPage[identity].orEmpty().values.filter { snapshot ->
             snapshot.key.sourceRevision == revision && snapshot.pageRect == pageRect &&
-                !snapshot.bitmap.isRecycled && (snapshot.key as? PdfHighTileKey)?.let { key ->
-                    PdfTilePlanner.tileRect(pageRect, key)?.let { rect ->
-                        rect.left < region.right && rect.right > region.left &&
-                            rect.top < region.bottom && rect.bottom > region.top
-                    }
+                !snapshot.bitmap.isRecycled &&
+                PdfTilePlanner.tileRect(pageRect, snapshot.key)?.let { rect ->
+                    rect.left < region.right && rect.right > region.left &&
+                        rect.top < region.bottom && rect.bottom > region.top
                 } == true
         }
     }
@@ -222,12 +221,6 @@ internal open class PdfBitmapCache<K : PdfRasterKey>(
         }?.value
     }
 }
-
-internal class PdfBaseCache(
-    budgetBytes: Long,
-    recycleGuard: PdfBitmapRecycleGuard,
-    onEntryRemoved: (PdfBitmapSnapshot<PdfBaseKey>) -> Unit = {},
-) : PdfBitmapCache<PdfBaseKey>(budgetBytes, recycleGuard, preferGuardVictims = false, onEntryRemoved)
 
 internal class PdfHighTileCache(
     budgetBytes: Long,

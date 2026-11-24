@@ -28,7 +28,7 @@ internal class HistoryRenderCoordinator(
     residencyRecorder: () -> com.lavacrafter.notes.performance.CanvasMeasurementRecorder? =
         { com.lavacrafter.notes.performance.CanvasPerformanceMetrics.measurement },
 ) : AutoCloseable {
-    private val probe = RenderTaskProbe("ink", memoryOwnerId)
+    private val probe = RenderTaskProbe("ink", memoryOwnerId, residencyRecorder)
     private val residency = com.lavacrafter.notes.performance.RenderResidencyProbe("ink", { probe.ownerId }, residencyRecorder)
     private var renderingStartedAtNanos: Long? = null
 
@@ -136,6 +136,8 @@ internal class HistoryRenderCoordinator(
     /** On screen when demand was last cleared (the view went inactive); hidden trims keep these. */
     private var shownBeforeClearKeys = emptySet<HistoryRasterKey>()
     private var displayedCurrentHighKeys = emptySet<HistoryHighKey>()
+    /** Profile diagnostic captures by page id, built after the draw stamp ([flushTransitionDiagnostics]). Guarded by lock. */
+    private val pendingTransitionDiagnostics = HashMap<Long, PendingTransitionDiagnostic>()
     private val locallyBlockedKeys = linkedSetOf<HistoryRasterKey>()
 
     internal data class PresentationToken(
@@ -389,6 +391,22 @@ internal class HistoryRenderCoordinator(
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
             val target = coverageTargetScaleLocked(demand)
+            // A committed current HIGH tile cached as empty (no ink reaches it) draws nothing, so it never yields a proven
+            // draw, yet it covers its region as exactly as a drawn tile: the tile is current-content and exact, the draw
+            // selection already lets it own its pixels (the renderer reads the same committed set), and canFinish below
+            // already accepts it as done. Without this a coarser source whose footprint overlaps an empty tile is never
+            // replaced and the repair transition never ends (Phase 8B C4).
+            // Read once per acknowledgement, on first use: replaced() runs for every protected, fallback and continuity
+            // source, and reading every committed tile again for each of them was sources x committed cache lookups
+            // under this lock on every drawn frame of a transition (PR-8B review R3).
+            val emptyCurrentTiles by lazy(LazyThreadSafetyMode.NONE) {
+                committedHighKeys.mapNotNull { key ->
+                    if (key.pageIdentity != token.page) return@mapNotNull null
+                    highCache.get(key)?.takeIf { it.bitmap == null }?.let { it.coreDocumentRect to it.renderScale }
+                }
+            }
+            fun emptyCurrentRegions(sourceScale: Float): List<HistoryRect> =
+                emptyCurrentTiles.mapNotNull { (rect, scale) -> rect.takeIf { scale + 1e-6f >= sourceScale } }
             fun replaced(key: HistoryRasterKey): Boolean {
                 if (key in successful || !key.pageIdentity.sameStablePage(token.page)) return false
                 val snapshot = when (key) {
@@ -407,7 +425,7 @@ internal class HistoryRenderCoordinator(
                     }
                     if (replacementSnapshot == null || replacementSnapshot.renderScale + 1e-6f < sourceScale)
                         emptyList() else draw.regions
-                }
+                } + emptyCurrentRegions(sourceScale)
                 val remaining = remainingHistoryRects(safe.rects, replacements)
                 return remaining.exact && remaining.rects.isEmpty()
             }
@@ -429,7 +447,17 @@ internal class HistoryRenderCoordinator(
             val canFinish = mutationTransitionKind.isBoundedTransition && fallbackHighKeys.isEmpty() &&
                 demand.visibleHighKeys.isNotEmpty() && demand.visibleHighKeys.all {
                     it in displayedCurrentHighKeys || (highCache.contains(it) && highCache.get(it)?.bitmap == null) }
+            if (!canFinish && mutationTransitionKind.isBoundedTransition && probe.isRecording) {
+                // Phase 8B §15 diagnostic only (Profile builds). Only references are captured here: the evidence is
+                // built in flushTransitionDiagnostics after the frame's draw stamp, so it is not part of a measured
+                // response (Phase 8B §12). The latest acknowledgement of each page wins.
+                pendingTransitionDiagnostics[token.page.pageId] = PendingTransitionDiagnostic(
+                    demand.revision, mutationTransitionKind.name, demand, token, validDraws, successful, retired.size,
+                    dirty, target, displayedCurrentHighKeys, fallbackHighKeys, continuityBaseKeys, committedHighKeys)
+            }
             if (canFinish) {
+                pendingTransitionDiagnostics.clear()
+                probe.transitionFinished(demand.revision, mutationTransitionKind.name)
                 mutationTransitionKind = HistoryMutationKind.NONE
                 mutationDirtyTargetKeys = emptySet()
                 retireAllContinuityBasesLocked()
@@ -446,6 +474,104 @@ internal class HistoryRenderCoordinator(
                 pumpLocked()
             }
         }
+    }
+
+    /** References captured by an acknowledgement that did not end a bounded transition (Profile diagnostic only). */
+    private class PendingTransitionDiagnostic(
+        val revision: Long,
+        val mutationKind: String,
+        val demand: HistoryTileDemand,
+        val token: PresentationToken,
+        val validDraws: List<PresentationDraw>,
+        val successful: Set<HistoryRasterKey>,
+        val retiredNow: Int,
+        val dirty: List<HistoryRect>,
+        val target: Float?,
+        val displayed: Set<HistoryHighKey>,
+        val fallbackHigh: Set<HistoryHighKey>,
+        val continuityBase: Set<HistoryBaseKey>,
+        val committed: Set<HistoryHighKey>,
+    )
+
+    /**
+     * Phase 8B §15 diagnostic (Profile builds): records, per page, why the last acknowledgement did not end the
+     * bounded transition. The host calls this after the frame's draw stamp, so building the evidence is not part of
+     * what a response measures. Reads use [HistoryBitmapCache.inspect] so LRU order and hit counts stay as release.
+     * Captures from a demand revision that moved on, or a transition that has since finished, are dropped.
+     */
+    fun flushTransitionDiagnostics() {
+        // Captures exist only while recording, so release frames return here without taking the lock.
+        if (!probe.isRecording) return
+        val pending = synchronized(lock) {
+            if (pendingTransitionDiagnostics.isEmpty()) return
+            val revision = currentDemand?.revision
+            val live = mutationTransitionKind.isBoundedTransition
+            pendingTransitionDiagnostics.values.filter { live && it.revision == revision }
+                .also { pendingTransitionDiagnostics.clear() }
+        }
+        pending.forEach { probe.transitionPending(it.token.page.pageId, it.revision, it.mutationKind, transitionEvidence(it)) }
+    }
+
+    private fun inspect(key: HistoryRasterKey): HistoryBitmapSnapshot<*>? = when (key) {
+        is HistoryHighKey -> highCache.inspect(key)
+        is HistoryBaseKey -> baseCache.inspect(key)
+    }
+
+    private fun transitionEvidence(capture: PendingTransitionDiagnostic): Map<String, Any?> {
+        val token = capture.token
+        val label: (Any) -> String = { com.lavacrafter.notes.performance.rasterKeyLabel(it) }
+        // Mirrors replaced() in acknowledgePresentationRegions; keep the two in step.
+        fun emptyCurrentRegions(sourceScale: Float): List<HistoryRect> = capture.committed.mapNotNull { key ->
+            if (key.pageIdentity != token.page) return@mapNotNull null
+            highCache.inspect(key)?.takeIf { it.bitmap == null && it.renderScale + 1e-6f >= sourceScale }?.coreDocumentRect
+        }
+        fun tileState(key: HistoryHighKey): String {
+            val snapshot = highCache.inspect(key)
+            return "${label(key)}:" + when {
+                snapshot == null -> "absent"
+                snapshot.bitmap == null -> "empty"
+                key in capture.displayed -> "displayed"
+                else -> "undisplayed(selected=${key in token.selectedKeys},drawn=${key in capture.successful}," +
+                    "scale=${snapshot.renderScale})"
+            }
+        }
+        fun fallbackState(key: HistoryRasterKey): String {
+            val snapshot = inspect(key) ?: return "${label(key)}:absent"
+            if (!key.pageIdentity.sameStablePage(token.page)) return "${label(key)}:other-page"
+            val visible = snapshot.coreDocumentRect.intersection(token.viewport)
+                ?: return "${label(key)}:not-visible"
+            val safe = remainingHistoryRects(listOf(visible),
+                if (key.pageIdentity != token.page) capture.dirty else emptyList())
+            val sourceScale = minOf(snapshot.renderScale, capture.target ?: snapshot.renderScale)
+            val replacements = capture.validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
+                val replacement = inspect(draw.key)
+                if (replacement == null || replacement.renderScale + 1e-6f < sourceScale) emptyList() else draw.regions
+            } + emptyCurrentRegions(sourceScale)
+            val remaining = remainingHistoryRects(safe.rects, replacements)
+            return "${label(key)}:scale=${snapshot.renderScale},drawnNow=${key in capture.successful}," +
+                "safeExact=${safe.exact},remainingExact=${remaining.exact},remainingRects=${remaining.rects.size}," +
+                "replacementRects=${replacements.size}"
+        }
+        val visibleHigh = capture.demand.visibleHighKeys
+        val undisplayed = visibleHigh.filter { highCache.inspect(it).let { s -> s == null || s.bitmap != null } &&
+            it !in capture.displayed }
+        return linkedMapOf(
+            "pageId" to token.page.pageId,
+            "visibleHigh" to visibleHigh.size,
+            "visibleEmpty" to visibleHigh.count { highCache.inspect(it)?.bitmap == null && highCache.peek(it) },
+            "displayed" to visibleHigh.count { it in capture.displayed },
+            "undisplayed" to undisplayed.take(6).map(::tileState),
+            "fallbackHigh" to capture.fallbackHigh.size,
+            "fallbackStates" to capture.fallbackHigh.take(4).map(::fallbackState),
+            "continuityBase" to capture.continuityBase.size,
+            "continuityStates" to capture.continuityBase.take(2).map(::fallbackState),
+            "retiredNow" to capture.retiredNow,
+            "successfulDraws" to capture.successful.size,
+            "selected" to token.selectedKeys.size,
+            "dirtyRects" to capture.dirty.size,
+            "minimumRepairScale" to capture.demand.minimumRepairScale,
+            "budgetBlocked" to capture.demand.budgetBlockedVisibleHighCount,
+        )
     }
 
     fun displayProtectedBytes(): Long = synchronized(lock) {
@@ -487,6 +613,7 @@ internal class HistoryRenderCoordinator(
         currentDemand = null
         displayProtectedKeys = emptySet()
         displayedCurrentHighKeys = emptySet()
+        pendingTransitionDiagnostics.clear()
         locallyBlockedKeys.clear()
         queue.clear()
         failures.clear()

@@ -23,6 +23,7 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfImportService
+import com.lavacrafter.notes.data.importBlocking
 import com.lavacrafter.notes.ink.pdf.PdfRenderDebugSnapshot
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
 import java.io.File
@@ -67,7 +68,7 @@ class PdfViewportPerformanceE2eTest {
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
                 branchPageContentStore = pageStore,
-            ).import(
+            ).importBlocking(
                 noteId = noteId,
                 branchId = DEFAULT_NOTE_BRANCH_ID,
                 sourceUri = Uri.fromFile(source),

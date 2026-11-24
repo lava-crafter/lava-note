@@ -8,18 +8,14 @@ import com.lavacrafter.notes.math.ensureNextMathDependencyGroupIdAtLeast
 import com.lavacrafter.notes.math.ensureNextMathWidgetIdAtLeast
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
+import kotlinx.serialization.protobuf.ProtoIntegerType
+import kotlinx.serialization.protobuf.ProtoType
+import kotlin.random.Random
 
 @Serializable
 internal data class PageStoreManifestSnapshot(
@@ -35,6 +31,13 @@ internal data class PageStoreManifestSnapshot(
     val lastAppliedTransactionSequence: Long = 0L,
     /** Zero for manifests written before this field; then [revision] is the content revision. */
     val contentRevision: Long = 0L,
+    /**
+     * Pages that have never had content written (D3): no ink, images or math of their own, and no
+     * shard files to read (files left by an interrupted first write are ignored). Strokes in the
+     * global shard can still belong to them. A missing shard of any other page is damage (A4).
+     * Readers that predate this field see such a page as damaged and rebuild from the legacy files.
+     */
+    val unwrittenPageIds: Set<Long> = emptySet(),
 ) {
     val effectiveContentRevision: Long get() = if (contentRevision > 0L) contentRevision else revision
 
@@ -43,6 +46,8 @@ internal data class PageStoreManifestSnapshot(
         copy(revision = revision + 1L, contentRevision = revision + 1L)
 }
 
+internal data class PageStoreAssetSources(val pages: List<PageContentData>, val images: List<ImageObjectData>)
+
 @Serializable
 private data class PageStrokeSnapshot(
     val version: Int = 1,
@@ -50,12 +55,16 @@ private data class PageStrokeSnapshot(
     val strokes: List<StrokeData> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStrokeOperationRecord(
     val version: Int = 1,
     val transactionSequence: Long,
     val clearEpoch: Long,
     val operation: NoteOperation,
+    /** [PageStoreTransaction.nonce] of the attempt that wrote it; zero before PR2. */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val transactionNonce: Long = 0L,
 )
 
 @Serializable
@@ -71,6 +80,7 @@ private data class StrokeIndexUpdate(
     val pageId: Long? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 private data class PageStoreTransaction(
     val version: Int = 1,
@@ -80,7 +90,17 @@ private data class PageStoreTransaction(
     val records: List<RoutedPageOperation>,
     val indexUpdates: List<StrokeIndexUpdate>,
     val pendingOperationDelta: Int,
+    /**
+     * Random per attempt, never zero for new writes; zero before PR2. A sequence can be used again
+     * after an attempt died before its commit was durable (A2); replay accepts a log record only
+     * when its nonce matches the committed transaction's, so the dead attempt's records stay dead.
+     */
+    @ProtoType(ProtoIntegerType.FIXED)
+    val nonce: Long = 0L,
 )
+
+/** What [BranchPageStore.compact] could not fold; their logs and transactions are kept. */
+internal data class PageStoreCompaction(val skipped: List<StorageCorruptionException>)
 
 internal data class PageStoreAggregate(
     val manifest: PageStoreManifestSnapshot,
@@ -101,14 +121,28 @@ internal class BranchPageStore(
     private val onFileRead: ((File) -> Unit)? = null,
     private val afterTransactionCommitted: (() -> Unit)? = null,
     private val afterGenerationPublished: (() -> Unit)? = null,
+    /** Receives log tails an append drops and old generations' dropped-tail files; null keeps them beside the log. */
+    private val quarantine: NoteQuarantine? = null,
+    /** Revision for a rebuild whose previous manifest is unreadable; must exceed any revision written before. */
+    private val unknownRevisionFloor: () -> Long = System::currentTimeMillis,
 ) {
     private companion object {
         const val TAG = "BranchPageStore"
-        const val MAX_RECORD_BYTES = 2 * 1024 * 1024
         const val GLOBAL_PAGE_ID = 0L
     }
 
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    /**
+     * The highest revision read or written, by manifest path. Sessions hold revisions they read
+     * through this store, so a rebuild over an unreadable manifest stays above them even if the
+     * wall clock went back since an earlier such rebuild.
+     */
+    private val revisionsSeen = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val operationLog = OperationLog(
+        name = "page op",
+        encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
+        decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes) },
+    )
 
     fun isActive(noteId: Long, branchId: String): Boolean =
         fileStore.branchPageManifestFile(noteId, branchId).isFile
@@ -134,9 +168,31 @@ internal class BranchPageStore(
         pendingOperationCount: Int,
     ): PageStoreManifestSnapshot {
         require(pages.isNotEmpty() && pages.all { it.pageId > 0L })
-        val previous = readManifestOrNull(noteId, branchId)
-        val generation = (previous?.storageGeneration ?: 0L) + 1L
+        // A damaged manifest is what this rebuild may be repairing (PR3). Without it, place the new
+        // generation, revision and transaction watermark above anything still on disk.
+        val previous = try {
+            readManifestOrNull(noteId, branchId)
+        } catch (damaged: StorageCorruptionException) {
+            Log.w(TAG, "rebuilding over a damaged page store noteId=$noteId branchId=$branchId: ${damaged.message}")
+            null
+        }
+        val unreadablePrevious = previous == null && isActive(noteId, branchId)
+        val generation = maxOf(previous?.storageGeneration ?: 0L, highestGenerationOnDisk(noteId, branchId)) + 1L
         val clearEpoch = (previous?.clearEpoch ?: -1L) + 1L
+        val previousRevision = when {
+            previous != null -> previous.revision
+            // Sessions hold the old revision and require it never to move backwards; counters
+            // advance by one per write, so the wall clock is far above any of them, unless an
+            // earlier rebuild like this one used a clock that has since gone back.
+            unreadablePrevious -> maxOf(
+                unknownRevisionFloor(),
+                revisionsSeen[fileStore.branchPageManifestFile(noteId, branchId).absolutePath] ?: 0L,
+                1L,
+            )
+            else -> 0L
+        }
+        val transactionWatermark = previous?.lastAppliedTransactionSequence
+            ?: highestTransactionSequenceOnDisk(noteId, branchId)
         val orderedPages = pages.sortedBy(PageContentData::pageIndex)
         val validPageIds = orderedPages.mapTo(hashSetOf(), PageContentData::pageId)
         val normalizedStrokes = strokes.mapNotNull { stroke ->
@@ -171,8 +227,8 @@ internal class BranchPageStore(
 
         val manifest = PageStoreManifestSnapshot(
             branchId = branchId,
-            revision = (previous?.revision ?: 0L) + 1L,
-            contentRevision = (previous?.revision ?: 0L) + 1L,
+            revision = previousRevision + 1L,
+            contentRevision = previousRevision + 1L,
             storageGeneration = generation,
             clearEpoch = clearEpoch,
             pages = orderedPages,
@@ -186,14 +242,14 @@ internal class BranchPageStore(
             pendingOperationCount = pendingOperationCount.coerceAtLeast(0),
             // Old transaction files can survive a crash after publishing the manifest but
             // before pruning them. Keep their sequences below the new generation's watermark.
-            nextTransactionSequence = previous?.nextTransactionSequence ?: 1L,
-            lastAppliedTransactionSequence = previous?.lastAppliedTransactionSequence ?: 0L,
+            nextTransactionSequence = previous?.nextTransactionSequence ?: (transactionWatermark + 1L),
+            lastAppliedTransactionSequence = transactionWatermark,
         )
 
         verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
         writeManifest(noteId, branchId, manifest)
         afterGenerationPublished?.invoke()
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
         cleanupOldGenerations(noteId, branchId, generation)
         Log.d(TAG, "published noteId=$noteId branchId=$branchId generation=$generation pages=${pages.size}")
         return manifest
@@ -214,7 +270,10 @@ internal class BranchPageStore(
     ): DocumentPageSnapshot {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
-        val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
+        // Missing or damaged math and images fail the page (A4); find that before building ink
+        // that would only be thrown away and built again after the rebuild.
+        val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
+        val images = readPageImages(noteId, branchId, manifest, pageId)
         val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
         val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
         val strokes = mutableListOf<Stroke>()
@@ -238,10 +297,6 @@ internal class BranchPageStore(
                 diagnostic.pageFinished(diagnosticTicket, strokes.size, rebuildFailed, rebuildCancelled)
             }
         }
-        val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
-        val images = readImages(directory).map { image ->
-            image.copy(pageId = pageId, pageIndex = page.pageIndex)
-        }
         return DocumentPageSnapshot(
             pageId = pageId,
             pageIndex = page.pageIndex,
@@ -261,12 +316,45 @@ internal class BranchPageStore(
     ): List<MathWidget> {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
+        if (pageId in manifest.unwrittenPageIds) return emptyList()
         val widgets = readMath(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)).map { widget ->
             widget.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex))
         }
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull(MathWidget::id) ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
         return widgets
+    }
+
+    /** The page's images as [readPage] returns them, without building its ink. */
+    internal fun readPageImages(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+    ): List<ImageObjectData> {
+        val page = manifest.pages.firstOrNull { it.pageId == pageId }
+            ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
+        if (pageId in manifest.unwrittenPageIds) return emptyList()
+        return readImages(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)).map { image ->
+            image.copy(pageId = pageId, pageIndex = page.pageIndex)
+        }
+    }
+
+    /**
+     * What the asset scan needs (#141 A8): every page (their backgrounds) and every page's images,
+     * without ink, math, recovery or repair. Throws when any of it cannot be read.
+     */
+    internal fun readAssetSourcesForScan(noteId: Long, branchId: String): PageStoreAssetSources {
+        val manifest = readManifestWithoutRecovery(noteId, branchId)
+        // A committed transaction the manifest has not applied yet (a crash between the two writes)
+        // can hold the only reference to an asset; the scan does not repair, so it gives up instead.
+        if (committedTransactionsAfter(noteId, branchId, manifest.lastAppliedTransactionSequence).isNotEmpty()) {
+            throw IOException("Page store has unapplied committed transactions noteId=$noteId branchId=$branchId")
+        }
+        val images = manifest.pages
+            .filter { it.pageId !in manifest.unwrittenPageIds }
+            .flatMap { page -> readImages(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)) }
+        return PageStoreAssetSources(manifest.pages, images)
     }
 
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =
@@ -280,7 +368,7 @@ internal class BranchPageStore(
     ): List<StrokeData> {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
-        val localData = readMergedStrokeData(
+        val localData = if (pageId in manifest.unwrittenPageIds) emptyList() else readMergedStrokeData(
             noteId,
             branchId,
             pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration),
@@ -311,7 +399,11 @@ internal class BranchPageStore(
     fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
         if (mutations.isEmpty()) return
         val manifest = readManifest(noteId, branchId)
+        // An attempt that died before its commit was durable may have left records under this
+        // sequence; its staged file, which would show that, can be lost with the directory entry.
+        // The nonce keeps those records out of this transaction (A2).
         val sequence = manifest.nextTransactionSequence
+        val nonce = newTransactionNonce()
         var epoch = manifest.clearEpoch
         val simulatedIndex = manifest.strokePageIndex.toMutableMap()
         val records = mutableListOf<RoutedPageOperation>()
@@ -326,11 +418,22 @@ internal class BranchPageStore(
                     records.clear()
                 }
                 OpType.ADD -> mutation.stroke?.let { stroke ->
-                    val data = strokeManager.toStrokeData(stroke)
-                    if (data.points.isEmpty()) return@let
-                    val targetPageId = routePageId(manifest, data)
+                    val raw = strokeManager.toStrokeData(stroke)
+                    if (raw.points.isEmpty()) return@let
+                    val data = withResolvedPage(manifest, raw) ?: run {
+                        // The legacy log keeps it as an orphan, which a rebuild drops. There the
+                        // orphan also replaces the stroke's earlier position (same id), so that
+                        // position goes here too.
+                        Log.w(TAG, "append skipped stroke ${raw.id} of an absent page pageId=${raw.pageId} pageIndex=${raw.pageIndex} noteId=$noteId branchId=$branchId")
+                        simulatedIndex.remove(raw.id)?.let { oldPageId ->
+                            records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(raw.id))
+                            updates[raw.id] = null
+                        }
+                        return@let
+                    }
+                    val targetPageId = if (data.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) GLOBAL_PAGE_ID else data.pageId
                     simulatedIndex[data.id]?.takeIf { it != targetPageId }?.let { oldPageId ->
-                        records += routedRemove(sequence, epoch, oldPageId, listOf(data.id))
+                        records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(data.id))
                     }
                     records += RoutedPageOperation(
                         targetPageId,
@@ -338,6 +441,7 @@ internal class BranchPageStore(
                             transactionSequence = sequence,
                             clearEpoch = epoch,
                             operation = NoteOperation(OpType.ADD, stroke = data),
+                            transactionNonce = nonce,
                         ),
                     )
                     simulatedIndex[data.id] = targetPageId
@@ -345,7 +449,7 @@ internal class BranchPageStore(
                 }
                 OpType.REMOVE_MANY -> {
                     mutation.targetIds.groupBy { simulatedIndex[it] ?: GLOBAL_PAGE_ID }.forEach { (pageId, ids) ->
-                        records += routedRemove(sequence, epoch, pageId, ids)
+                        records += routedRemove(sequence, nonce, epoch, pageId, ids)
                     }
                     mutation.targetIds.forEach { id ->
                         simulatedIndex.remove(id)
@@ -355,22 +459,61 @@ internal class BranchPageStore(
             }
         }
 
+        // First content of an unwritten page: its shard files go first, the transaction that makes
+        // it written (applyTransaction) after them.
+        records.mapTo(linkedSetOf(), RoutedPageOperation::pageId).filter { it in manifest.unwrittenPageIds }
+            .forEach { pageId -> materializePage(noteId, branchId, manifest, pageId) }
+        val committed = commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, mutations.size)
+        writeManifest(noteId, branchId, applyTransaction(manifest, committed))
+    }
+
+    /** Stages, logs and commits one transaction; the caller publishes it with a manifest write. */
+    private fun commitTransaction(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        sequence: Long,
+        nonce: Long,
+        resultingClearEpoch: Long,
+        records: List<RoutedPageOperation>,
+        updates: Map<Int, Long?>,
+        pendingOperationDelta: Int,
+    ): PageStoreTransaction {
         val staged = PageStoreTransaction(
             sequence = sequence,
             committed = false,
-            resultingClearEpoch = epoch,
+            resultingClearEpoch = resultingClearEpoch,
             records = records,
             indexUpdates = updates.map { (id, pageId) -> StrokeIndexUpdate(id, pageId) },
-            pendingOperationDelta = mutations.size,
+            pendingOperationDelta = pendingOperationDelta,
+            nonce = nonce,
         )
         writeTransaction(noteId, branchId, staged)
         records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
-            appendRecords(operationFile(noteId, branchId, manifest.storageGeneration, pageId), routed.map(RoutedPageOperation::record))
+            appendRecords(noteId, operationFile(noteId, branchId, manifest.storageGeneration, pageId), routed.map(RoutedPageOperation::record))
         }
         val committed = staged.copy(committed = true)
         writeTransaction(noteId, branchId, committed)
         afterTransactionCommitted?.invoke()
-        writeManifest(noteId, branchId, applyTransaction(manifest, committed))
+        return committed
+    }
+
+    /**
+     * Writes empty shard files for an unwritten page (D3), [images] or [math] in place of the empty
+     * ones when given. The page stays unwritten until a manifest without it is published.
+     */
+    private fun materializePage(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+        images: List<ImageObjectData> = emptyList(),
+        math: List<MathWidget> = emptyList(),
+    ) {
+        val directory = pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration)
+        writeStrokeSnapshot(directory, manifest.clearEpoch, emptyList())
+        writeImages(directory, images)
+        writeMath(directory, math)
     }
 
     fun replaceImagePages(
@@ -381,23 +524,174 @@ internal class BranchPageStore(
     ) {
         val manifest = readManifest(noteId, branchId)
         val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
-        pageIds.filter(validIds::contains).forEach { pageId ->
-            writeImages(
-                pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration),
-                imageObjects.filter { it.pageId == pageId },
-            )
+        val imagePageIds = imageObjects.mapTo(hashSetOf(), ImageObjectData::pageId)
+        // An unwritten page already reads as having no images: saving none leaves it unwritten (D3).
+        val written = pageIds.filter { it in validIds && (it !in manifest.unwrittenPageIds || it in imagePageIds) }
+        if (written.isEmpty()) return
+        written.forEach { pageId ->
+            val images = imageObjects.filter { it.pageId == pageId }
+            if (pageId in manifest.unwrittenPageIds) {
+                materializePage(noteId, branchId, manifest, pageId, images = images)
+            } else {
+                writeImages(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration), images)
+            }
         }
-        writeManifest(noteId, branchId, manifest.withContentChange())
+        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - written.toSet()))
     }
 
     fun replaceMathPage(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>) {
         val manifest = readManifest(noteId, branchId)
         val page = manifest.pages.firstOrNull { it.pageIndex == pageIndex } ?: return
-        writeMath(
-            pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration),
+        writePageMath(
+            noteId, branchId, manifest, page.pageId,
             widgets.map { it.copy(notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex)) },
         )
-        writeManifest(noteId, branchId, manifest.withContentChange())
+        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - page.pageId))
+    }
+
+    private fun writePageMath(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageId: Long, widgets: List<MathWidget>) {
+        if (pageId in manifest.unwrittenPageIds) {
+            materializePage(noteId, branchId, manifest, pageId, math = widgets)
+        } else {
+            writeMath(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration), widgets)
+        }
+    }
+
+    /**
+     * Publishes [pages], the page list a legacy page operation produced (D1), with one manifest
+     * write. Pages new to the list have no content and become unwritten (D3). Pages that left it
+     * are deleted (D6): their strokes in the global shard by one transaction before the manifest,
+     * their page-local strokes from the stroke index in the manifest, their directory after it.
+     */
+    fun applyPageList(noteId: Long, branchId: String, pages: List<PageContentData>) {
+        val ordered = pages.sortedBy(PageContentData::pageIndex)
+        val ids = ordered.map(PageContentData::pageId).toSet()
+        requireValidPageList(ordered)
+        val manifest = readManifest(noteId, branchId)
+        if (ordered == manifest.pages) return
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        val removed = previous - ids
+        var next = manifest
+        val globalIds = globalStrokeIdsOf(noteId, branchId, manifest, removed)
+        if (globalIds.isNotEmpty()) {
+            val sequence = manifest.nextTransactionSequence
+            val nonce = newTransactionNonce()
+            val committed = commitTransaction(
+                noteId, branchId, manifest, sequence, nonce, manifest.clearEpoch,
+                records = listOf(routedRemove(sequence, nonce, manifest.clearEpoch, GLOBAL_PAGE_ID, globalIds)),
+                updates = globalIds.associateWith { null },
+                // Not a user operation: the pending count stays what the legacy log implies (plan 7.1).
+                pendingOperationDelta = 0,
+            )
+            next = applyTransaction(next, committed)
+        }
+        writeManifest(
+            noteId,
+            branchId,
+            next.withContentChange().copy(
+                pages = ordered,
+                strokePageIndex = next.strokePageIndex.filterValues { it !in removed },
+                unwrittenPageIds = next.unwrittenPageIds - removed + (ids - previous),
+            ),
+        )
+        removed.forEach { pageId -> deletePageDirectory(noteId, File(fileStore.branchPageShardsDir(noteId, branchId), pageId.toString())) }
+    }
+
+    /**
+     * D4: publishes [pages], in which [targetPageId] is a copy of [sourcePageId] whose strokes have
+     * the IDs [strokeIds] maps them to, and whose [images] and [math] are given as a rebuild would
+     * write them. Returns false, writing nothing, when the source page's strokes here are not the
+     * mapped ones or the page list differs by more than the copy; the caller then rebuilds.
+     */
+    fun copyPage(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        sourcePageId: Long,
+        targetPageId: Long,
+        strokeIds: Map<Int, Int>,
+        images: List<ImageObjectData>,
+        math: List<MathWidget>,
+    ): Boolean {
+        val ordered = pages.sortedBy(PageContentData::pageIndex)
+        requireValidPageList(ordered)
+        val manifest = readManifest(noteId, branchId)
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        val target = ordered.firstOrNull { it.pageId == targetPageId } ?: return false
+        if (ordered.map(PageContentData::pageId).toSet() != previous + targetPageId || targetPageId in previous) return false
+        if (sourcePageId !in previous) return false
+        val sourceStrokes = readPageStrokeData(noteId, branchId, manifest, sourcePageId)
+        if (sourceStrokes.mapTo(hashSetOf(), StrokeData::id) != strokeIds.keys || sourceStrokes.size != strokeIds.size) return false
+        val sourceUnwritten = sourcePageId in manifest.unwrittenPageIds
+        val copies = sourceStrokes.map { it.copy(id = strokeIds.getValue(it.id), pageId = targetPageId, pageIndex = target.pageIndex) }
+        val (globalCopies, localCopies) = copies.partition { it.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal }
+        if (sourceUnwritten && (localCopies.isNotEmpty() || images.isNotEmpty() || math.isNotEmpty())) return false
+
+        if (!sourceUnwritten) {
+            val directory = pageGenerationDir(noteId, branchId, targetPageId, manifest.storageGeneration)
+            writeStrokeSnapshot(directory, manifest.clearEpoch, localCopies)
+            writeImages(directory, images)
+            writeMath(directory, math)
+        }
+        var next = manifest
+        if (globalCopies.isNotEmpty()) {
+            val sequence = manifest.nextTransactionSequence
+            val nonce = newTransactionNonce()
+            val committed = commitTransaction(
+                noteId, branchId, manifest, sequence, nonce, manifest.clearEpoch,
+                records = globalCopies.map { stroke ->
+                    RoutedPageOperation(
+                        GLOBAL_PAGE_ID,
+                        PageStrokeOperationRecord(
+                            transactionSequence = sequence,
+                            clearEpoch = manifest.clearEpoch,
+                            operation = NoteOperation(OpType.ADD, stroke = stroke),
+                            transactionNonce = nonce,
+                        ),
+                    )
+                },
+                updates = globalCopies.associate { it.id to GLOBAL_PAGE_ID },
+                pendingOperationDelta = 0,
+            )
+            next = applyTransaction(next, committed)
+        }
+        writeManifest(
+            noteId,
+            branchId,
+            next.withContentChange().copy(
+                pages = ordered,
+                strokePageIndex = next.strokePageIndex + localCopies.associate { it.id to targetPageId },
+                unwrittenPageIds = if (sourceUnwritten) next.unwrittenPageIds + targetPageId else next.unwrittenPageIds,
+            ),
+        )
+        return true
+    }
+
+    private fun requireValidPageList(ordered: List<PageContentData>) {
+        val ids = ordered.map(PageContentData::pageId)
+        require(ids.isNotEmpty() && ids.all { it > 0L } && ids.toSet().size == ids.size) { "Invalid page list $ids" }
+    }
+
+    /** IDs of global-shard strokes that belong to [pageIds], by the rule [readPageStrokeData] reads them with. */
+    private fun globalStrokeIdsOf(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageIds: Set<Long>): List<Int> {
+        if (pageIds.isEmpty() || manifest.strokePageIndex.values.none { it == GLOBAL_PAGE_ID }) return emptyList()
+        val indexes = manifest.pages.filter { it.pageId in pageIds }.mapTo(hashSetOf(), PageContentData::pageIndex)
+        return readMergedStrokeData(noteId, branchId, globalGenerationDir(noteId, branchId, manifest.storageGeneration), manifest)
+            .filter { it.pageId in pageIds || (it.pageId <= 0L && it.pageIndex in indexes) }
+            .map(StrokeData::id)
+    }
+
+    /**
+     * Replaces the math of each page in [widgetsByPage] with its list, written as given, with one
+     * manifest write. Pages not in the manifest are skipped; when none is left nothing is written.
+     */
+    fun replaceMathPages(noteId: Long, branchId: String, widgetsByPage: Map<Long, List<MathWidget>>) {
+        val manifest = readManifest(noteId, branchId)
+        val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
+        val pages = widgetsByPage.filterKeys(validIds::contains)
+        if (pages.isEmpty()) return
+        pages.forEach { (pageId, widgets) -> writePageMath(noteId, branchId, manifest, pageId, widgets) }
+        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - pages.keys))
     }
 
     /**
@@ -405,13 +699,22 @@ internal class BranchPageStore(
      * operation records is left as is: a stale-epoch snapshot already reads as empty, and each
      * rewrite is an fsynced AtomicFile, so rewriting every page made the cost scale with page count.
      */
-    fun compact(noteId: Long, branchId: String) {
+    fun compact(noteId: Long, branchId: String): PageStoreCompaction {
         val manifest = readManifest(noteId, branchId)
-        val directories = manifest.pages.map { page ->
+        val directories = manifest.pages.filter { it.pageId !in manifest.unwrittenPageIds }.map { page ->
             pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
         } + globalGenerationDir(noteId, branchId, manifest.storageGeneration)
+        val skipped = mutableListOf<StorageCorruptionException>()
         directories.filter { File(it, "strokes.ops").length() > 0L }.forEach { directory ->
-            val merged = readMergedStrokeData(noteId, branchId, directory, manifest)
+            // One damaged shard must not stop the others from being folded (A3). It keeps its log,
+            // and the transactions its records need to count as committed.
+            val merged = try {
+                readMergedStrokeData(noteId, branchId, directory, manifest)
+            } catch (damaged: StorageCorruptionException) {
+                Log.w(TAG, "compaction skipped ${directory.path}: ${damaged.message}")
+                skipped += damaged
+                return@forEach
+            }
             writeStrokeSnapshot(directory, manifest.clearEpoch, merged)
         }
         writeManifest(
@@ -421,17 +724,43 @@ internal class BranchPageStore(
             manifest.copy(
                 revision = manifest.revision + 1L,
                 contentRevision = manifest.effectiveContentRevision,
-                pendingOperationCount = 0,
+                pendingOperationCount = if (skipped.isEmpty()) 0 else manifest.pendingOperationCount,
             ),
         )
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        if (skipped.isEmpty()) deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
+        deleteOrphanPageDirectories(noteId, branchId, manifest)
+        return PageStoreCompaction(skipped)
+    }
+
+    /**
+     * Page directories of pages no longer in the page list: a page delete whose directory removal
+     * failed or was cut short. Deleted pages are not quarantined (the legacy files do not keep
+     * them either); only PR2's dropped log tails in them are rescued. A failure is retried next time.
+     */
+    private fun deleteOrphanPageDirectories(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
+        val pageIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
+        fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty()
+            .filter { it.isDirectory && it.name.toLongOrNull()?.let { id -> id !in pageIds } == true }
+            .forEach { pageDir -> deletePageDirectory(noteId, pageDir) }
+    }
+
+    private fun deletePageDirectory(noteId: Long, pageDir: File) {
+        try {
+            pageDir.listFiles().orEmpty().filter(File::isDirectory).forEach { rescueDroppedTails(noteId, it) }
+            deleteTree(pageDir)
+        } catch (failure: IOException) {
+            Log.e(TAG, "kept page directory ${pageDir.path}", failure)
+        }
     }
 
     fun delete(noteId: Long, branchId: String) {
-        fileStore.branchPageManifestFile(noteId, branchId).delete()
-        fileStore.branchPageShardsDir(noteId, branchId).deleteRecursively()
-        fileStore.branchGlobalShardDir(noteId, branchId).deleteRecursively()
-        fileStore.branchPageTransactionsDir(noteId, branchId).deleteRecursively()
+        val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
+        if (manifestFile.exists()) {
+            StorageWriteProbe.bracket(StorageWriteKind.DELETE_FILE, manifestFile) { manifestFile.delete() }
+        }
+        deleteTree(fileStore.branchPageShardsDir(noteId, branchId))
+        deleteTree(fileStore.branchGlobalShardDir(noteId, branchId))
+        deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
     }
 
     private fun verifyGeneration(
@@ -445,7 +774,7 @@ internal class BranchPageStore(
         val actualStrokes = mutableListOf<StrokeData>()
         val actualImages = mutableListOf<ImageObjectData>()
         val actualMath = mutableListOf<MathWidget>()
-        manifest.pages.forEach { page ->
+        manifest.pages.filter { it.pageId !in manifest.unwrittenPageIds }.forEach { page ->
             val dir = pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
             actualStrokes += readStrokeSnapshot(dir).strokes
             actualImages += readImages(dir)
@@ -473,12 +802,14 @@ internal class BranchPageStore(
         // that whole transaction for every record makes replay quadratic while holding
         // the repository's note lock. Reuse only within this shard read: subsequent reads
         // must revalidate publication, missing files and corruption from disk.
-        val committedBySequence = mutableMapOf<Long, Boolean>()
+        // Null (not committed) is cached too, so no getOrPut.
+        val committedNonces = mutableMapOf<Long, Long?>()
+        fun committedNonceOf(sequence: Long): Long? =
+            if (sequence in committedNonces) committedNonces[sequence]
+            else committedNonce(noteId, branchId, sequence).also { committedNonces[sequence] = it }
         readRecords(File(directory, "strokes.ops")).forEach { record ->
             if (record.clearEpoch != manifest.clearEpoch ||
-                !committedBySequence.getOrPut(record.transactionSequence) {
-                    transactionCommitted(noteId, branchId, record.transactionSequence)
-                }) return@forEach
+                committedNonceOf(record.transactionSequence) != record.transactionNonce) return@forEach
             when (record.operation.type) {
                 OpType.ADD -> record.operation.stroke?.let { map[it.id] = it }
                 OpType.REMOVE_MANY -> record.operation.targetIds.forEach(map::remove)
@@ -488,22 +819,31 @@ internal class BranchPageStore(
         return map.values.toList()
     }
 
-    private fun routePageId(manifest: PageStoreManifestSnapshot, stroke: StrokeData): Long {
-        if (stroke.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) return GLOBAL_PAGE_ID
-        return stroke.pageId.takeIf { id -> manifest.pages.any { it.pageId == id } }
-            ?: manifest.pages.getOrNull(stroke.pageIndex)?.pageId
-            ?: GLOBAL_PAGE_ID
+    /**
+     * The stroke with its page resolved as the legacy append resolves it (a positive page ID, else
+     * the page at its index) and as a rebuild keeps it; null when a rebuild would drop it. Stored
+     * resolved, a record stays on its page when page indexes change without a rebuild (5b).
+     */
+    private fun withResolvedPage(manifest: PageStoreManifestSnapshot, stroke: StrokeData): StrokeData? {
+        val page = if (stroke.pageId > 0L) manifest.pages.firstOrNull { it.pageId == stroke.pageId }
+        else manifest.pages.getOrNull(stroke.pageIndex)
+        return page?.let { stroke.copy(pageId = it.pageId, pageIndex = it.pageIndex) }
     }
 
-    private fun routedRemove(sequence: Long, epoch: Long, pageId: Long, ids: List<Int>) =
+    private fun routedRemove(sequence: Long, nonce: Long, epoch: Long, pageId: Long, ids: List<Int>) =
         RoutedPageOperation(
             pageId,
             PageStrokeOperationRecord(
                 transactionSequence = sequence,
                 clearEpoch = epoch,
                 operation = NoteOperation(OpType.REMOVE_MANY, targetIds = ids),
+                transactionNonce = nonce,
             ),
         )
+
+    private fun newTransactionNonce(): Long {
+        while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
+    }
 
     private fun applyTransaction(
         manifest: PageStoreManifestSnapshot,
@@ -520,6 +860,8 @@ internal class BranchPageStore(
         return manifest.withContentChange().copy(
             clearEpoch = transaction.resultingClearEpoch,
             strokePageIndex = index,
+            // The transaction's pages were materialized before it was staged (D3).
+            unwrittenPageIds = manifest.unwrittenPageIds - transaction.records.mapTo(hashSetOf(), RoutedPageOperation::pageId),
             pendingOperationCount = manifest.pendingOperationCount + transaction.pendingOperationDelta,
             nextTransactionSequence = maxOf(manifest.nextTransactionSequence, transaction.sequence + 1L),
             lastAppliedTransactionSequence = maxOf(manifest.lastAppliedTransactionSequence, transaction.sequence),
@@ -547,13 +889,17 @@ internal class BranchPageStore(
     ) {
         transaction.records.groupBy(RoutedPageOperation::pageId).forEach { (pageId, routed) ->
             val file = operationFile(noteId, branchId, generation, pageId)
-            val existingSequences = readRecords(file).mapTo(hashSetOf(), PageStrokeOperationRecord::transactionSequence)
-            if (transaction.sequence !in existingSequences) appendRecords(file, routed.map(RoutedPageOperation::record))
+            // Records of a dead attempt can share the sequence; only this attempt's nonce counts.
+            val present = readRecords(file).any {
+                it.transactionSequence == transaction.sequence && it.transactionNonce == transaction.nonce
+            }
+            if (!present) appendRecords(noteId, file, routed.map(RoutedPageOperation::record))
         }
     }
 
-    private fun transactionCommitted(noteId: Long, branchId: String, sequence: Long): Boolean =
-        readTransaction(transactionFile(noteId, branchId, sequence))?.committed == true
+    /** Nonce of the committed transaction [sequence], or null when it is not committed. */
+    private fun committedNonce(noteId: Long, branchId: String, sequence: Long): Long? =
+        readTransaction(transactionFile(noteId, branchId, sequence))?.takeIf { it.committed }?.nonce
 
     private fun writeTransaction(noteId: Long, branchId: String, transaction: PageStoreTransaction) {
         snapshots.write(
@@ -568,8 +914,8 @@ internal class BranchPageStore(
         return when (val result = snapshots.read(file, PageStoreTransaction.serializer(), PageStoreTransaction::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> null
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page transaction ${result.version}")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page transaction ${file.name}", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page transaction ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page transaction ${file.path}", result.cause)
         }
     }
 
@@ -578,11 +924,12 @@ internal class BranchPageStore(
         onFileRead?.invoke(file)
         return when (val result = snapshots.read(file, PageStoreManifestSnapshot.serializer(), PageStoreManifestSnapshot::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value.also {
-                if (it.branchId != branchId) throw IOException("Page manifest branch mismatch")
+                if (it.branchId != branchId) throw StorageCorruptionException(file, "Page manifest branch mismatch ${file.path}")
+                revisionsSeen.merge(file.absolutePath, it.revision, ::maxOf)
             }
             SnapshotReadResult.Missing -> throw IOException("Missing page manifest noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page manifest version=${result.version}")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page manifest noteId=$noteId branchId=$branchId", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page manifest version=${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page manifest noteId=$noteId branchId=$branchId", result.cause)
         }
     }
 
@@ -590,11 +937,9 @@ internal class BranchPageStore(
         if (isActive(noteId, branchId)) readManifest(noteId, branchId) else null
 
     private fun writeManifest(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
-        snapshots.write(
-            fileStore.branchPageManifestFile(noteId, branchId),
-            PageStoreManifestSnapshot.serializer(),
-            manifest,
-        )
+        val file = fileStore.branchPageManifestFile(noteId, branchId)
+        snapshots.write(file, PageStoreManifestSnapshot.serializer(), manifest)
+        revisionsSeen.merge(file.absolutePath, manifest.revision, ::maxOf)
     }
 
     private fun writeStrokeSnapshot(directory: File, clearEpoch: Long, strokes: List<StrokeData>) {
@@ -604,7 +949,9 @@ internal class BranchPageStore(
             PageStrokeSnapshot.serializer(),
             PageStrokeSnapshot(clearEpoch = clearEpoch, strokes = strokes),
         )
-        FileOutputStream(File(directory, "strokes.ops"), false).use { }
+        // Not fsynced on its own: replaying the old committed records over the snapshot that
+        // already contains them gives the same strokes, and the next append's fsync covers it.
+        operationLog.reset(File(directory, "strokes.ops"), sync = false)
     }
 
     private fun readStrokeSnapshot(directory: File): PageStrokeSnapshot {
@@ -612,15 +959,25 @@ internal class BranchPageStore(
         onFileRead?.invoke(file)
         return when (val result = snapshots.read(file, PageStrokeSnapshot.serializer(), PageStrokeSnapshot::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> throw IOException("Missing page stroke snapshot ${file.path}")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page stroke snapshot ${result.version}")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page stroke snapshot ${file.path}", result.cause)
+            SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page stroke snapshot ${file.path}")
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page stroke snapshot ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page stroke snapshot ${file.path}", result.cause)
         }
     }
 
+    /**
+     * A page's images are kept in ID order, the order the legacy list has within a page once its
+     * page indexes are current (it sorts by index, then ID). The legacy list's own order within a
+     * page depends on indexes left stale by page moves, and any legacy page operation that
+     * reconciles it reorders it; a page-store order taken from it would then change on a rebuild.
+     */
     private fun writeImages(directory: File, images: List<ImageObjectData>) {
         directory.mkdirs()
-        snapshots.write(File(directory, "objects.bin"), ImageObjectSnapshot.serializer(), ImageObjectSnapshot(objects = images))
+        snapshots.write(
+            File(directory, "objects.bin"),
+            ImageObjectSnapshot.serializer(),
+            ImageObjectSnapshot(objects = images.sortedBy(ImageObjectData::id)),
+        )
     }
 
     private fun readImages(directory: File): List<ImageObjectData> {
@@ -628,9 +985,11 @@ internal class BranchPageStore(
         onFileRead?.invoke(file)
         return when (val result = snapshots.read(file, ImageObjectSnapshot.serializer(), ImageObjectSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.objects
-            SnapshotReadResult.Missing -> emptyList()
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page objects ${result.version}")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page objects ${file.path}", result.cause)
+            // Every published generation writes objects.bin for every page; reading a missing one
+            // as "no images" would let the next write make the loss permanent (A4).
+            SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page objects ${file.path}")
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page objects ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page objects ${file.path}", result.cause)
         }
     }
 
@@ -648,38 +1007,29 @@ internal class BranchPageStore(
         onFileRead?.invoke(file)
         return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))) {
             is SnapshotReadResult.Present -> result.value.widgets.map { it.toMathWidget() }
-            SnapshotReadResult.Missing -> emptyList()
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported page math ${result.version}")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable page math ${file.path}", result.cause)
+            SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page math ${file.path}")
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page math ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page math ${file.path}", result.cause)
         }
     }
 
-    private fun appendRecords(file: File, records: List<PageStrokeOperationRecord>) {
-        if (records.isEmpty()) return
-        file.parentFile?.mkdirs()
-        DataOutputStream(BufferedOutputStream(FileOutputStream(file, true))).use { output ->
-            records.forEach { record ->
-                val bytes = proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record)
-                output.writeInt(bytes.size)
-                output.write(bytes)
-            }
-        }
+    /**
+     * Durable before the transaction that refers to them is marked committed (A6). A corrupt log
+     * refuses the batch (PR3); the caller rebuilds the store from the legacy copy.
+     */
+    private fun appendRecords(noteId: Long, file: File, records: List<PageStrokeOperationRecord>) {
+        val quarantine = quarantine
+        operationLog.append(
+            file,
+            records,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "page log ${file.path}") } },
+        )
     }
 
     private fun readRecords(file: File): List<PageStrokeOperationRecord> {
         onFileRead?.invoke(file)
         if (!file.isFile) return emptyList()
-        val records = mutableListOf<PageStrokeOperationRecord>()
-        DataInputStream(BufferedInputStream(FileInputStream(file))).use { input ->
-            while (true) {
-                val size = try { input.readInt() } catch (_: EOFException) { break }
-                if (size <= 0 || size > MAX_RECORD_BYTES) throw IOException("Invalid page op record size=$size")
-                val bytes = ByteArray(size)
-                try { input.readFully(bytes) } catch (_: EOFException) { break }
-                records += proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes)
-            }
-        }
-        return records
+        return operationLog.read(file).records
     }
 
     private fun pageGenerationDir(noteId: Long, branchId: String, pageId: Long, generation: Long): File =
@@ -699,10 +1049,48 @@ internal class BranchPageStore(
         File(fileStore.branchPageTransactionsDir(noteId, branchId), "$sequence.bin")
 
     private fun cleanupOldGenerations(noteId: Long, branchId: String, retainedGeneration: Long) {
-        fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().forEach { pageDir ->
-            pageDir.listFiles().orEmpty().filter { it.name != "g$retainedGeneration" }.forEach(File::deleteRecursively)
+        val old = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().flatMap { pageDir ->
+            pageDir.listFiles().orEmpty().filter { it.name != "g$retainedGeneration" }
+        } + fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
+            .filter { it.name != "g$retainedGeneration" }
+        old.forEach { directory ->
+            // The new generation is already published: failing to keep PR2's dropped tails must not
+            // fail the write that published it. Their directory stays for a later cleanup.
+            try {
+                rescueDroppedTails(noteId, directory)
+            } catch (failure: IOException) {
+                Log.e(TAG, "kept old generation ${directory.path}: its dropped tails could not be quarantined", failure)
+                return@forEach
+            }
+            deleteTree(directory)
         }
-        fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
-            .filter { it.name != "g$retainedGeneration" }.forEach(File::deleteRecursively)
+    }
+
+    /** Copies PR2's `strokes.ops.dropped-*` files out of a generation about to be deleted. */
+    private fun rescueDroppedTails(noteId: Long, directory: File) {
+        val quarantine = quarantine ?: return
+        val dropped = directory.listFiles().orEmpty().filter { it.isFile && ".dropped-" in it.name }
+        if (dropped.isEmpty()) return
+        val entry = quarantine.newEntry(noteId, "dropped-tail", "from old generation ${directory.path}")
+        dropped.forEach { quarantine.copyFile(entry, it, "${directory.parentFile?.name}-${directory.name}-${it.name}") }
+    }
+
+    private fun highestGenerationOnDisk(noteId: Long, branchId: String): Long {
+        fun generationOf(directory: File): Long = directory.name.removePrefix("g").toLongOrNull()
+            ?.takeIf { directory.name.startsWith("g") } ?: 0L
+        val pageGenerations = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty()
+            .flatMap { it.listFiles().orEmpty().toList() }
+        val globalGenerations = fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty().toList()
+        return (pageGenerations + globalGenerations).maxOfOrNull(::generationOf) ?: 0L
+    }
+
+    private fun highestTransactionSequenceOnDisk(noteId: Long, branchId: String): Long =
+        fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
+            .mapNotNull { it.name.substringBefore('.').toLongOrNull() }
+            .maxOrNull() ?: 0L
+
+    private fun deleteTree(directory: File) {
+        if (!directory.exists()) return
+        StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, directory) { directory.deleteRecursively() }
     }
 }

@@ -1,0 +1,451 @@
+package com.lavacrafter.notes.data
+
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.LargeTest
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import java.io.File
+import java.util.Collections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Issue #141 PR1 on a real device (real Ink, real Pdfium, real filesystem):
+ *  - [reproduceIssue129] replays the reported sequence and logs what happens.
+ *  - [measureBaseline] times each page/import operation and counts what it writes.
+ *
+ * Both are measurements, not pass/fail checks. Results are `STORAGE_BASELINE {json}` lines in
+ * logcat; tools/device-test/run_storage_baseline.sh collects them. Debug/profile packages only.
+ */
+@LargeTest
+@RunWith(AndroidJUnit4::class)
+class StorageBaselineDeviceTest {
+    private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    private lateinit var strokeManager: StrokeManager
+    private lateinit var repository: NoteContentRepository
+    private val fileStore = NoteContentFileStore(context)
+    private val noteIds = mutableListOf<Long>()
+    private val branch = DEFAULT_NOTE_BRANCH_ID
+
+    /** Set while the concurrent probe stroke writes, so its writes are kept out of the op's counts. */
+    private val probeWriting = ThreadLocal<Boolean>()
+
+    /** Fresh id per probe stroke, so every probe adds a stroke instead of replacing an earlier one. */
+    private var nextProbeStrokeId = 900_000
+    private var nextChunkedLine = 0
+
+    @Before
+    fun setUp() {
+        strokeManager = StrokeManager()
+        repository = NoteContentRepository(context, strokeManager)
+    }
+
+    @After
+    fun tearDown() {
+        noteIds.forEach(fileStore::deleteNoteFiles)
+    }
+
+    /**
+     * One JSON object per logical line. logcat cuts a message at about 4 KB, so longer lines go out
+     * as `~<id>:<part>/<parts>:<text>` pieces that run_storage_baseline.sh joins back together.
+     */
+    private fun emit(kind: String, vararg fields: Pair<String, Any?>) {
+        val body = (listOf("kind" to kind, "device" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT) + fields)
+            .joinToString(",", "{", "}") { (k, v) -> "\"$k\":" + if (v is Number || v is Boolean) v.toString() else "\"${v.toString().replace("\\", "/").replace("\"", "'").replace("\n", " | ")}\"" }
+        if (body.length <= LOG_CHUNK) {
+            Log.i(TAG, body)
+            return
+        }
+        val id = nextChunkedLine++
+        val parts = body.chunked(LOG_CHUNK)
+        parts.forEachIndexed { index, part -> Log.i(TAG, "~$id:$index/${parts.size}:$part") }
+    }
+
+    private suspend fun newNote(): Long {
+        val id = System.nanoTime() and Long.MAX_VALUE
+        noteIds += id
+        repository.loadPageContents(id)
+        repository.loadNote(id, branch) // activates the page store
+        return id
+    }
+
+    private fun strokeAt(id: Int, page: PageContentData, y: Float): Stroke = requireNotNull(
+        strokeManager.buildStrokeFromData(
+            StrokeData(
+                id = id,
+                points = (0..12).map { PointData(100f + it * 30f, y + (it % 3), 1f, 1L + it) },
+                color = 0xFF000000.toInt(), width = 4f, toolType = 0,
+                pageIndex = page.pageIndex, pageId = page.pageId,
+                coordinateSpace = StrokeCoordinateSpace.PageLocal,
+            ),
+        ),
+    )
+
+    private suspend fun draw(noteId: Long, page: PageContentData, firstId: Int, count: Int, y0: Float = 50f, dy: Float = 20f) {
+        (0 until count).chunked(100).forEach { chunk ->
+            repository.appendMutations(noteId, chunk.map {
+                BranchNoteMutation(branch, OpType.ADD, strokeAt(firstId + it, page, y0 + it * dy))
+            })
+        }
+    }
+
+    private fun pdf(pages: Int): File {
+        val file = File(context.cacheDir, "baseline-$pages.pdf")
+        val document = PdfDocument()
+        try {
+            repeat(pages) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(612, 792, index + 1).create())
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                document.finishPage(page)
+            }
+            file.outputStream().use(document::writeTo)
+        } finally {
+            document.close()
+        }
+        return file
+    }
+
+    /**
+     * #141 PR7: a [pages]-page PDF whose first pages carry incompressible noise, so the file is about
+     * [targetBytes] and copying it costs what a large scanned PDF costs. Built once per run.
+     */
+    private fun largePdf(pages: Int, targetBytes: Long): File {
+        val file = File(context.cacheDir, "baseline-large-$pages.pdf")
+        if (file.isFile && file.length() >= targetBytes) return file
+        val random = java.util.Random(7)
+        val side = 2000
+        val noise = IntArray(side * side)
+        val document = PdfDocument()
+        try {
+            var noisePages = 0
+            repeat(pages) { index ->
+                val page = document.startPage(PdfDocument.PageInfo.Builder(612, 792, index + 1).create())
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                // Opaque RGB noise: about 12 MB a page after compression; enough pages to reach the target.
+                if (noisePages * 12_000_000L < targetBytes) {
+                    for (i in noise.indices) noise[i] = random.nextInt() or (0xFF shl 24)
+                    val bitmap = Bitmap.createBitmap(noise, side, side, Bitmap.Config.ARGB_8888)
+                    page.canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, 612, 792), null)
+                    bitmap.recycle()
+                    noisePages += 1
+                }
+                document.finishPage(page)
+            }
+            file.outputStream().use(document::writeTo)
+        } finally {
+            document.close()
+        }
+        return file
+    }
+
+    private suspend fun materializeAll(repo: NoteContentRepository, noteId: Long): String {
+        val session = repo.openDocumentSession(noteId, branch)
+        return try {
+            val manifest = session.manifest(refresh = true)
+            val ids = manifest.pages.map { it.pageId }.toSet()
+            session.updateDemand(DocumentPageDemand("baseline", ids, motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = ids.size))
+            session.pageStates().entries.joinToString { (id, s) -> "$id=${s::class.simpleName}${(s as? DocumentPageState.Failed)?.let { ":" + it.cause } ?: ""}" }
+        } catch (failure: Throwable) {
+            "OPEN-FAILED ${failure::class.simpleName}: ${failure.message}\n" + failure.stackTraceToString().lines().take(8).joinToString("\n")
+        } finally {
+            session.close()
+        }
+    }
+
+    /** Issue #129: a page with a PDF background and ink is duplicated, then part of its ink lasso-deleted. */
+    @Test
+    fun reproduceIssue129() = runBlocking {
+        val noteId = newNote()
+        val source = pdf(1)
+        val imported = requireNotNull(repository.importPdf(noteId, branch, Uri.fromFile(source), insertAtPageIndex = 0))
+        val pdfPage = repository.loadPageContents(noteId, branch).first()
+        draw(noteId, pdfPage, firstId = 1, count = 20, y0 = 40f, dy = 50f)
+        emit("issue129", "step" to "prepared", "pdfPages" to imported.insertedPageCount, "after" to materializeAll(repository, noteId))
+
+        val copiedId = requireNotNull(repository.copyPage(noteId, branch, pdfPage.pageId, null)).affectedPageId
+        val loaded = repository.loadNote(noteId, branch)
+        emit("issue129", "step" to "duplicated", "strokes" to loaded.strokes.size, "pages" to loaded.pageContents.size)
+
+        // Lasso over the upper half of the duplicate: remove every stroke whose first point is above y=500.
+        val upper = loaded.strokes.filter { it.pageId == copiedId && strokeManager.toStrokeData(it).points.first().y < 500f }.map { it.id }
+        repository.appendMutations(noteId, listOf(BranchNoteMutation(branch, OpType.REMOVE_MANY, targetIds = upper)))
+        emit("issue129", "step" to "deleted", "removed" to upper.size)
+        runCatching { repository.compact(noteId, branch, emptyList()) }
+
+        // App restart: new process state, open the note the way the canvas does.
+        val restarted = NoteContentRepository(context, StrokeManager())
+        val load = runCatching { restarted.loadNote(noteId, branch) }
+        emit(
+            "issue129", "step" to "reopened",
+            "loadNote" to (load.exceptionOrNull()?.let { "FAILED ${it::class.simpleName}: ${it.message}" } ?: "ok strokes=${load.getOrNull()?.strokes?.size}"),
+            "session" to materializeAll(restarted, noteId),
+        )
+        emit("issue129", "step" to "files", "tree" to fileTree(fileStore.noteDir(noteId)))
+    }
+
+    /**
+     * Variations on #129 that the plain sequence does not cover: the canvas keeps one session open
+     * throughout, a lasso "move" is remove + add with fresh ids, and the process can die before
+     * compaction. Each variant logs where, if anywhere, the note stops loading.
+     */
+    @Test
+    fun reproduceIssue129Variants() = runBlocking {
+        for (variant in listOf("open-session", "lasso-move", "no-compact", "double-duplicate", "delete-all-of-copy")) {
+            val noteId = newNote()
+            val source = pdf(3)
+            requireNotNull(repository.importPdf(noteId, branch, Uri.fromFile(source), insertAtPageIndex = 0))
+            val pdfPage = repository.loadPageContents(noteId, branch).first()
+            draw(noteId, pdfPage, firstId = 1, count = 20, y0 = 40f, dy = 50f)
+            val session = repository.openDocumentSession(noteId, branch)
+            val outcome = runCatching {
+                val manifest = session.manifest(refresh = true)
+                val ids = manifest.pages.map { it.pageId }.toSet()
+                session.updateDemand(DocumentPageDemand("v", ids, motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = ids.size))
+                var copiedId = requireNotNull(repository.copyPage(noteId, branch, pdfPage.pageId, null)).affectedPageId
+                if (variant == "double-duplicate") copiedId = requireNotNull(repository.copyPage(noteId, branch, copiedId, null)).affectedPageId
+                val loaded = repository.loadNote(noteId, branch)
+                val onCopy = loaded.strokes.filter { it.pageId == copiedId }
+                val upper = onCopy.filter { strokeManager.toStrokeData(it).points.first().y < 500f }
+                val toRemove = if (variant == "delete-all-of-copy") onCopy else upper
+                val mutations = mutableListOf(BranchNoteMutation(branch, OpType.REMOVE_MANY, targetIds = toRemove.map { it.id }))
+                if (variant == "lasso-move") {
+                    val page = loaded.pageContents.first { it.pageId == copiedId }
+                    toRemove.forEach { old ->
+                        mutations += BranchNoteMutation(branch, OpType.ADD, strokeAt(strokeManager.allocateStrokeId(), page, strokeManager.toStrokeData(old).points.first().y + 200f))
+                    }
+                }
+                repository.appendMutations(noteId, mutations)
+                if (variant != "no-compact") runCatching { repository.compact(noteId, branch, emptyList()) }
+                // Same session keeps going: re-read every page without restarting.
+                session.manifest(refresh = true)
+                session.updateDemand(DocumentPageDemand("v", session.manifest().pages.map { it.pageId }.toSet(), motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = 9))
+                session.pageStates().entries.joinToString { (id, st) -> "$id=${st::class.simpleName}" }
+            }
+            session.close()
+            val restarted = NoteContentRepository(context, StrokeManager())
+            val load = runCatching { restarted.loadNote(noteId, branch) }
+            emit(
+                "issue129-variant", "variant" to variant,
+                "sameSession" to (outcome.exceptionOrNull()?.let { "FAILED ${it::class.simpleName}: ${it.message}" } ?: outcome.getOrNull()),
+                "restartLoadNote" to (load.exceptionOrNull()?.let { "FAILED ${it::class.simpleName}: ${it.message}" } ?: "ok strokes=${load.getOrNull()?.strokes?.size}"),
+                "restartSession" to materializeAll(restarted, noteId),
+            )
+        }
+    }
+
+    private fun fileTree(dir: File): String =
+        dir.walkTopDown().filter { it.isFile }.joinToString(";") { it.relativeTo(dir).path + ":" + it.length() }
+
+    /** Events arrive from the operation's and the probe stroke's I/O threads at the same time. */
+    private class Recorder(private val probeWriting: ThreadLocal<Boolean>) : StorageWriteObserver {
+        val events: MutableList<StorageWriteEvent> = Collections.synchronizedList(mutableListOf())
+        val probeEvents: MutableList<StorageWriteEvent> = Collections.synchronizedList(mutableListOf())
+        override fun onEvent(event: StorageWriteEvent) {
+            if (probeWriting.get() == true) probeEvents += event else events += event
+        }
+    }
+
+    private suspend fun measure(
+        label: String,
+        noteId: Long,
+        pages: Int,
+        touchedPageIds: Set<Long>,
+        allPageIds: List<Long>,
+        probePage: PageContentData,
+        repeats: Int = 1,
+        operation: suspend (Int) -> Unit,
+    ) {
+        repeat(repeats) { round ->
+            val recorder = Recorder(probeWriting)
+            StorageWriteProbe.observer = recorder
+            var opMs = 0.0
+            var stallMs = -1.0
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    val job = async(Dispatchers.Default) {
+                        val t0 = System.nanoTime()
+                        operation(round)
+                        opMs = (System.nanoTime() - t0) / 1e6
+                    }
+                    // A stroke written while the operation runs shows how long the note lock blocks ink.
+                    delay(8)
+                    if (job.isActive) {
+                        val t0 = System.nanoTime()
+                        val probe = strokeAt(nextProbeStrokeId++, probePage, 30f)
+                        // The context element follows the call onto whichever IO thread does the write.
+                        withContext(probeWriting.asContextElement(true)) {
+                            repository.appendMutations(noteId, listOf(BranchNoteMutation(branch, OpType.ADD, probe)))
+                        }
+                        stallMs = (System.nanoTime() - t0) / 1e6
+                    }
+                    job.await()
+                }
+            } finally {
+                StorageWriteProbe.observer = null
+            }
+            val done = recorder.events.toList().filter { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
+            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
+            val untouched = done.count { e ->
+                allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
+            }
+            emit(
+                "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
+                "writes" to done.size, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
+                "untouchedPageShardWrites" to untouched, "probeStrokeWritesExcluded" to probeWrites,
+            )
+        }
+    }
+
+    @Test
+    fun measureBaseline() = runBlocking {
+        for (pageCount in listOf(10, 40)) {
+            val noteId = newNote()
+            repeat(pageCount - 1) { repository.addStandardPage(noteId, branch, null) }
+            val pages = repository.loadPageContents(noteId, branch)
+            pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 1 + index * 1000, count = 100) }
+            val probePage = pages.first()
+            val ids = pages.map { it.pageId }
+            suspend fun current() = repository.loadPageContents(noteId, branch)
+
+            measure("stroke-batch-10", noteId, pageCount, setOf(pages[2].pageId), ids, probePage, repeats = 5) { r ->
+                repository.appendMutations(noteId, (0 until 10).map {
+                    BranchNoteMutation(branch, OpType.ADD, strokeAt(500_000 + r * 100 + it, pages[2], 60f + it))
+                })
+            }
+            var inserted = 0L
+            measure("insert-page", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                inserted = requireNotNull(repository.addStandardPage(noteId, branch, pageCount / 2).affectedPageId)
+            }
+            measure("move-page", noteId, pageCount, setOf(pages[0].pageId, pages[pageCount - 1].pageId), ids, probePage, repeats = 3) { r ->
+                repository.movePage(noteId, branch, pages[0].pageId, if (r % 2 == 0) pageCount - 1 else 0)
+            }
+            val copies = mutableListOf<Long>()
+            measure("copy-page", noteId, pageCount, setOf(pages[3].pageId), ids, probePage, repeats = 3) {
+                copies += requireNotNull(repository.copyPage(noteId, branch, pages[3].pageId, null)).affectedPageId
+            }
+            // #141 PR6 window 2: three rounds instead of one, so the median means something.
+            measure("delete-page", noteId, pageCount, copies.toSet(), ids, probePage, repeats = 3) { r ->
+                repository.deletePage(noteId, branch, copies[r])
+            }
+            measure("reload-note-after-op", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                repository.loadNote(noteId, branch)
+            }
+            for (pdfPages in listOf(20, 100)) {
+                val source = pdf(pdfPages)
+                measure("import-pdf-$pdfPages", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {
+                    repository.importPdf(noteId, branch, Uri.fromFile(source), insertAtPageIndex = 0)
+                }
+                // Drop the imported pages again so the next size starts from the same page count.
+                val extra = current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }
+                extra.forEach { repository.deletePage(noteId, branch, it) }
+            }
+            val png = File(context.cacheDir, "baseline.png").also { file ->
+                val bitmap = Bitmap.createBitmap(2000, 2000, Bitmap.Config.ARGB_8888).also { it.eraseColor(0xFF3366CC.toInt()) }
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+            measure("import-image", noteId, pageCount, setOf(pages[1].pageId), ids, probePage, repeats = 3) {
+                repository.importImage(noteId, branch, Uri.fromFile(png), 1, 794f, 1123f, pageId = pages[1].pageId)
+            }
+            measure("paste-image-webp", noteId, pageCount, setOf(pages[1].pageId), ids, probePage, repeats = 3) {
+                repository.importImage(
+                    noteId, branch, Uri.fromFile(png), 1, 794f, 1123f, pageId = pages[1].pageId,
+                    assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
+                )
+            }
+            // #141 PR7: a large source shows whether the copy holds the note lock.
+            val large = largePdf(100, LARGE_PDF_BYTES)
+            emit("fixture", "name" to "import-pdf-large", "bytes" to large.length())
+            measure("import-pdf-large", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {
+                repository.importPdf(noteId, branch, Uri.fromFile(large), insertAtPageIndex = 0)
+            }
+            current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }.forEach { repository.deletePage(noteId, branch, it) }
+            // #141 PR7 (F2): the library flow on a note just created, as LibraryPdfImportCoordinator runs it.
+            val libraryGateway = com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway(
+                branchGateway = repository,
+                assetImportService = repository,
+                pageOperations = repository,
+                previewOperations = repository,
+            )
+            val librarySource = pdf(20)
+            val libraryNotes = List(3) { System.nanoTime() and Long.MAX_VALUE }.onEach { noteIds += it }
+            // As LibraryRepository.createNote does before the import: one blank page 0 (outside the timing).
+            libraryNotes.forEach { PageMetadataStore(fileStore).initializeNote(it, NotePageDefaults()) }
+            measure("library-import-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                val created = libraryNotes[r]
+                val createdBranch = requireNotNull(libraryGateway.activeBranchId(created))
+                requireNotNull(libraryGateway.importPdf(created, createdBranch, Uri.fromFile(librarySource)))
+            }
+            // #141 PR4: a backup or a note copy holds the note's lock only for the capture. Keep a
+            // 100-page PDF in the note so its largest file is an asset.
+            repository.importPdf(noteId, branch, Uri.fromFile(pdf(100)), insertAtPageIndex = null)
+            val captureIds = current().map { it.pageId }
+            measure("capture-note", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.readFrozenNoteFiles(noteId) { }
+            }
+            measure("capture-and-pack", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.readFrozenNoteFiles(noteId) { frozen ->
+                    val sink = object : java.io.OutputStream() {
+                        override fun write(b: Int) = Unit
+                        override fun write(b: ByteArray, off: Int, len: Int) = Unit
+                    }
+                    frozen.entries.filterNot { it is FrozenNoteFiles.Entry.EmptyDirectory }
+                        .forEach { entry -> frozen.open(entry).use { it.copyTo(sink) } }
+                }
+            }
+            measure("copy-note", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                val target = System.nanoTime() and Long.MAX_VALUE
+                noteIds += target
+                repository.copyNoteFiles(noteId, target)
+            }
+            // #141 PR6: saves that ran a full asset scan on main (P4, I6). The note holds a 100-page
+            // PDF and six images by now. Inputs are read before the timed block: the first window
+            // loaded the note inside it, and that load (190/515 ms) hid the scan (PR6 doc 14.1).
+            val imagePage = setOf(pages[1].pageId)
+            val images = repository.loadNote(noteId, branch).imageObjects
+            measure("move-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
+                repository.saveImageObjectsForPages(
+                    noteId, branch, imagePage,
+                    images.map { if (it.pageId == pages[1].pageId) it.copy(xOnPage = it.xOnPage + 1f + r) else it },
+                )
+            }
+            val victims = images.filter { it.pageId == pages[1].pageId }.takeLast(3).map { it.id }
+            check(victims.size == 3) { "expected six images on page 1, found ${images.count { it.pageId == pages[1].pageId }}" }
+            measure("delete-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
+                val gone = victims.take(r + 1).toSet()
+                repository.saveImageObjectsForPages(noteId, branch, imagePage, images.filterNot { it.id in gone })
+            }
+            val contents = current()
+            measure("save-page-contents", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
+                repository.savePageContents(noteId, branch, contents)
+            }
+            // PR6: the scan those saves no longer run, now done once when the note unloads.
+            fileStore.assetGcPendingFile(noteId).createNewFile()
+            measure("asset-gc-on-unload", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 1) {
+                check(repository.runPendingAssetGc(noteId)?.skippedReason == null) { "asset GC did not run" }
+            }
+            emit("note-size", "pages" to pageCount, "bytes" to fileStore.noteDir(noteId).walkTopDown().filter { it.isFile }.sumOf { it.length() })
+        }
+    }
+
+    private companion object {
+        const val TAG = "STORAGE_BASELINE"
+        const val LOG_CHUNK = 3000
+        const val LARGE_PDF_BYTES = 64L * 1024 * 1024
+    }
+}

@@ -96,6 +96,34 @@ class CanvasEraserControllerTest {
         assertEquals(false, inputState.isEraserActive)
     }
 
+    /** Phase 8C §3.6: the history groups a gesture's erasures between these two calls. */
+    @Test
+    fun aGestureStartsBeforeTheFirstHitTestAndEndsOnUpOrCancel() {
+        val calls = mutableListOf<String>()
+        val controller = CanvasEraserController(
+            state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
+            eraseStrokesAt = { _, _, _, _ -> calls += "erase"; emptyList() },
+            eraserSizeProvider = { 40f },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
+            currentBranchIdProvider = { "main" },
+            persistRemovedStrokeIds = { _, _ -> },
+            onEraseGestureStarted = { calls += "start" },
+            onEraseGestureEnded = { calls += "end" },
+        )
+        controller.handleDown(
+            pointerId = 1,
+            eventToDocumentMatrix = Matrix(),
+            currentScale = 1f,
+            pageGeometry = PageGeometry(pageIndex = 0, pageId = 1L, visualPageRect = RectF(0f, 0f, 100f, 100f),
+                inputAcceptRect = RectF(0f, 0f, 100f, 100f)),
+            documentPoint = Offset(1f, 1f),
+        )
+        controller.handleMove(eraserPageIndex = 0, currentScale = 1f, documentPoint = Offset(2f, 2f))
+        controller.handleUpOrCancel()
+
+        assertEquals(listOf("start", "erase", "erase", "end"), calls)
+    }
+
     @Test
     fun handleMoveUsesScreenStableRadiusAcrossZoomLevels() {
         val requestedRadii = mutableListOf<Float>()

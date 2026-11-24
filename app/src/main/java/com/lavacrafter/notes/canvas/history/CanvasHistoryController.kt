@@ -21,6 +21,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.performance.MeasurementTrace
 
 private const val MAX_UNDO_STEPS = 50
 
@@ -44,6 +45,94 @@ internal class CanvasHistoryController(
 ) {
     private val fallbackHistoryState = CanvasHistoryState()
     private val historyState: () -> CanvasHistoryState = historyStateProvider ?: { fallbackHistoryState }
+
+    /** The undo entry of the eraser gesture in progress; non-null between [beginEraseGesture] and [endEraseGesture]. */
+    private var eraseGesture: EraseGestureUndo? = null
+
+    private class EraseGestureUndo {
+        var action: HistoryAction.RemoveStrokes? = null
+
+        /** The stroke order ([com.lavacrafter.notes.data.PageIndexedStrokeList.historyOrderFor]) of each of [action]'s strokes, ascending. */
+        var orders: LongArray = LongArray(0)
+    }
+
+    /** Everything the eraser removes until [endEraseGesture] is one undo step (Phase 8C record §3.6). */
+    fun beginEraseGesture() {
+        eraseGesture = EraseGestureUndo()
+    }
+
+    fun endEraseGesture() {
+        eraseGesture = null
+    }
+
+    /**
+     * Removes strokes the eraser hit and records the removal for undo. Caller holds [DrawingData.lock].
+     *
+     * Each stroke's order is read before the removal drops it, so the undo entry keeps the erased strokes in their
+     * original stacking order however the gesture crossed them, and undo (which appends) restores them in that order.
+     */
+    fun eraseStrokes(removed: List<Stroke>) {
+        if (removed.isEmpty()) return
+        val orders = LongArray(removed.size) { drawingData.strokes.historyOrderFor(removed[it]) ?: Long.MAX_VALUE }
+        MeasurementTrace.section("p8c:eraser-remove") { removeStrokesById(removed) }
+        recordErasedStrokes(removed, orders)
+    }
+
+    /**
+     * Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes] and later ones replace it with the
+     * union merged by stroke order, as long as it is still the top of the undo stack; anything pushed or undone in
+     * between starts a new entry. Outside a gesture each call is its own step.
+     */
+    private fun recordErasedStrokes(removed: List<Stroke>, removedOrders: LongArray) {
+        val byOrder = removed.indices.sortedBy { removedOrders[it] }
+        val batch = byOrder.map { removed[it] }
+        val batchOrders = LongArray(byOrder.size) { removedOrders[byOrder[it]] }
+        val gesture = eraseGesture
+        coordinator.clearRedo(currentBranchId())
+        val state = historyState()
+        synchronized(state.mutationLock) {
+            val open = gesture?.action
+            val undoStack = state.undoStack
+            if (gesture != null && open != null && undoStack.lastOrNull() === open) {
+                val (mergedStrokes, mergedOrders) = mergeByOrder(open.strokes, gesture.orders, batch, batchOrders)
+                val merged = HistoryAction.RemoveStrokes(mergedStrokes)
+                undoStack[undoStack.lastIndex] = merged
+                gesture.action = merged
+                gesture.orders = mergedOrders
+            } else {
+                val action = HistoryAction.RemoveStrokes(batch)
+                appendUndo(action, state)
+                gesture?.action = action
+                gesture?.orders = batchOrders
+            }
+        }
+        coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
+    }
+
+    /** Merges two lists already sorted by their orders; on a tie the earlier list's stroke comes first. */
+    private fun mergeByOrder(
+        first: List<Stroke>,
+        firstOrders: LongArray,
+        second: List<Stroke>,
+        secondOrders: LongArray,
+    ): Pair<List<Stroke>, LongArray> {
+        val strokes = ArrayList<Stroke>(first.size + second.size)
+        val orders = LongArray(first.size + second.size)
+        var i = 0
+        var j = 0
+        while (i < first.size || j < second.size) {
+            val takeFirst = j >= second.size || (i < first.size && firstOrders[i] <= secondOrders[j])
+            if (takeFirst) {
+                orders[strokes.size] = firstOrders[i]
+                strokes += first[i++]
+            } else {
+                orders[strokes.size] = secondOrders[j]
+                strokes += second[j++]
+            }
+        }
+        return strokes to orders
+    }
+
     fun addUndoAction(action: HistoryAction) {
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
@@ -93,18 +182,15 @@ internal class CanvasHistoryController(
     }
 
     fun removeStrokeById(id: Int) {
-        val idx = drawingData.strokes.indexOfFirst { it.id == id }
-        if (idx != -1) {
-            drawingData.strokes.removeAt(idx)
-        }
+        // Positional removal (Phase 8C), not a scan of the whole document for the index.
+        drawingData.strokes.removeAllById(setOf(id))
     }
 
     fun removeStrokesById(toRemove: List<Stroke>) {
         if (toRemove.isEmpty()) {
             return
         }
-        val ids = toRemove.map { it.id }.toHashSet()
-        drawingData.strokes.removeAll { it.id in ids }
+        drawingData.strokes.removeAllById(toRemove.mapTo(HashSet(toRemove.size * 2)) { it.id })
     }
 
     fun performUndo(): HistoryMutationResult? {
@@ -263,9 +349,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canUndo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> drawingData.strokes.any { it.id == action.stroke.id }
-        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.any { it.id == removed.id } }
-        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.any { it.id == added.id } }
+        is HistoryAction.AddStroke -> drawingData.strokes.containsHistoryStrokeId(action.stroke.id)
+        is HistoryAction.RemoveStrokes -> action.strokes.none { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
+        is HistoryAction.ReplaceStrokes -> action.added.all { added -> drawingData.strokes.containsHistoryStrokeId(added.id) }
         is HistoryAction.AddImageObject -> imageObjects.any { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.none { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.after.id }
@@ -277,9 +363,9 @@ internal class CanvasHistoryController(
     }
 
     private fun canRedo(action: HistoryAction): Boolean = when (action) {
-        is HistoryAction.AddStroke -> drawingData.strokes.none { it.id == action.stroke.id }
-        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.any { it.id == removed.id } }
-        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.any { it.id == removed.id } }
+        is HistoryAction.AddStroke -> !drawingData.strokes.containsHistoryStrokeId(action.stroke.id)
+        is HistoryAction.RemoveStrokes -> action.strokes.any { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
+        is HistoryAction.ReplaceStrokes -> action.removed.all { removed -> drawingData.strokes.containsHistoryStrokeId(removed.id) }
         is HistoryAction.AddImageObject -> imageObjects.none { it.id == action.imageObject.id }
         is HistoryAction.RemoveImageObjects -> action.imageObjects.any { removed -> imageObjects.any { it.id == removed.id } }
         is HistoryAction.ReplaceImageObject -> imageObjects.any { it.id == action.before.id }

@@ -17,7 +17,7 @@ class PdfBitmapSnapshotTest {
         val revision = PdfSourceRevision(File("document.pdf").absolutePath, 10L, 20L)
         val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
 
-        val snapshot = PdfBitmapSnapshot(PdfBaseKey(identity, revision), bitmap, renderScale = 0.5f)
+        val snapshot = PdfBitmapSnapshot(PdfHighTileKey(identity, revision, PdfScaleBucketId(1_000), 0, 0), bitmap, renderScale = 0.5f)
 
         assertEquals(0.5f, snapshot.renderScale, 0f)
         bitmap.recycle()

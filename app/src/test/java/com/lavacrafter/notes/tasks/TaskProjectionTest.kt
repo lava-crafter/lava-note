@@ -89,6 +89,17 @@ class TaskProjectionTest {
         assertEquals(2, snapshot.orders.size)
     }
 
+    @Test fun titleSortOrdersNumbersByValue() {
+        val base = TaskDefaults.snapshot()
+        val tasks = listOf("Step 10", "step 2", "Step 1", "Step 11").mapIndexed { index, title ->
+            task("t$index").copy(title = title)
+        }
+        val snapshot = base.copy(tasks = tasks.associateBy { it.id },
+            boards = base.boards + ("global" to base.boards.getValue("global").copy(sort = TaskSort.TITLE)))
+        val titles = projection().board(snapshot, "global").flatMap { column -> column.tasks.map { it.task.title } }
+        assertEquals(listOf("Step 1", "step 2", "Step 10", "Step 11"), titles)
+    }
+
     @Test fun singleSelectAndFallbackHighlightAreBothStableAndTransient() {
         val base = TaskDefaults.snapshot()
         val due = Instant.parse("2024-03-10T07:30:00Z").toEpochMilli()

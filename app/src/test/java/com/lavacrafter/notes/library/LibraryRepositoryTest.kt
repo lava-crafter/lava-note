@@ -12,6 +12,11 @@ import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -388,7 +393,8 @@ class LibraryRepositoryTest {
             context = context,
             notesRootOverride = notesRoot,
             immutableAssetCopier = { source, target ->
-                copiedImmutableAssets += source.relativeTo(notesRoot).invariantSeparatorsPath
+                // The source is the capture taken under the note's lock (#141 PR4), so record targets.
+                copiedImmutableAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = false)
                 AssetCopyMode.COPY
@@ -459,8 +465,8 @@ class LibraryRepositoryTest {
         )
         assertEquals(
             setOf(
-                "$rootNoteId/pdf/document.pdf",
-                "$childNoteId/images/image.png",
+                "${duplicatedRootNote.id}/pdf/document.pdf",
+                "${duplicatedChildNote.id}/images/image.png",
             ),
             copiedImmutableAssets.toSet(),
         )
@@ -627,6 +633,51 @@ class LibraryRepositoryTest {
         assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
         assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
         assertTrue(fileStore.noteDir(noteId).isDirectory)
+    }
+
+    @Test
+    fun recentSelectionListsOpenedNotesInOpenOrderThenFillsWithCreated() = runBlocking {
+        val preferencesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val preferences = AppPreferences(
+                context,
+                PreferenceDataStoreFactory.create(scope = preferencesScope) { File(notesRoot, "recent.preferences_pb") },
+            )
+            val recentRepository = LibraryRepository(
+                noteDao = database.noteDao(),
+                contentFileStore = fileStore,
+                appPreferences = preferences,
+                database = database,
+                targetLifecycle = TaskTargetLifecycle(database),
+            )
+            val first = recentRepository.createNote("First", null)
+            val second = recentRepository.createNote("Second", null)
+            val neverOpened = recentRepository.createNote("Never opened", null)
+            val trashed = recentRepository.createNote("Trashed", null)
+            preferences.recordNoteOpened(trashed)
+            preferences.recordNoteOpened(first)
+            preferences.recordNoteOpened(second)
+            recentRepository.trashNotes(setOf(trashed))
+
+            val recent = recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id)
+            assertEquals(listOf(second, first, neverOpened), recent)
+
+            preferences.recordNoteOpened(first)
+            assertEquals(
+                listOf(first, second, neverOpened),
+                recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id),
+            )
+
+            // An opened note older than the 20 newest is still listed; the newest unopened fill the rest.
+            val newer = (1..25).map { recentRepository.createNote("Newer $it", null) }
+            val recentAfterMore = recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id)
+            assertEquals(RECENT_NOTES_LIMIT, recentAfterMore.size)
+            assertEquals(listOf(first, second), recentAfterMore.take(2))
+            assertTrue(neverOpened !in recentAfterMore)
+            assertTrue(recentAfterMore.drop(2).all { it in newer })
+        } finally {
+            preferencesScope.cancel()
+        }
     }
 
     private fun File.noteDirectoryIds(): Set<Long> {

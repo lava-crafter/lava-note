@@ -334,6 +334,33 @@ class HistorySceneSnapshotFactoryTest {
         assertEquals(emptyList<HistoryStrokeSnapshot>(), reused.queryRegions(emptyList()))
     }
 
+    @Test
+    fun intersectsAnyMatchesNonEmptyRegionQuery() {
+        val bounded = (0 until 300).map { id ->
+            HistoryStrokeSnapshot(testStroke(id, RectF()), HistoryRect(id * 10f, 20f, id * 10f + 1f, 21f),
+                sourceOrder = id.toLong())
+        }
+        val conservative = bounded + listOf(
+            HistoryStrokeSnapshot(testStroke(400, RectF()), null, sourceOrder = 400L),
+            HistoryStrokeSnapshot(testStroke(401, RectF()), HistoryRect(Float.NaN, 0f, 5f, 5f), sourceOrder = 401L),
+        )
+        val probes = listOf(
+            HistoryRect(1996f, 20f, 1998f, 21f), // expanded bounds of id 200 only
+            HistoryRect(0f, 100f, 50f, 200f), // below every bounded stroke
+            HistoryRect(5000f, 0f, 6000f, 50f), // beyond the last chunk
+            HistoryRect(-50f, 0f, -10f, 50f),
+        )
+        for (strokes in listOf(bounded, conservative)) {
+            val index = HistoryChunkedStrokeList.from(strokes)
+            for (rect in probes) {
+                assertEquals("rect=$rect size=${strokes.size}", index.queryRegions(listOf(rect)).isNotEmpty(),
+                    index.intersectsAny(rect))
+            }
+        }
+        assertEquals(false, HistoryChunkedStrokeList.from(bounded).intersectsAny(probes[1]))
+        assertEquals(true, HistoryChunkedStrokeList.from(conservative).intersectsAny(probes[1]))
+    }
+
     private fun state(drawingData: DrawingData, backgroundRenderer: PageBackgroundRenderer) = InkHistoryRenderState(
         drawingData = drawingData,
         hiddenStrokeIds = emptySet(),

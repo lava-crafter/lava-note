@@ -695,8 +695,6 @@ class CanvasPersistenceControllerTest {
         }
 
         override fun deleteNoteFiles(noteId: Long) = Unit
-
-        override fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = Unit
     }
 
     private class FakePersistenceCallbackDispatcher : PersistenceCallbackDispatcher {

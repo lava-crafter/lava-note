@@ -34,6 +34,12 @@ sealed interface DocumentPageState {
         val estimatedBytes: Long,
         val lastAccessSequence: Long,
     ) : DocumentPageState
+    /**
+     * The page could not be loaded. Other pages are unaffected (A3). A [StorageCorruptionException]
+     * is not retried until the manifest's content revision changes, e.g. after the repository
+     * rebuilt the damaged shard; any other exception is retried by the next demand. An [Error]
+     * is never recorded here: it propagates and leaves the page unloaded.
+     */
     data class Failed(val cause: Throwable, val demandRevision: Long) : DocumentPageState
 }
 
@@ -74,6 +80,11 @@ data class DocumentMaterialization(
 
 interface DocumentSession : Closeable {
     suspend fun manifest(refresh: Boolean = false): NoteManifest
+    /**
+     * Loads what [demand] needs. A page that cannot be loaded is reported as
+     * [DocumentPageState.Failed] in the result rather than thrown; only a manifest that cannot be
+     * read, or a closed session, throws.
+     */
     suspend fun updateDemand(demand: DocumentPageDemand): DocumentMaterialization
     suspend fun removeDemand(ownerId: String): DocumentMaterialization
     suspend fun loadPagesForAggregate(pageIds: Set<Long>): List<DocumentPageSnapshot>
@@ -175,7 +186,14 @@ internal class PageBackedDocumentSession(
             val ready = states[pageId] as? DocumentPageState.Ready
             val mathLoader = mathWidgetLoader
             val reloaded = if (ready != null && mathLoader != null) {
-                ready.snapshot.copy(mathWidgets = mathLoader(manifest, pageId))
+                val widgets = try {
+                    mathLoader(manifest, pageId)
+                } catch (failure: IOException) {
+                    // One page's unreadable math must not keep the others from refreshing (A3).
+                    // It keeps the math it shows; the repository logged the damage and the rebuild.
+                    ready.snapshot.mathWidgets
+                }
+                ready.snapshot.copy(mathWidgets = widgets)
             } else {
                 pageLoader(manifest, pageId)
             }
@@ -335,6 +353,9 @@ internal class PageBackedDocumentSession(
                 } != null
             }
             if (alreadyReady) return@forEach
+            // Damage reads the same way on every demand until something is written; anything else
+            // (an I/O error, a race with a write) may not, so the next demand tries it again.
+            if ((states[pageId] as? DocumentPageState.Failed)?.cause is StorageCorruptionException) return@forEach
             val loadStartedAt = probe?.now()
             val warm = publishIfOpen {
                 warmPages.remove(pageId)?.also { warm ->
@@ -372,7 +393,8 @@ internal class PageBackedDocumentSession(
                     )
                 }
             } catch (failure: Throwable) {
-                if (failure is CancellationException) {
+                // Out of memory and the like say nothing about the page: it is not marked Failed.
+                if (failure is CancellationException || failure is Error) {
                     synchronized(retirementLock) {
                         if (!closed) {
                             states[pageId] = DocumentPageState.Unloaded
@@ -382,8 +404,10 @@ internal class PageBackedDocumentSession(
                     }
                     throw failure
                 }
+                // One unreadable page must not take the document down with it (A3): record it and
+                // go on with the others. Panes show a placeholder and refuse input for it. The
+                // repository logs the damage and any rebuild attempt; the state keeps the cause.
                 publishIfOpen { states[pageId] = DocumentPageState.Failed(failure, revision) }
-                throw failure
             }
         }
 

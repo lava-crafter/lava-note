@@ -554,6 +554,56 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.hasPendingMeasurements())
     }
 
+    @Test fun coldViewCompletesOnAFrameWhoseOnlyDifferenceIsAnOlderDemandRevision() {
+        // Phase 9 §5.1: the full-HIGH frame commits, then a demand revision moves on and the redraw that
+        // shows it changes no pixel, so it never commits. The view is visibly complete at the first commit.
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val shown = identity(); r.updateIdentity(shown)
+        r.recordPane(1, pane(shown, pdf = layer("pdf", complete = false)), 110); r.frameCommitted(1, 120)
+        val newer = shown.copy(inkDemandRevision = 2L)
+        r.recordPane(2, pane(shown), 130)
+        r.updateIdentity(newer)
+        r.frameCommitted(2, 140)
+        val cold = (r.snapshot()["coldViews"] as List<*>).single() as Map<*, *>
+        assertEquals("completed", cold["status"])
+        assertEquals("demand-revision-only", cold["completionBasis"])
+        assertEquals(120L, cold["firstContentFrameAtNanos"])
+        assertEquals(140L, cold["firstJointHighFrameAtNanos"])
+        assertEquals(shown.asMap(), cold["target"])
+        assertEquals(newer.asMap(), cold["registeredTarget"])
+    }
+
+    @Test fun coldViewDoesNotCompleteOnAFrameOfAnotherView() {
+        val r = CanvasMeasurementRecorder(clock)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
+            "trajectoryId" to "first-open-v2", "startedAtNanos" to 100L))
+        val before = identity(); r.updateIdentity(before)
+        r.recordPane(1, pane(before), 110)
+        r.updateIdentity(before.copy(viewport = QualityRect(0.0, 5.0, 10.0, 15.0), viewportGeneration = 2))
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals(listOf("superseded", "pending"), cold.map { it["status"] })
+        assertNull(cold.last()["firstContentFrameAtNanos"])
+    }
+
+    /** Phase 9 record §12: a cold jump's view follows the jump to its destination, timed from the jump command. */
+    @Test fun coldJumpFollowsTheViewToWhereTheJumpLands() {
+        val r = CanvasMeasurementRecorder(clock)
+        val before = identity(); r.updateIdentity(before)
+        r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "cold-raster",
+            "trajectoryId" to "cold-jump-v1", "startedAtNanos" to 100L))
+        val landed = before.copy(viewport = QualityRect(0.0, 500.0, 10.0, 510.0), viewportGeneration = 2)
+        r.updateIdentity(landed)
+        r.recordPane(1, pane(landed), 110)
+        r.frameCommitted(1, 120)
+        val cold = (r.snapshot()["coldViews"] as List<*>).map { it as Map<*, *> }
+        assertEquals("completed", cold.last()["status"])
+        assertEquals(100L, cold.last()["requestedAtNanos"])
+        assertEquals(landed.asMap()["viewport"], (cold.last()["target"] as Map<*, *>)["viewport"])
+    }
+
     @Test fun geometryBeforeLayoutIsNotAColdViewOrExpectedPane() {
         val r = CanvasMeasurementRecorder(clock)
         r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open", "startedAtNanos" to 100L))
@@ -631,6 +681,59 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.jointHighComplete())
         assertEquals("superseded", r.stop(stop)!!.status)
         assertEquals("invalid-current-identity", r.stop(stop)!!.failureReason)
+    }
+
+    @Test fun visualSettleAcceptsADemandRevisionThatMovedOnAfterTheLastFrame() {
+        val id = identity(); val r = recorder(id)
+        assertFalse(r.jointHighSettled())  // nothing committed yet
+        r.recordPane(1, pane(id)); r.frameCommitted(1, 110)
+        assertTrue(r.jointHighComplete()); assertEquals("exact", r.jointHighSettleBasis())
+        // A demand republished after the last frame draws nothing when no pixel changes (Phase 8B §8.3).
+        r.updateIdentity(id.copy(inkDemandRevision = id.inkDemandRevision + 1), "demand-published")
+        assertFalse(r.jointHighComplete())
+        assertTrue(r.jointHighSettled()); assertEquals("demand-revision-only", r.jointHighSettleBasis())
+        // A different view or content is never settled by the old frame, and neither is an unfinished layer.
+        r.updateIdentity(id.copy(inkDemandRevision = id.inkDemandRevision + 1, contentRevision = id.contentRevision + 1))
+        assertFalse(r.jointHighSettled()); assertEquals("unsettled", r.jointHighSettleBasis())
+        val moving = recorder(id); moving.recordPane(1, pane(id, ink = layer("ink", complete = false))); moving.frameCommitted(1, 110)
+        assertFalse(moving.jointHighSettled())
+    }
+
+    @Test fun visualSettleSinceACacheClearIgnoresFramesDrawnBeforeIt() {
+        // Phase 9 §10.5 option A: after a measurement cache clear, the complete frame from before the clear
+        // must not count as the refilled current view.
+        val id = identity(); val r = recorder(id)
+        r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)
+        assertTrue(r.jointHighSettled())
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(2, pane(id, pdf = layer("pdf", complete = false)), 140); r.frameCommitted(2, 150)
+        assertFalse(r.jointHighSettled(sinceNanos = 130))
+        r.recordPane(3, pane(id), 160); r.frameCommitted(3, 170)
+        assertTrue(r.jointHighSettled(sinceNanos = 130))
+    }
+
+    @Test fun visualSettleNeedsEveryRegisteredPane() {
+        val a = identity("a"); val b = identity("b"); val r = recorder(a, b)
+        r.recordPane(1, pane(a)); r.frameCommitted(1, 110)
+        assertFalse(r.jointHighSettled())
+        r.recordPane(2, pane(a)); r.recordPane(2, pane(b.copy(pdfDemandRevision = 9))); r.frameCommitted(2, 120)
+        assertEquals("demand-revision-only", r.jointHighSettleBasis())
+    }
+
+    @Test fun transitionFinishedIsFoundOnlyForItsOwnerAtOrAfterTheEdit() {
+        val r = recorder(identity("a"))
+        now = 100; r.task("ink", "a", 3, 0, "transition-finished", timestampNanos = 100)
+        now = 300; r.task("ink", "b", 4, 0, "transition-finished", timestampNanos = 300)
+        r.task("ink", "a", 5, 0, "queued", timestampNanos = 310)
+        r.task("ink", "a", 6, 0, "transition-finished", timestampNanos = 400)
+        r.task("ink", "a", 7, 0, "transition-finished", timestampNanos = 500)
+        assertEquals(400L, r.transitionFinishedSince("a", 150))
+        assertEquals(100L, r.transitionFinishedSince("a", 0))
+        assertNull(r.transitionFinishedSince("a", 501))
+        assertNull(r.transitionFinishedSince("c", 0))
+        // A task stamped before the edit can be appended after a later finish (stamp taken before the recorder lock).
+        r.task("pdf", "a", 8, 0, "raster-end", timestampNanos = 140)
+        assertEquals(400L, r.transitionFinishedSince("a", 150))
     }
 
     @Test fun everyPaneMustPublishItsCurrentFinalDemands() {

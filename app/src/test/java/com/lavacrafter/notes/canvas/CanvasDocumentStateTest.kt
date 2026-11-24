@@ -26,6 +26,60 @@ import org.junit.Test
 
 class CanvasDocumentStateTest {
     @Test
+    fun lassoImageIdsStartPastTheNoteCounterNotJustTheLoadedPages() {
+        val state = CanvasDocumentState()
+        // Only page 1 is loaded; an unloaded page holds image 9, so the note counter is 10.
+        state.imageObjects += ImageObjectData(id = 3L, pageIndex = 0, pageId = 1L, sourcePath = "images/a.png", xOnPage = 0f, yOnPage = 0f, width = 1f, height = 1f)
+        assertEquals("without a counter, the loaded maximum", 4L, state.allocateImageObjectId())
+
+        state.imageObjectIdFloor = 10L
+        assertEquals(10L, state.allocateImageObjectId())
+        assertEquals(11L, state.allocateImageObjectId())
+        // An imported image above the floor moves the next ID past it.
+        state.imageObjects += ImageObjectData(id = 20L, pageIndex = 0, pageId = 1L, sourcePath = "images/b.png", xOnPage = 0f, yOnPage = 0f, width = 1f, height = 1f)
+        assertEquals(21L, state.allocateImageObjectId())
+    }
+
+    @Test
+    fun theImageIdFloorIsOnlyRaised() {
+        val state = CanvasDocumentState()
+        state.raiseImageObjectIdFloor(10L)
+        assertEquals(10L, state.allocateImageObjectId())
+        // Reloading a kept document reads a counter that has not seen ID 10 saved yet.
+        state.raiseImageObjectIdFloor(10L)
+        state.raiseImageObjectIdFloor(4L)
+        assertEquals(11L, state.allocateImageObjectId())
+        // A page copy took 30 and 31 from the counter while that page is not loaded here.
+        state.raiseImageObjectIdFloor(32L)
+        assertEquals(32L, state.allocateImageObjectId())
+    }
+
+    @Test
+    fun aFailedManifestMakesUnloadedPagesUnreadableAndNoPageWritableUntilADemandSucceeds() {
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        val manifest = NoteManifest(1L, "main", 1L, pages, emptyList(), 0)
+        val first = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = pages[0])
+        state.applyMaterialization(DocumentMaterialization(manifest, listOf(first), mapOf(1L to DocumentPageState.Ready(first, 0L, 1L))))
+
+        state.markManifestUnreadable(setOf(1L, 2L))
+        assertEquals(setOf(2L), state.failedPageIds)
+        // The loaded page keeps its content without a placeholder, but nothing could save its ink.
+        assertFalse(state.isPageWritable(1L))
+        assertFalse(state.isPageWritable(2L))
+
+        val second = DocumentPageSnapshot(pageId = 2L, pageIndex = 1, pageContent = pages[1])
+        state.applyMaterialization(DocumentMaterialization(
+            manifest,
+            listOf(first, second),
+            mapOf(1L to DocumentPageState.Ready(first, 0L, 1L), 2L to DocumentPageState.Ready(second, 0L, 1L)),
+        ))
+        assertEquals(emptySet<Long>(), state.failedPageIds)
+        assertTrue(state.isPageWritable(1L))
+        assertTrue(state.isPageWritable(2L))
+    }
+
+    @Test
     fun stalePageDemandCannotOverwriteStrokeCommittedDuringPageLoad() {
         val state = CanvasDocumentState()
         val page = PageContentData(pageId = 1L, pageIndex = 0)

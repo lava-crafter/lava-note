@@ -3,33 +3,28 @@ package com.lavacrafter.notes.data
 import android.util.Log
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.IOException
-import java.io.SyncFailedException
 import java.util.LinkedHashMap
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
 @OptIn(ExperimentalSerializationApi::class)
-class StrokeBranchStore(
+class StrokeBranchStore internal constructor(
     private val fileStore: NoteContentFileStore,
     private val strokeManager: StrokeManager,
     private val proto: ProtoBuf,
+    /** Receives log tails an append drops; null keeps them beside the log. */
+    private val quarantine: NoteQuarantine? = null,
 ) {
     private companion object {
         const val TAG = "StrokeBranchStore"
-
-        // 2 MB upper bound to avoid OOM/crash when operation log is partially written after process kill.
-        const val MAX_OPERATION_PAYLOAD_SIZE = 2 * 1024 * 1024
     }
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val operationLog = OperationLog(
+        name = "legacy stroke op",
+        encode = { operation: NoteOperation -> proto.encodeToByteArray(NoteOperation.serializer(), operation) },
+        decode = { bytes -> proto.decodeFromByteArray(NoteOperation.serializer(), bytes) },
+    )
 
     private data class StrokeBranchFiles(
         val snapshotFile: File,
@@ -39,43 +34,16 @@ class StrokeBranchStore(
     fun readOperations(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<NoteOperation> {
         val operationFile = branchFiles(noteId, branchId).operationFile
         if (!operationFile.exists()) {
-            throw IOException("Missing stroke operation log noteId=$noteId branchId=$branchId")
+            throw StorageCorruptionException(operationFile, "Missing stroke operation log noteId=$noteId branchId=$branchId")
         }
-        val operations = mutableListOf<NoteOperation>()
-        var breakReason = "eof"
-        val inputStream = DataInputStream(BufferedInputStream(FileInputStream(operationFile)))
-        inputStream.use { input ->
-            while (true) {
-                val size = try {
-                    input.readInt()
-                } catch (_: EOFException) {
-                    breakReason = "eof"
-                    break
-                }
-                if (size <= 0) {
-                    throw IOException("Invalid operation payload size=$size noteId=$noteId branchId=$branchId")
-                }
-                if (size > MAX_OPERATION_PAYLOAD_SIZE) {
-                    throw IOException("Oversize operation payload size=$size noteId=$noteId branchId=$branchId")
-                }
-                val payload = ByteArray(size)
-                try {
-                    input.readFully(payload)
-                } catch (_: EOFException) {
-                    breakReason = "truncated:$size"
-                    Log.w(TAG, "readOperations truncated payload noteId=$noteId branchId=$branchId size=$size")
-                    break
-                }
-                try {
-                    operations += proto.decodeFromByteArray(NoteOperation.serializer(), payload)
-                } catch (exception: Exception) {
-                    throw IOException("Invalid operation record noteId=$noteId branchId=$branchId", exception)
-                }
-            }
+        val contents = operationLog.read(operationFile)
+        val operations = contents.records
+        if (contents.tornBytes > 0L) {
+            Log.w(TAG, "readOperations torn tail noteId=$noteId branchId=$branchId bytes=${contents.tornBytes}")
         }
         Log.d(
             TAG,
-            "readOperations noteId=$noteId branchId=$branchId fileBytes=${operationFile.length()} ops=${operations.size} (${operationSummary(operations)}) stop=$breakReason"
+            "readOperations noteId=$noteId branchId=$branchId fileBytes=${contents.length} ops=${operations.size} (${operationSummary(operations)}) tornBytes=${contents.tornBytes}"
         )
         return operations
     }
@@ -131,18 +99,17 @@ class StrokeBranchStore(
         }
         ensureBranchParent(noteId, branchId)
         val operationFile = branchFiles(noteId, branchId).operationFile
-        var payloadBytes = 0
-        DataOutputStream(BufferedOutputStream(FileOutputStream(operationFile, true))).use { output ->
-            operations.forEach { operation ->
-                val payload = proto.encodeToByteArray(NoteOperation.serializer(), operation)
-                payloadBytes += payload.size
-                output.writeInt(payload.size)
-                output.write(payload)
-            }
-        }
+        // Durable before the page store publishes the batch and the sync marker is cleared (A6).
+        // A corrupt log refuses the batch (PR3).
+        val quarantine = quarantine
+        val bytes = operationLog.append(
+            operationFile,
+            operations,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
+        )
         Log.d(
             TAG,
-            "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} payloadBytes=$payloadBytes opsBytesAfter=${operationFile.length()}"
+            "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} bytes=$bytes opsBytesAfter=${operationFile.length()}"
         )
     }
 
@@ -221,9 +188,9 @@ class StrokeBranchStore(
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         return when (val result = snapshots.read(snapshotFile, NoteSnapshot.serializer(), NoteSnapshot::version, setOf(5))) {
             is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> throw IOException("Missing stroke snapshot noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
+            SnapshotReadResult.Missing -> throw StorageCorruptionException(snapshotFile, "Missing stroke snapshot noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(snapshotFile, "Unsupported stroke snapshot version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(snapshotFile, "Unreadable stroke snapshot noteId=$noteId branchId=$branchId", result.cause)
         }
     }
 
@@ -290,9 +257,7 @@ class StrokeBranchStore(
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
         // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
         // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
-        FileOutputStream(operationFile, false).use { output ->
-            try { output.fd.sync() } catch (_: SyncFailedException) { /* Robolectric FD */ }
-        }
+        operationLog.reset(operationFile, sync = true)
     }
 
     private fun operationSummary(operations: List<NoteOperation>): String {

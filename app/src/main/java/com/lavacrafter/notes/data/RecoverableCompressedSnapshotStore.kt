@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.data
 
+import android.os.Build
 import android.util.AtomicFile
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -9,7 +10,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.SyncFailedException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -77,31 +77,58 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
 
     private fun <T> writeUnlocked(target: File, serializer: KSerializer<T>, value: T) {
         target.parentFile?.mkdirs() ?: throw IOException("Snapshot file missing parent: $target")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.SNAPSHOT, StorageWritePhase.BEFORE, target) }
         val atomicFile = AtomicFile(target)
         var output: FileOutputStream? = null
         try {
             output = atomicFile.startWrite()
-            val gzip = GZIPOutputStream(output)
+            val counter = CountingOutputStream(output)
+            val gzip = GZIPOutputStream(counter)
             gzip.write(proto.encodeToByteArray(serializer, value))
             gzip.finish()
             gzip.flush()
-            // Robolectric's in-memory file descriptor cannot fsync. Real filesystem failures
-            // remain fatal; only that platform limitation is tolerated in unit tests.
-            try {
-                output.fd.sync()
-            } catch (_: SyncFailedException) {
+            // A failed fsync fails the write; failWrite below leaves the old snapshot in place.
+            // (This used to swallow SyncFailedException for Robolectric, whose descriptors are
+            // real JVM files and sync fine, so on a device it only hid real I/O errors.)
+            output.fd.sync()
+            StorageWriteProbe.emit {
+                StorageWriteEvent(
+                    StorageWriteKind.SNAPSHOT, StorageWritePhase.STAGED, target,
+                    bytes = counter.count, staging = stagingFile(target),
+                )
             }
             atomicFile.finishWrite(output)
             output = null
+            StorageWriteProbe.emit {
+                StorageWriteEvent(StorageWriteKind.SNAPSHOT, StorageWritePhase.AFTER, target, counter.count, fsyncs = 1)
+            }
         } catch (t: Throwable) {
             output?.let(atomicFile::failWrite)
             throw t
         }
     }
 
+    /** Runs [action] under the lock every read and write of [target] takes (multi-file math source writes). */
     internal fun <T> transaction(target: File, action: () -> T): T = synchronized(lockFor(target), action)
 
-    private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.canonicalPath) { Any() }
+    /**
+     * Where AtomicFile holds the new bytes before [AtomicFile.finishWrite]: `<target>.new` from
+     * API 30; before that it moves the old file to `<target>.bak` and writes the target itself.
+     */
+    private fun stagingFile(target: File): File =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) File("${target.path}.new") else target
+
+    private class CountingOutputStream(private val delegate: java.io.OutputStream) : java.io.OutputStream() {
+        var count = 0L
+            private set
+
+        override fun write(b: Int) { delegate.write(b); count += 1 }
+        override fun write(b: ByteArray, off: Int, len: Int) { delegate.write(b, off, len); count += len }
+        override fun flush() = delegate.flush()
+        override fun close() = delegate.close()
+    }
+
+    private fun lockFor(target: File): Any = pathLocks.computeIfAbsent(target.absolutePath) { Any() }
 
     private companion object {
         // AtomicFile's .new is an active writer while the file is being replaced. All
@@ -133,13 +160,17 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
     }
 
     private fun restore(target: File, recovered: File) {
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.BEFORE, target) }
         if (target.exists() && !target.delete()) throw IOException("Unable to replace unreadable snapshot ${target.name}")
+        // Target gone, recovered bytes not yet in place: the window a crash here would expose.
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.STAGED, target) }
         if (!recovered.renameTo(target)) throw IOException("Unable to restore snapshot ${target.name}")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.RESTORE, StorageWritePhase.AFTER, target) }
     }
 
     private fun cleanupLegacyRecoveryFiles(target: File) {
         listOf(File("${target.path}.bak"), File("${target.path}.tmp"), File("${target.path}.new"))
             .filter { it.exists() }
-            .forEach { it.delete() }
+            .forEach { file -> StorageWriteProbe.bracket(StorageWriteKind.DELETE_FILE, file) { file.delete() } }
     }
 }

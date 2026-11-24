@@ -88,7 +88,6 @@ internal class RenderResidencyProbe(
 internal fun rasterKeyLabel(key: Any): String = when (key) {
     is com.lavacrafter.notes.ink.pdf.PdfHighTileKey ->
         "pdf:n${key.identity.noteId}:p${key.identity.pageIndex}:s${key.scaleBucketId.rasterScale}:${key.tileX},${key.tileY}"
-    is com.lavacrafter.notes.ink.pdf.PdfRasterKey -> "pdf:n${key.identity.noteId}:p${key.identity.pageIndex}:base"
     is com.lavacrafter.notes.ink.history.HistoryHighKey -> key.pageIdentity.let { page ->
         "ink:n${page.content.noteId}:p${page.pageId}:c${page.content.contentRevision}:s${key.scaleBucket.rasterScale}:${key.tileX},${key.tileY}"
     }

@@ -37,6 +37,7 @@ internal object CanvasRouteInputEnvironmentFactory {
         selectedToolTypeProvider: () -> ToolType,
         palmRejectionEnabledProvider: () -> Boolean,
         twoFingerScrollOnlyEnabledProvider: () -> Boolean = { false },
+        pageWritableProvider: (pageId: Long) -> Boolean = { true },
     ): CanvasInputEnvironment {
         return CanvasInputEnvironment(
             viewportTransformProvider = viewportTransformProvider,
@@ -51,6 +52,7 @@ internal object CanvasRouteInputEnvironmentFactory {
             selectedToolType = selectedToolTypeProvider,
             palmRejectionEnabled = palmRejectionEnabledProvider,
             twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabledProvider,
+            isPageWritable = pageWritableProvider,
         )
     }
 }

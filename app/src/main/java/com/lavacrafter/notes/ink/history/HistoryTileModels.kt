@@ -97,7 +97,8 @@ internal data class HistoryPageSnapshot(
     val identity: HistoryPageIdentity,
     val strokes: List<HistoryStrokeSnapshot>,
 ) {
-    val strokesById: Map<Int, HistoryStrokeSnapshot> by lazy(LazyThreadSafetyMode.NONE) {
+    // No production reader; built on first use only. PUBLICATION: a raster thread may be first.
+    val strokesById: Map<Int, HistoryStrokeSnapshot> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         strokeSequence().associateBy { it.stroke.id }
     }
     internal fun strokeSequence(): Sequence<HistoryStrokeSnapshot> =
@@ -133,6 +134,12 @@ internal class HistoryChunkedStrokeList private constructor(
             (ids == null || stroke.stroke.id in ids) &&
                 (stroke.coverageBounds()?.let { bounds -> rects.any(bounds::intersects) } != false)
         }.toList()
+    }
+
+    /** Same answer as `queryRegions(listOf(rect)).isNotEmpty()`, without building the list. */
+    internal fun intersectsAny(rect: HistoryRect): Boolean = regions.any { region ->
+        (region.bounds == null || region.bounds.intersects(rect)) &&
+            region.strokes.any { stroke -> stroke.coverageBounds()?.intersects(rect) != false }
     }
 
     private val nonEmptyChunkIndices: IntArray
