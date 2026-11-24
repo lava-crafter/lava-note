@@ -28,6 +28,14 @@ class RecentNotesTest {
         assertEquals((30L downTo 11L).toList(), recentNotesInOpenOrder(emptyList(), created).map(NoteEntity::id))
     }
 
+    @Test fun deadHistoryIdsDoNotUseUpVisibleSlots() {
+        // Ten recently opened notes were then deleted; the 20 opened before them still fill Recent.
+        val history = (130L downTo 101L).toList()
+        val alive = (101L..120L).map { note(it) } + (1L..5L).map { note(it) }
+        val result = recentNotesInOpenOrder(history, alive)
+        assertEquals((120L downTo 101L).toList(), result.map(NoteEntity::id))
+    }
+
     @Test fun resultIsBoundedByTheLimit() {
         val candidates = (1L..15L).map { note(it) } + (81L..100L).map { note(it) }
         val result = recentNotesInOpenOrder((15L downTo 1L).toList(), candidates)

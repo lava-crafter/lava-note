@@ -77,20 +77,20 @@ class RecentNotesPersistenceDeviceTest {
 class RecentNotesProcessRecoveryDeviceTest {
     @Test fun prepareHistory() = runBlocking {
         withTestPreferences { _, preferences ->
-        (101L..125L).forEach { preferences.recordNoteOpened(it) }
+        (101L..225L).forEach { preferences.recordNoteOpened(it) }
         preferences.recordNoteOpened(110)
         preferences.recordNoteOpened(105)
-        assertEquals(listOf(105L, 110L, 125L, 124L, 123L), preferences.recentOpenedNoteIds.first().take(5))
-        assertEquals(20, preferences.recentOpenedNoteIds.first().size)
+        assertEquals(listOf(105L, 110L, 225L, 224L, 223L), preferences.recentOpenedNoteIds.first().take(5))
+        assertEquals(RECENT_OPENED_HISTORY_LIMIT, preferences.recentOpenedNoteIds.first().size)
         }
     }
     @Test fun recoverHistory() = runBlocking {
         withTestPreferences { _, preferences ->
         val ids = preferences.recentOpenedNoteIds.first()
-        assertEquals(listOf(105L, 110L, 125L, 124L, 123L), ids.take(5))
-        assertEquals(20, ids.size)
-        val model = NoteBrowserModel(emptyList(), listOf(BrowserNote("110", "Still exists", null), BrowserNote("124", "Another", null)))
-        assertEquals(listOf("110", "124"), model.recent(ids).map { it.id })
+        assertEquals(listOf(105L, 110L, 225L, 224L, 223L), ids.take(5))
+        assertEquals(RECENT_OPENED_HISTORY_LIMIT, ids.size)
+        val model = NoteBrowserModel(emptyList(), listOf(BrowserNote("110", "Still exists", null), BrowserNote("224", "Another", null)))
+        assertEquals(listOf("110", "224"), model.recent(ids).map { it.id })
         }
     }
 }

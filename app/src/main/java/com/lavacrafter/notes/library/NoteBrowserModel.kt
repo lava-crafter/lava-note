@@ -30,4 +30,4 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
 }
 
 internal fun updatedRecentNoteIds(ids: List<Long>, noteId: Long): List<Long> =
-    (listOf(noteId) + ids).filter { it > 0 }.distinct().take(20)
+    (listOf(noteId) + ids).filter { it > 0 }.distinct().take(RECENT_OPENED_HISTORY_LIMIT)
