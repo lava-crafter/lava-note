@@ -23,6 +23,10 @@ class NoteBrowserModelTest {
         })
         assertEquals(listOf("1", "2", "10", "第2章", "第10章"), numbered.notes.map { it.title })
     }
+    @Test fun identicalTitlesFallBackToNumericIdOrder() {
+        val same = NoteBrowserModel(emptyList(), listOf("10", "9", "2").map { BrowserNote(it, "Untitled", null) })
+        assertEquals(listOf("2", "9", "10"), same.notes.map { it.id })
+    }
     @Test fun unavailableLocationsAreExcludedIncludingDeletedAncestors() {
         assertEquals(setOf("1", "2", "3"), model.notes.map { it.id }.toSet())
         assertEquals(listOf(1L, 2L, 3L), model.tree.map { it.folder.id })

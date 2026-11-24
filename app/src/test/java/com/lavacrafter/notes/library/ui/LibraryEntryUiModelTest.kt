@@ -49,6 +49,16 @@ class LibraryEntryUiModelTest {
     }
 
     @Test
+    fun nameSortKeepsTheRepositoryOrderForIdenticalTitles() {
+        val untitled = listOf(12L, 10L, 9L, 2L).map { noteEntry(id = it, title = "Untitled", createdAt = it) }
+
+        assertEquals(
+            listOf("note:12", "note:10", "note:9", "note:2"),
+            untitled.filteredAndSorted(query = "", sort = LibrarySort.NAME).map(LibraryEntryUiModel::id),
+        )
+    }
+
+    @Test
     fun blankOrWhitespaceQueryReturnsTheCurrentScopeBeforeSorting() {
         assertEquals(
             entries.filteredAndSorted(query = "", sort = LibrarySort.NAME),

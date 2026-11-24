@@ -45,6 +45,16 @@ class NaturalNameOrderTest {
     }
 
     @Test
+    fun fullWidthDigitsCompareByValueAndMixWithAscii() {
+        assertEquals(
+            listOf("第２章", "第3章", "第１０章", "第1１章"),
+            listOf("第１０章", "第1１章", "第3章", "第２章").sortedWith(NaturalNameOrder),
+        )
+        assertTrue(NaturalNameOrder.compare("2", "２") < 0)
+        assertTrue(NaturalNameOrder.compare("２", "02") < 0)
+    }
+
+    @Test
     fun lettersIgnoreCaseAndNumbersStillCompareByValue() {
         assertEquals(listOf("a2", "A10", "b1"), listOf("b1", "A10", "a2").sortedWith(NaturalNameOrder))
         assertEquals(
@@ -80,7 +90,7 @@ class NaturalNameOrderTest {
     @Test
     fun orderIsTotalAndSortingIsDeterministic() {
         val random = Random(163)
-        val alphabet = listOf("0", "1", "2", "9", "10", "00", "a", "A", "b", "-", " ", ".", "第", "章", "_")
+        val alphabet = listOf("0", "1", "2", "9", "10", "00", "０", "２", "１０", "a", "A", "b", "-", " ", ".", "第", "章", "_", "～")
         val names = List(120) { List(random.nextInt(0, 5)) { alphabet.random(random) }.joinToString("") }
 
         for (a in names) {

@@ -31,8 +31,8 @@ internal fun List<LibraryEntryUiModel>.filteredAndSorted(
     val matching = filter { it.title.contains(query.trim(), ignoreCase = true) }
     return when (sort) {
         LibrarySort.NAME -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
-            .thenBy(NaturalNameOrder) { it.title }
-            .thenBy { it.id })
+            // Stable sort: only identical titles tie, and those keep the repository order.
+            .thenBy(NaturalNameOrder) { it.title })
         LibrarySort.CREATED -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
             .thenByDescending { it.createdAt ?: Long.MIN_VALUE })
     }

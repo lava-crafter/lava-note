@@ -17,8 +17,9 @@ limitations under the License.
 */
 
 /**
- * Case-insensitive "natural" name order: runs of ASCII digits compare by numeric value, so
- * `2` sorts before `10` and `第2章` before `第10章` (#163).
+ * Case-insensitive "natural" name order: runs of digits compare by numeric value, so
+ * `2` sorts before `10` and `第2章` before `第10章` (#163). ASCII and full-width digits
+ * (`０`–`９`, common with CJK input) both count and may be mixed within one run.
  *
  * Digit runs are compared by length after stripping leading zeros, then digit by digit, so
  * arbitrarily long numbers never overflow. Everything else compares like
@@ -32,28 +33,30 @@ internal object NaturalNameOrder : Comparator<String> {
         var j = 0
         var leadingZeroTieBreak = 0
         while (i < a.length && j < b.length) {
-            if (a[i].isAsciiDigit() && b[j].isAsciiDigit()) {
+            if (a[i].isNameDigit() && b[j].isNameDigit()) {
                 val aStart = i
                 val bStart = j
-                while (i < a.length && a[i].isAsciiDigit()) i++
-                while (j < b.length && b[j].isAsciiDigit()) j++
+                while (i < a.length && a[i].isNameDigit()) i++
+                while (j < b.length && b[j].isNameDigit()) j++
                 // Keep at least one digit so "0" and "000" both compare as the value 0.
                 var aSignificant = aStart
-                while (aSignificant < i - 1 && a[aSignificant] == '0') aSignificant++
+                while (aSignificant < i - 1 && a[aSignificant].digitValue() == 0) aSignificant++
                 var bSignificant = bStart
-                while (bSignificant < j - 1 && b[bSignificant] == '0') bSignificant++
+                while (bSignificant < j - 1 && b[bSignificant].digitValue() == 0) bSignificant++
                 val aLength = i - aSignificant
                 val bLength = j - bSignificant
                 if (aLength != bLength) return aLength.compareTo(bLength)
                 for (k in 0 until aLength) {
-                    val digit = a[aSignificant + k].compareTo(b[bSignificant + k])
+                    val digit = a[aSignificant + k].digitValue().compareTo(b[bSignificant + k].digitValue())
                     if (digit != 0) return digit
                 }
                 if (leadingZeroTieBreak == 0) {
                     leadingZeroTieBreak = (aSignificant - aStart).compareTo(bSignificant - bStart)
                 }
             } else {
-                val char = compareIgnoreCase(a[i], b[j])
+                // At most one side is a digit here. Comparing it as its ASCII form keeps every digit
+                // on the same side of every other character, which keeps the order transitive.
+                val char = compareIgnoreCase(a[i].asciiDigitOrSelf(), b[j].asciiDigitOrSelf())
                 if (char != 0) return char
                 i++
                 j++
@@ -67,7 +70,11 @@ internal object NaturalNameOrder : Comparator<String> {
         return a.compareTo(b)
     }
 
-    private fun Char.isAsciiDigit(): Boolean = this in '0'..'9'
+    private fun Char.isNameDigit(): Boolean = this in '0'..'9' || this in '０'..'９'
+
+    private fun Char.digitValue(): Int = if (this in '０'..'９') this - '０' else this - '0'
+
+    private fun Char.asciiDigitOrSelf(): Char = if (this in '０'..'９') '0' + (this - '０') else this
 
     /** Same per-character rule as [String.CASE_INSENSITIVE_ORDER]. */
     private fun compareIgnoreCase(a: Char, b: Char): Int {
