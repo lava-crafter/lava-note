@@ -142,19 +142,20 @@ private fun template(label: String, template: MathTemplate, description: Int) = 
 
 private fun pageRows(page: MathKeypadPage): List<List<KeySpec>> = when (page) {
     MathKeypadPage.NUMBERS -> listOf(
-        listOf(type("x", italic = true), type("y", italic = true), template("x²", MathTemplate.POWER, R.string.math_template_power),
-            template("√", MathTemplate.SQRT, R.string.math_template_sqrt), type("7"), type("8"), type("9"),
+        listOf(type("x", italic = true), type("y", italic = true), template("x²", MathTemplate.SQUARE, R.string.math_template_square),
+            template("xⁿ", MathTemplate.POWER, R.string.math_template_power), type("7"), type("8"), type("9"),
             template("÷", MathTemplate.FRACTION, R.string.math_template_fraction)),
-        listOf(type("("), type(")", id = "close"), type("<", id = "lt"), type(">", id = "gt"), type("4"), type("5"), type("6"), type("×", "*", "times")),
-        listOf(template("|a|", MathTemplate.ABS, R.string.math_template_abs), type(",", id = "comma"), type("≤", id = "le"), type("≥", id = "ge"),
+        listOf(type("("), type(")", id = "close"), template("√", MathTemplate.SQRT, R.string.math_template_sqrt),
+            template("|a|", MathTemplate.ABS, R.string.math_template_abs), type("4"), type("5"), type("6"), type("×", "*", "times")),
+        listOf(type("<", id = "lt"), type(">", id = "gt"), type("≤", id = "le"), type("≥", id = "ge"),
             type("1"), type("2"), type("3"), type("−", "-", "minus")),
-        listOf(type("π", id = "pi"), type("θ", id = "theta", italic = true), type("t", italic = true), type("e", italic = true),
+        listOf(type("π", id = "pi"), type("e", italic = true), type("θ", id = "theta", italic = true), type(",", id = "comma"),
             type("0"), type(".", id = "dot"), type("=", id = "equals"), type("+", id = "plus")),
     )
     MathKeypadPage.FUNCTIONS -> listOf(
         listOf(function("sin"), function("cos"), function("tan"), function("sec"), function("csc"), function("cot")),
         listOf(function("asin"), function("acos"), function("atan"), function("sinh"), function("cosh"), function("tanh")),
-        listOf(function("ln"), function("log"), template("logₐ", MathTemplate.LOG_BASE, R.string.math_template_log_base), function("exp"),
+        listOf(function("ln"), KeySpec("log", MathKey.Insert(MathTemplate.LOG10), "log", description = R.string.math_template_log10), template("logₐ", MathTemplate.LOG_BASE, R.string.math_template_log_base), function("exp"),
             template("√", MathTemplate.SQRT, R.string.math_template_sqrt), template("ⁿ√", MathTemplate.NTH_ROOT, R.string.math_template_nth_root)),
         listOf(template("|a|", MathTemplate.ABS, R.string.math_template_abs), function("floor"), function("ceil"), function("round"), function("min"), function("max")),
     )
@@ -163,7 +164,7 @@ private fun pageRows(page: MathKeypadPage): List<List<KeySpec>> = when (page) {
         "asdfghjkl".map { type(it.toString(), italic = true) },
         "zxcvbnm".map { type(it.toString(), italic = true) } + listOf(type("θ", id = "theta", italic = true), type("π", id = "pi")),
         listOf(type("(" ), type(")", id = "close"), type(",", id = "comma"), type("=", id = "equals"), type("+", id = "plus"), type("−", "-", "minus"),
-            type("×", "*", "times"), template("x²", MathTemplate.POWER, R.string.math_template_power)),
+            type("×", "*", "times"), template("x²", MathTemplate.SQUARE, R.string.math_template_square)),
     )
     MathKeypadPage.TEMPLATES -> listOf(
         listOf(template("a/b", MathTemplate.FRACTION, R.string.math_template_fraction), template("xⁿ", MathTemplate.POWER, R.string.math_template_power),

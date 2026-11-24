@@ -9,7 +9,11 @@ data class MathCursor(val path: List<MathSlotRef>, val offset: Int) {
 }
 
 /** What the toolbox and keyboard insert as one unit. */
-enum class MathTemplate { FRACTION, POWER, SQRT, NTH_ROOT, ABS, PAREN, LOG_BASE, SUM, CASES }
+enum class MathTemplate { FRACTION, POWER, SQRT, NTH_ROOT, ABS, PAREN, LOG_BASE, SUM, CASES,
+    /** P8-4: `^{2}` on the operand before the caret, the caret after it. */
+    SQUARE,
+    /** P8-4: `\log_{10}(…)`, the caret in the argument (the dialect reads a bare `\log` as ln). */
+    LOG10 }
 
 /**
  * P7-D1: the formula with its caret, and the editing operations of the native math field. Every
@@ -28,10 +32,10 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
      */
     fun type(key: String): MathEditState = when (key) {
         "(" -> functionBeforeCursor() ?: insert(MathParen(MathRow.Empty))
-        ")" -> closeGroup { node, slot -> node is MathParen || node is MathFunctionCall || (node is MathLog && slot == 1) } ?: this
+        ")" -> closeGroup { node, slot -> node is MathParen || node is MathFunctionCall || (node is MathLog && slot == 1) } ?: wrapBeforeCursor()
         "|" -> closeGroup { node, _ -> node is MathAbs } ?: insert(MathAbs(MathRow.Empty))
         "/" -> fraction()
-        "^" -> insert(MathPower(MathRow.Empty))
+        "^" -> power(MathRow.Empty)
         "*" -> insert(MathGlyph(MathGlyph.CDOT))
         "≤", "<=" -> insert(MathGlyph("\\le"))
         "≥", ">=" -> insert(MathGlyph("\\ge"))
@@ -52,7 +56,9 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
 
     fun template(template: MathTemplate): MathEditState = when (template) {
         MathTemplate.FRACTION -> fraction()
-        MathTemplate.POWER -> insert(MathPower(MathRow.Empty))
+        MathTemplate.POWER -> power(MathRow.Empty)
+        MathTemplate.SQUARE -> power(MathRow(listOf(MathGlyph("2"))))
+        MathTemplate.LOG10 -> insert(MathLog(Ten, MathRow.Empty), slot = 1)
         MathTemplate.SQRT -> insert(MathRoot(null, MathRow.Empty))
         MathTemplate.NTH_ROOT -> insert(MathRoot(MathRow.Empty, MathRow.Empty))
         MathTemplate.ABS -> insert(MathAbs(MathRow.Empty))
@@ -151,15 +157,24 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         return copy(cursor = MathCursor(parentPath, ref.node + 1))
     }
 
-    /** Up/down between a fraction's parts, a sum's bounds and a piecewise function's rows. */
+    /**
+     * Up/down: between a fraction's parts, a sum's bounds and body, a piecewise function's rows, a root's
+     * index and radicand, a logarithm's base and argument, and a power's base and exponent. Beside a
+     * fraction or a power (outside any of these), up/down go into the numerator/exponent or denominator.
+     */
     fun moveVertical(down: Boolean): MathEditState {
         for (depth in cursor.path.indices.reversed()) {
             val parentPath = cursor.path.subList(0, depth)
             val ref = cursor.path[depth]
             val target = when (val node = row(parentPath).nodes[ref.node]) {
                 is MathFraction -> if (down && ref.slot == 0) 1 else if (!down && ref.slot == 1) 0 else null
-                is MathSum -> if (down && ref.slot == 1) 0 else if (!down && ref.slot == 0) 1 else null
+                // Slots: lower bound, upper bound, body.
+                is MathSum -> when (ref.slot) { 0 -> if (!down) 2 else null; 1 -> if (down) 2 else null; else -> if (down) 0 else 1 }
                 is MathCases -> (ref.slot + if (down) 2 else -2).takeIf { it in node.slots.indices }
+                // Slots: index, radicand.
+                is MathRoot -> if (node.index == null) null else if (!down && ref.slot == 1) 0 else if (down && ref.slot == 0) 1 else null
+                // Slots: base (lowered), argument.
+                is MathLog -> if (down && ref.slot == 1) 0 else if (!down && ref.slot == 0) 1 else null
                 is MathPower -> if (down) return copy(cursor = MathCursor(parentPath, ref.node + 1)) else null
                 else -> null
             } ?: continue
@@ -167,6 +182,21 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
             val offset = if (depth == cursor.path.lastIndex) cursor.offset else row(cursor.path.subList(0, depth + 1)).nodes.size
             return copy(cursor = MathCursor(targetPath, offset.coerceAtMost(row(targetPath).nodes.size)))
         }
+        // Beside a structure in the caret's own row: into it.
+        val nodes = row().nodes
+        val after = nodes.getOrNull(cursor.offset)
+        val before = nodes.getOrNull(cursor.offset - 1)
+        fun enter(index: Int, slot: Int, atEnd: Boolean): MathEditState {
+            val path = cursor.path + MathSlotRef(index, slot)
+            return copy(cursor = MathCursor(path, if (atEnd) row(path).nodes.size else 0))
+        }
+        if (!down) {
+            if (after is MathPower) return enter(cursor.offset, 0, atEnd = false)
+            if (before is MathPower) return enter(cursor.offset - 1, 0, atEnd = true)
+            if (nodes.getOrNull(cursor.offset + 1) is MathPower) return enter(cursor.offset + 1, 0, atEnd = false)
+        }
+        val fraction = when { after is MathFraction -> cursor.offset; before is MathFraction -> cursor.offset - 1; else -> null }
+        if (fraction != null) return enter(fraction, if (down) 1 else 0, atEnd = fraction < cursor.offset)
         return this
     }
 
@@ -182,6 +212,30 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         val inserted = replaceRow(cursor.path, MathRow(nodes), cursor.offset + 1)
         if (node.slots.isEmpty()) return inserted
         return inserted.copy(cursor = MathCursor(cursor.path + MathSlotRef(cursor.offset, slot), node.slots[slot].nodes.size))
+    }
+
+    /**
+     * An exponent on the operand before the caret; with none (at the start or after an operator) an
+     * empty bracket becomes the base and takes the caret. A filled [exponent] (x²) leaves the caret after it.
+     */
+    private fun power(exponent: MathRow): MathEditState {
+        val previous = row().nodes.getOrNull(cursor.offset - 1)
+        val hasBase = previous != null && !(previous is MathGlyph && (previous.isOperator || previous.isText)) && previous !is MathCases
+        if (!hasBase) {
+            val at = cursor.offset
+            val nodes = row().nodes.toMutableList().apply { add(at, MathParen(MathRow.Empty)); add(at + 1, MathPower(exponent)) }
+            return replaceRow(cursor.path, MathRow(nodes), at).copy(cursor = MathCursor(cursor.path + MathSlotRef(at, 0), 0))
+        }
+        val inserted = insert(MathPower(exponent))
+        return if (exponent.isEmpty) inserted else inserted.copy(cursor = MathCursor(cursor.path, cursor.offset + 1))
+    }
+
+    /** `)` outside any bracket: the row before the caret in brackets (an empty pair at the start). */
+    private fun wrapBeforeCursor(): MathEditState {
+        if (cursor.offset == 0) return insert(MathParen(MathRow.Empty))
+        val nodes = row().nodes
+        val wrapped = MathParen(MathRow(nodes.subList(0, cursor.offset)))
+        return replaceRow(cursor.path, MathRow(listOf(wrapped) + nodes.subList(cursor.offset, nodes.size)), 1)
     }
 
     /** `/` takes the operand before the caret as the numerator (as far back as the last operator). */
@@ -217,11 +271,14 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         val node: MathNode = when (name) {
             "sqrt" -> MathRoot(null, MathRow.Empty)
             "abs" -> MathAbs(MathRow.Empty)
+            // P8-4: typed `log(` is the common logarithm, as the log key gives.
+            "log" -> MathLog(Ten, MathRow.Empty)
             else -> MathFunctionCall(name, MathRow.Empty)
         }
         val row = row()
         val nodes = row.nodes.subList(0, start) + node + row.nodes.subList(cursor.offset, row.nodes.size)
-        return replaceRow(cursor.path, MathRow(nodes), start + 1).copy(cursor = MathCursor(cursor.path + MathSlotRef(start, 0), 0))
+        val slot = if (node is MathLog) 1 else 0
+        return replaceRow(cursor.path, MathRow(nodes), start + 1).copy(cursor = MathCursor(cursor.path + MathSlotRef(start, slot), 0))
     }
 
     private fun constantBeforeCursor(): MathEditState? {
@@ -264,6 +321,7 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
 
     companion object {
         val Empty = MathEditState(MathRow.Empty, MathCursor.Start)
+        private val Ten = MathRow(listOf(MathGlyph("1"), MathGlyph("0")))
 
         /** The stored text as a formula with the caret at its end; null when it must be edited as raw text. */
         fun fromText(raw: String): MathEditState? = MathFormulaParser.parse(raw)?.let { MathEditState(it, MathCursor(emptyList(), it.nodes.size)) }

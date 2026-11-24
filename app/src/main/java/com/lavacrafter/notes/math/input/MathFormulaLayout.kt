@@ -21,11 +21,12 @@ sealed interface MathDrawOp {
     data class Placeholder(val left: Float, val top: Float, val right: Float, val bottom: Float) : MathDrawOp
 }
 
-/** Where a row sits: its caret gaps (one per offset), vertical extent and the baseline. */
-data class MathRowGeometry(val path: List<MathSlotRef>, val gaps: List<Float>, val baseline: Float, val top: Float, val bottom: Float) {
-    val left get() = gaps.first()
-    val right get() = gaps.last()
-}
+/**
+ * Where a row sits: its caret gaps (one per offset), vertical extent and the baseline; [left]/[right]
+ * span its box (an empty slot's placeholder is wider than its single gap).
+ */
+data class MathRowGeometry(val path: List<MathSlotRef>, val gaps: List<Float>, val baseline: Float, val top: Float, val bottom: Float,
+    val left: Float = gaps.first(), val right: Float = gaps.last())
 
 /** A caret: a vertical bar at [x] from [top] to [bottom]. */
 data class MathCaret(val x: Float, val top: Float, val bottom: Float)
@@ -97,10 +98,12 @@ class MathFormulaLayout private constructor(
             if (row.isEmpty) {
                 val w = if (placeholder) size * .62f else size * .08f
                 val a = metrics.ascent(size) * .82f; val d = metrics.descent(size) * .4f
-                return Box(w, a, d) { x, baseline, ops, rows ->
+                // P8-4: the box is as tall as the caret it holds (a line); it was the placeholder's height,
+                // so a caret in an empty slot at a formula's top or bottom stuck out and was clipped.
+                return Box(w, metrics.ascent(size), metrics.descent(size)) { x, baseline, ops, rows ->
                     if (placeholder) ops += MathDrawOp.Placeholder(x + size * .06f, baseline - a, x + w - size * .06f, baseline + d)
                     // An empty slot has one gap; the caret sits in the middle of its box.
-                    rows[path] = MathRowGeometry(path, listOf(x + w / 2), baseline, baseline - metrics.ascent(size), baseline + metrics.descent(size))
+                    rows[path] = MathRowGeometry(path, listOf(x + w / 2), baseline, baseline - metrics.ascent(size), baseline + metrics.descent(size), x, x + w)
                 }
             }
             val boxes = ArrayList<Box>(row.nodes.size)

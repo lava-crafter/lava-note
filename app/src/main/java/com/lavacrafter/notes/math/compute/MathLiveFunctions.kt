@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.*
 
 /** One function graph ([query]) or, P7-B4, one curve ([curve]) to prepare for a view. */
-internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val query: MathGraphQuery?, val curve: MathCurveQuery? = null) {
+internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val query: MathGraphQuery?, val curve: MathCurveQuery? = null,
+    /** P8-4: the sample spacing the view asks for (content units) before the grid rounds it to a power of two. */
+    val spacing: Double = Double.NaN) {
     init { require((query == null) != (curve == null)) }
     val viewport: RectF get() = if (curve != null) RectF(curve.minX.toFloat(), curve.minY.toFloat(), curve.maxX.toFloat(), curve.maxY.toFloat())
         else if (query == null) RectF() else if (key.orientation == GraphOrientation.Y_OF_X)
@@ -45,7 +47,8 @@ internal fun functionDemands(widgets: List<MathWidget>, visibleDocumentRect: Rec
             if (viewport.width() <= 0 || viewport.height() <= 0) emptyList() else
                 widget.geoObjects.mapNotNull { shape ->
                     when (shape) {
-                        is GeoObject.FunctionGraph -> MathFunctionDemand(widget.functionGeometryKey(shape), widget.functionQuery(shape, 0, viewport, scale))
+                        is GeoObject.FunctionGraph -> MathFunctionDemand(widget.functionGeometryKey(shape), widget.functionQuery(shape, 0, viewport, scale),
+                            spacing = widget.sampleSpacing(shape, scale))
                         is GeoObject.Curve -> MathFunctionDemand(widget.curveGeometryKey(shape), null, widget.curveQuery(shape, 0, viewport, scale))
                         else -> null
                     }
@@ -99,7 +102,10 @@ internal fun List<MathFunctionDemand>.covers(visible: List<MathFunctionDemand>):
                 val a = prepared.query; val b = needed.query
                 a.copy(minAxis = 0.0, maxAxis = 0.0, minValue = 0.0, maxValue = 0.0, sampleCount = 2) ==
                     b.copy(minAxis = 0.0, maxAxis = 0.0, minValue = 0.0, maxValue = 0.0, sampleCount = 2) &&
-                    similar((a.sampleCount - 1) / (a.maxAxis - a.minAxis), (b.sampleCount - 1) / (b.maxAxis - b.minAxis))
+                    if (needed.spacing.isNaN()) similar((a.sampleCount - 1) / (a.maxAxis - a.minAxis), (b.sampleCount - 1) / (b.maxAxis - b.minAxis))
+                    // The prepared grid's step against the spacing the view asks for: kept unless it is too coarse
+                    // or much finer than needed, so a zoom across a power of two does not re-sample at once.
+                    else ((a.maxAxis - a.minAxis) / (a.sampleCount - 1) / needed.spacing).let { ratio -> ratio in 1 / GRID_TOLERANCE..GRID_TOLERANCE }
             }
             prepared.curve != null && needed.curve != null -> {
                 val a = prepared.curve; val b = needed.curve
@@ -112,6 +118,8 @@ internal fun List<MathFunctionDemand>.covers(visible: List<MathFunctionDemand>):
 }
 
 private const val ZOOM_TOLERANCE = 1.3
+/** A grid step is within √2 of the asked spacing when prepared; it serves until 20% beyond that. */
+private val GRID_TOLERANCE = kotlin.math.sqrt(2.0) * 1.2
 private fun similar(a: Double, b: Double) = a > 0 && b > 0 && a / b in (1 / ZOOM_TOLERANCE)..ZOOM_TOLERANCE
 
 @Composable
@@ -123,15 +131,21 @@ internal fun rememberMathPreparedFunctions(widgets: List<MathWidget>, viewport: 
     var completed by remember { mutableStateOf<Pair<List<MathFunctionDemand>, MathPreparedFunctions>?>(null) }
     var failed by remember { mutableStateOf<List<MathFunctionDemand>?>(null) }
     val wanted = functionDemands(shown, viewport, zoom)
-    // Panning within the prepared margin, or zooming a little, keeps the prepared geometry.
-    val demands = completed?.first?.takeIf { viewport != null && it.covers(functionDemands(shown, viewport, zoom, margin = 0f)) } ?: wanted
-    val latest = rememberUpdatedState(demands)
+    // What the view needs (no margin): prepared geometry covering it is kept while panning within the
+    // prepared margin or zooming a little.
+    val visible = if (viewport == null) null else functionDemands(shown, viewport, zoom, margin = 0f)
+    val demands = completed?.first?.takeIf { visible != null && it.covers(visible) } ?: wanted
+    // P8-4: the flow sees what the view wants and needs, never the reused demands. Fed with those, two
+    // earlier preparations that both covered the view were prepared in turn forever (each finishing made
+    // the other the conflated next one), so a still page re-sampled its functions several times a second.
+    val latest = rememberUpdatedState(wanted to visible)
     LaunchedEffect(preparer) {
         // Conflated rather than restarted: during a long pan or pinch each preparation finishes and the
         // next one is for the view at that time, so geometry keeps up instead of waiting for the gesture to end.
-        snapshotFlow { latest.value }.distinctUntilChanged().conflate().collect { next ->
+        snapshotFlow { latest.value }.distinctUntilChanged().conflate().collect { (next, needed) ->
             if (next.isEmpty()) { completed = next to MathPreparedFunctions.Empty; failed = null; return@collect }
-            if (completed?.first == next) return@collect
+            val done = completed?.first
+            if (done == next || (done != null && needed != null && done.covers(needed))) return@collect
             delay(40)
             try {
                 val functions = preparer.prepareDemands(next, isolateFailures = true)

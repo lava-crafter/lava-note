@@ -34,6 +34,8 @@ class MathFormulaDialectGoldenTest {
         "abs_nested" to "{abs}x-{abs}x-2",
         "abs_bars" to "|x|+1",
         "log_base" to "{log_}2{>}x+1",
+        // P8-4: the log key (and typed log( ) is the common logarithm.
+        "log10" to "log(x",
         "ln" to "ln(x",
         "sum" to "{sum}5{>}nx",
         "exp" to "e^x",
@@ -75,6 +77,7 @@ class MathFormulaDialectGoldenTest {
                     "root" -> state.template(MathTemplate.NTH_ROOT)
                     "abs" -> state.template(MathTemplate.ABS)
                     "log_" -> state.template(MathTemplate.LOG_BASE)
+                    "log10" -> state.template(MathTemplate.LOG10)
                     "sum" -> state.template(MathTemplate.SUM)
                     "cases" -> state.template(MathTemplate.CASES)
                     else -> state.function(key)

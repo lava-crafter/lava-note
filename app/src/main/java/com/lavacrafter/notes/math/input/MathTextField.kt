@@ -159,7 +159,9 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                 apply(if (placed != null) moved.copy(cursor = placed) else moved)
             }
             MathKey.Backspace -> apply(state.backspace())
-            MathKey.Enter -> state.newCasesRow()?.let(::apply) ?: focusManager.clearFocus()
+            // P8-4: outside a piecewise function, on to the next field; the keypad closes only after the last.
+            MathKey.Enter -> state.newCasesRow()?.let(::apply)
+                ?: run { if (!focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) focusManager.clearFocus() }
             MathKey.Raw -> { session.raw = true; session.focusOnShow = true }
             MathKey.Hide -> focusManager.clearFocus()
         }
@@ -214,8 +216,18 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                         if (x - margin < scroll.value) scroll.animateScrollTo((x - margin).toInt().coerceAtLeast(0))
                         else if (x + margin > scroll.value + viewport) scroll.animateScrollTo((x + margin - viewport).toInt())
                     }
+                    // P8-4: the caret itself is kept in view (a tall formula can grow under the keypad).
+                    val caretBring = remember { BringIntoViewRequester() }
+                    LaunchedEffect(caret, focused) {
+                        if (!focused || caret == null) return@LaunchedEffect
+                        delay(40)
+                        val margin = with(density) { 12.dp.toPx() }
+                        caretBring.bringIntoView(androidx.compose.ui.geometry.Rect(padX + caret.x - margin, baseline + caret.top - margin,
+                            padX + caret.x + margin, baseline + caret.bottom + margin))
+                    }
                     Box(Modifier.horizontalScroll(scroll, enabled = layout.width + padX * 2 > viewport)) {
                         Canvas(Modifier
+                            .bringIntoViewRequester(caretBring)
                             .width(with(density) { width.toDp() })
                             .height(with(density) { max(height, line).toDp() })
                             .pointerInput(layout, editable) {
@@ -225,6 +237,16 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                                     session.edit?.let { apply(it.copy(cursor = layout.hitTest(tap.x - padX, tap.y - baseline))) }
                                 }
                             }) {
+                            // P8-4: the slot holding the caret is boxed, so the part being edited is always visible.
+                            val active = if (focused) layout.rows[edit.cursor.path]?.takeIf { edit.cursor.path.isNotEmpty() } else null
+                            if (active != null) {
+                                val pad = 2.dp.toPx()
+                                val topLeft = Offset(padX + active.left - pad, baseline + active.top - pad / 2)
+                                val size = androidx.compose.ui.geometry.Size(active.right - active.left + pad * 2, active.bottom - active.top + pad)
+                                val corner = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
+                                drawRoundRect(colors.primary.copy(alpha = .10f), topLeft, size, corner)
+                                drawRoundRect(colors.primary.copy(alpha = .6f), topLeft, size, corner, style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
+                            }
                             drawIntoCanvas { layout.draw(it.nativeCanvas, padX, baseline, metrics,
                                 (if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)).toArgb(), colors.onSurfaceVariant.toArgb()) }
                             if (focused && caretOn && caret != null) {

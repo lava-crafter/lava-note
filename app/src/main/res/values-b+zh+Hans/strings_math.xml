@@ -223,6 +223,8 @@
     <string name="math_keypad_formula">按公式编辑</string>
     <string name="math_template_fraction">分数</string>
     <string name="math_template_power">幂</string>
+    <string name="math_template_square">平方</string>
+    <string name="math_template_log10">常用对数（以10为底）</string>
     <string name="math_template_sqrt">平方根</string>
     <string name="math_template_nth_root">n次方根</string>
     <string name="math_template_abs">绝对值</string>

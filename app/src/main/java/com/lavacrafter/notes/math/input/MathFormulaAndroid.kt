@@ -40,8 +40,9 @@ fun MathFormulaLayout.draw(canvas: Canvas, x: Float, baseline: Float, metrics: P
             canvas.drawPath(path, paint)
         }
         is MathDrawOp.Placeholder -> {
+            // P8-4: heavier than a hairline, so an empty slot is easy to see.
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1f
+            paint.strokeWidth = maxOf(1.5f, (op.bottom - op.top) * .07f)
             paint.color = mutedColor
             canvas.drawRect(x + op.left, baseline + op.top, x + op.right, baseline + op.bottom, paint)
         }

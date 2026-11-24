@@ -468,6 +468,18 @@ class MathE2eDriver(
         } finally { screen.recycle() }
     }
 
+    /** P8-4: the labels every shown math overlay drew in its last frame, with their boxes on screen. */
+    fun drawnLabelBoxesOnScreen(): List<Pair<String, RectF>> {
+        var result = emptyList<Pair<String, RectF>>()
+        instrumentation.runOnMainSync {
+            result = views(compose.activity.window.decorView, MathOverlayView::class.java).filter { it.isShown && it.width > 0 }.flatMap { overlay ->
+                val location = IntArray(2).also(overlay::getLocationOnScreen)
+                overlay.drawnLabelBoxes.map { (text, box) -> text to RectF(box).apply { offset(location[0].toFloat(), location[1].toFloat()) } }
+            }
+        }
+        return result
+    }
+
     fun shownCanvasCount(): Int { var n = 0; instrumentation.runOnMainSync { n = canvasViews().size }; return n }
 
     /** On-screen bounds of a math widget drawn on the canvas of the [pane]-th pane from the top. */

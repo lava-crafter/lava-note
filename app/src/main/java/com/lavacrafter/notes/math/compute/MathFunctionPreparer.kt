@@ -11,7 +11,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -125,6 +124,7 @@ internal class MathFunctionPreparer(
                 } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel
                 } catch (error: Exception) {
                     if (!isolateFailures || (error.message ?: "").startsWith("Math engine changed")) throw error
+                    android.util.Log.w("MathFunctionPreparer", "not prepared: ${demand.key}", error)
                     failures++
                 }
             }
@@ -158,11 +158,8 @@ internal fun MathWidget.curveQuery(curve: GeoObject.Curve, revision: Long,
 internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: Long,
     viewport: RectF = contentViewportOrDefault(), zoom: Float = 1f): MathGraphQuery {
     val horizontal = graph.orientation == GraphOrientation.Y_OF_X
-    val minAxis = (if (horizontal) viewport.left else viewport.top).toDouble()
-    val maxAxis = (if (horizontal) viewport.right else viewport.bottom).toDouble()
-    val spacing = min(graph.sampleSpacingPx, 2f) / (contentToDocumentScale() * zoom).coerceAtLeast(.001f)
-    require(spacing.isFinite() && spacing > 0f)
-    val intervals = ceil((maxAxis - minAxis) / spacing.coerceIn(.001f, 24f)).toLong().coerceIn(1, 16_383).toInt()
+    val (minAxis, maxAxis, intervals) = alignedSampleGrid((if (horizontal) viewport.left else viewport.top).toDouble(),
+        (if (horizontal) viewport.right else viewport.bottom).toDouble(), sampleSpacing(graph, zoom))
     val domain = if (graph.domainStart != null && graph.domainEnd != null)
         minOf(graph.domainStart, graph.domainEnd) to maxOf(graph.domainStart, graph.domainEnd) else
         (graph.domainStart ?: Double.NaN) to (graph.domainEnd ?: Double.NaN)
@@ -171,3 +168,34 @@ internal fun MathWidget.functionQuery(graph: GeoObject.FunctionGraph, revision: 
         (if (horizontal) viewport.top else viewport.left).toDouble(),
         (if (horizontal) viewport.bottom else viewport.right).toDouble(), domain.first, domain.second, intervals + 1)
 }
+
+/** The sample spacing (content units) a function asks for at document [zoom], before the grid rounds it. */
+internal fun MathWidget.sampleSpacing(graph: GeoObject.FunctionGraph, zoom: Float): Double {
+    val spacing = min(graph.sampleSpacingPx, 2f) / (contentToDocumentScale() * zoom).coerceAtLeast(.001f)
+    require(spacing.isFinite() && spacing > 0f)
+    return spacing.coerceIn(.001f, 24f).toDouble()
+}
+
+/**
+ * P8-4: samples on a grid fixed in content coordinates. The step is the power of two nearest [spacing]
+ * (between spacing/√2 and spacing·√2, so as many samples on average as an exact spacing) and the range is widened to whole multiples of twice the step, so the plugin's uniform base
+ * grid (every other sample) and its bisection points all fall on that grid: a pan keeps every sample's
+ * position, and a zoom changes the grid only when the step halves or doubles. Before, the grid started
+ * at the view's edge and its step followed the zoom, so each preparation sampled other points and an
+ * under-resolved curve changed shape (it jittered). At most [MAX_INTERVALS] intervals (the step grows).
+ */
+internal fun alignedSampleGrid(minAxis: Double, maxAxis: Double, spacing: Double): Triple<Double, Double, Int> {
+    require(maxAxis > minAxis && spacing > 0)
+    var step = Math.scalb(1.0, Math.getExponent(spacing * kotlin.math.sqrt(2.0)))
+    while (true) {
+        val grid = step * 2
+        val low = kotlin.math.floor(minAxis / grid) * grid
+        val high = kotlin.math.ceil(maxAxis / grid) * grid
+        val intervals = Math.round((high - low) / step)
+        if (intervals <= MAX_INTERVALS) return Triple(low, high, intervals.toInt().coerceAtLeast(2))
+        step *= 2
+    }
+}
+
+/** The contract allows 16384 samples; an even count of intervals keeps the base grid on every other sample. */
+private const val MAX_INTERVALS = 16_382L

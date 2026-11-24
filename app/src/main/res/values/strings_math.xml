@@ -223,6 +223,8 @@
     <string name="math_keypad_formula">Edit as formula</string>
     <string name="math_template_fraction">Fraction</string>
     <string name="math_template_power">Power</string>
+    <string name="math_template_square">Square</string>
+    <string name="math_template_log10">Common logarithm (base 10)</string>
     <string name="math_template_sqrt">Square root</string>
     <string name="math_template_nth_root">Nth root</string>
     <string name="math_template_abs">Absolute value</string>

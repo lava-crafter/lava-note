@@ -9,6 +9,8 @@ data class MathCurvePoint(val x: Double, val y: Double, val connected: Boolean)
 class MathComputedGeometry(points: List<MathCurvePoint>) {
     private val points = points.toList()
     val pointCount: Int get() = points.size
+    /** The prepared samples (device tests compare them across preparations). */
+    internal val samples: List<MathCurvePoint> get() = points
     val estimatedBytes: Int get() = points.size * 24 + segments.size * 4 + 256
     private val segments = run {
         val lines = FloatArray((points.size - 1).coerceAtLeast(0) * 4)
@@ -145,10 +147,34 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
         }
     }
 
-    internal fun visiblePoint(viewport: android.graphics.RectF): androidx.compose.ui.geometry.Offset? = points.asSequence()
-        .filter { it.x.isFinite() && it.y.isFinite() && it.x >= viewport.left && it.x <= viewport.right && it.y >= viewport.top && it.y <= viewport.bottom }
-        .minByOrNull { (it.x - viewport.centerX()) * (it.x - viewport.centerX()) + (it.y - viewport.centerY()) * (it.y - viewport.centerY()) }
-        ?.let { androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat()) }
+    /**
+     * Where a label anchors: the point of the drawn curve inside [viewport] nearest its centre. P8-4: on
+     * the drawn segments rather than at the nearest sample, so the label slides along the curve as the
+     * view moves instead of jumping from sample to sample (and with them when the curve is re-sampled).
+     */
+    internal fun visiblePoint(viewport: android.graphics.RectF): androidx.compose.ui.geometry.Offset? {
+        val cx = viewport.centerX().toDouble(); val cy = viewport.centerY().toDouble()
+        fun inside(x: Double, y: Double) = x >= viewport.left && x <= viewport.right && y >= viewport.top && y <= viewport.bottom
+        var bestX = Double.NaN; var bestY = Double.NaN; var best = Double.POSITIVE_INFINITY
+        fun consider(x: Double, y: Double) {
+            if (!inside(x, y)) return
+            val d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+            if (d < best) { best = d; bestX = x; bestY = y }
+        }
+        for (i in points.indices) {
+            val p = points[i]
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
+            consider(p.x, p.y)
+            val q = points.getOrNull(i - 1) ?: continue
+            if (!p.connected || !q.x.isFinite() || !q.y.isFinite()) continue
+            val dx = p.x - q.x; val dy = p.y - q.y
+            val length = dx * dx + dy * dy
+            if (length <= 0) continue
+            val t = (((cx - q.x) * dx + (cy - q.y) * dy) / length).coerceIn(0.0, 1.0)
+            consider(q.x + dx * t, q.y + dy * t)
+        }
+        return if (best.isFinite()) androidx.compose.ui.geometry.Offset(bestX.toFloat(), bestY.toFloat()) else null
+    }
 
     fun hitTest(widget: MathWidget, documentX: Float, documentY: Float, tolerance: Float,
         contentViewport: android.graphics.RectF = widget.contentViewportOrDefault()): Boolean =

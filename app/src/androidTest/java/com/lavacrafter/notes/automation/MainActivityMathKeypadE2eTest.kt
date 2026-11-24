@@ -72,8 +72,9 @@ class MainActivityMathKeypadE2eTest {
         assertFalse("the system keyboard opened for a math field", imeVisible())
         clearDefaultFunction()
 
-        // x² + 1/x + sin(x): power, caret out, fraction with an empty numerator, down into the denominator.
-        listOf("x", "power", "2", "right", "plus", "fraction", "1", "down", "x", "right", "plus").forEach { key(it) }
+        // x² + 1/x + sin(x): x² (P8-4: squares and leaves the caret after it), a fraction with an empty
+        // numerator, down into the denominator.
+        listOf("x", "square", "plus", "fraction", "1", "down", "x", "right", "plus").forEach { key(it) }
         page("functions"); key("sin")
         page("numbers"); key("x")
         val expected = "x^{2}+\\frac{1}{x}+\\sin(x)"
@@ -121,6 +122,41 @@ class MainActivityMathKeypadE2eTest {
         key("hide")
         compose.waitUntil(5_000) { !keypadVisible() }
         assertEquals(piecewise, fieldText())
+    }
+
+    /**
+     * P8-4 (user feedback): log is the common logarithm, x² squares, up enters an exponent, `)` brackets
+     * what is before it, and deep in a formula the caret and the slot being edited stay visible.
+     */
+    @Test fun feedbackKeysAndADeepFormula() = with(driver) {
+        openPage("04")
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        clearDefaultFunction()
+
+        page("functions"); key("log")
+        page("numbers"); key("x"); key("right")
+        waitFieldText("\\log_{10}(x)")
+        key("plus"); key("x"); key("square")
+        waitFieldText("\\log_{10}(x)+x^{2}")
+        // Up from after the power goes into its exponent.
+        key("up"); key("1")
+        waitFieldText("\\log_{10}(x)+x^{21}")
+        key("down"); key("minus"); key("1"); key("close")
+        waitFieldText("(\\log_{10}(x)+x^{21}-1)")
+        screenshot("3-feedback-keys.png")
+
+        // A deep formula: a fraction in a square root in a fraction's numerator, typed into its innermost slot.
+        repeat(20) { key("backspace") }
+        waitFieldText("")
+        key("fraction"); key("sqrt"); key("fraction")
+        screenshot("4-deep-empty.png")
+        key("x"); key("square"); key("down"); key("2")
+        screenshot("5-deep-filled.png")
+        waitFieldText("\\frac{\\sqrt{\\frac{x^{2}}{2}}}{}")
+        key("hide")
     }
 
     @Test fun theCoordinateDialogHasItsOwnKeypad() = with(driver) {

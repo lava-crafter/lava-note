@@ -65,9 +65,10 @@ class MathFormulaEditorTest {
         assertEquals(visited.reversed(), back)
     }
 
-    @Test fun closingKeysLeaveTheirGroupOrDoNothing() {
+    @Test fun closingKeysLeaveTheirGroupOrWrapWhatIsBefore() {
         assertEquals("(x)+1", type("(x)+1").text)
-        assertEquals("x", type("x)").text)
+        // P8-4: outside any bracket, `)` brackets what was typed before it.
+        assertEquals("(x+1)", type("x+1)").text)
         assertEquals("\\abs{x}2", type("|x|2").text)
     }
 

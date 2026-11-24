@@ -131,7 +131,8 @@ internal fun visibleCircleLabelAnchor(circle: GeoObject.Circle, visibleContentRe
 
 /** The content-space part of [visibleDocumentRect] where this widget's labels may be anchored. */
 internal fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
-    val renderOutsideBounds = rendersFunctionOutsideBounds()
+    // P8-4: an embed's labels belong inside the embed, even when its curves may be drawn beyond it.
+    val renderOutsideBounds = rendersFunctionOutsideBounds() && !isEmbedWidget()
     val labelDocumentRect = if (renderOutsideBounds) {
         visibleDocumentRect
     } else {
@@ -218,6 +219,8 @@ class MathOverlayView @JvmOverloads constructor(
         val text: String,
         /** P7-D3: an equation, drawn typeset when the formula model can show it. */
         val equation: Boolean = false,
+        /** P8-4: the screen area the label stays in (an embed's frame); null: the whole view. */
+        val area: RectF? = null,
     )
 
     private val formulaMetrics by lazy { com.lavacrafter.notes.math.input.PaintMathMetrics() }
@@ -227,6 +230,10 @@ class MathOverlayView @JvmOverloads constructor(
     /** The equation labels of the last frame and whether each was typeset (device tests read it). */
     @Volatile internal var drawnEquationLabels: List<Pair<String, Boolean>> = emptyList()
         private set
+    /** Every label of the last frame with its drawn box in view coordinates (device tests read it). */
+    @Volatile internal var drawnLabelBoxes: List<Pair<String, RectF>> = emptyList()
+        private set
+    private val frameLabelBoxes = ArrayList<Pair<String, RectF>>()
 
     private fun formulaLabel(text: String, size: Float): com.lavacrafter.notes.math.input.MathFormulaLayout? {
         if (formulaLabels.size > 64) formulaLabels.clear()
@@ -470,6 +477,7 @@ class MathOverlayView @JvmOverloads constructor(
         outLabels: MutableList<ScreenPointCoordinateLabel>,
     ) {
         val allowTransientLabels = selected && !widget.isEmbedWidget()
+        val first = outLabels.size
         if (widget.measurementDisplayMode.shouldShowPointCoordinates(allowTransientLabels)) {
             collectScreenPointCoordinateLabels(widget, visibleDocumentRect, outLabels)
         }
@@ -478,6 +486,21 @@ class MathOverlayView @JvmOverloads constructor(
             collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
             collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)
         }
+        // P8-4: an embed's labels stay inside its frame on screen (they were kept only inside the view and
+        // spilled over the note around the embed).
+        if (widget.isEmbedWidget() && outLabels.size > first) {
+            val area = embedScreenArea(widget)
+            for (i in first until outLabels.size) outLabels[i] = outLabels[i].copy(area = area)
+        }
+    }
+
+    /** The embed's frame on screen (the bounding box of its rotated frame). */
+    private fun embedScreenArea(widget: MathWidget): RectF {
+        val b = widget.bounds
+        val corners = floatArrayOf(b.left, b.top, b.right, b.top, b.left, b.bottom, b.right, b.bottom)
+        if (widget.rotationDegrees != 0f) Matrix().apply { setRotate(widget.rotationDegrees, b.centerX(), b.centerY()) }.mapPoints(corners)
+        val screen = (0 until 4).map { viewportTransform.documentToScreen(Offset(corners[it * 2], corners[it * 2 + 1])) }
+        return RectF(screen.minOf { it.x }, screen.minOf { it.y }, screen.maxOf { it.x }, screen.maxOf { it.y })
     }
 
     private fun collectScreenPointCoordinateLabels(
@@ -579,7 +602,7 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds()) {
+        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds() && !widget.isEmbedWidget()) {
             visibleDocumentRect
         } else {
             widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
@@ -605,7 +628,9 @@ class MathOverlayView @JvmOverloads constructor(
 
     private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
         if (labels.none { it.equation }) drawnEquationLabels = emptyList()
+        frameLabelBoxes.clear()
         if (labels.isEmpty()) {
+            drawnLabelBoxes = emptyList()
             return
         }
 
@@ -617,41 +642,57 @@ class MathOverlayView @JvmOverloads constructor(
         pointCoordinateTextPaint.textSize = textSize
         val drawnEquations = ArrayList<Pair<String, Boolean>>()
 
+        val view = RectF(0f, 0f, width.toFloat(), height.toFloat())
         labels.forEach { label ->
-            if (label.equation && drawFormulaLabel(canvas, label, density, offsetX, offsetY, minMargin)) {
-                drawnEquations += label.text to true
-                return@forEach
+            // The area the label stays in: the view, or an embed's frame (within the view).
+            val area = label.area?.let { a -> RectF(a).takeIf { it.intersect(view) } ?: return@forEach } ?: view
+            val margin = if (label.area == null) minMargin else minOf(minMargin, 2f * density)
+            val saved = canvas.save()
+            canvas.clipRect(area)
+            try {
+                if (label.equation && drawFormulaLabel(canvas, label, area, density, offsetX, offsetY, margin)) {
+                    drawnEquations += label.text to true
+                    return@forEach
+                }
+                if (label.equation) drawnEquations += label.text to false
+                // Too low for a line of text: not drawn.
+                if (area.height() < textSize + pointCoordinateTextPaint.descent() + 2 * margin) return@forEach
+                // A long equation (a complicated function) is cut to the area's width; wider than the area it
+                // made the clamp range empty, which threw while drawing.
+                val text = fitLabel(label.text, pointCoordinateTextPaint, area.width() - 2 * margin)
+                val textWidth = pointCoordinateTextPaint.measureText(text)
+                val x = (label.screenPoint.x + offsetX).clampWithin(area.left + margin, area.right - textWidth - margin)
+                val y = (label.screenPoint.y - offsetY).clampWithin(area.top + textSize + margin, area.bottom - pointCoordinateTextPaint.descent() - margin)
+                canvas.drawText(text, x, y, pointCoordinateTextPaint)
+                frameLabelBoxes += label.text to RectF(x, y - textSize, x + textWidth, y + pointCoordinateTextPaint.descent())
+            } finally {
+                canvas.restoreToCount(saved)
             }
-            if (label.equation) drawnEquations += label.text to false
-            // A long equation (a complicated function) is cut to the view's width; wider than the view it
-            // made the clamp range empty, which threw while drawing.
-            val text = fitLabel(label.text, pointCoordinateTextPaint, width - 2 * minMargin)
-            val textWidth = pointCoordinateTextPaint.measureText(text)
-            val x = (label.screenPoint.x + offsetX).clampWithin(minMargin, width.toFloat() - textWidth - minMargin)
-            val y = (label.screenPoint.y - offsetY).clampWithin(textSize + minMargin, height.toFloat() - minMargin)
-            canvas.drawText(text, x, y, pointCoordinateTextPaint)
         }
         drawnEquationLabels = drawnEquations
+        drawnLabelBoxes = frameLabelBoxes.toList()
     }
 
     /**
      * P7-D3: an equation label typeset with the math field's layout, scaled down (to 60%) to fit the
      * view; false when it cannot be shown that way and is drawn as text instead.
      */
-    private fun drawFormulaLabel(canvas: Canvas, label: ScreenPointCoordinateLabel, density: Float, offsetX: Float, offsetY: Float, minMargin: Float): Boolean {
+    private fun drawFormulaLabel(canvas: Canvas, label: ScreenPointCoordinateLabel, area: RectF, density: Float, offsetX: Float, offsetY: Float, minMargin: Float): Boolean {
         val layout = formulaLabel(label.text, 15f * density) ?: return false
-        val room = width - 2 * minMargin
-        val scale = if (layout.width <= room) 1f else room / layout.width
-        if (scale < .6f) return false
-        val w = layout.width * scale
-        val x = (label.screenPoint.x + offsetX).clampWithin(minMargin, width.toFloat() - w - minMargin)
-        val baseline = (label.screenPoint.y - offsetY - layout.descent * scale)
-            .clampWithin(layout.ascent * scale + minMargin, height.toFloat() - layout.descent * scale - minMargin)
         // A translucent box, as the renderer gives point labels, keeps the formula clear of grid numbers.
         val pad = 3f * density
+        val room = area.width() - 2 * (minMargin + pad)
+        val roomHeight = area.height() - 2 * (minMargin + pad)
+        val scale = minOf(1f, room / layout.width, roomHeight / layout.height)
+        if (scale < .6f) return false
+        val w = layout.width * scale
+        val x = (label.screenPoint.x + offsetX).clampWithin(area.left + minMargin + pad, area.right - w - minMargin - pad)
+        val baseline = (label.screenPoint.y - offsetY - layout.descent * scale)
+            .clampWithin(area.top + layout.ascent * scale + minMargin + pad, area.bottom - layout.descent * scale - minMargin - pad)
         formulaPaint.style = Paint.Style.FILL
         formulaPaint.color = Color.argb(220, 255, 255, 255)
         canvas.drawRoundRect(x - pad, baseline - layout.ascent * scale - pad, x + w + pad, baseline + layout.descent * scale + pad, 4f * density, 4f * density, formulaPaint)
+        frameLabelBoxes += label.text to RectF(x - pad, baseline - layout.ascent * scale - pad, x + w + pad, baseline + layout.descent * scale + pad)
         val saved = canvas.save()
         canvas.translate(x, baseline)
         canvas.scale(scale, scale)
