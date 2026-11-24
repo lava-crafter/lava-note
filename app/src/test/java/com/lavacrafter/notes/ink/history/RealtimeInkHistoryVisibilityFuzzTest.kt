@@ -29,10 +29,13 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.Random
 
 /**
- * Phase 10 W1 (record §4.5–4.7): seeded random zoom / pan / write sequences against the real
+ * Phase 10 W1 (record §4.5, §4.11): seeded random zoom / pan / write sequences against the real
  * renderer. Invariant: once a stroke has been shown, every later frame that has it on screen
  * draws it, including frames rendered while the pen writes (deferCacheMisses). A stroke's first
  * frames are exempt: until history confirms it, the in-progress ink layer keeps showing it.
+ *
+ * As in the app, a stroke reaches history at pen-up; frames drawn while the pen is down before
+ * that ("penDown") are realtime frames over unchanged content.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -54,6 +57,20 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     fun motionFramesAfterAnUnsettledBurstKeepShownStrokes() {
         val failures = listOf(10L, 22L, 40L).mapNotNull { seed -> runSeed(seed, steps = 60, checkMotionFrames = true) }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /**
+     * W1 (record §4.11), fails on the renderer before 17b86bb7: after a zoom-out the finer tile from before it stays
+     * a fallback of the append transition. When the pen goes down, the current coarser tile also becomes a fallback,
+     * and the older finer tile claimed its area first. The current tile still drew the rest of the viewport, so its
+     * whole core was cut out of the append tail: strokes written after the old tile vanished inside it.
+     */
+    @Test
+    fun aStrokeUnderAnOlderFinerTileStaysVisibleWhenThePenGoesDown() {
+        // 1.0x tile (0,0) covers document x < 512; after the pan the viewport is x 150..577, so the 0.75x tile
+        // also draws x >= 512. The stroke at x 250 lies in both.
+        val failure = runScript(listOf("zoom:0.75", "frame", "writeAt:250,90", "settle", "pan:150,0", "settle", "penDown"))
+        assertTrue(failure.orEmpty(), failure == null)
     }
 
     /** Seed 3, reduced: zoom out, write A, settle, one frame, write B while the pen is down. */
@@ -83,7 +100,12 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /** Returns a failure description, or null when the invariant held for every frame. */
-    private fun runSeed(seed: Long, steps: Int, checkMotionFrames: Boolean): String? = run(seed, steps, null, checkMotionFrames)
+    private fun runSeed(seed: Long, steps: Int, checkMotionFrames: Boolean): String? =
+        run(seed, steps, null, checkMotionFrames).also {
+            // Native bitmap memory is freed only when the Java objects are collected; forty seeds in one process
+            // otherwise reach several GB.
+            System.gc()
+        }
 
     private fun runScript(script: List<String>): String? = run(0L, 0, script, checkMotionFrames = true)
 
@@ -186,14 +208,20 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             var failure: String? = null
             data.strokes.toList().forEach { stroke ->
                 val r = stroke.bounds ?: return@forEach
-                val sx = ((r.centerX() - docX) * scale).toInt()
+                // Sample along the whole stroke, not only its centre: on the device a stroke lost its part on one
+                // side of a tile edge (record §4.5 run 3).
                 val sy = ((r.centerY() - docY) * scale).toInt()
-                if (sx !in 2 until SCREEN_W - 2 || sy !in 2 until SCREEN_H - 2) return@forEach
-                val drawn = frame.getPixel(sx, sy) == Color.BLACK
-                if (drawn) shown += stroke.id
+                if (sy !in 2 until SCREEN_H - 2) return@forEach
+                val left = ((r.left - docX) * scale).toInt() + 2
+                val right = ((r.right - docX) * scale).toInt() - 2
+                val samples = (left..right step 3).filter { it in 2 until SCREEN_W - 2 }
+                if (samples.isEmpty()) return@forEach
+                // Paper, not merely "not black": a resampled tile edge may leave a grey pixel, which is no loss.
+                val missing = samples.filter { Color.red(frame.getPixel(it, sy)) > 200 }
+                if (missing.isEmpty()) shown += stroke.id
                 else if (stroke.id in shown && failure == null && (checkMotionFrames || "unsettled" !in label)) {
                     failure = "seed=$seed $label: previously shown stroke ${stroke.id} rect=$r missing at screen " +
-                        "($sx,$sy) scale=$scale doc=($docX,$docY) recent=$log" + traceTail()
+                        "x=$missing y=$sy scale=$scale doc=($docX,$docY) recent=$log" + traceTail()
                 }
             }
             return failure
@@ -209,10 +237,12 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             return null
         }
 
-        fun write(realtime: Boolean): String? {
-            val x = docX + random.nextFloat() * (SCREEN_W / scale - 60f)
-            val y = docY + random.nextFloat() * (SCREEN_H / scale - 20f)
-            val stroke = addStroke(RectF(x, y, x + 30f + random.nextInt(30), y + 10f))
+        fun write(realtime: Boolean, at: RectF? = null): String? {
+            val stroke = addStroke(at ?: run {
+                val x = docX + random.nextFloat() * (SCREEN_W / scale - 60f)
+                val y = docY + random.nextFloat() * (SCREEN_H / scale - 20f)
+                RectF(x, y, x + 30f + random.nextInt(30), y + 10f)
+            })
             generation++
             pendingScope = HistoryInvalidationScope.handoffStrokeAdded(stroke)
             return drawAndCheck("write#${stroke.id}${if (realtime) "(realtime)" else ""}", realtime)
@@ -227,6 +257,11 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                     val result = when {
                         command.startsWith("zoom:") -> { scale = command.substringAfter(':').toFloat(); generation++; null }
                         command == "frame" -> drawAndCheck("frame", realtime = false)
+                        command == "penDown" -> drawAndCheck("penDown", realtime = true)
+                        command.startsWith("writeAt:") -> {
+                            val (x, y) = command.substringAfter(':').split(',').map { it.toFloat() }
+                            write(realtime = false, at = RectF(x, y, x + 40f, y + 10f))
+                        }
                         command == "block" -> { rasterBlocked = true; null }
                         command == "unblock" -> { rasterBlocked = false; null }
                         command == "settle" -> settle()
@@ -263,6 +298,8 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                         "burst($n)"
                     }
                     4 -> { write(realtime = false)?.let { return it }; "write" }
+                    // The pen is down: realtime frames before the stroke reaches history.
+                    5 -> { repeat(2) { drawAndCheck("penDown", realtime = true)?.let { return it } }; "penDown" }
                     else -> "noop"
                 }
                 val settled = random.nextInt(3) != 0
