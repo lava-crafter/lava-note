@@ -26,6 +26,16 @@ internal data class NotePreviewContent(
     val mathWidgets: List<MathWidget> = emptyList(),
 )
 
+/**
+ * A preview drawn and encoded without writing anything (#141 PR8): the repository renders outside
+ * the note lock and [NotePreviewGenerator.publish]es under it.
+ */
+internal sealed interface NotePreviewRender {
+    class Pixels(val png: ByteArray) : NotePreviewRender
+    data object Empty : NotePreviewRender
+    class Failed(val cause: Throwable) : NotePreviewRender
+}
+
 sealed interface NotePreviewGenerationResult {
     data class Generated(val path: String) : NotePreviewGenerationResult
     data object Empty : NotePreviewGenerationResult
@@ -49,6 +59,13 @@ internal class NotePreviewGenerator(
     },
 ) {
     suspend fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
+        val rendered = render(noteId, content)
+        currentCoroutineContext().ensureActive()
+        return publish(noteId, rendered)
+    }
+
+    /** Draws [content]'s first page and encodes it as PNG. Writes nothing. */
+    suspend fun render(noteId: Long, content: NotePreviewContent): NotePreviewRender {
         val generationContext = currentCoroutineContext()
         generationContext.ensureActive()
         val mathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(content.mathWidgets)
@@ -58,23 +75,23 @@ internal class NotePreviewGenerator(
             defaultPageHeightPx = DEFAULT_PAGE_HEIGHT_PX,
             pageGapPx = 0f,
         )
-        val firstPage = pageLayout.pageSpec(0) ?: return emptyPreview(noteId)
+        val firstPage = pageLayout.pageSpec(0) ?: return NotePreviewRender.Empty
         if (!hasEligibleFirstPageContent(content.copy(mathWidgets = mathWidgets), firstPage)) {
-            return emptyPreview(noteId)
+            return NotePreviewRender.Empty
         }
 
         val preparedFunctions = try {
             prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.pageId, firstPage.index, pageLayout.pageRect(firstPage)), pageLayout.pageRect(firstPage), 1f)
         } catch (error: Throwable) {
             if (error is java.util.concurrent.CancellationException) throw error
-            return NotePreviewGenerationResult.Failed(error)
+            return NotePreviewRender.Failed(error)
         }
         generationContext.ensureActive()
 
         val bitmap = try {
             Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
         } catch (error: Throwable) {
-            return NotePreviewGenerationResult.Failed(error)
+            return NotePreviewRender.Failed(error)
         }
         try {
             return com.lavacrafter.notes.ink.withBitmapCanvas(bitmap) { canvas ->
@@ -107,32 +124,48 @@ internal class NotePreviewGenerator(
                     }
                 } catch (error: Throwable) {
                     if (error is java.util.concurrent.CancellationException) throw error
-                    return NotePreviewGenerationResult.Failed(error)
+                    return NotePreviewRender.Failed(error)
                 } finally {
                     handlesByPath.values.forEach { handle -> runCatching { handle.close() } }
                 }
                 if (pdfStatus == PdfBackgroundRenderStatus.Failed) {
-                    return NotePreviewGenerationResult.Failed(
+                    return NotePreviewRender.Failed(
                         IllegalStateException("Unable to render first-page PDF for noteId=$noteId"),
                     )
                 }
-
-                val previewFile = fileStore.previewFile(noteId)
+                generationContext.ensureActive()
                 try {
-                    generationContext.ensureActive()
-                    writeAtomically(previewFile, bitmap)
+                    val png = java.io.ByteArrayOutputStream()
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, png)) {
+                        throw IOException("Unable to encode preview PNG")
+                    }
                     Log.d(
                         TAG,
-                        "generate success noteId=$noteId path=${previewFile.absolutePath} strokes=${content.strokes.size} pageCount=${content.pageContents.size}",
+                        "render success noteId=$noteId strokes=${content.strokes.size} pageCount=${content.pageContents.size} bytes=${png.size()}",
                     )
-                    NotePreviewGenerationResult.Generated(previewFile.absolutePath)
+                    NotePreviewRender.Pixels(png.toByteArray())
                 } catch (error: Throwable) {
                     if (error is java.util.concurrent.CancellationException) throw error
-                    NotePreviewGenerationResult.Failed(error)
+                    NotePreviewRender.Failed(error)
                 }
             }
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    /** Writes [render] to the note's preview file, or deletes the file for [NotePreviewRender.Empty]. */
+    fun publish(noteId: Long, render: NotePreviewRender): NotePreviewGenerationResult = when (render) {
+        is NotePreviewRender.Failed -> NotePreviewGenerationResult.Failed(render.cause)
+        NotePreviewRender.Empty -> emptyPreview(noteId)
+        is NotePreviewRender.Pixels -> {
+            val previewFile = fileStore.previewFile(noteId)
+            try {
+                writeAtomically(previewFile, render.png)
+                NotePreviewGenerationResult.Generated(previewFile.absolutePath)
+            } catch (error: Throwable) {
+                NotePreviewGenerationResult.Failed(error)
+            }
         }
     }
 
@@ -160,7 +193,7 @@ internal class NotePreviewGenerator(
         NotePreviewGenerationResult.Failed(error)
     }
 
-    private fun writeAtomically(target: java.io.File, bitmap: Bitmap) {
+    private fun writeAtomically(target: java.io.File, png: ByteArray) {
         val parent = target.parentFile ?: throw IOException("Preview file missing parent: ${target.absolutePath}")
         if (!parent.exists() && !parent.mkdirs()) {
             throw IOException("Unable to create preview directory: ${parent.absolutePath}")
@@ -169,9 +202,7 @@ internal class NotePreviewGenerator(
         var output: java.io.FileOutputStream? = null
         try {
             output = atomicFile.startWrite()
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                throw IOException("Unable to encode preview PNG")
-            }
+            output.write(png)
             atomicFile.finishWrite(output)
             output = null
         } catch (error: Throwable) {
