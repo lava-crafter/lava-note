@@ -31,7 +31,7 @@ class EraserCandidateStrokesTest {
         1 to RectF(0f, 900f, 600f, 1740f),
     )
 
-    /** What `eraseStrokesAt` does before the ink-shape test: skip a stroke only when it has bounds that miss the circle. */
+    /** What `eraseStrokesAlong` does for a DOWN before the ink-shape test: skip a stroke only when it has bounds that miss the circle. */
     private fun reachesShapeTest(stroke: Stroke, x: Float, y: Float, radius: Float): Boolean {
         val bounds = StrokeSpaceHelper.strokeBoundsInDocument(stroke, pageRects[stroke.pageIndex]) ?: return true
         if (radius <= 0f) return bounds.contains(x, y)

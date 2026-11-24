@@ -513,7 +513,7 @@ class LowLatencyTouchDispatcherTransactionTest {
     private fun noOpEraserController(inputState: StrokeInputState): CanvasEraserController {
         return CanvasEraserController(
             state = inputState,
-            eraseStrokesAt = { _, _, _, _ -> emptyList() },
+            eraseStrokesAlong = { _, _, _, _ -> emptyList() },
             eraserSizeProvider = { 1f },
             historyRedrawScheduler = NoOpHistoryRedrawScheduler,
             currentBranchIdProvider = { "main" },

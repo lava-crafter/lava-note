@@ -164,7 +164,6 @@ import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
-import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.model.*

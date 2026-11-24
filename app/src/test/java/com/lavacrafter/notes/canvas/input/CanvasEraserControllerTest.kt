@@ -31,8 +31,8 @@ class CanvasEraserControllerTest {
         val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = CanvasEraserController(
             state = inputState,
-            eraseStrokesAt = { x, y, radius, _ ->
-                requestedPoint = Offset(x, y)
+            eraseStrokesAlong = { _, to, radius, _ ->
+                requestedPoint = to
                 requestedRadius = radius
                 listOf(removedStroke)
             },
@@ -63,7 +63,7 @@ class CanvasEraserControllerTest {
         val inputState = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null))
         val controller = CanvasEraserController(
             state = inputState,
-            eraseStrokesAt = { _, _, _, _ -> emptyList() },
+            eraseStrokesAlong = { _, _, _, _ -> emptyList() },
             eraserSizeProvider = { 40f },
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
             currentBranchIdProvider = { "main" },
@@ -102,7 +102,7 @@ class CanvasEraserControllerTest {
         val calls = mutableListOf<String>()
         val controller = CanvasEraserController(
             state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
-            eraseStrokesAt = { _, _, _, _ -> calls += "erase"; emptyList() },
+            eraseStrokesAlong = { _, _, _, _ -> calls += "erase"; emptyList() },
             eraserSizeProvider = { 40f },
             historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
             currentBranchIdProvider = { "main" },
@@ -129,7 +129,7 @@ class CanvasEraserControllerTest {
         val requestedRadii = mutableListOf<Float>()
         val controller = CanvasEraserController(
             state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
-            eraseStrokesAt = { _, _, radius, _ ->
+            eraseStrokesAlong = { _, _, radius, _ ->
                 requestedRadii += radius
                 emptyList()
             },
@@ -148,6 +148,42 @@ class CanvasEraserControllerTest {
         }
 
         assertEquals(listOf(40f, 20f, 10f, 5f), requestedRadii)
+    }
+
+    /** Phase 10 W4: each MOVE hit-tests the segment from the previous point, not just its own point. */
+    @Test
+    fun eachMoveSweepsFromThePreviousPointOfTheGesture() {
+        val sweeps = mutableListOf<Pair<Offset, Offset>>()
+        val controller = CanvasEraserController(
+            state = StrokeInputState(CanvasUiState(initialSavedCanvasPageHeight = null)),
+            eraseStrokesAlong = { from, to, _, _ -> sweeps += from to to; emptyList() },
+            eraserSizeProvider = { 10f },
+            historyRedrawScheduler = ImmediateHistoryRedrawScheduler(onCommittedRedraw = { _, _ -> }),
+            currentBranchIdProvider = { "main" },
+            persistRemovedStrokeIds = { _, _ -> },
+        )
+        val page = PageGeometry(
+            pageIndex = 0,
+            visualPageRect = RectF(0f, 0f, 500f, 700f),
+            inputAcceptRect = RectF(0f, 0f, 500f, 700f),
+        )
+
+        controller.handleDown(1, Matrix(), 1f, page, Offset(10f, 10f))
+        controller.handleMove(0, 1f, Offset(200f, 10f))
+        controller.handleMove(0, 1f, Offset(200f, 300f))
+        controller.handleUpOrCancel()
+        // A MOVE with no gesture behind it (none is delivered in practice) sweeps only its own point.
+        controller.handleMove(0, 1f, Offset(50f, 50f))
+
+        assertEquals(
+            listOf(
+                Offset(10f, 10f) to Offset(10f, 10f),
+                Offset(10f, 10f) to Offset(200f, 10f),
+                Offset(200f, 10f) to Offset(200f, 300f),
+                Offset(50f, 50f) to Offset(50f, 50f),
+            ),
+            sweeps,
+        )
     }
 
     private fun testStroke(id: Int): Stroke {
