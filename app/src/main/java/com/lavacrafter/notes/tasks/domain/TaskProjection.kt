@@ -1,7 +1,7 @@
 package com.lavacrafter.notes.tasks.domain
 
 import java.time.LocalDate
-import java.util.Locale
+import com.lavacrafter.notes.library.NaturalNameOrder
 
 /** Pure, snapshot-based projection of stored tasks into board columns. */
 class TaskProjection(private val time: TaskTime) {
@@ -89,7 +89,7 @@ class TaskProjection(private val time: TaskTime) {
             TaskSort.DUE -> tasks.sortedWith(compareBy<TaskRecord> { it.dueAtUtcMillis == null }.thenBy { it.dueAtUtcMillis }.thenBy { it.id })
             TaskSort.CREATED -> tasks.sortedWith(compareByDescending<TaskRecord> { it.createdAtUtcMillis }.thenBy { it.id })
             TaskSort.MODIFIED -> tasks.sortedWith(compareByDescending<TaskRecord> { it.updatedAtUtcMillis }.thenBy { it.id })
-            TaskSort.TITLE -> tasks.sortedWith(compareBy<TaskRecord> { it.title.lowercase(Locale.ROOT) }.thenBy { it.id })
+            TaskSort.TITLE -> tasks.sortedWith(compareBy(NaturalNameOrder, TaskRecord::title).thenBy { it.id })
         }
     }
 }
