@@ -50,7 +50,6 @@ class RealtimeInkHistoryVisibilityFuzzTest {
      * lose a recent stroke. Present on 1c0b7c6e as well; not part of the W1 fix. The jump is drawn
      * as Settled with no raster ready, which the app does not do, so the harness may overstate it.
      */
-    @org.junit.Ignore("Phase 10 W1b, record §4.9: open")
     @Test
     fun motionFramesAfterAnUnsettledBurstKeepShownStrokes() {
         val failures = listOf(10L, 22L, 40L).mapNotNull { seed -> runSeed(seed, steps = 60, checkMotionFrames = true) }
@@ -62,6 +61,18 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     fun strokeWrittenAfterZoomOutStaysVisibleWhileTheNextStrokeIsWritten() {
         val failure = runScript(listOf("zoom:0.75", "frame", "writeRealtime", "settle", "frame", "writeRealtime"))
         assertTrue(failure.orEmpty(), failure == null)
+    }
+
+    /** Seed 40 under load (record §4.10): strokes not yet in any tile, then a pan, then the next stroke. */
+    @Test
+    fun strokesNotYetRasteredSurviveAPanAndTheNextStroke() {
+        val variants = listOf(
+            listOf("block", "writeRealtime", "writeRealtime", "frame", "pan:75,0", "frame", "writeRealtime"),
+            listOf("block", "writeRealtime", "writeRealtime", "pan:75,0", "writeRealtime"),
+            listOf("block", "write", "frame", "pan:0,60", "frame", "writeRealtime"),
+        )
+        val failures = variants.mapNotNull { script -> runScript(script)?.let { "$script -> $it" } }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     @Test
@@ -76,7 +87,10 @@ class RealtimeInkHistoryVisibilityFuzzTest {
 
     private fun runScript(script: List<String>): String? = run(0L, 0, script, checkMotionFrames = true)
 
+    @Volatile private var rasterBlocked = false
+
     private fun run(seed: Long, steps: Int, script: List<String>?, checkMotionFrames: Boolean): String? {
+        rasterBlocked = false
         val random = Random(seed)
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
         val data = DrawingData()
@@ -103,6 +117,8 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         }
         val renderer = BaseHighInkHistoryRenderer(24L * 1024 * 1024, 24L * 1024 * 1024,
             rasterizer = HistoryRasterizer { request, isCanceled ->
+                // "block" in a script holds rasters back, as a busy device does.
+                while (rasterBlocked && !isCanceled()) Thread.sleep(2L)
                 if (isCanceled()) HistoryRasterResult.StaleOrCanceled else {
                     val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
                     Canvas(bitmap).apply {
@@ -164,14 +180,9 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             pendingScope = null
             frame.eraseColor(Color.WHITE)
             val canvas = Canvas(frame)
-            renderer.render(canvas, current) { ink ->
-                rects[ink]?.let { r ->
-                    canvas.save()
-                    canvas.concat(current.viewportTransform.documentToScreenMatrix())
-                    canvas.drawRect(r, black)
-                    canvas.restore()
-                }
-            }
+            // The renderer calls the drawer with the canvas already in document space (record §4.10: the first
+            // version applied the viewport transform a second time, misplacing vector strokes after any pan or zoom).
+            renderer.render(canvas, current) { ink -> rects[ink]?.let { r -> canvas.drawRect(r, black) } }
             var failure: String? = null
             data.strokes.toList().forEach { stroke ->
                 val r = stroke.bounds ?: return@forEach
@@ -216,6 +227,8 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                     val result = when {
                         command.startsWith("zoom:") -> { scale = command.substringAfter(':').toFloat(); generation++; null }
                         command == "frame" -> drawAndCheck("frame", realtime = false)
+                        command == "block" -> { rasterBlocked = true; null }
+                        command == "unblock" -> { rasterBlocked = false; null }
                         command == "settle" -> settle()
                         command == "writeRealtime" -> write(realtime = true)
                         command == "write" -> write(realtime = false)
@@ -260,6 +273,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             }
             return null
         } finally {
+            rasterBlocked = false
             renderer.close(); frame.recycle(); background.close()
         }
     }
