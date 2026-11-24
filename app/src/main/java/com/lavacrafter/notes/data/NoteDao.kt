@@ -33,6 +33,10 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT 20")
     fun getRecentNotes(): Flow<List<NoteEntity>>
 
+    /** Active notes among [ids], in no particular order; callers apply their own order. */
+    @Query("SELECT * FROM notes WHERE id IN (:ids) AND deletedAt IS NULL")
+    fun observeActiveNotesByIds(ids: List<Long>): Flow<List<NoteEntity>>
+
     @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun getTrashNotes(): Flow<List<NoteEntity>>
 

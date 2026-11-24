@@ -90,6 +90,7 @@ fun LibraryTopBar(
     onToggleSidebar: () -> Unit = {},
     onSearch: (String) -> Unit = {},
     onSelectNotes: (() -> Unit)? = null,
+    showRecentlyOpenedSort: Boolean = false,
 ) {
     val searchLabel = stringResource(R.string.home_search_library)
     val sortLabel = stringResource(R.string.home_sort_library)
@@ -110,7 +111,15 @@ fun LibraryTopBar(
             showSort = false
             showCompactActions = false
         }
-        val sortActions = listOf(
+        val recentlyOpenedSort = LavaContextAction(
+            id = "sort-recent-opened",
+            label = stringResource(R.string.home_sort_recently_opened),
+            onClick = { onSortChange(LibrarySort.RECENTLY_OPENED) },
+            selectable = true,
+            selected = sort == LibrarySort.RECENTLY_OPENED,
+        )
+        val sortActions = listOfNotNull(
+            recentlyOpenedSort.takeIf { showRecentlyOpenedSort },
             LavaContextAction(
                 id = "sort-name",
                 label = stringResource(R.string.home_sort_name),

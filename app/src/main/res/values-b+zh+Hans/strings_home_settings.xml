@@ -52,6 +52,7 @@
     <string name="home_details_view">详细信息视图</string>
     <string name="home_sort_name">名称</string>
     <string name="home_sort_created">创建时间</string>
+    <string name="home_sort_recently_opened">最近打开</string>
     <string name="home_import_pdf">导入 PDF</string>
     <string name="home_import_summary">%1$d 个已导入，%2$d 个失败</string>
     <string name="home_toggle_sidebar">切换侧边栏</string>

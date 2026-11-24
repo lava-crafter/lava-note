@@ -12,6 +12,11 @@ import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -628,6 +633,43 @@ class LibraryRepositoryTest {
         assertEquals(foldersBefore, database.noteDao().getAllFoldersSnapshot())
         assertEquals(notesBefore, database.noteDao().getAllNotesSnapshot())
         assertTrue(fileStore.noteDir(noteId).isDirectory)
+    }
+
+    @Test
+    fun recentSelectionListsOpenedNotesInOpenOrderThenFillsWithCreated() = runBlocking {
+        val preferencesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val preferences = AppPreferences(
+                context,
+                PreferenceDataStoreFactory.create(scope = preferencesScope) { File(notesRoot, "recent.preferences_pb") },
+            )
+            val recentRepository = LibraryRepository(
+                noteDao = database.noteDao(),
+                contentFileStore = fileStore,
+                appPreferences = preferences,
+                database = database,
+                targetLifecycle = TaskTargetLifecycle(database),
+            )
+            val first = recentRepository.createNote("First", null)
+            val second = recentRepository.createNote("Second", null)
+            val neverOpened = recentRepository.createNote("Never opened", null)
+            val trashed = recentRepository.createNote("Trashed", null)
+            preferences.recordNoteOpened(trashed)
+            preferences.recordNoteOpened(first)
+            preferences.recordNoteOpened(second)
+            recentRepository.trashNotes(setOf(trashed))
+
+            val recent = recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id)
+            assertEquals(listOf(second, first, neverOpened), recent)
+
+            preferences.recordNoteOpened(first)
+            assertEquals(
+                listOf(first, second, neverOpened),
+                recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id),
+            )
+        } finally {
+            preferencesScope.cancel()
+        }
     }
 
     private fun File.noteDirectoryIds(): Set<Long> {
