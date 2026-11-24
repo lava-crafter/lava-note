@@ -1104,7 +1104,12 @@ internal class BaseHighInkHistoryRenderer(
         val claimed = mutableListOf<HistoryRect>()
         return (current + fallback).distinctBy { it.key }
             .filter { it.isDrawable || it.isCurrentEmpty(page) }
-            .sortedWith(historyCoverageOrder(targetScale)
+            // Newer content claims its area first (Phase 10 W1, record §4.7). An older but finer
+            // tile, e.g. one kept from before a zoom-out, lacks strokes written since it was
+            // rasterized, and the append tail draws only the current transition's strokes.
+            .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> {
+                it.key.pageIdentity.content.contentRevision
+            }.then(historyCoverageOrder(targetScale))
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
                  val invalid = if (snapshot.key.pageIdentity == page) emptyList() else dirty

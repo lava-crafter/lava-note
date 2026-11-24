@@ -1847,6 +1847,109 @@ class BaseHighInkHistoryRendererTest {
         }
     }
 
+    /**
+     * Phase 10 W1 (record §4.6): a stroke written after a zoom-out must stay visible while the next
+     * stroke is written. On device, strokes written since a finer, older HIGH tile was rasterized
+     * vanished in that tile's area during every later stroke.
+     */
+    @Test
+    fun strokesWrittenAfterZoomOutStayVisibleWhileWritingTheNextStroke() {
+        val failures = mutableListOf<String>()
+        listOf("settled", "oneFrame", "noFrame", "rasterPending").forEach { bSettle ->
+            listOf(true, false).forEach { zoomOut ->
+                runCatching { writeAfterZoomOut(bSettle, zoomOut) }.onFailure { failures += "B=$bSettle zoomOut=$zoomOut: ${it.message}" }
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private fun writeAfterZoomOut(bSettle: String, zoomOut: Boolean) {
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val strokeA = testStroke(42, RectF(20f, 20f, 60f, 60f))
+        val strokeB = testStroke(43, RectF(300f, 40f, 340f, 60f))
+        val strokeC = testStroke(44, RectF(500f, 40f, 540f, 60f))
+        val rects = mapOf(strokeA.inkStroke to strokeA.bounds, strokeB.inkStroke to strokeB.bounds,
+            strokeC.inkStroke to strokeC.bounds)
+        val data = DrawingData().apply { strokes.add(strokeA) }
+        val black = Paint().apply { color = Color.BLACK }
+        val gate = CountDownLatch(1)
+        val renderer = BaseHighInkHistoryRenderer(16L * 1024 * 1024, 16L * 1024 * 1024,
+            rasterizer = HistoryRasterizer { request, isCanceled ->
+                if (bSettle == "rasterPending" && request.page.strokes.any { it.stroke.id == 43 }) gate.await(5, TimeUnit.SECONDS)
+                if (isCanceled()) HistoryRasterResult.StaleOrCanceled else {
+                    val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                    Canvas(bitmap).apply {
+                        scale(request.renderScale, request.renderScale)
+                        translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                        request.page.strokes.forEach { it.stroke.bounds?.let { bounds -> drawRect(bounds, black) } }
+                    }
+                    HistoryRasterResult.Success(bitmap, request.page.strokes.mapTo(linkedSetOf()) { it.stroke.id })
+                }
+            })
+        val frame = Bitmap.createBitmap(640, 100, Bitmap.Config.ARGB_8888)
+        fun draw(state: InkHistoryRenderState): Bitmap {
+            frame.eraseColor(Color.WHITE)
+            val canvas = Canvas(frame)
+            renderer.render(canvas, state) { ink -> rects[ink]?.let { canvas.drawRect(it, black) } }
+            return frame
+        }
+        fun settle(state: InkHistoryRenderState) {
+            repeat(4) {
+                renderer.prepare(state)
+                assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+                draw(state)
+            }
+        }
+        var scale = 1f
+        fun assertInk(label: String, bitmap: Bitmap, stroke: Stroke) {
+            val x = (checkNotNull(stroke.bounds).centerX() * scale).toInt()
+            val y = (checkNotNull(stroke.bounds).centerY() * scale).toInt()
+            if (x >= bitmap.width || y >= bitmap.height) return
+            assertEquals("$label: stroke ${stroke.id} at ($x,$y)", Color.BLACK, bitmap.getPixel(x, y))
+        }
+        try {
+            val base = state(data, background).copy(canvasDimensions = Size(640, 100))
+            val fine = base.copy(viewportRect = RectF(0f, 0f, 512f, 80f),
+                viewportTransform = CanvasViewportTransform(1.25f, 0f, 0f), renderScaleBucket = 1.25f,
+                historyRenderScaleBucket = 1.25f, rasterTargetScale = 1.25f, stableRenderScale = 1.25f)
+            settle(fine)
+            val coarse = if (zoomOut) base.copy(viewportRect = RectF(0f, 0f, 640f, 100f),
+                rasterTargetScale = 1f, stableRenderScale = 1f, sceneGeneration = 2L)
+                else fine.copy(sceneGeneration = 2L)
+            settle(coarse)
+            scale = coarse.viewportTransform.safeScale
+            data.strokes.add(strokeB)
+            val withB = coarse.copy(sceneGeneration = 3L, contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(strokeB))
+            when (bSettle) {
+                "settled" -> settle(withB)
+                "oneFrame" -> { renderer.prepare(withB); draw(withB) }
+                "noFrame" -> renderer.prepare(withB)
+                "rasterPending" -> { renderer.prepare(withB); draw(withB) }
+            }
+            data.strokes.add(strokeC)
+            val writingC = withB.copy(sceneGeneration = 4L, contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(strokeC),
+                deferCacheMisses = true)
+            renderer.prepare(writingC)
+            val writing = draw(writingC)
+            assertInk("writing C", writing, strokeA)
+            assertInk("writing C", writing, strokeB)
+            assertInk("writing C", writing, strokeC)
+            // A second stroke while the pen keeps writing (the state persisted on device).
+            val strokeD = testStroke(45, RectF(560f, 40f, 600f, 60f))
+            data.strokes.add(strokeD)
+            val writingD = writingC.copy(sceneGeneration = 5L, contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(strokeD))
+            renderer.prepare(writingD)
+            val writing2 = draw(writingD)
+            assertInk("writing D", writing2, strokeB)
+            assertInk("writing D", writing2, strokeC)
+        } finally {
+            gate.countDown(); renderer.close(); frame.recycle(); background.close()
+        }
+    }
+
     private fun state(drawingData: DrawingData, backgroundRenderer: PageBackgroundRenderer) = InkHistoryRenderState(
         drawingData = drawingData,
         hiddenStrokeIds = emptySet(),

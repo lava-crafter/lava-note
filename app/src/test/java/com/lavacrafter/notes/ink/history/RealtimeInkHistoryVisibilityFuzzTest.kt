@@ -1,0 +1,281 @@
+package com.lavacrafter.notes.ink.history
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.util.Size
+import com.lavacrafter.notes.data.DrawingData
+import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import com.lavacrafter.notes.ink.HistoryViewportInteraction
+import com.lavacrafter.notes.ink.InkHistoryRenderState
+import com.lavacrafter.notes.ink.PageBackgroundRenderer
+import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.model.Brush
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasViewportTransform
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.model.ToolType
+import androidx.ink.strokes.Stroke as InkStroke
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.Random
+
+/**
+ * Phase 10 W1 (record §4.5–4.7): seeded random zoom / pan / write sequences against the real
+ * renderer. Invariant: once a stroke has been shown, every later frame that has it on screen
+ * draws it, including frames rendered while the pen writes (deferCacheMisses). A stroke's first
+ * frames are exempt: until history confirms it, the in-progress ink layer keeps showing it.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class RealtimeInkHistoryVisibilityFuzzTest {
+    /** W1: frames drawn while writing and settled frames never lose a stroke already shown. */
+    @Test
+    fun everyOnScreenStrokeStaysVisibleAcrossRandomZoomPanAndWriting() {
+        val failures = (1L..40L).mapNotNull { seed -> runSeed(seed, steps = 60, checkMotionFrames = false) }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /**
+     * W1b (record §4.9): the first frame after a viewport jump that follows an unsettled burst can
+     * lose a recent stroke. Present on 1c0b7c6e as well; not part of the W1 fix. The jump is drawn
+     * as Settled with no raster ready, which the app does not do, so the harness may overstate it.
+     */
+    @org.junit.Ignore("Phase 10 W1b, record §4.9: open")
+    @Test
+    fun motionFramesAfterAnUnsettledBurstKeepShownStrokes() {
+        val failures = listOf(10L, 22L, 40L).mapNotNull { seed -> runSeed(seed, steps = 60, checkMotionFrames = true) }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /** Seed 3, reduced: zoom out, write A, settle, one frame, write B while the pen is down. */
+    @Test
+    fun strokeWrittenAfterZoomOutStaysVisibleWhileTheNextStrokeIsWritten() {
+        val failure = runScript(listOf("zoom:0.75", "frame", "writeRealtime", "settle", "frame", "writeRealtime"))
+        assertTrue(failure.orEmpty(), failure == null)
+    }
+
+    @Test
+    fun controlNoZoomAndZoomInKeepTheEarlierStroke() {
+        val noZoom = runScript(listOf("frame", "writeRealtime", "settle", "frame", "writeRealtime"))
+        val zoomIn = runScript(listOf("zoom:1.25", "frame", "writeRealtime", "settle", "frame", "writeRealtime"))
+        assertTrue("noZoom=$noZoom\nzoomIn=$zoomIn", noZoom == null && zoomIn == null)
+    }
+
+    /** Returns a failure description, or null when the invariant held for every frame. */
+    private fun runSeed(seed: Long, steps: Int, checkMotionFrames: Boolean): String? = run(seed, steps, null, checkMotionFrames)
+
+    private fun runScript(script: List<String>): String? = run(0L, 0, script, checkMotionFrames = true)
+
+    private fun run(seed: Long, steps: Int, script: List<String>?, checkMotionFrames: Boolean): String? {
+        val random = Random(seed)
+        val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val data = DrawingData()
+        val rects = HashMap<InkStroke, RectF>()
+        val black = Paint().apply { color = Color.BLACK }
+        var nextId = 100
+        fun addStroke(rect: RectF): Stroke {
+            val stroke = Stroke(
+                id = nextId++,
+                brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
+                inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+                bounds = rect,
+                points = listOf(StrokePoint(rect.left, rect.top, 1f, 0L), StrokePoint(rect.right, rect.bottom, 1f, 8L)),
+                pageIndex = 0,
+                coordinateSpace = StrokeCoordinateSpace.DocumentGlobal,
+            )
+            rects[stroke.inkStroke] = rect
+            data.strokes.add(stroke)
+            return stroke
+        }
+        // Seeded history: a grid of short strokes over the document.
+        for (row in 0 until 30) for (col in 0 until 8) {
+            addStroke(RectF(20f + col * 100f, 20f + row * 40f, 70f + col * 100f, 32f + row * 40f))
+        }
+        val renderer = BaseHighInkHistoryRenderer(24L * 1024 * 1024, 24L * 1024 * 1024,
+            rasterizer = HistoryRasterizer { request, isCanceled ->
+                if (isCanceled()) HistoryRasterResult.StaleOrCanceled else {
+                    val bitmap = Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888)
+                    Canvas(bitmap).apply {
+                        scale(request.renderScale, request.renderScale)
+                        translate(-request.renderDocumentRect.left, -request.renderDocumentRect.top)
+                        request.page.strokes.forEach { it.stroke.bounds?.let { bounds -> drawRect(bounds, black) } }
+                    }
+                    HistoryRasterResult.Success(bitmap, request.page.strokes.mapTo(linkedSetOf()) { it.stroke.id })
+                }
+            })
+        val frame = Bitmap.createBitmap(SCREEN_W, SCREEN_H, Bitmap.Config.ARGB_8888)
+        var scale = 1f
+        var docX = 0f
+        var docY = 0f
+        var generation = 1L
+        var pendingScope: HistoryInvalidationScope? = null
+        val log = ArrayDeque<String>()
+        val shown = HashSet<Int>()
+
+        com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(1L, 20_000L)
+        fun traceTail(): String = "\n" + com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(1L)
+            .takeLast(3).joinToString("\n") { event ->
+                "  event demand=${event.demandRevision} motion=${event.motion} viewport=${event.actualViewport} planned=${event.plannedViewport}\n" +
+                    event.tiles.joinToString("\n") { t -> "    tile x=${t.tileX} y=${t.tileY} bucket=${t.bucketPermille} " +
+                        "rev=${t.contentIdentity.contentRevision} cache=${t.cachePresent} cur=${t.inCurrent} fb=${t.inFallback} " +
+                        "drawn=${t.drawnSource} ink=${t.renderedInkStrokeCount}" }
+            }
+
+        fun state(realtime: Boolean): InkHistoryRenderState {
+            val viewport = RectF(docX, docY, docX + SCREEN_W / scale, docY + SCREEN_H / scale)
+            return InkHistoryRenderState(
+                drawingData = data,
+                hiddenStrokeIds = emptySet(),
+                canvasConfig = CanvasConfig(),
+                canvasDimensions = Size(DOC_W, DOC_H),
+                pageLayout = null,
+                pageGapPx = 0f,
+                viewportTransform = CanvasViewportTransform(scale, -docX * scale, -docY * scale),
+                renderScaleBucket = scale,
+                historyRenderScaleBucket = scale,
+                viewportRect = viewport,
+                viewportInteraction = HistoryViewportInteraction.Settled,
+                stableRenderScale = scale,
+                rasterTargetScale = scale,
+                sceneGeneration = generation,
+                contentRevision = data.contentRevision,
+                noteId = 1L,
+                activeBranchId = "main",
+                pageBackgroundRenderer = background,
+                renderPageBackgrounds = false,
+                historyCoverageReuseContextSignature = "fuzz",
+                deferCacheMisses = realtime,
+            ).let { base -> pendingScope?.let { base.copy(historyInvalidationScope = it) } ?: base }
+        }
+
+        fun drawAndCheck(label: String, realtime: Boolean): String? {
+            val current = state(realtime)
+            renderer.prepare(current)
+            pendingScope = null
+            frame.eraseColor(Color.WHITE)
+            val canvas = Canvas(frame)
+            renderer.render(canvas, current) { ink ->
+                rects[ink]?.let { r ->
+                    canvas.save()
+                    canvas.concat(current.viewportTransform.documentToScreenMatrix())
+                    canvas.drawRect(r, black)
+                    canvas.restore()
+                }
+            }
+            var failure: String? = null
+            data.strokes.toList().forEach { stroke ->
+                val r = stroke.bounds ?: return@forEach
+                val sx = ((r.centerX() - docX) * scale).toInt()
+                val sy = ((r.centerY() - docY) * scale).toInt()
+                if (sx !in 2 until SCREEN_W - 2 || sy !in 2 until SCREEN_H - 2) return@forEach
+                val drawn = frame.getPixel(sx, sy) == Color.BLACK
+                if (drawn) shown += stroke.id
+                else if (stroke.id in shown && failure == null && (checkMotionFrames || "unsettled" !in label)) {
+                    failure = "seed=$seed $label: previously shown stroke ${stroke.id} rect=$r missing at screen " +
+                        "($sx,$sy) scale=$scale doc=($docX,$docY) recent=$log" + traceTail()
+                }
+            }
+            return failure
+        }
+
+        fun settle(): String? {
+            repeat(3) {
+                renderer.prepare(state(false))
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (renderer.hasPendingPrefetchWork() && System.currentTimeMillis() < deadline) Thread.sleep(5L)
+                drawAndCheck("settle", realtime = false)?.let { return it }
+            }
+            return null
+        }
+
+        fun write(realtime: Boolean): String? {
+            val x = docX + random.nextFloat() * (SCREEN_W / scale - 60f)
+            val y = docY + random.nextFloat() * (SCREEN_H / scale - 20f)
+            val stroke = addStroke(RectF(x, y, x + 30f + random.nextInt(30), y + 10f))
+            generation++
+            pendingScope = HistoryInvalidationScope.handoffStrokeAdded(stroke)
+            return drawAndCheck("write#${stroke.id}${if (realtime) "(realtime)" else ""}", realtime)
+        }
+
+        try {
+            settle()?.let { return it }
+            if (script != null) {
+                com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(1L, 20_000L)
+                script.forEach { command ->
+                    log.addLast(command)
+                    val result = when {
+                        command.startsWith("zoom:") -> { scale = command.substringAfter(':').toFloat(); generation++; null }
+                        command == "frame" -> drawAndCheck("frame", realtime = false)
+                        command == "settle" -> settle()
+                        command == "writeRealtime" -> write(realtime = true)
+                        command == "write" -> write(realtime = false)
+                        command.startsWith("pan:") -> {
+                            val (dx, dy) = command.substringAfter(':').split(',').map { it.toFloat() }
+                            docX = (docX + dx).coerceIn(0f, maxOf(0f, DOC_W - SCREEN_W / scale))
+                            docY = (docY + dy).coerceIn(0f, DOC_H - SCREEN_H / scale); null
+                        }
+                        else -> error(command)
+                    }
+                    if (result != null) {
+                        val trace = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(1L)
+                        return result + "\n--script trace--\n" + trace.takeLast(3).joinToString("\n") { event ->
+                            "  event demand=${event.demandRevision} viewport=${event.actualViewport} planned=${event.plannedViewport}\n" +
+                                event.tiles.joinToString("\n") { t -> "    tile x=${t.tileX} y=${t.tileY} bucket=${t.bucketPermille} " +
+                                    "rev=${t.contentIdentity.contentRevision} cache=${t.cachePresent} cur=${t.inCurrent} fb=${t.inFallback} " +
+                                    "drawn=${t.drawnSource} ink=${t.renderedInkStrokeCount}" }
+                        }
+                    }
+                }
+                return null
+            }
+            for (step in 1..steps) {
+                val action = when (random.nextInt(7)) {
+                    0 -> { scale = SCALES[random.nextInt(SCALES.size)]; generation++; "zoom($scale)" }
+                    1 -> { docY = (docY + random.nextInt(300) - 150).coerceIn(0f, DOC_H - SCREEN_H / scale)
+                        docX = (docX + random.nextInt(200) - 100).coerceIn(0f, maxOf(0f, DOC_W - SCREEN_W / scale)); "pan" }
+                    2, 3 -> {
+                        // A burst while the pen keeps coming back: every frame is realtime.
+                        val n = 1 + random.nextInt(4)
+                        repeat(n) { write(realtime = true)?.let { return it + " (burst $n)" } }
+                        "burst($n)"
+                    }
+                    4 -> { write(realtime = false)?.let { return it }; "write" }
+                    else -> "noop"
+                }
+                val settled = random.nextInt(3) != 0
+                log.addLast("$step:$action${if (settled) "+settle" else "+oneFrame"}"); if (log.size > 12) log.removeFirst()
+                if (settled) settle()?.let { return it } else {
+                    drawAndCheck("after $action (unsettled)", realtime = false)?.let { return it }
+                }
+            }
+            return null
+        } finally {
+            renderer.close(); frame.recycle(); background.close()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> allocateWithoutConstructor(clazz: Class<T>): T {
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        return (unsafeField.get(null) as sun.misc.Unsafe).allocateInstance(clazz) as T
+    }
+
+    private companion object {
+        const val SCREEN_W = 320
+        const val SCREEN_H = 200
+        const val DOC_W = 820
+        const val DOC_H = 1_240
+        val SCALES = floatArrayOf(0.75f, 1f, 1.25f, 1.6f, 2f, 2.5f)
+    }
+}
