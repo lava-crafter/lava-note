@@ -102,6 +102,7 @@ import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
+import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmNavigationIntent
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
@@ -530,7 +531,10 @@ internal fun CanvasScreen(
         }
     }
     DisposableEffect(stylusPresenceTracker) {
+        val windowStylusListener: (MotionEvent) -> Unit = stylusPresenceTracker::onWindowEvent
+        WindowStylusSignals.addListener(windowStylusListener)
         onDispose {
+            WindowStylusSignals.removeListener(windowStylusListener)
             cancelCanvasLongPress()
             canvasLongPressDetectorRef[0] = null
             stylusPresenceTracker.clear()
@@ -2645,6 +2649,7 @@ internal fun CanvasScreen(
                             )
                         }
                     },
+                    onLowLatencyTouchDeclined = stylusPresenceTracker::onStreamDeclined,
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
                         if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
                                 activeStylusStroke = inputRouteState.activeStylusStroke,

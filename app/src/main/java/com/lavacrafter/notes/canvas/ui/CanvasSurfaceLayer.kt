@@ -192,6 +192,8 @@ internal data class CanvasSurfaceCallbacks(
     val onInProgressViewCreated: (InProgressStrokesView?) -> Unit,
     val onLowLatencyHoverEvent: (MotionEvent) -> Unit,
     val onLowLatencyTouchEvent: (InProgressStrokesView, MotionEvent) -> Boolean,
+    /** The ink view returned false for a stream's DOWN; Android will not send it the rest. */
+    val onLowLatencyTouchDeclined: (MotionEvent) -> Unit = {},
     val onFinishedInkStrokes: (InProgressStrokesView, Map<InProgressStrokeId, InkStroke>) -> Unit,
     val onDrainFinishedInkCleanupQueue: (InProgressStrokesView) -> Unit,
     val onLowLatencyHostRender: () -> Unit,
@@ -485,6 +487,9 @@ internal fun BoxScope.CanvasSurfaceLayer(
                             )
                         }
                         val handled = callbacksState.value.onLowLatencyTouchEvent(inkView, rawEvent)
+                        if (!handled && rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            callbacksState.value.onLowLatencyTouchDeclined(rawEvent)
+                        }
                         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
                             Log.d(
                                 LONG_NOTE_INK_EXPERIMENT_TAG,
