@@ -104,6 +104,15 @@ class StorageBaselineDeviceTest {
         }
     }
 
+    /** #141 PR8: a math widget shown on [page] of the canvas. */
+    private fun mathWidgetOn(page: PageContentData, id: Long) = com.lavacrafter.notes.math.MathWidget(
+        id = id,
+        bounds = android.graphics.RectF(100f, 100f, 300f, 200f),
+        pageIndex = com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex(page.pageIndex),
+        notePageId = page.pageId,
+        storageRole = com.lavacrafter.notes.math.MathWidgetStorageRole.NOTE_PAGE,
+    )
+
     private fun pdf(pages: Int): File {
         val file = File(context.cacheDir, "baseline-$pages.pdf")
         val document = PdfDocument()
@@ -260,6 +269,14 @@ class StorageBaselineDeviceTest {
         }
     }
 
+    /** #141 PR8: every note-lock hold, except the probe stroke's, while an operation runs. */
+    private class LockRecorder(private val probeWriting: ThreadLocal<Boolean>) : NoteLockObserver {
+        val holds: MutableList<NoteLockHold> = Collections.synchronizedList(mutableListOf())
+        override fun onReleased(hold: NoteLockHold) {
+            if (probeWriting.get() != true) holds += hold
+        }
+    }
+
     private suspend fun measure(
         label: String,
         noteId: Long,
@@ -272,7 +289,9 @@ class StorageBaselineDeviceTest {
     ) {
         repeat(repeats) { round ->
             val recorder = Recorder(probeWriting)
+            val lockRecorder = LockRecorder(probeWriting)
             StorageWriteProbe.observer = recorder
+            NoteLockProbe.observer = lockRecorder
             var opMs = 0.0
             var stallMs = -1.0
             try {
@@ -297,6 +316,7 @@ class StorageBaselineDeviceTest {
                 }
             } finally {
                 StorageWriteProbe.observer = null
+                NoteLockProbe.observer = null
             }
             val done = recorder.events.toList().filter { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
             val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
@@ -307,8 +327,27 @@ class StorageBaselineDeviceTest {
                 "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
                 "writes" to done.size, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
                 "untouchedPageShardWrites" to untouched, "probeStrokeWritesExcluded" to probeWrites,
+                *lockFields(lockRecorder.holds.toList()),
             )
         }
+    }
+
+    /**
+     * #141 PR8: how long the operation held the note lock, in total and at most once, how long it
+     * waited for it, and which repository methods held it (`name:holds:ms`, longest first).
+     */
+    private fun lockFields(holds: List<NoteLockHold>): Array<Pair<String, Any?>> {
+        val holders = holds.groupBy { "${it.holder}/${it.mode.name.lowercase()}" }
+            .map { (name, group) -> Triple(name, group.size, group.sumOf { it.holdNanos } / 1e6) }
+            .sortedByDescending { it.third }
+            .joinToString(";") { (name, count, ms) -> "$name:$count:${"%.2f".format(java.util.Locale.ROOT, ms)}" }
+        return arrayOf(
+            "lockHolds" to holds.size,
+            "lockHoldMs" to holds.sumOf { it.holdNanos } / 1e6,
+            "lockHoldMaxMs" to (holds.maxOfOrNull { it.holdNanos } ?: 0L) / 1e6,
+            "lockWaitMs" to holds.sumOf { it.waitNanos } / 1e6,
+            "lockHolders" to holders,
+        )
     }
 
     @Test
@@ -345,6 +384,29 @@ class StorageBaselineDeviceTest {
             measure("reload-note-after-op", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 repository.loadNote(noteId, branch)
             }
+            // #141 PR8: the holds that build native ink or a preview under the lock on main.
+            measure("session-page-load", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                // A different page each round: a closed session leaves its pages for reuse.
+                val target = pages[4 + r]
+                val session = repository.openDocumentSession(noteId, branch)
+                try {
+                    val loaded = session.updateDemand(
+                        DocumentPageDemand("baseline", setOf(target.pageId), motion = DocumentViewportMotion.PowerSaver),
+                    )
+                    check(loaded.readyPages.any { it.pageId == target.pageId }) { "page ${target.pageId} not loaded" }
+                } finally {
+                    session.close()
+                }
+            }
+            measure("refresh-preview-ink", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                check(repository.refreshPreview(noteId, branch) is NotePreviewGenerationResult.Generated) { "no ink preview" }
+            }
+            measure("math-save-with-preview", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                repository.saveMathWidgets(noteId, branch, 0, listOf(mathWidgetOn(pages[0], 700_000L + r)))
+            }
+            measure("compact-with-preview", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                repository.compact(noteId, branch, emptyList())
+            }
             for (pdfPages in listOf(20, 100)) {
                 val source = pdf(pdfPages)
                 measure("import-pdf-$pdfPages", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {
@@ -368,6 +430,12 @@ class StorageBaselineDeviceTest {
                     assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
                 )
             }
+            // #141 PR8: a PDF first page; the preview renders it with Pdfium.
+            repository.importPdf(noteId, branch, Uri.fromFile(pdf(20)), insertAtPageIndex = 0)
+            measure("refresh-preview-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                check(repository.refreshPreview(noteId, branch) is NotePreviewGenerationResult.Generated) { "no PDF preview" }
+            }
+            current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }.forEach { repository.deletePage(noteId, branch, it) }
             // #141 PR7: a large source shows whether the copy holds the note lock.
             val large = largePdf(100, LARGE_PDF_BYTES)
             emit("fixture", "name" to "import-pdf-large", "bytes" to large.length())

@@ -185,26 +185,59 @@ class NoteContentRepository internal constructor(
 
         val writeGeneration: Long get() = writes.get()
 
-        suspend inline fun <T> withLock(block: () -> T): T = mutex.withLock {
-            try {
-                block()
-            } finally {
-                traceWrite(writes.incrementAndGet())
+        suspend inline fun <T> withLock(block: () -> T): T {
+            val probe = NoteLockProbe.observer
+            val requested = if (probe != null) System.nanoTime() else 0L
+            return mutex.withLock {
+                val acquired = if (probe != null) System.nanoTime() else 0L
+                try {
+                    block()
+                } finally {
+                    traceWrite(writes.incrementAndGet())
+                    if (probe != null) reportHold(probe, NoteLockMode.WRITE, requested, acquired)
+                }
             }
         }
 
-        suspend inline fun <T> readLocked(block: () -> T): T = mutex.withLock(action = block)
+        suspend inline fun <T> readLocked(block: () -> T): T {
+            val probe = NoteLockProbe.observer
+            val requested = if (probe != null) System.nanoTime() else 0L
+            return mutex.withLock {
+                val acquired = if (probe != null) System.nanoTime() else 0L
+                try {
+                    block()
+                } finally {
+                    if (probe != null) reportHold(probe, NoteLockMode.READ, requested, acquired)
+                }
+            }
+        }
 
         /** For a holder that knows whether it wrote; one that throws still counts as a write. */
-        suspend inline fun <T> withLockWritingIf(wrote: (T) -> Boolean, block: () -> T): T = mutex.withLock {
-            val result = try {
-                block()
-            } catch (failure: Throwable) {
-                traceWrite(writes.incrementAndGet())
-                throw failure
+        suspend inline fun <T> withLockWritingIf(wrote: (T) -> Boolean, block: () -> T): T {
+            val probe = NoteLockProbe.observer
+            val requested = if (probe != null) System.nanoTime() else 0L
+            return mutex.withLock {
+                val acquired = if (probe != null) System.nanoTime() else 0L
+                val result = try {
+                    block()
+                } catch (failure: Throwable) {
+                    traceWrite(writes.incrementAndGet())
+                    if (probe != null) reportHold(probe, NoteLockMode.WRITE, requested, acquired)
+                    throw failure
+                }
+                val written = wrote(result)
+                if (written) traceWrite(writes.incrementAndGet())
+                if (probe != null) reportHold(probe, if (written) NoteLockMode.WRITE else NoteLockMode.READ, requested, acquired)
+                result
             }
-            if (wrote(result)) traceWrite(writes.incrementAndGet())
-            result
+        }
+
+        /** #141 PR8: called before the mutex is released, so the hold ends a little early. */
+        fun reportHold(probe: NoteLockObserver, mode: NoteLockMode, requestedNanos: Long, acquiredNanos: Long) {
+            val released = System.nanoTime()
+            probe.onReleased(
+                NoteLockHold(noteId, NoteLockProbe.holder(), mode, acquiredNanos - requestedNanos, released - acquiredNanos),
+            )
         }
 
         /** For a write that cannot take the lock, such as deleting the note's files. */
