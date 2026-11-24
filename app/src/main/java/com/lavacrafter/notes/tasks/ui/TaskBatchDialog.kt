@@ -17,6 +17,7 @@ import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.ui.design.component.LavaDialog
 import java.time.LocalDate
 import java.time.LocalTime
+import com.lavacrafter.notes.library.NaturalNameOrder
 
 private enum class BatchAction { GROUP, ADD_TAG, REMOVE_TAG, ADD_BOARD, REMOVE_BOARD, TRANSFER, SET_DUE, CLEAR_DUE, COMPLETE, REOPEN, DELETE }
 
@@ -30,9 +31,9 @@ fun TaskBatchDialog(
 ) {
     val snapshot = state.snapshot ?: return
     val ids = taskIds.toSet()
-    val groups = snapshot.groups.values.sortedBy { it.name }
-    val tags = snapshot.tags.values.sortedBy { it.name }
-    val boards = snapshot.boards.values.sortedBy { it.name }
+    val groups = snapshot.groups.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
+    val tags = snapshot.tags.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
+    val boards = snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
     var action by remember { mutableStateOf<BatchAction?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var groupId by remember { mutableStateOf("") }
