@@ -17,6 +17,24 @@ import kotlinx.serialization.protobuf.ProtoIntegerType
 import kotlinx.serialization.protobuf.ProtoType
 import kotlin.random.Random
 
+/** One page as stored, its ink not yet built (#141 PR8). */
+internal class PageStoreReadPage(
+    val noteId: Long,
+    val branchId: String,
+    val page: PageContentData,
+    /** Already carrying the page's ID and index. */
+    val strokes: List<StrokeData>,
+    val mathWidgets: List<MathWidget>,
+    val imageObjects: List<ImageObjectData>,
+) {
+    fun withMathWidgets(widgets: List<MathWidget>) = PageStoreReadPage(noteId, branchId, page, strokes, widgets, imageObjects)
+}
+
+internal class PageStoreAggregateData(
+    val manifest: PageStoreManifestSnapshot,
+    val pages: List<PageStoreReadPage>,
+)
+
 @Serializable
 internal data class PageStoreManifestSnapshot(
     val version: Int = 1,
@@ -267,24 +285,43 @@ internal class BranchPageStore(
         pageId: Long,
         checkActive: () -> Unit = {},
         reusable: List<Stroke> = emptyList(),
-    ): DocumentPageSnapshot {
+    ): DocumentPageSnapshot = buildPage(readPageData(noteId, branchId, manifest, pageId), checkActive, reusable)
+
+    /**
+     * Everything [readPage] reads, without building native ink (#141 PR8): the caller holds the
+     * note lock for this and calls [buildPage] after releasing it.
+     */
+    fun readPageData(
+        noteId: Long,
+        branchId: String,
+        manifest: PageStoreManifestSnapshot,
+        pageId: Long,
+    ): PageStoreReadPage {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
-        // Missing or damaged math and images fail the page (A4); find that before building ink
-        // that would only be thrown away and built again after the rebuild.
+        // Missing or damaged math and images fail the page (A4) before any ink is built.
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
         val images = readPageImages(noteId, branchId, manifest, pageId)
+        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId)
+        return PageStoreReadPage(noteId, branchId, page, strokes, widgets, images)
+    }
+
+    /** Builds [data]'s native ink; reads nothing, so it needs no lock. */
+    fun buildPage(
+        data: PageStoreReadPage,
+        checkActive: () -> Unit = {},
+        reusable: List<Stroke> = emptyList(),
+    ): DocumentPageSnapshot {
+        val pageId = data.page.pageId
         val diagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
-        val diagnosticTicket = diagnostic?.pageStarted(noteId, branchId, pageId)
+        val diagnosticTicket = diagnostic?.pageStarted(data.noteId, data.branchId, pageId)
         val strokes = mutableListOf<Stroke>()
         var rebuildFailed = false
         var rebuildCancelled = false
         try {
             checkActive()
             strokeManager.rebuildStrokeBatch(reusable.associateBy(Stroke::id)) { rebuild ->
-                rebuildCancellablePageRows(readPageStrokeData(noteId, branchId, manifest, pageId), strokes, checkActive) { data ->
-                    rebuild(data.copy(pageId = pageId, pageIndex = page.pageIndex))
-                }
+                rebuildCancellablePageRows(data.strokes, strokes, checkActive, rebuild)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             rebuildCancelled = true
@@ -299,11 +336,11 @@ internal class BranchPageStore(
         }
         return DocumentPageSnapshot(
             pageId = pageId,
-            pageIndex = page.pageIndex,
-            pageContent = page,
+            pageIndex = data.page.pageIndex,
+            pageContent = data.page,
             strokes = strokes,
-            mathWidgets = widgets,
-            imageObjects = images,
+            mathWidgets = data.mathWidgets,
+            imageObjects = data.imageObjects,
         )
     }
 
@@ -383,9 +420,17 @@ internal class BranchPageStore(
         return (localData + globalData).map { it.copy(pageId = pageId, pageIndex = page.pageIndex) }
     }
 
-    fun loadAggregate(noteId: Long, branchId: String): PageStoreAggregate {
+    fun loadAggregate(noteId: Long, branchId: String): PageStoreAggregate = buildAggregate(readAggregateData(noteId, branchId))
+
+    /** Every page's data, as [loadAggregate] reads it, without building ink (#141 PR8). */
+    fun readAggregateData(noteId: Long, branchId: String): PageStoreAggregateData {
         val manifest = readManifest(noteId, branchId)
-        val pages = manifest.pages.map { readPage(noteId, branchId, manifest, it.pageId) }
+        return PageStoreAggregateData(manifest, manifest.pages.map { readPageData(noteId, branchId, manifest, it.pageId) })
+    }
+
+    fun buildAggregate(data: PageStoreAggregateData, checkActive: () -> Unit = {}): PageStoreAggregate {
+        val manifest = data.manifest
+        val pages = data.pages.map { buildPage(it, checkActive) }
         val strokesById = linkedMapOf<Int, Stroke>()
         pages.flatMap(DocumentPageSnapshot::strokes).forEach { strokesById[it.id] = it }
         return PageStoreAggregate(

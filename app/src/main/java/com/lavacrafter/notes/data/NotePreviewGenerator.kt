@@ -26,6 +26,12 @@ internal data class NotePreviewContent(
     val mathWidgets: List<MathWidget> = emptyList(),
 )
 
+/** Builds a preview's native ink from data read earlier; runs without the note lock (#141 PR8). */
+internal typealias NotePreviewBuild = () -> NotePreviewContent
+
+/** Reads a preview's input under the note lock and returns how to build it. */
+internal typealias NotePreviewInputReader = () -> NotePreviewBuild
+
 /**
  * A preview drawn and encoded without writing anything (#141 PR8): the repository renders outside
  * the note lock and [NotePreviewGenerator.publish]es under it.

@@ -16,19 +16,26 @@ internal class NoteBranchService(
 ) {
     suspend fun list(noteId: Long): List<NoteBranchMeta> = branchStore.ensureBranches(noteId)
 
-    suspend fun loadContent(noteId: Long, requestedBranchId: String): NoteBranchContent {
+    suspend fun loadContent(noteId: Long, requestedBranchId: String): NoteBranchContent =
+        loadContentData(noteId, requestedBranchId).invoke()
+
+    /** Reads the branch now; the returned function builds its ink and needs no lock (#141 PR8). */
+    suspend fun loadContentData(noteId: Long, requestedBranchId: String): () -> NoteBranchContent {
         val branches = branchStore.ensureBranches(noteId)
         val branchId = branches.firstOrNull { it.branchId == requestedBranchId }?.branchId
             ?: branches.first { it.isActive }.branchId
-        val loaded = documentLoader.load(noteId, branchId, branches)
-        return NoteBranchContent(
-            branchId = branchId,
-            pageContents = loaded.pageContents,
-            strokes = loaded.strokes,
-            mathWidgets = loaded.mathWidgets,
-            imageObjects = loaded.imageObjects,
-            pendingOperationCount = loaded.pendingOperationCount,
-        )
+        val read = documentLoader.loadData(noteId, branchId, branches)
+        return {
+            val loaded = read.build()
+            NoteBranchContent(
+                branchId = branchId,
+                pageContents = loaded.pageContents,
+                strokes = loaded.strokes,
+                mathWidgets = loaded.mathWidgets,
+                imageObjects = loaded.imageObjects,
+                pendingOperationCount = loaded.pendingOperationCount,
+            )
+        }
     }
 
     suspend fun createFromActive(noteId: Long, displayName: String): NoteBranchMeta {

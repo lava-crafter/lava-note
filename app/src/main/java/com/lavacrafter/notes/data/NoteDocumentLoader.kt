@@ -20,7 +20,18 @@ internal class NoteDocumentLoader(
         noteId: Long,
         branchId: String,
         noteBranches: List<NoteBranchMeta>,
-    ): NoteLoadResult {
+    ): NoteLoadResult = loadData(noteId, branchId, noteBranches).build()
+
+    /**
+     * Reads and reconciles [branchId] and moves the stroke ID allocator past it, without building
+     * native ink (#141 PR8): the caller holds the note lock for this and calls
+     * [PendingNoteLoad.build] after releasing it.
+     */
+    fun loadData(
+        noteId: Long,
+        branchId: String,
+        noteBranches: List<NoteBranchMeta>,
+    ): PendingNoteLoad {
         require(noteBranches.any { it.branchId == branchId }) {
             "Unknown branch $branchId for note $noteId"
         }
@@ -28,9 +39,7 @@ internal class NoteDocumentLoader(
         val pageContents = branchContent.pages
         val pageIndexById = pageContents.mapIndexed { index, page -> page.pageId to index }.toMap()
         Log.d(TAG, "load start noteId=$noteId branchId=$branchId")
-        val strokes = strokeBranchStore.readMergedStrokes(noteId, branchId).map { stroke ->
-            stroke.withCurrentPageIndex(pageContents, pageIndexById)
-        }
+        val strokeData = strokeBranchStore.readMergedStrokeData(noteId, branchId).values.toList()
         val operations = strokeBranchStore.readOperations(noteId, branchId)
         val mathWidgets = loadResolvedMathWidgets(noteId, branchId, pageContents)
         val imageObjects = branchContent.images.map { image ->
@@ -39,23 +48,48 @@ internal class NoteDocumentLoader(
                 ?: 0L
             image.copy(pageId = pageId, pageIndex = pageIndexById[pageId] ?: image.pageIndex)
         }
-        Log.d(
-            TAG,
-            "load done noteId=$noteId branchId=$branchId strokes=${strokes.size} pages=${strokePageSummary(strokes)} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})",
-        )
+        // From the stored IDs, which include any stroke the build later drops.
         val maxStrokeId = strokeBranchStore
             .maxPersistedStrokeId(noteId, noteBranches.map { it.branchId })
-            .coerceAtLeast(strokes.maxOfOrNull { it.id } ?: 0)
+            .coerceAtLeast(strokeData.maxOfOrNull { it.id } ?: 0)
         strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
-        return NoteLoadResult(
-            strokes = strokes,
-            mathWidgets = mathWidgets,
-            pageContents = pageContents,
-            imageObjects = imageObjects,
-            noteBranches = noteBranches,
-            activeNoteBranchId = branchId,
-            pendingOperationCount = operations.size,
+        Log.d(
+            TAG,
+            "load read noteId=$noteId branchId=$branchId strokeData=${strokeData.size} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})",
         )
+        return PendingNoteLoad(noteId, branchId, noteBranches, strokeData, mathWidgets, pageContents, imageObjects, operations.size)
+    }
+
+    /** A branch read by [loadData]; [build] reads nothing and needs no lock. */
+    inner class PendingNoteLoad(
+        private val noteId: Long,
+        private val branchId: String,
+        private val noteBranches: List<NoteBranchMeta>,
+        private val strokeData: List<StrokeData>,
+        val mathWidgets: List<MathWidget>,
+        val pageContents: List<PageContentData>,
+        val imageObjects: List<ImageObjectData>,
+        val pendingOperationCount: Int,
+    ) {
+        fun build(): NoteLoadResult {
+            val pageIndexById = pageContents.mapIndexed { index, page -> page.pageId to index }.toMap()
+            val strokes = strokeBranchStore.buildStrokes(noteId, branchId, strokeData).map { stroke ->
+                stroke.withCurrentPageIndex(pageContents, pageIndexById)
+            }
+            Log.d(
+                TAG,
+                "load done noteId=$noteId branchId=$branchId strokes=${strokes.size} pages=${strokePageSummary(strokes)}",
+            )
+            return NoteLoadResult(
+                strokes = strokes,
+                mathWidgets = mathWidgets,
+                pageContents = pageContents,
+                imageObjects = imageObjects,
+                noteBranches = noteBranches,
+                activeNoteBranchId = branchId,
+                pendingOperationCount = pendingOperationCount,
+            )
+        }
     }
 
     fun loadResolvedMathWidgets(
