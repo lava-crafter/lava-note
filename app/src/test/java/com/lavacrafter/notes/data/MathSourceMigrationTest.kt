@@ -264,4 +264,28 @@ class MathSourceMigrationTest {
             assertEquals(setOf(42L, 43L), first.readMathWorkspaceWidgets(1).map { it.id }.toSet())
         } finally { release.countDown(); executor.shutdownNow(); root.deleteRecursively() }
     }
+
+    /**
+     * Review H5: a branch embed snapshot (like a page's math.bin) is labelled with the version its content
+     * needs, so an older host refuses it instead of misreading it; plain content stays v7, which they read.
+     */
+    @Test fun branchEmbedSnapshotsAreLabelledWithTheVersionTheirContentNeeds() {
+        val context = RuntimeEnvironment.getApplication()
+        val fileStore = NoteContentFileStore(context)
+        val store = BranchMathEmbedStore(fileStore, proto)
+        val noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        fun written(widgets: List<MathWidget>): Int {
+            store.writeWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, widgets)
+            return RecoverableCompressedSnapshotStore(proto).read(fileStore.branchMathEmbedFile(noteId, DEFAULT_NOTE_BRANCH_ID), MathSnapshot.serializer())
+                .let { (it as SnapshotReadResult.Present).value.version }
+        }
+        try {
+            val canvas = widget().copy(storageRole = MathWidgetStorageRole.NOTE_PAGE, workspaceId = null, workspacePageId = null)
+            assertEquals(7, written(listOf(canvas)))
+            assertEquals(10, written(listOf(canvas.copy(undefinedReason = MathUndefinedReason.NO_RESULT))))
+            assertEquals(7, requiredMathWidgetFileVersion(listOf(canvas.toSnapshot())))
+            assertEquals(listOf(canvas.copy(undefinedReason = MathUndefinedReason.NO_RESULT)).map { it.undefinedReason },
+                store.readWidgets(noteId, DEFAULT_NOTE_BRANCH_ID).map { it.undefinedReason })
+        } finally { fileStore.deleteNoteFiles(noteId) }
+    }
 }

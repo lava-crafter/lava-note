@@ -296,8 +296,7 @@ class NoteContentRepository(
                             require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
                             val page = stored.pages.firstOrNull { it.pageId == pageId }
                                 ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
-                            resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) +
-                                branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId), sharedContentStore.readMathPageSettings(noteId))
+                            sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
                                 .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
                         } else {
                             val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
@@ -1064,9 +1063,7 @@ class NoteContentRepository(
         strokeManager.ensureNextIdAtLeast((aggregate.manifest.strokePageIndex.keys.maxOrNull() ?: 0) + 1)
         return NoteLoadResult(
             strokes = aggregate.strokes,
-            mathWidgets = resolveMathEmbedWidgets(
-                sharedContentStore.readMathWorkspaceWidgets(noteId) + aggregate.mathWidgets, sharedContentStore.readMathPageSettings(noteId),
-            ),
+            mathWidgets = sharedContentStore.resolveMathEmbeds(noteId, aggregate.mathWidgets),
             pageContents = aggregate.manifest.pages,
             imageObjects = aggregate.imageObjects,
             noteBranches = branches,
@@ -1084,7 +1081,7 @@ class NoteContentRepository(
         checkActive: () -> Unit = {},
     ): DocumentPageSnapshot {
         val page = branchPageStore.readPage(noteId, branchId, manifest, pageId, checkActive, reusable)
-        val resolved = resolveMathEmbedWidgets(sharedContentStore.readMathWorkspaceWidgets(noteId) + page.mathWidgets, sharedContentStore.readMathPageSettings(noteId))
+        val resolved = sharedContentStore.resolveMathEmbeds(noteId, page.mathWidgets)
             .filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
         return page.copy(mathWidgets = resolved)
     }
@@ -1139,10 +1136,7 @@ class NoteContentRepository(
         )
         checkActive()
         val page = manifest.pages.first { it.pageId == pageId }
-        val math = resolveMathEmbedWidgets(
-            sharedContentStore.readMathWorkspaceWidgets(noteId) +
-                branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId), sharedContentStore.readMathPageSettings(noteId),
-        ).filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
+        val math = sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId)).filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
         return DocumentPageSnapshot(
             pageIndex = page.pageIndex, pageId = pageId, pageContent = page, strokes = reused, mathWidgets = math,
         )

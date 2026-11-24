@@ -516,7 +516,8 @@ class MathWidgetRenderer(
     private fun drawFunctionGraph(canvas: Canvas, graph: GeoObject.FunctionGraph, zoom: Float, viewport: RectF, widget: MathWidget,
         labelViewport: RectF = viewport, documentZoom: Float = zoom) {
         val geometry = preparedFunctions?.geometryFor(widget, graph)
-        if (strictFunctions) requireNotNull(geometry) { "Current function geometry is required for rendering" }
+        val unsupported = preparedFunctions?.functionUnsupported(widget, graph) == true
+        if (strictFunctions && !unsupported) requireNotNull(geometry) { "Current function geometry is required for rendering" }
         if (geometry != null) {
             val strokeScale = 1f / zoom.coerceAtLeast(.001f)
             configurePaint(graphPaint, graph.color, graph.alpha * if (functionsStale) .45f else 1f,
@@ -533,7 +534,8 @@ class MathWidgetRenderer(
         if (geometry == null || functionsStale) {
             embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
             embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
-            canvas.drawText(functionStatusText ?: text.pending, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
+            val status = if (unsupported) text.status(com.lavacrafter.notes.data.math.MathCalculationStatus.UNSUPPORTED) else functionStatusText ?: text.pending
+            canvas.drawText(status, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
         }
     }
 

@@ -41,6 +41,8 @@ internal class NotePreviewGenerator(
         retainInkCacheBetweenPages = false,
     ),
     private val prepareFunctions: suspend (List<MathWidget>, android.graphics.RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions =
+        // A missing plugin or a timeout keeps the previous thumbnail (never one without the curve); a function
+        // the plugin answers it cannot draw is drawn as unsupported, so the thumbnail still updates (review H1).
         com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepareViewport,
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())

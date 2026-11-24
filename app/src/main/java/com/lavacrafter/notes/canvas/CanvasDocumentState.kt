@@ -343,6 +343,19 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         }
     }
 
+    /**
+     * Review H4: the stored math of [refreshedPages] (a math page saved in another pane changed their embeds),
+     * except pages whose math this pane has changed and not saved yet: those keep their widgets, so an edit in
+     * progress is neither reverted on screen nor saved back reverted.
+     */
+    fun mergeMathWidgetsFromStorage(refreshedPages: List<DocumentPageSnapshot>) {
+        val unsaved = changedMathPageIds()
+        val pages = refreshedPages.filter { it.pageId !in unsaved }
+        if (pages.isEmpty()) return
+        val kept = mathWidgets.filterNot { widget -> pages.any { widget.matchesCanvasNotePage(it.pageId, it.pageIndex) } }
+        replaceMathWidgetsFromStorage((kept + pages.flatMap { it.mathWidgets }).distinctBy { it.id }, pages)
+    }
+
     fun snapshotForExport(
         pageLayout: PageLayout?,
         canvasConfig: CanvasConfig,

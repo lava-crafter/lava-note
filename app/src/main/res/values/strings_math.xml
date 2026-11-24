@@ -282,6 +282,8 @@
     <string name="math_undefined_source_missing">An object it is built from was deleted</string>
     <string name="math_undefined_source_undefined">An object it is built from is undefined</string>
     <string name="math_undefined_cycle">Its dependencies form a cycle</string>
+    <string name="math_function_not_prepared">The math plugin could not calculate it (not installed, too slow or not supported); it is not drawn</string>
+    <string name="math_pdf_export_function_not_prepared">The math plugin could not calculate %1$s, so the PDF was not exported</string>
     <string name="math_outdated_reason">Calculation timed out · showing the last result</string>
     <string name="math_close">Close</string>
     <!-- P7-C2 derivatives -->

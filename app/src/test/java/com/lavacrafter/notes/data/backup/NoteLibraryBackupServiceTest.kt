@@ -120,6 +120,27 @@ class NoteLibraryBackupServiceTest {
         assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
     }
 
+    /** Review H7: a math source left only as its recovery copy (a process death mid-write) is still backed up. */
+    @Test
+    fun aMathSourceLeftOnlyAsItsRecoveryCopyIsBackedUp() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Recovered math", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        val widget = MathWidget(id = 71, storageRole = MathWidgetStorageRole.WORKSPACE, workspaceId = 1, workspacePageId = 1,
+            geoObjects = listOf(GeoObject.FunctionGraph("x", rawInput = "x")))
+        store.write(file, store.read(file).let { it ?: MathSnapshot(version = 9) }.copy(widgets = listOf(widget.toSnapshot())))
+        val saved = store.read(file)!!
+        // As AtomicFile on API 24–29 leaves it: the base renamed to .bak before a write that never finished.
+        assertTrue(file.renameTo(File(file.path + ".bak")))
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId))!!.widgets)
+    }
+
     @Test
     fun exactMathSourceAndUntouchedV7OriginalSurviveLibraryBackupAndRestore() = runBlocking {
         val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)

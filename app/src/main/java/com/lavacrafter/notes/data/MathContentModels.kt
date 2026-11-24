@@ -278,6 +278,14 @@ internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int = whe
     else -> 9
 }
 
+/**
+ * The version a branch embed snapshot or a page's `math.bin` is written with. Content that needs v10 or
+ * later (curves, undefined reasons, derivatives, tangents, solution sets) is labelled with that version so
+ * an older host refuses the file instead of misreading it; anything else stays v7, which older hosts read.
+ */
+internal fun requiredMathWidgetFileVersion(widgets: List<MathWidgetData>): Int =
+    requiredMathSourceVersion(widgets).takeIf { it >= 10 } ?: 7
+
 fun MathWidget.toSnapshot(): MathWidgetData {
     return MathWidgetData(
         id = id,

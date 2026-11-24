@@ -76,7 +76,20 @@ class SharedNoteContentStore(
 
     /** P7-B2: every existing math page by workspace page id, with its coordinate system (null: default). */
     fun readMathPageSettings(noteId: Long): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
-        normalizedSnapshot(noteId).workspacePages.associate { page -> page.workspacePageId to page.coordinates }
+        mathPageSettings(readMathSnapshot(noteId))
+
+    private fun mathPageSettings(loaded: MathSnapshot?): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
+        normalizedWorkspaceMetadata(loaded?.workspaces.orEmpty(), loaded?.workspacePages.orEmpty()).second
+            .associate { page -> page.workspacePageId to page.coordinates }
+
+    /**
+     * [branchWidgets] with their embeds resolved against the math pages: the pages' widgets and coordinate
+     * settings come from one read of the math source (each read decodes and canonicalizes all of it).
+     */
+    fun resolveMathEmbeds(noteId: Long, branchWidgets: List<MathWidget>): List<MathWidget> {
+        val loaded = readMathSnapshot(noteId)
+        return com.lavacrafter.notes.math.resolveMathEmbedWidgets(readMathWorkspaceWidgets(noteId, loaded) + branchWidgets, mathPageSettings(loaded))
+    }
 
     /** P7-B2: replaces one page's coordinate settings; widgets and other pages are unchanged. */
     fun writeMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
@@ -193,8 +206,8 @@ class SharedNoteContentStore(
         ))
     }
 
-    fun readMathWorkspaceWidgets(noteId: Long): List<MathWidget> {
-        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() }
+    fun readMathWorkspaceWidgets(noteId: Long, loaded: MathSnapshot? = readMathSnapshot(noteId)): List<MathWidget> {
+        val loadedWidgets = loaded?.widgets?.map { it.toMathWidget() }
             ?.filter { it.isWorkspaceWidgetForMathPage() }
             ?: emptyList()
         if (loadedWidgets.isEmpty()) {

@@ -161,7 +161,7 @@ internal fun rememberMathPreparedFunctions(widgets: List<MathWidget>, viewport: 
     val pending = demands.isNotEmpty() && completed?.first != demands
     val wholeFailure = failed == demands
     // A function the plugin could not prepare is reported, but only a failure of the whole preparation fades the others.
-    val isFailed = wholeFailure || (completed?.first == demands && prepared.failedCount > 0)
+    val isFailed = wholeFailure || (completed?.first == demands && (prepared.failedCount > 0 || prepared.unsupportedFunctionCount > 0))
     // Faded only when a function's current definition has no geometry yet (or preparing failed).
     val definitionsChanged = demands.any { demand -> completed?.first?.none { it.key == demand.key } != false }
     return MathLiveFunctions(prepared, pending, isFailed, stale = wholeFailure || (pending && definitionsChanged))

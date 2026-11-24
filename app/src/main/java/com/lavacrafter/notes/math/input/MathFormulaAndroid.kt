@@ -40,11 +40,11 @@ fun MathFormulaLayout.draw(canvas: Canvas, x: Float, baseline: Float, metrics: P
             canvas.drawPath(path, paint)
         }
         is MathDrawOp.Placeholder -> {
-            // P8-4: heavier than a hairline, so an empty slot is easy to see.
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = maxOf(1.5f, (op.bottom - op.top) * .07f)
-            paint.color = mutedColor
-            canvas.drawRect(x + op.left, baseline + op.top, x + op.right, baseline + op.bottom, paint)
+            // P8-4: an empty slot is a translucent shade (not an outline), visible without drawing the eye.
+            paint.style = Paint.Style.FILL
+            paint.color = (mutedColor and 0xFFFFFF) or ((mutedColor ushr 24) * 30 / 100 shl 24)
+            val corner = (op.bottom - op.top) * .14f
+            canvas.drawRoundRect(x + op.left, baseline + op.top, x + op.right, baseline + op.bottom, corner, corner, paint)
         }
     }
 }

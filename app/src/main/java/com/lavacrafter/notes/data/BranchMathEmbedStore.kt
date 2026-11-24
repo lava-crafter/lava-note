@@ -41,7 +41,8 @@ class BranchMathEmbedStore(
         fileStore.ensureBranchDir(noteId, branchId)
         writeSnapshotAtomically(
             fileStore.branchMathEmbedFile(noteId, branchId),
-            MathSnapshot(widgets = widgets.filterNot { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() }),
+            widgets.filterNot { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() }
+                .let { data -> MathSnapshot(version = requiredMathWidgetFileVersion(data), widgets = data) },
         )
     }
 

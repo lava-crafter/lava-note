@@ -189,10 +189,10 @@ import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
 
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
-
 // Exact values are labels and caches, not interaction: compute them once edits settle.
 private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
+
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 
 @Composable
 internal fun CanvasScreen(
@@ -1017,6 +1017,7 @@ internal fun CanvasScreen(
         onPageBackgroundInvalidated = { pageBackgroundCanvasViewRef.value?.invalidate() },
         mathOverlayBridge = mathOverlayBridge,
         documentSession = retainedDocumentSession,
+        awaitPersistence = { persistenceController.flush().join() },
     )
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }

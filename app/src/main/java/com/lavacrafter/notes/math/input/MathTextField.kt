@@ -237,15 +237,14 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                                     session.edit?.let { apply(it.copy(cursor = layout.hitTest(tap.x - padX, tap.y - baseline))) }
                                 }
                             }) {
-                            // P8-4: the slot holding the caret is boxed, so the part being edited is always visible.
+                            // P8-4: the slot holding the caret is lightly shaded, so the part being edited is visible.
                             val active = if (focused) layout.rows[edit.cursor.path]?.takeIf { edit.cursor.path.isNotEmpty() } else null
                             if (active != null) {
                                 val pad = 2.dp.toPx()
                                 val topLeft = Offset(padX + active.left - pad, baseline + active.top - pad / 2)
                                 val size = androidx.compose.ui.geometry.Size(active.right - active.left + pad * 2, active.bottom - active.top + pad)
                                 val corner = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
-                                drawRoundRect(colors.primary.copy(alpha = .10f), topLeft, size, corner)
-                                drawRoundRect(colors.primary.copy(alpha = .6f), topLeft, size, corner, style = androidx.compose.ui.graphics.drawscope.Stroke(1.2.dp.toPx()))
+                                drawRoundRect(colors.onSurface.copy(alpha = .07f), topLeft, size, corner)
                             }
                             drawIntoCanvas { layout.draw(it.nativeCanvas, padX, baseline, metrics,
                                 (if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)).toArgb(), colors.onSurfaceVariant.toArgb()) }

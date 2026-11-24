@@ -66,10 +66,22 @@ class MathPreparedFunctions internal constructor(
     private val analyses: Map<MathFunctionGeometryKey, com.lavacrafter.notes.math.compute.MathFunctionAnalysis> = emptyMap(),
     /** P7-B4: curves left undrawn because the math plugin does not offer curves (math2/7); their text is kept. */
     private val unsupportedCurves: Set<MathFunctionGeometryKey> = emptySet(),
-    /** Functions left out because the plugin could not prepare them (live preparation only). */
-    val failedCount: Int = 0,
+    /** Review H1: functions the plugin answered it cannot draw (UNSUPPORTED); drawn as such, never an error. */
+    private val unsupportedFunctions: Set<MathFunctionGeometryKey> = emptySet(),
+    /** Functions left out because the plugin could not prepare them (preparation that isolates failures). */
+    private val failed: Set<MathFunctionGeometryKey> = emptySet(),
 ) {
+    val failedCount: Int get() = failed.size
+    val unsupportedFunctionCount: Int get() = unsupportedFunctions.size
     val functionCount: Int get() = geometries.size
+
+    /** Review H2: [widget] has a function or curve the plugin could not prepare, so it is not drawn and cannot be tapped. */
+    internal fun notPrepared(widget: MathWidget): Boolean = (failed.isNotEmpty() || unsupportedFunctions.isNotEmpty()) &&
+        widget.geoObjects.any { widget.plottedGeometryKey(it).let { key -> key in failed || key in unsupportedFunctions } }
+
+    /** The plugin cannot draw this function: not drawn, never an error (as [curveUnsupported]). */
+    internal fun functionUnsupported(widget: MathWidget, graph: GeoObject.FunctionGraph): Boolean =
+        widget.plottedGeometryKey(graph) in unsupportedFunctions
     val unsupportedCurveCount: Int get() = unsupportedCurves.size
     /** A function graph's or curve's geometry for this view, or null. */
     internal fun geometryFor(widget: MathWidget, shape: GeoObject): MathComputedGeometry? =
@@ -107,3 +119,7 @@ internal fun consistentMathOutputEngine(previous: String?, functions: MathPrepar
     require(previous == null || functions.engine == null || previous == functions.engine) { "Math engine changed during output" }
     return functions.engine ?: previous
 }
+
+/** A function widget's name for messages: its function's label, the widget's label, or its id. */
+internal fun MathWidget.functionDisplayName(): String =
+    firstFunctionGraphOrNull()?.label?.takeIf(String::isNotBlank) ?: label?.takeIf(String::isNotBlank) ?: id.toString()

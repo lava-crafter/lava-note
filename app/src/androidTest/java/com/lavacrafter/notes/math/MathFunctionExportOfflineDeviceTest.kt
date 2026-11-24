@@ -41,7 +41,10 @@ class MathFunctionExportOfflineDeviceTest {
                     PageLayout.build(pages, 256f, 256f, 0f), CanvasConfig(), pages, emptyList(), fileStore,
                     NotePdfExportOptions(listOf(0), dpi = 96))
                 fail("Missing computation must fail before opening the destination")
-            } catch (expected: SecurityException) { assertTrue(expected.cause is android.content.pm.PackageManager.NameNotFoundException) }
+            } catch (expected: IllegalStateException) {
+                // Review H1: the message the export screen shows names the function the plugin could not calculate.
+                assertTrue(expected.message, expected.message!!.contains("372"))
+            }
             assertEquals("retained-pdf", pdf.readText())
             assertEquals("y=\\sqrt[3]{x}", (widget.geoObjects.single() as GeoObject.FunctionGraph).rawInput)
         } finally { root.deleteRecursively() }

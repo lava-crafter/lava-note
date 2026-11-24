@@ -97,6 +97,8 @@ class MathSolveCache(private val capacity: Int = 512) {
 
     @Synchronized fun get(problem: MathSolveProblem): MathSolveOutcome? = entries[problem]
 
+    @Synchronized fun remove(problem: MathSolveProblem) { entries.remove(problem) }
+
     /** Only deterministic outcomes are retained; timeouts and transport failures are retried later. */
     @Synchronized fun put(problem: MathSolveProblem, outcome: MathSolveOutcome) {
         if (outcome.status == MathSolveStatus.READY || outcome.status == MathSolveStatus.UNSUPPORTED) entries[problem] = outcome

@@ -381,6 +381,7 @@ class NoteLibraryBackupService(
         relativePath: String,
     ) {
         if (source.isDirectory) {
+            recoverMathSnapshots(source)
             val children = source.listFiles().orEmpty()
             if (children.isEmpty()) {
                 zipOutputStream.putNextEntry(ZipEntry("${relativePath.trimEnd('/')}/"))
@@ -407,6 +408,22 @@ class NoteLibraryBackupService(
         }
         if (source.name in mathNames) RecoverableCompressedSnapshotStore(ProtoBuf).transaction(source, ::copyFile)
         else copyFile()
+    }
+
+    /**
+     * Review H7: recovery copies are not archived (below), so a math snapshot left only as one (a process
+     * death in a write) is first restored the way the app's next read would, under the store's lock.
+     */
+    private fun recoverMathSnapshots(directory: File) {
+        val store = RecoverableCompressedSnapshotStore(ProtoBuf)
+        for (name in setOf("math_snapshot.bin", "note_math_embeds.bin")) {
+            val primary = File(directory, name)
+            if (listOf(".new", ".tmp", ".bak").none { File(directory, name + it).isFile }) continue
+            store.transaction(primary) {
+                store.read(primary, com.lavacrafter.notes.data.MathSnapshot.serializer(),
+                    com.lavacrafter.notes.data.MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))
+            }
+        }
     }
 
     private fun copyDirectoryContents(sourceDir: File, targetDir: File) {

@@ -218,6 +218,30 @@ class MathFunctionTangentTest {
         assertTrue(old.derivativesUnavailable)
     }
 
+    /** Review H3: after the plugin is bound again (e.g. updated), what an older one lacked is asked again. */
+    @Test fun anUpdatedPluginIsAskedAgainForWhatTheOldOneLacked() = runBlocking<Unit> {
+        val derivative = MathSolveProblem(MathSolveKind.DERIVATIVE, "y=x^2", "x", Double.NaN, Double.NaN, listOf(1.0), positionInputs = listOf("1"))
+        var epoch = 1L
+        var updated = false
+        var calls = 0
+        val solver = MathConstructionSolver({ epoch }) { problems ->
+            calls++
+            if (!updated) throw MathCapabilityUnsupportedException()
+            problems.map { MathSolveOutcome(MathSolveStatus.READY) }
+        }
+        solver.resolve(listOf(derivative))
+        assertTrue(solver.derivativesUnavailable)
+        // The same binding: the cached answer stands and the plugin is not asked again.
+        solver.resolve(listOf(derivative))
+        assertEquals(1, calls)
+        updated = true
+        epoch = 2L
+        solver.resolve(listOf(derivative))
+        assertEquals(2, calls)
+        assertFalse(solver.derivativesUnavailable)
+        assertEquals(MathSolveStatus.READY, solver.cache.get(derivative)!!.status)
+    }
+
     @Test fun requestsCarryTypedPositionsAndOutcomesKeepExactValues() {
         val problem = MathSolveProblem(MathSolveKind.DERIVATIVE, "y=x^2", "x", Double.NaN, Double.NaN, listOf(1.0 / 3, .5), positionInputs = listOf("1/3", ""))
         val request = problem.toDerivativeRequestOrNull()!!

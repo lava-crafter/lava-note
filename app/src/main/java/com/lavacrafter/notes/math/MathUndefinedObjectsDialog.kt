@@ -29,6 +29,8 @@ internal fun List<MathWidget>.unresolvedMathWidgets(): List<MathWidget> = filter
 internal fun MathUndefinedObjectsDialog(
     widgets: List<MathWidget>,
     onDelete: (MathWidget) -> Unit,
+    /** Review H2: functions the math plugin could not prepare (not drawn, so they cannot be tapped). */
+    notPrepared: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -44,7 +46,7 @@ internal fun MathUndefinedObjectsDialog(
                             Text(widget.label?.takeIf { it.isNotBlank() }
                                 ?: widget.dependency?.operation?.let { operationLabel(it) } ?: widget.id.toString(),
                                 style = MaterialTheme.typography.bodyLarge)
-                            Text(stringResource(when (widget.undefinedReason) {
+                            Text(stringResource(if (widget.id in notPrepared) R.string.math_function_not_prepared else when (widget.undefinedReason) {
                                 MathUndefinedReason.NO_RESULT -> R.string.math_undefined_no_result
                                 MathUndefinedReason.SOURCE_MISSING -> R.string.math_undefined_source_missing
                                 MathUndefinedReason.SOURCE_UNDEFINED -> R.string.math_undefined_source_undefined

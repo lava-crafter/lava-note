@@ -282,6 +282,8 @@
     <string name="math_undefined_source_missing">所依赖的对象已删除</string>
     <string name="math_undefined_source_undefined">所依赖的对象未定义</string>
     <string name="math_undefined_cycle">依赖形成循环</string>
+    <string name="math_function_not_prepared">数学插件无法计算（未安装、超时或不支持），未绘制</string>
+    <string name="math_pdf_export_function_not_prepared">数学插件无法计算%1$s，未导出PDF</string>
     <string name="math_outdated_reason">计算超时 · 显示上次结果</string>
     <string name="math_close">关闭</string>
     <!-- P7-C2 导函数 -->

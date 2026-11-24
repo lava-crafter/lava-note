@@ -639,7 +639,7 @@ internal class BranchPageStore(
         snapshots.write(
             File(directory, "math.bin"),
             MathSnapshot.serializer(),
-            MathSnapshot(widgets = widgets.map(MathWidget::toSnapshot)),
+            widgets.map(MathWidget::toSnapshot).let { data -> MathSnapshot(version = requiredMathWidgetFileVersion(data), widgets = data) },
         )
     }
 

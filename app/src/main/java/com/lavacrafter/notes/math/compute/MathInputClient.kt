@@ -215,6 +215,12 @@ internal object MathPluginBinding {
         lateinit var connection: ServiceConnection
     }
     private var current: Bound? = null
+    /**
+     * Counts bindings made. A plugin update kills the plugin's process and so ends the binding: answers
+     * that depend on what the installed plugin offers are asked again under a later binding (review H3).
+     */
+    @Volatile var epoch = 0L
+        private set
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val unbindLater = Runnable { synchronized(this) { current?.takeIf { it.users == 0 }?.let(::end) } }
 
@@ -234,6 +240,7 @@ internal object MathPluginBinding {
                 throw IllegalStateException("Math service unavailable")
             }
             current = bound
+            epoch++
         }
         bound.users++
         return bound

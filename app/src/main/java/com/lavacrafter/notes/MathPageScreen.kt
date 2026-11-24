@@ -479,6 +479,13 @@ internal fun MathPaperEditor(
         circleSettingsPreviewWidget = null
     }
 
+    /**
+     * Review H6: a derivative or tangent is added only if, once the plugin has answered, its function is
+     * still on the page unchanged, its settings are still open and the page is not returning to the canvas.
+     */
+    fun functionSettingsStillFor(source: MathWidget): Boolean = !mathDraftState.returnInFlight &&
+        functionSettingsVisible && functionSettingsWidgetId == source.id && mathWidgets.firstOrNull { it.id == source.id } == source
+
     fun clearFunctionSettingsDraft() {
         functionSettingsVisible = false
         derivativeMessage = null
@@ -1639,7 +1646,9 @@ internal fun MathPaperEditor(
                     }
                     // P7-C1: constructions the page does not show (undefined) or shows faded (outdated),
                     // first in the bar so it is seen.
-                    val unresolved = mathWidgets.unresolvedMathWidgets()
+                    // Review H2: with them, functions the plugin could not prepare (not drawn, so not tappable).
+                    val notPrepared = latestPreparedFunctions.value.let { prepared -> mathWidgets.filter(prepared::notPrepared) }
+                    val unresolved = mathWidgets.unresolvedMathWidgets().let { undefined -> undefined + notPrepared.filterNot { it in undefined } }
                     if (unresolved.isNotEmpty()) {
                         FilledTonalButton(
                             onClick = { if (!mathDraftState.returnInFlight) undefinedListVisible = true },
@@ -1683,6 +1692,7 @@ internal fun MathPaperEditor(
                     if (undefinedListVisible && unresolved.isNotEmpty()) {
                         com.lavacrafter.notes.math.MathUndefinedObjectsDialog(
                             widgets = unresolved,
+                            notPrepared = notPrepared.mapTo(mutableSetOf()) { it.id },
                             onDelete = { widget ->
                                 val index = mathWidgets.indexOfFirst { it.id == widget.id }
                                 if (index >= 0 && !mathDraftState.returnInFlight) {
@@ -2198,6 +2208,7 @@ internal fun MathPaperEditor(
                     val built = withContext(Dispatchers.Default) {
                         constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
                     }
+                    if (!functionSettingsStillFor(source)) return@launch
                     if (built.isEmpty()) { tangentMessage = failed; return@launch }
                     clearFunctionSettingsDraft()
                     mathWidgets.addAll(built.map { widget ->
@@ -2227,6 +2238,7 @@ internal fun MathPaperEditor(
                     val built = withContext(Dispatchers.Default) {
                         constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
                     }
+                    if (!functionSettingsStillFor(source)) return@launch
                     if (built.isEmpty()) {
                         derivativeMessage = if (constructionSolver.derivativesUnavailable) unavailable else failed
                         return@launch

@@ -18,8 +18,25 @@ import java.util.concurrent.atomic.AtomicLong
  * synchronous and side-effect free: they record what is missing, this computes it in the plugin,
  * and the same build runs again against the filled cache.
  */
-internal class MathConstructionSolver(private val solve: suspend (List<MathSolveProblem>) -> List<MathSolveOutcome>) {
-    constructor(client: MathInputClient) : this({ problems -> client.solve(problems) })
+internal class MathConstructionSolver(
+    /** Changes when the plugin binding is made again, e.g. after the plugin was updated (review H3). */
+    private val pluginEpoch: () -> Long = { 0L },
+    private val solve: suspend (List<MathSolveProblem>) -> List<MathSolveOutcome>,
+) {
+    constructor(client: MathInputClient) : this({ MathPluginBinding.epoch }, { problems -> client.solve(problems) })
+
+    /** Problems answered UNSUPPORTED because the installed plugin lacks the method, and under which binding. */
+    private val capabilityMisses = mutableSetOf<MathSolveProblem>()
+    private var capabilityEpoch = 0L
+
+    /** A plugin that lacked a method may have been updated since: its "unsupported" answers are asked again. */
+    private fun forgetCapabilityMissesOfAnEarlierPlugin() = synchronized(capabilityMisses) {
+        if (capabilityMisses.isEmpty() || pluginEpoch() == capabilityEpoch) return
+        capabilityMisses.forEach(cache::remove)
+        capabilityMisses.clear()
+        derivativesUnavailable = false
+        exactSolvingUnavailable = false
+    }
 
     val cache = MathSolveCache()
 
@@ -36,6 +53,7 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
      * failures are returned only for the caller's current attempt so a later edit retries them.
      */
     suspend fun resolve(problems: Collection<MathSolveProblem>): Map<MathSolveProblem, MathSolveOutcome> {
+        forgetCapabilityMissesOfAnEarlierPlugin()
         val transient = linkedMapOf<MathSolveProblem, MathSolveOutcome>()
         val sendable = mutableListOf<MathSolveProblem>()
         for (problem in problems.distinct()) {
@@ -60,6 +78,7 @@ internal class MathConstructionSolver(private val solve: suspend (List<MathSolve
                 // An older plugin without the method (P7-C2 derivatives need math2/8) cannot answer, ever.
                 if (error.isCapabilityUnsupported()) {
                     batch.forEach { cache.put(it, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) }
+                    synchronized(capabilityMisses) { capabilityMisses += batch; capabilityEpoch = pluginEpoch() }
                     if (batch.any { it.kind == MathSolveKind.DERIVATIVE }) derivativesUnavailable = true
                     if (batch.any { it.exact }) exactSolvingUnavailable = true
                 }

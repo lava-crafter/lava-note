@@ -53,12 +53,12 @@ internal class MathFunctionPreparer(
 
     suspend fun prepare(widgets: List<MathWidget>): MathPreparedFunctions = prepareDemands(functionDemands(widgets))
 
-    suspend fun prepareViewport(widgets: List<MathWidget>, viewport: RectF, zoom: Float): MathPreparedFunctions =
-        prepareDemands(functionDemands(widgets, RectF(viewport), zoom))
+    suspend fun prepareViewport(widgets: List<MathWidget>, viewport: RectF, zoom: Float, isolateFailures: Boolean = false): MathPreparedFunctions =
+        prepareDemands(functionDemands(widgets, RectF(viewport), zoom), isolateFailures)
 
     /**
-     * With [isolateFailures] (the live page) a function the plugin cannot prepare (a timeout, an error) is
-     * left out and counted, and the others are still drawn; exports keep all-or-nothing.
+     * With [isolateFailures] (the live page, thumbnails, PDF export) a function the plugin cannot prepare (a
+     * timeout, an error, no plugin) is left out and recorded, and the others are still prepared.
      */
     internal suspend fun prepareDemands(demands: List<MathFunctionDemand>, isolateFailures: Boolean = false): MathPreparedFunctions {
         return withContext(Dispatchers.Default) {
@@ -71,13 +71,14 @@ internal class MathFunctionPreparer(
             val analysisKeys = linkedMapOf<MathFunctionGeometryKey, Pair<String, String>>()
             val analysisByInput = mutableMapOf<Pair<String, String>, Deferred<MathFunctionAnalysis?>>()
             val unsupportedCurves = linkedSetOf<MathFunctionGeometryKey>()
+            val unsupportedFunctions = linkedSetOf<MathFunctionGeometryKey>()
             val curveResults = mutableMapOf<MathCurveQuery, MathComputedGeometry?>()
             var engine: String? = null
-            var failures = 0
+            val failed = linkedSetOf<MathFunctionGeometryKey>()
             for (demand in demands) {
                 currentCoroutineContext().ensureActive()
                 val key = demand.key
-                if (key in prepared || key in unsupportedCurves) continue
+                if (key in prepared || key in unsupportedCurves || key in unsupportedFunctions) continue
                 try {
                 val requested = demand.curve
                 if (requested != null) {
@@ -101,6 +102,10 @@ internal class MathFunctionPreparer(
                 val query = requireNotNull(demand.query).copy(revision = revision)
                 val result = byQuery[query] ?: evaluate(query).also { byQuery[query] = it }
                 currentCoroutineContext().ensureActive()
+                // Review H1: the plugin answered that it cannot draw this function. That will not change by
+                // waiting, so it is not an error: it is drawn as unsupported, and the rest of the page is drawn
+                // (otherwise the note's thumbnail would never update again).
+                if (result.query == query && result.status == MathFunctionStatus.UNSUPPORTED) { unsupportedFunctions += key; continue }
                 require(result.query == query && result.status == MathFunctionStatus.READY && result.graph != null) {
                     "Function geometry is not ready: ${result.status}"
                 }
@@ -125,13 +130,13 @@ internal class MathFunctionPreparer(
                 } catch (error: Exception) {
                     if (!isolateFailures || (error.message ?: "").startsWith("Math engine changed")) throw error
                     android.util.Log.w("MathFunctionPreparer", "not prepared: ${demand.key}", error)
-                    failures++
+                    failed += key
                 }
             }
             val analyses = linkedMapOf<MathFunctionGeometryKey, MathFunctionAnalysis>()
             for ((key, input) in analysisKeys) analysisByInput.getValue(input).await()?.let { analyses[key] = it }
             currentCoroutineContext().ensureActive()
-            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap(), unsupportedCurves.toSet(), failures)
+            MathPreparedFunctions(prepared.toMap(), revision, engine, analyses.toMap(), unsupportedCurves.toSet(), unsupportedFunctions.toSet(), failed.toSet())
         }
     }
 }
