@@ -184,8 +184,9 @@ class NoteLibraryBackupServiceTest {
         assertEquals(saved, store.read(restoredFile))
         assertArrayEquals(original, File(restoredFile.path + ".v7-original").readBytes())
         assertArrayEquals(v8Bytes, File(restoredFile.path + ".v8-original").readBytes())
-        assertFalse(File(restoredFile.path + ".v8-original.new").exists())
-        assertFalse(File(restoredFile.path + ".v7-original.bak").exists())
+        // The capture is crash-consistent, so recovery leftovers are kept as they were (storage PR4).
+        assertArrayEquals(byteArrayOf(1, 2), File(restoredFile.path + ".v8-original.new").readBytes())
+        assertArrayEquals(byteArrayOf(3, 4), File(restoredFile.path + ".v7-original.bak").readBytes())
         assertEquals("1/2", store.read(restoredFile)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!
             .calculationFor("1/3+1/6")!!.value!!.plainText())
     }

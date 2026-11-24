@@ -991,7 +991,7 @@ class PageBackgroundRenderer internal constructor(
         Log.w(
             TAG,
             "pdfDrawShortfall noteId=$noteId page=$pageIndex gen=${plan.viewportGeneration} rev=${plan.demandRevision} " +
-                "uptimeNanos=${SystemClock.uptimeNanos()} canvas=${System.identityHashCode(canvas)} " +
+                "uptimeNanos=${if (android.os.Build.VERSION.SDK_INT >= 35) SystemClock.uptimeNanos() else SystemClock.uptimeMillis() * 1_000_000L} canvas=${System.identityHashCode(canvas)} " +
                 "hw=${canvas.isHardwareAccelerated} drawnExact=$highDrawCount/${plan.targetTiles.size} " +
                 "targets=${plan.targetTiles.map { pdfDiagnosticKey(it.key) }} coverage=$coverageSize " +
                 "tiles=$drawTrace pageRect=$pageRect visibleRect=$visibleRect outerClip=$outerClip " +

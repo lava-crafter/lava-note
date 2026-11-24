@@ -13,7 +13,16 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 
 @OptIn(ExperimentalSerializationApi::class)
-internal class MathSourceSnapshotStore(proto: ProtoBuf) {
+internal class MathSourceSnapshotStore(
+    proto: ProtoBuf,
+    /**
+     * Keeps a math source that cannot be read (undecodable, or a version this app does not know) before
+     * it is set aside: given the file and its recovery copies, it copies them into the note's quarantine.
+     * With it, such a source reads as none, so the note opens without that math instead of not opening;
+     * without it (tests), the read fails.
+     */
+    private val setAside: ((files: List<File>, detail: String) -> Unit)? = null,
+) {
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
 
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
@@ -22,9 +31,18 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
         val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))
     ) {
         SnapshotReadResult.Missing -> null
-        is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math source", result.cause)
-        is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math source ${result.version}")
+        is SnapshotReadResult.Unreadable -> unreadable(file, "Unreadable math source", result.cause)
+        is SnapshotReadResult.UnsupportedVersion -> unreadable(file, "Unsupported math source ${result.version}", null)
         is SnapshotReadResult.Present -> result.value
+    }
+
+    /** Under [transaction]: quarantined first (fsynced), then removed, so the next read finds no source. */
+    private fun unreadable(file: File, detail: String, cause: Throwable?): MathSnapshot? {
+        val aside = setAside ?: throw IOException(detail, cause)
+        val files = listOf(file) + listOf(".new", ".bak", ".tmp").map { File(file.path + it) }.filter(File::isFile)
+        aside(files, detail + (cause?.let { ": $it" } ?: ""))
+        files.forEach { if (it.exists() && !it.delete()) throw IOException("Unable to set aside ${it.path}") }
+        return null
     }
 
     private fun prepare(file: File, snapshot: MathSnapshot): MathSnapshot = canonical(snapshot,
@@ -143,7 +161,8 @@ internal class MathSourceSnapshotStore(proto: ProtoBuf) {
         val output = atomic.startWrite()
         try {
             output.write(bytes)
-            try { output.fd.sync() } catch (_: java.io.SyncFailedException) {}
+            // A failed fsync fails the write, as for every snapshot (storage PR2).
+            output.fd.sync()
             atomic.finishWrite(output)
         } catch (failure: Throwable) {
             atomic.failWrite(output)

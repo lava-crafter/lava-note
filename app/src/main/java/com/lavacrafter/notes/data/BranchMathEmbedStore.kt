@@ -22,20 +22,35 @@ class BranchMathEmbedStore(
         const val TAG = "BranchMathEmbedStore"
     }
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val quarantine = NoteQuarantine(fileStore)
 
     fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
         val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> return setAside(noteId, branchId, file, "Unsupported math embed version=${result.version}")
+            is SnapshotReadResult.Unreadable -> return setAside(noteId, branchId, file, "Unreadable math embeds: ${result.cause}")
         }
         val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
         return widgets
     }
+
+    /**
+     * Branch math this app cannot read (e.g. written by an incompatible build) is quarantined and replaced
+     * by an empty list: the note opens without it rather than not at all. The page store's math, when it is
+     * readable, is unaffected; when it is not, it is rebuilt from this (now empty) copy (storage PR3).
+     */
+    private fun setAside(noteId: Long, branchId: String, file: File, detail: String): List<MathWidget> =
+        snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
+            val entry = quarantine.newEntry(noteId, "unreadable-branch-math", "branch=$branchId $detail")
+            (listOf(file) + listOf(".new", ".bak", ".tmp").map { File(file.path + it) }.filter(File::isFile))
+                .forEach { quarantine.copyFile(entry, it) }
+            writeWidgets(noteId, branchId, emptyList())
+            emptyList()
+        }
 
     fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) = snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
         fileStore.ensureBranchDir(noteId, branchId)
