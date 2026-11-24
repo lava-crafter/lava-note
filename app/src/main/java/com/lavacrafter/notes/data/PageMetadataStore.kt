@@ -149,6 +149,13 @@ class PageMetadataStore(
         return next
     }
 
+    /** The page counter as stored; null when it is missing or unreadable (recovering it writes). */
+    @Synchronized
+    fun peekNextPageId(noteId: Long): Long? {
+        val read = readCompressed(fileStore.pageIdAllocatorFile(noteId), PageIdAllocatorState.serializer())
+        return (read as? SnapshotReadResult.Present)?.value?.nextPageId
+    }
+
     /** The next image ID the counter would hand out, without moving it; zero when there is no counter yet. */
     @Synchronized
     fun peekNextImageObjectId(noteId: Long): Long {

@@ -39,6 +39,34 @@ class BranchPageContentStore(
         return refreshed
     }
 
+    /**
+     * [loadPageContents] when it writes nothing (#141 PR8); null when it would write: the page
+     * counter is missing or behind the stored pages, or a page needs a new ID. Unreadable page
+     * contents also give null, so the caller's [loadPageContents] reports them.
+     */
+    fun loadPageContentsWithoutWrite(noteId: Long, branchId: String): List<PageContentData>? {
+        val stored = try {
+            normalizeLegacyCornell(readPageContents(noteId, branchId))
+        } catch (failure: IOException) {
+            return null
+        }
+        val next = pageMetadataStore.peekNextPageId(noteId) ?: return null
+        if (next < ((stored.maxOfOrNull { it.pageId } ?: 0L) + 1L).coerceAtLeast(1L)) return null
+        val normalized = try {
+            PageLayout.canonicalPageContents(
+                pageContents = stored,
+                minimumPageCount = 1,
+                defaults = pageMetadataStore.readDefaults(noteId),
+                allocatePageId = { throw PageIdNeeded() },
+            )
+        } catch (needed: PageIdNeeded) {
+            return null
+        }
+        return refreshPdfPageDimensionsIfNeeded(noteId, normalized)
+    }
+
+    private class PageIdNeeded : RuntimeException(null, null, false, false)
+
     fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         val normalized = PageLayout.canonicalPageContents(

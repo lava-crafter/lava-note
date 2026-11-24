@@ -297,10 +297,13 @@ class NoteContentRepository internal constructor(
     }
 
     private suspend fun activeBranchIdForOperation(noteId: Long): String = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            initializeEmptyNoteIfNeeded(noteId)
-            branchStore.activeBranchId(noteId)
-        }
+        // A plain read unless the note or its branch registry needs writing (#141 PR8).
+        mutexFor(noteId).readLocked { branchStore.readBranchesWithoutWrite(noteId) }
+            ?.let { branches -> branches.firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID }
+            ?: mutexFor(noteId).withLock {
+                initializeEmptyNoteIfNeeded(noteId)
+                branchStore.activeBranchId(noteId)
+            }
     }
 
     override suspend fun loadNote(noteId: Long): NoteLoadResult =
@@ -455,17 +458,23 @@ class NoteContentRepository internal constructor(
         loadMathWidgets(noteId, activeBranchIdForOperation(noteId))
 
     override suspend fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
+        // A plain read unless the page list needs writing first (#141 PR8).
+        mutexFor(noteId).readLocked {
+            branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)
+                ?.let { pages -> documentLoader.loadResolvedMathWidgets(noteId, branchId, pages) }
+        } ?: mutexFor(noteId).withLock {
             mathWorkspaceService.loadMathWidgets(noteId, branchId)
         }
     }
 
+    // #141 PR8: the math workspace reads below write nothing (a missing default workspace is only
+    // filled in memory), so they leave the write generation alone.
     override suspend fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { mathWorkspaceService.loadMathWorkspaces(noteId) }
+        mutexFor(noteId).readLocked { mathWorkspaceService.loadMathWorkspaces(noteId) }
     }
 
     override suspend fun loadMathWorkspacePages(noteId: Long, workspaceId: Long): List<MathWorkspacePageData> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { mathWorkspaceService.loadMathWorkspacePages(noteId, workspaceId) }
+        mutexFor(noteId).readLocked { mathWorkspaceService.loadMathWorkspacePages(noteId, workspaceId) }
     }
 
     override suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData = withContext(Dispatchers.IO) {
@@ -494,7 +503,7 @@ class NoteContentRepository internal constructor(
         workspaceId: Long,
         workspacePageId: Long,
     ): List<MathWidget> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { mathWorkspaceService.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId) }
+        mutexFor(noteId).readLocked { mathWorkspaceService.loadMathWorkspaceWidgets(noteId, workspaceId, workspacePageId) }
     }
 
     override suspend fun saveMathWorkspaceWidgets(
@@ -569,10 +578,12 @@ class NoteContentRepository internal constructor(
         loadPageContents(noteId, activeBranchIdForOperation(noteId))
 
     override suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock {
-            initializeEmptyNoteIfNeeded(noteId)
-            notePageService.loadPageContents(noteId, branchId)
-        }
+        // A plain read unless the note is new or its page list needs writing (#141 PR8).
+        mutexFor(noteId).readLocked { branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId) }
+            ?: mutexFor(noteId).withLock {
+                initializeEmptyNoteIfNeeded(noteId)
+                notePageService.loadPageContents(noteId, branchId)
+            }
     }
 
     override suspend fun savePageContents(noteId: Long, pageContents: List<PageContentData>) =
@@ -589,7 +600,7 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun loadPageDefaults(noteId: Long): NotePageDefaults = withContext(Dispatchers.IO) {
-        mutexFor(noteId).withLock { notePageService.loadPageDefaults(noteId) }
+        mutexFor(noteId).readLocked { notePageService.loadPageDefaults(noteId) }
     }
 
     override suspend fun updatePageDefaults(noteId: Long, defaults: NotePageDefaults) {
@@ -696,10 +707,13 @@ class NoteContentRepository internal constructor(
         try {
             return withContext(Dispatchers.IO) {
                 if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.branchLoadStage(observation, "waiting-note-lock")
-                mutexFor(noteId).withLock {
-                    if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.branchLoadStage(observation, "reading-branch-index")
-                    noteBranchService.list(noteId).also { failed = false }
-                }
+                // A plain read unless the branch registry needs writing (#141 PR8).
+                (
+                    mutexFor(noteId).readLocked {
+                        if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.branchLoadStage(observation, "reading-branch-index")
+                        branchStore.readBranchesWithoutWrite(noteId)
+                    } ?: mutexFor(noteId).withLock { noteBranchService.list(noteId) }
+                ).also { failed = false }
             }
         } finally {
             if (ProfileCanvasAutomationBridge.enabled) ProfileCanvasAutomationBridge.finishBranchLoad(observation, failed)
@@ -836,7 +850,7 @@ class NoteContentRepository internal constructor(
      */
     private suspend fun pageInsertionAnchor(noteId: Long, branchId: String, index: Int): PageInsertionAnchor? =
         withContext(Dispatchers.IO) {
-            mutexFor(noteId).withLock {
+            mutexFor(noteId).readLocked {
                 try {
                     PageInsertionAnchor.at(branchPageContentStore.readPageContents(noteId, branchId), index)
                 } catch (failure: IOException) {
