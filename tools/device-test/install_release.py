@@ -2,8 +2,13 @@
 """
 Builds and installs the release pair, lava_note and the math plugin, on a real device (P8-4).
 
-    tools/device-test/install_release.py              build both from committed trees, check, install
-    tools/device-test/install_release.py --no-build   install the release APKs already built
+    tools/device-test/install_release.py --confirm-release              build from committed trees, check, install
+    tools/device-test/install_release.py --confirm-release --no-build   install the release APKs already built
+
+release_guard.py refuses every device command that touches the Release package, because the user's phone
+once held real notes in it. This script is the one deliberate exception, for when the user has asked for the
+release pair on the device: only its `install -r` bypasses the guard, and only with --confirm-release. It
+reports whether the Release package was already installed (and when it was last updated) before installing.
 
 Before installing it checks that both release APKs are signed with one certificate (the host's
 signature-level BIND_LAVA_PLUGIN requires it) and, when building, that the three repositories have no
@@ -72,18 +77,20 @@ def build() -> None:
 
 def installed(adb: str, serial: str, package: str) -> dict:
     dump = runner.command(adb, serial, "shell", "dumpsys", "package", package, check=False, timeout=60).stdout
-    version = re.search(r"versionName=(\S+)", dump)
-    code = re.search(r"versionCode=(\d+)", dump)
-    return {"versionName": version.group(1) if version else None, "versionCode": int(code.group(1)) if code else None}
+    found = {key: re.search(key + r"=(\S+(?: \d\d:\d\d:\d\d)?)", dump) for key in ("versionName", "versionCode", "lastUpdateTime")}
+    return {key: match.group(1) if match else None for key, match in found.items()} | {"installed": "versionName=" in dump}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--serial")
     parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--confirm-release", action="store_true", help="the user asked for the release pair on this device")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     args = parser.parse_args()
 
+    if not args.confirm_release:
+        raise SystemExit("installing Release com.lavacrafter.notes needs --confirm-release (see release_guard.py)")
     if not args.no_build:
         build()
     certs = {}
@@ -107,7 +114,8 @@ def main() -> int:
     for package, apk, _ in PAIR:
         before = installed(adb, serial, package)
         print(f"installing {package} ({apk.stat().st_size // 1024} KiB) ...", flush=True)
-        result = runner.command(adb, serial, "install", "-r", str(apk), check=False, timeout=300)
+        # The one command sent past release_guard (see the module docstring).
+        result = subprocess.run([adb, "-s", serial, "install", "-r", str(apk)], capture_output=True, text=True, timeout=300)
         success = result.returncode == 0 and "Success" in result.stdout
         ok &= success
         report["apps"][package] = {"apk": str(apk), "before": before, "after": installed(adb, serial, package),
