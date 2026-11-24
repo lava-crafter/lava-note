@@ -667,6 +667,14 @@ class LibraryRepositoryTest {
                 listOf(first, second, neverOpened),
                 recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id),
             )
+
+            // An opened note older than the 20 newest is still listed; the newest unopened fill the rest.
+            val newer = (1..25).map { recentRepository.createNote("Newer $it", null) }
+            val recentAfterMore = recentRepository.notesForSelection(RECENT_FOLDER_ID).first().map(NoteEntity::id)
+            assertEquals(RECENT_NOTES_LIMIT, recentAfterMore.size)
+            assertEquals(listOf(first, second), recentAfterMore.take(2))
+            assertTrue(neverOpened !in recentAfterMore)
+            assertTrue(recentAfterMore.drop(2).all { it in newer })
         } finally {
             preferencesScope.cancel()
         }

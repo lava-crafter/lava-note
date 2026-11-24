@@ -30,12 +30,20 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE folderId IS NULL AND deletedAt IS NULL ORDER BY createdAt DESC")
     fun getRootNotes(): Flow<List<NoteEntity>>
 
-    @Query("SELECT * FROM notes WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT 20")
-    fun getRecentNotes(): Flow<List<NoteEntity>>
-
-    /** Active notes among [ids], in no particular order; callers apply their own order. */
-    @Query("SELECT * FROM notes WHERE id IN (:ids) AND deletedAt IS NULL")
-    fun observeActiveNotesByIds(ids: List<Long>): Flow<List<NoteEntity>>
+    /**
+     * Candidates for the home Recent list in one consistent read: active notes in [openedIds] plus
+     * the [createdLimit] newest active notes. Unordered; see `recentNotesInOpenOrder`.
+     */
+    @Query(
+        """
+        SELECT * FROM notes WHERE deletedAt IS NULL AND (
+            id IN (:openedIds) OR id IN (
+                SELECT id FROM notes WHERE deletedAt IS NULL ORDER BY createdAt DESC, id DESC LIMIT :createdLimit
+            )
+        )
+        """
+    )
+    fun observeRecentCandidates(openedIds: List<Long>, createdLimit: Int): Flow<List<NoteEntity>>
 
     @Query("SELECT * FROM notes WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun getTrashNotes(): Flow<List<NoteEntity>>

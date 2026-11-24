@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -154,8 +155,8 @@ fun HomeRoute(
     val searchTextFieldState = rememberTextFieldState()
     val searchBarState = rememberSearchBarWithGapState()
     // Recent keeps its own sort so it always opens in open order without changing the folders' choice (#163).
-    var librarySort by remember { mutableStateOf(LibrarySort.NAME) }
-    var recentSort by remember { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
+    var librarySort by rememberSaveable { mutableStateOf(LibrarySort.NAME) }
+    var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
     val inRecent = selectedFolderId == RECENT_FOLDER_ID
     val sort = if (inRecent) recentSort else librarySort
     var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }

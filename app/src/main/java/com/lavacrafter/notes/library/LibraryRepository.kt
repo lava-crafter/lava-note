@@ -22,11 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -65,9 +64,9 @@ class LibraryRepository(
     private fun recentNotes(): Flow<List<NoteEntity>> = appPreferences.recentOpenedNoteIds
         .distinctUntilChanged()
         .flatMapLatest { ids ->
-            val opened = if (ids.isEmpty()) flowOf(emptyList()) else noteDao.observeActiveNotesByIds(ids)
-            combine(opened, noteDao.getRecentNotes()) { openedNotes, created ->
-                recentNotesInOpenOrder(ids, openedNotes, created)
+            // One query, so a trash or rename never shows a mix of old and new rows.
+            noteDao.observeRecentCandidates(ids, RECENT_NOTES_LIMIT).map { candidates ->
+                recentNotesInOpenOrder(ids, candidates)
             }
         }
 
