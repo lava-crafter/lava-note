@@ -2,6 +2,7 @@ package com.lavacrafter.notes.library.ui
 
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.library.NaturalNameOrder
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 
 enum class LibraryEntryKind { NOTE, FOLDER }
@@ -30,7 +31,8 @@ internal fun List<LibraryEntryUiModel>.filteredAndSorted(
     val matching = filter { it.title.contains(query.trim(), ignoreCase = true) }
     return when (sort) {
         LibrarySort.NAME -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
-            .thenBy { it.title.lowercase() })
+            .thenBy(NaturalNameOrder) { it.title }
+            .thenBy { it.id })
         LibrarySort.CREATED -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
             .thenByDescending { it.createdAt ?: Long.MIN_VALUE })
     }
