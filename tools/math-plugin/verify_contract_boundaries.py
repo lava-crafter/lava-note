@@ -108,6 +108,10 @@ report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": 
 for name in ("MathRendering.kt", "MathOverlayView.kt", "MathModels.kt", "MathTouchRouter.kt"):
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
     assert not any(token in source for token in ("buildExpression(", "evaluateExpression(", "normalizeMathExpression(", "sampleFunctionGraph(", "sampleFunctionGraphPolyline(", "IMathPlugin")), "Draw/hit/labels must consume prepared geometry: " + name
+# P7-D/P8-3: the native formula model, field, keypad and preview only edit and typeset raw text; they never compute.
+for source in [*(host / "app/src/main/java/com/lavacrafter/notes/math/input").glob("*.kt"), host / "app/src/main/java/com/lavacrafter/notes/math/MathLatexPreview.kt"]:
+    text = source.read_text(encoding="utf-8")
+    assert not any(token in text for token in ("com.lavacrafter.plugin", "IMathPlugin", "MathInputClient", "suspend fun", "runBlocking")), "Formula input/typesetting must not compute: " + source.name
 # Constructions read finished solve outcomes; neither they nor the geometry may evaluate or call IPC.
 for name in ("MathConstruction.kt", "MathGeometry.kt", "MathIntersections.kt", "MathWidgetUtils.kt", "MathGraphSolving.kt", "MathExactGeometry.kt", "MathExactText.kt", "MathFunctionTangent.kt", "MathSolutionSets.kt"):
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
