@@ -40,13 +40,18 @@ for module, exported in {
                 assert "com/lavacrafter/plugin/math/SolveEval.class" in names
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
+def release_apk(project):
+    """P8: a release APK is signed when the local release signing files exist, unsigned otherwise."""
+    signed = project / "app/build/outputs/apk/release/app-release.apk"
+    return signed if signed.exists() else project / "app/build/outputs/apk/release/app-release-unsigned.apk"
+
 for label, artifact in {
     "hostDebug": host / "app/build/outputs/apk/debug/app-debug.apk",
     "hostProfile": host / "app/build/outputs/apk/profile/app-profile.apk",
-    "hostRelease": host / "app/build/outputs/apk/release/app-release.apk",
+    "hostRelease": release_apk(host),
     "pluginDebug": plugin / "app/build/outputs/apk/debug/app-debug.apk",
     "pluginProfile": plugin / "app/build/outputs/apk/profile/app-profile.apk",
-    "pluginRelease": plugin / "app/build/outputs/apk/release/app-release-unsigned.apk",
+    "pluginRelease": release_apk(plugin),
 }.items():
     with zipfile.ZipFile(artifact) as archive:
         dex = b"".join(archive.read(name) for name in archive.namelist() if name.startswith("classes") and name.endswith(".dex"))
