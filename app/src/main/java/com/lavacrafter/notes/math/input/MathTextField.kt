@@ -94,8 +94,11 @@ fun MathTextField(
     singleLine: Boolean = true,
     /** Show the LaTeX preview above the text while the field is in raw mode (the function box). */
     preview: Boolean = false,
+    /** Must be filled: with [LocalMathMarkMissing], an empty field is marked too (not only empty boxes in it). */
+    required: Boolean = false,
 ) {
     val keypad = LocalMathKeypad.current
+    val markMissing = LocalMathMarkMissing.current
     val session = remember { MathFieldSession(value) }
     session.sync(value)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
@@ -104,7 +107,8 @@ fun MathTextField(
         val focus = remember { FocusRequester() }
         if (preview) com.lavacrafter.notes.math.LatexFormulaPreview(session.text)
         OutlinedTextField(value = session.text, onValueChange = emit, modifier = modifier.focusRequester(focus),
-            label = label, placeholder = placeholder, supportingText = supportingText, isError = isError, readOnly = readOnly,
+            label = label, placeholder = placeholder, supportingText = supportingText,
+            isError = isError || (markMissing && required && session.text.isBlank()), readOnly = readOnly,
             enabled = enabled, singleLine = singleLine, keyboardOptions = MathInputKeyboardOptions,
             trailingIcon = if (keypad == null || readOnly) null else ({
                 val formula = MathEditState.fromText(session.text)
@@ -115,13 +119,19 @@ fun MathTextField(
         LaunchedEffect(Unit) { if (session.focusOnShow) { session.focusOnShow = false; focus.requestFocus() } }
         return
     }
-    FormulaField(session, keypad, emit, modifier, label, placeholder, supportingText, isError, readOnly, enabled)
+    FormulaField(session, keypad, emit, modifier, label, placeholder, supportingText, isError, readOnly, enabled, markMissing, required)
 }
+
+/**
+ * User feedback: after an attempt to create with something missing, the dialog provides true: empty boxes
+ * of every formula field (and empty [MathTextField]s marked required) get a red background.
+ */
+val LocalMathMarkMissing = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 @Composable
 private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController, emit: (String) -> Unit, modifier: Modifier,
     label: (@Composable () -> Unit)?, placeholder: (@Composable () -> Unit)?, supportingText: (@Composable () -> Unit)?,
-    isError: Boolean, readOnly: Boolean, enabled: Boolean) {
+    isError: Boolean, readOnly: Boolean, enabled: Boolean, markMissing: Boolean, required: Boolean) {
     val edit = session.edit ?: return
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -134,7 +144,10 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
     val colors = MaterialTheme.colorScheme
     val otherwise = stringResource(R.string.math_cases_otherwise)
     val fontSize = with(density) { 20.sp.toPx() }
-    val layout = remember(edit.root, fontSize, otherwise) { MathFormulaLayout.of(edit.root, fontSize, metrics, otherwise) }
+    // An empty required field shows its one box once missing parts are marked.
+    val markEmpty = markMissing && required
+    val layout = remember(edit.root, fontSize, otherwise, markEmpty) { MathFormulaLayout.of(edit.root, fontSize, metrics, otherwise, placeholderWhenEmpty = markEmpty) }
+    val missing = markMissing && (edit.root.hasEmptySlot() || (required && edit.root.isEmpty))
     val currentLayout by rememberUpdatedState(layout)
     val editable = enabled && !readOnly
 
@@ -247,7 +260,8 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                                 drawRoundRect(colors.onSurface.copy(alpha = .07f), topLeft, size, corner)
                             }
                             drawIntoCanvas { layout.draw(it.nativeCanvas, padX, baseline, metrics,
-                                (if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)).toArgb(), colors.onSurfaceVariant.toArgb()) }
+                                (if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)).toArgb(), colors.onSurfaceVariant.toArgb(),
+                                placeholderColor = (if (markMissing) colors.error else colors.onSurfaceVariant).toArgb()) }
                             if (focused && caretOn && caret != null) {
                                 drawLine(if (isError) colors.error else colors.primary, Offset(padX + caret.x, baseline + caret.top),
                                     Offset(padX + caret.x, baseline + caret.bottom), strokeWidth = 2.dp.toPx())
@@ -260,7 +274,7 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
             singleLine = true,
             visualTransformation = VisualTransformation.None,
             interactionSource = interaction,
-            isError = isError,
+            isError = isError || missing,
             label = label,
             placeholder = placeholder,
             supportingText = supportingText,

@@ -67,7 +67,8 @@ class MathPageNavigationDeviceTest {
         compose.onNodeWithText(context.getString(R.string.math_toolbar_point)).performClick()
         compose.onNodeWithText(context.getString(R.string.math_x)).performTextReplacement("1")
         compose.onNodeWithText(context.getString(R.string.math_y)).performTextReplacement("2")
-        compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performScrollTo().assertIsEnabled()
+        compose.waitUntil(20_000) { compose.mathAddReady() }
+        compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performScrollTo()
         compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performClick()
         compose.waitUntil(20_000) { runBlocking {
             repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId).isNotEmpty()

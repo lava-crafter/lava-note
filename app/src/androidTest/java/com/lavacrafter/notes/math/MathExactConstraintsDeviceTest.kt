@@ -89,7 +89,8 @@ class MathExactConstraintsDeviceTest {
         compose.waitForIdle()
     }
     private fun waitEnabled(id: Int) = compose.waitUntil(20_000) {
-        runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false)
+        if (id == R.string.math_add_to_page) compose.mathAddReady()
+        else runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false)
     }
 
     @Test fun constraintsAndChainsStayExactThroughRealSettingsEdits() {

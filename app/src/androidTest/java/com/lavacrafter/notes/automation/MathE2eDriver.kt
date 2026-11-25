@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.automation
 
 import android.graphics.Bitmap
+import com.lavacrafter.notes.math.mathAddReady
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.InputDevice
@@ -207,8 +208,11 @@ class MathE2eDriver(
     fun waitText(id: Int, timeoutMs: Long = 20_000) =
         compose.waitUntil(timeoutMs) { compose.onAllNodesWithText(label(id)).fetchSemanticsNodes().isNotEmpty() }
 
-    fun waitEnabled(id: Int) =
-        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false) }
+    /** For Add (always enabled, see mathAddReady): until it would create. */
+    fun waitEnabled(id: Int) = compose.waitUntil(20_000) {
+        if (id == R.string.math_add_to_page) compose.mathAddReady()
+        else runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false)
+    }
 
     fun waitTagEnabled(tag: String) = compose.waitUntil(20_000) {
         runCatching { compose.onNodeWithTag(tag).assertIsEnabled(); true }.getOrDefault(false)

@@ -81,7 +81,7 @@ class MathExactSixExamplesDeviceTest {
         } }
         fun start(next: MathEditorRequest) { created = emptyList(); draft = null; request = next; round++; compose.waitForIdle() }
         fun waitAddEnabled() = compose.waitUntil(20_000) {
-            runCatching { compose.onNodeWithText(label(R.string.math_add_to_page)).assertIsEnabled(); true }.getOrDefault(false)
+            compose.mathAddReady()
         }
         fun create(next: MathEditorRequest, vararg fields: Pair<Int, String>): MathWidget {
             start(next)
@@ -102,12 +102,12 @@ class MathExactSixExamplesDeviceTest {
         start(MathEditorRequest(MathEditorOperation.POINT, MathPoint(0.0, 0.0), point = MathPoint(0.0, 0.0)))
         compose.onNodeWithText(label(R.string.math_x)).performTextReplacement("1/0")
         compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(R.string.math_result_undefined)).assertExists(); true }.getOrDefault(false) }
-        compose.onNodeWithText(label(R.string.math_add_to_page)).assertIsNotEnabled()
+        assertFalse(compose.mathAddReady())
         screenshot("form-undefined.png")
         // Beyond the document coordinate range (±1e8): rejected, never silently rounded.
         compose.onNodeWithText(label(R.string.math_x)).performTextReplacement("9007199254740993+1")
         compose.waitForIdle(); Thread.sleep(1_000)
-        compose.onNodeWithText(label(R.string.math_add_to_page)).assertIsNotEnabled()
+        assertFalse(compose.mathAddReady())
 
         // Beyond Double integer precision: both terms are 9007199254740992 as Doubles, so only exact arithmetic gives 1.
         val a = point("A", "1/3+1/6", "9007199254740993-9007199254740992")

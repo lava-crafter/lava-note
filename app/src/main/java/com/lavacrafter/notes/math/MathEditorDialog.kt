@@ -50,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -129,10 +131,10 @@ internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: Strin
     val last = numbers.scalar(end)?.doubleValue
     val ordered = first == null || last == null || validCurveRange(first, last)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        com.lavacrafter.notes.math.input.MathTextField(value = start, onValueChange = onStart, label = { Text(stringResource(R.string.math_curve_range_start, kind.parameter)) },
+        com.lavacrafter.notes.math.input.MathTextField(value = start, onValueChange = onStart, required = true, label = { Text(stringResource(R.string.math_curve_range_start, kind.parameter)) },
             singleLine = true, isError = !ordered || (numbers.ready && first == null),
             supportingText = { MathNumericSupportingText(start, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_start"))
-        com.lavacrafter.notes.math.input.MathTextField(value = end, onValueChange = onEnd, label = { Text(stringResource(R.string.math_curve_range_end, kind.parameter)) },
+        com.lavacrafter.notes.math.input.MathTextField(value = end, onValueChange = onEnd, required = true, label = { Text(stringResource(R.string.math_curve_range_end, kind.parameter)) },
             singleLine = true, isError = !ordered || (numbers.ready && last == null),
             supportingText = { MathNumericSupportingText(end, numbers) }, modifier = Modifier.weight(1f).testTag("math_curve_range_end"))
     }
@@ -141,6 +143,10 @@ internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: Strin
 
 @Composable
 internal fun MathFunctionSupportingText(input: MathFunctionInput) {
+    if (input.status == MathFunctionStatus.UNSUPPORTED && !input.curvesUnavailable) {
+        Text(mathFunctionProblemText(input.input.orEmpty()))
+        return
+    }
     val text = when (input.status) {
         MathFunctionStatus.PENDING -> R.string.math_calculating
         MathFunctionStatus.READY -> when (input.curve) {
@@ -154,6 +160,21 @@ internal fun MathFunctionSupportingText(input: MathFunctionInput) {
         MathFunctionStatus.UNAVAILABLE -> R.string.math_compute_unavailable
     }
     Text(stringResource(text))
+}
+
+/**
+ * A new function's variable: not typed by the user (user feedback). The plugin reads y = f(x) and, from
+ * the text, x = f(y); an existing function keeps the variable it was saved with.
+ */
+internal const val FUNCTION_VARIABLE = "x"
+
+/** Why the function text cannot be drawn (user feedback: a reason, not just "unsupported"). */
+@Composable
+internal fun mathFunctionProblemText(text: String): String = when (val problem = com.lavacrafter.notes.math.input.MathFunctionProblem.of(text)) {
+    com.lavacrafter.notes.math.input.MathFunctionProblem.Missing -> stringResource(R.string.math_reason_missing)
+    is com.lavacrafter.notes.math.input.MathFunctionProblem.ImplicitLetters -> stringResource(R.string.math_reason_implicit_xy, problem.letters.joinToString(", "))
+    is com.lavacrafter.notes.math.input.MathFunctionProblem.UnknownLetters -> stringResource(R.string.math_reason_unknown_letters, problem.letters.joinToString(", "))
+    com.lavacrafter.notes.math.input.MathFunctionProblem.Unreadable -> stringResource(R.string.math_reason_unreadable)
 }
 
 /** Raw math-editor fields retained separately from the parsed request. */
@@ -445,7 +466,7 @@ fun MathEditorDialog(
     var colorArgb by remember { mutableStateOf(initialDraft.colorArgb) }
     var curveStart by remember { mutableStateOf(initialDraft.curveStart) }
     var curveEnd by remember { mutableStateOf(initialDraft.curveEnd) }
-    val functionInput = rememberMathFunctionInput(expression.takeIf { operation == MathEditorOperation.FUNCTION }, variableName.ifBlank { "x" })
+    val functionInput = rememberMathFunctionInput(expression.takeIf { operation == MathEditorOperation.FUNCTION }, FUNCTION_VARIABLE)
     val curveKind = functionInput.curveFor(expression).takeIf { operation == MathEditorOperation.FUNCTION }
     val curveRanged = curveKind == MathCurveKind.PARAMETRIC || curveKind == MathCurveKind.POLAR
 
@@ -524,7 +545,7 @@ fun MathEditorDialog(
             circlePoint2 = numbers.point(circlePoint2X, circlePoint2Y),
             circlePoint3 = numbers.point(circlePoint3X, circlePoint3Y),
             expression = expression,
-            variableName = variableName.ifBlank { "x" },
+            variableName = FUNCTION_VARIABLE,
             label = creationLabel.trim().ifBlank { null },
             frameWidthPx = numbers.scalar(frameWidth, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 640.0,
             frameHeightPx = numbers.scalar(frameHeight, 0.0..MAX_MATH_DOCUMENT_COORDINATE)?.doubleValue?.takeIf { it > 0.0 } ?: 420.0,
@@ -546,9 +567,9 @@ fun MathEditorDialog(
             colorArgb = colorArgb,
             scalarInputs = activeTexts().mapNotNull { (key, raw) -> numbers.source(raw)?.let { key to it } }.toMap(),
             numericInputsReady = numbers.ready && !numbers.unavailable && numbers.inputs == activeTexts().values.filter(String::isNotBlank).toSet() &&
-                (operation != MathEditorOperation.FUNCTION || functionInput.graphFor(expression, variableName.ifBlank { "x" }) != null ||
+                (operation != MathEditorOperation.FUNCTION || functionInput.graphFor(expression, FUNCTION_VARIABLE) != null ||
                     (curveKind != null && (!curveRanged || curveRange != null))),
-            preparedGraph = functionInput.graphFor(expression, variableName.ifBlank { "x" })?.let { PreparedGraphInput(expression, variableName.ifBlank { "x" }, it) },
+            preparedGraph = functionInput.graphFor(expression, FUNCTION_VARIABLE)?.let { PreparedGraphInput(expression, FUNCTION_VARIABLE, it) },
             preparedCurve = curveKind?.let { PreparedCurveInput(expression, it) },
         )
     }
@@ -692,6 +713,8 @@ fun MathEditorDialog(
         val pendingFromPage = retainedDraft != null && !retainedDraft.hasSameFieldsAs(buildDraft())
         if (currentRequest != request && !pendingFromPage) emitRequest()
     }
+    // Set by a tap on Add that could not create: empty boxes and required fields are then marked red.
+    var markMissing by remember { mutableStateOf(false) }
     val canCreate = previewWidgets.isNotEmpty() && currentRequest.numericInputsReady && !(
         currentRequest.operation == MathEditorOperation.POINT &&
             currentRequest.pointMode == MathPointDefinitionMode.INTERSECTION && currentRequest.point == null)
@@ -746,7 +769,7 @@ fun MathEditorDialog(
             .padding(12.dp)
             .widthIn(min = 260.dp, max = 380.dp)
             .heightIn(max = 560.dp)
-    ) {
+    ) { androidx.compose.runtime.CompositionLocalProvider(com.lavacrafter.notes.math.input.LocalMathMarkMissing provides markMissing) {
         Column(
             modifier = Modifier
                 .padding(14.dp)
@@ -874,6 +897,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = pointX,
+                    required = true,
                     onValueChange = {
                         pointX = it
                         emitRequest()
@@ -886,6 +910,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = pointY,
+                    required = true,
                     onValueChange = {
                         pointY = it
                         emitRequest()
@@ -1071,6 +1096,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = expression,
+                    required = true,
                     preview = true,
                     onValueChange = {
                         expression = it
@@ -1080,17 +1106,6 @@ fun MathEditorDialog(
                     singleLine = false,
                     supportingText = { MathFunctionSupportingText(functionInput) },
                     isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = variableName,
-                    onValueChange = {
-                        variableName = it
-                        emitRequest()
-                    },
-                    label = { Text(stringResource(R.string.math_variable_name)) },
-                    keyboardOptions = MathInputKeyboardOptions,
-                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (curveRanged && curveKind != null) {
@@ -1196,6 +1211,7 @@ fun MathEditorDialog(
             if (operation == MathEditorOperation.ROTATE) {
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = angleValue,
+                    required = true,
                     onValueChange = {
                         angleValue = it
                         emitRequest()
@@ -1218,6 +1234,7 @@ fun MathEditorDialog(
             if (operation == MathEditorOperation.MIRROR_AXIS) {
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = axisStartX,
+                    required = true,
                     onValueChange = {
                         axisStartX = it
                         emitRequest()
@@ -1228,6 +1245,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = axisStartY,
+                    required = true,
                     onValueChange = {
                         axisStartY = it
                         emitRequest()
@@ -1238,6 +1256,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = axisEndX,
+                    required = true,
                     onValueChange = {
                         axisEndX = it
                         emitRequest()
@@ -1248,6 +1267,7 @@ fun MathEditorDialog(
                 )
                 com.lavacrafter.notes.math.input.MathTextField(
                     value = axisEndY,
+                    required = true,
                     onValueChange = {
                         axisEndY = it
                         emitRequest()
@@ -1258,11 +1278,20 @@ fun MathEditorDialog(
                 )
             }
 
-            if (!canCreate) {
+            // Why it cannot be created yet. A function the plugin cannot read already says why under its field.
+            val functionUnreadable = operation == MathEditorOperation.FUNCTION && curveKind == null &&
+                functionInput.input == expression && functionInput.status == MathFunctionStatus.UNSUPPORTED && !functionInput.curvesUnavailable
+            if (!canCreate && !functionUnreadable) {
                 Text(
-                    text = stringResource(if (!numbers.ready) R.string.math_calculating else if (numbers.unavailable) R.string.math_compute_unavailable else R.string.math_cannot_create),
+                    text = when {
+                        !numbers.ready -> stringResource(R.string.math_calculating)
+                        numbers.unavailable -> stringResource(R.string.math_compute_unavailable)
+                        markMissing -> stringResource(R.string.math_reason_missing)
+                        else -> stringResource(R.string.math_cannot_create)
+                    },
                     color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelSmall
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.testTag("math_cannot_create_reason")
                 )
             }
 
@@ -1276,6 +1305,8 @@ fun MathEditorDialog(
                 }) {
                     Text(stringResource(R.string.math_cancel))
                 }
+                // Enabled unless still calculating: a tap that cannot create marks what is missing in red (user
+                // feedback). Whether it would create is its state description ("ready"/"incomplete").
                 Button(
                     onClick = {
                         val latest = buildDraft()
@@ -1283,15 +1314,16 @@ fun MathEditorDialog(
                             onCreateWidgets(previewWidgets)
                             onDraftChange(null)
                             onDismiss()
-                        }
+                        } else if (!canCreate) markMissing = true
                     },
-                    enabled = canCreate
+                    enabled = canCreate || (numbers.ready && functionInput.status != MathFunctionStatus.PENDING),
+                    modifier = Modifier.testTag("math_create").semantics { stateDescription = if (canCreate) "ready" else "incomplete" }
                 ) {
                     Text(stringResource(R.string.math_add_to_page))
                 }
             }
         }
-    }
+    } }
 }
 
 data class MathFunctionSettingsDraft(
@@ -1487,18 +1519,6 @@ internal fun MathFunctionSettingsDialog(
                 MathCurveRangeFields(curveKind, curveStart, curveEnd, curveNumbers,
                     onStart = { curveStart = it; onDraftStateChange(currentDraft()) }, onEnd = { curveEnd = it; onDraftStateChange(currentDraft()) })
             }
-            OutlinedTextField(
-                value = variableText,
-                onValueChange = {
-                    variableText = it
-                    onDraftStateChange(currentDraft())
-                },
-                label = { Text(stringResource(R.string.math_variable_name)) },
-                keyboardOptions = MathInputKeyboardOptions,
-                singleLine = true,
-                readOnly = isDerivative,
-                modifier = Modifier.fillMaxWidth()
-            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

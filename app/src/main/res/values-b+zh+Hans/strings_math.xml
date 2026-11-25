@@ -58,7 +58,6 @@
     <string name="math_axes">坐标轴</string>
     <string name="math_function_instruction">函数直接绘制在坐标系上。</string>
     <string name="math_latex_equation">方程</string>
-    <string name="math_variable_name">变量名</string>
     <string name="math_search_sequential_instruction">依次选择图元、左边界、右边界，再放猜测点。</string>
     <string name="math_search_instruction">先输入边界和猜测点，再在画布上确认。</string>
     <string name="math_search_start_boundary">左边界</string>
@@ -74,6 +73,10 @@
     <string name="math_axis_end_x">轴终点 X</string>
     <string name="math_axis_end_y">轴终点 Y</string>
     <string name="math_cannot_create">当前配置还不能生成图元。</string>
+    <string name="math_reason_missing">有未填写的部分（已标红）</string>
+    <string name="math_reason_implicit_xy">隐式方程只支持 x 和 y，不支持 %1$s</string>
+    <string name="math_reason_unknown_letters">不认识的字母 %1$s：函数的自变量是 x（写成 x = … 时是 y）</string>
+    <string name="math_reason_unreadable">数学插件无法识别这个表达式</string>
     <string name="math_add_to_page">放入页面</string>
     <string name="math_function_settings">函数设置</string>
     <string name="math_display_labels">显示标签</string>

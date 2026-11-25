@@ -37,6 +37,8 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
 
     private var culledBuffer = FloatArray(0)
     private val clip = android.graphics.Rect()
+    private val localClip = android.graphics.RectF()
+    private val inverse = android.graphics.Matrix()
 
     private val matrix = android.graphics.Matrix()
     private val matrixValues = FloatArray(9)
@@ -68,14 +70,21 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
     private fun cull(canvas: Canvas, paint: Paint): Int {
         // The decimated output never exceeds the input (each kept vertex was an input vertex).
         if (culledBuffer.size < segments.size) culledBuffer = FloatArray(segments.size)
-        if (!canvas.getClipBounds(clip)) return 0
         @Suppress("DEPRECATION") canvas.getMatrix(matrix)
         matrix.getValues(matrixValues)
         val pixelsPerUnit = kotlin.math.sqrt(kotlin.math.abs(matrixValues[android.graphics.Matrix.MSCALE_X] * matrixValues[android.graphics.Matrix.MSCALE_Y] -
             matrixValues[android.graphics.Matrix.MSKEW_X] * matrixValues[android.graphics.Matrix.MSKEW_Y]))
         val column = if (pixelsPerUnit.isFinite() && pixelsPerUnit > 0f) 1f / pixelsPerUnit else 0f
-        val pad = paint.strokeWidth
-        val left = clip.left - pad; val right = clip.right + pad; val top = clip.top - pad; val bottom = clip.bottom + pad
+        // The clip in local units, to within a pixel. getClipBounds rounds to whole local units, and a local
+        // unit can be many pixels (a math page's unit is ~144): the segment leaving the view was dropped and
+        // the curve stopped up to a unit short of the edge. So the clip is read in pixels and mapped back.
+        canvas.save()
+        val inPixels = try { @Suppress("DEPRECATION") canvas.setMatrix(null); canvas.getClipBounds(clip) } finally { canvas.restore() }
+        if (!inPixels || !matrix.invert(inverse)) return 0
+        localClip.set(clip)
+        inverse.mapRect(localClip)
+        val pad = paint.strokeWidth + 2 * column
+        val left = localClip.left - pad; val right = localClip.right + pad; val top = localClip.top - pad; val bottom = localClip.bottom + pad
         culledCount = 0; outOpen = false
         // The open column: its index, its lowest and highest vertex (and which came first), its last vertex.
         var open = false

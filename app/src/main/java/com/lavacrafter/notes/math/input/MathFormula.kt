@@ -51,9 +51,19 @@ data class MathFunctionCall(val name: String, val argument: MathRow) : MathNode 
 }
 
 /** A bracket pair `( … )`. */
-data class MathParen(val body: MathRow) : MathNode {
+/**
+ * Brackets. [implicit]: the base a power key made when there was no operand before the caret (x², xⁿ
+ * pressed first). Its brackets are shown and written only when the base needs them ([bare] is false):
+ * an empty base is a plain box and `y` then `²` reads `y²` whichever was typed first.
+ */
+data class MathParen(val body: MathRow, val implicit: Boolean = false) : MathNode {
     override val slots get() = listOf(body)
     override fun withSlots(slots: List<MathRow>) = copy(body = slots.single())
+    /** An implicit base that needs no brackets: empty, one number, one letter or constant, |a| or (…). */
+    val bare get() = implicit && body.nodes.let { nodes ->
+        nodes.isEmpty() || nodes.all { it is MathGlyph && (it.isDigit || it.isScientific) } ||
+            (nodes.size == 1 && nodes[0].let { it is MathAbs || (it is MathParen && !it.implicit) || (it is MathGlyph && (it.isLetter || it.isConstant)) })
+    }
 }
 
 data class MathFraction(val numerator: MathRow, val denominator: MathRow) : MathNode {
@@ -132,9 +142,11 @@ internal class MathDialectWriter {
     fun row(row: MathRow) {
         var previous: MathNode? = null
         for (node in row.nodes) {
-            if (previous != null && needsDialectSeparator(previous, node)) append(MathGlyph.CDOT)
+            // A base written without its brackets is separated by its own first and last nodes.
+            val bare = (node as? MathParen)?.takeIf { it.bare && !it.body.isEmpty }?.body?.nodes
+            if (previous != null && needsDialectSeparator(previous, bare?.first() ?: node)) append(MathGlyph.CDOT)
             node(node)
-            previous = node
+            previous = bare?.last() ?: node
         }
     }
 
@@ -142,7 +154,7 @@ internal class MathDialectWriter {
         when (node) {
             is MathGlyph -> append(node.token)
             is MathFunctionCall -> { append(if (node.name in MathFunctions.Latex) "\\${node.name}" else node.name); group('(', node.argument, ')') }
-            is MathParen -> group('(', node.body, ')')
+            is MathParen -> if (node.bare && !node.body.isEmpty) row(node.body) else group('(', node.body, ')')
             is MathFraction -> { append("\\frac"); group('{', node.numerator, '}'); group('{', node.denominator, '}') }
             is MathPower -> { append("^"); group('{', node.exponent, '}') }
             is MathRoot -> { append("\\sqrt"); node.index?.let { group('[', it, ']') }; group('{', node.radicand, '}') }

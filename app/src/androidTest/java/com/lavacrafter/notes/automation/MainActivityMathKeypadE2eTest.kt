@@ -4,7 +4,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
@@ -156,6 +158,57 @@ class MainActivityMathKeypadE2eTest {
         key("x"); key("square"); key("down"); key("2")
         screenshot("5-deep-filled.png")
         waitFieldText("\\frac{\\sqrt{\\frac{x^{2}}{2}}}{}")
+        key("hide")
+    }
+
+    /** User feedback: nested fractions grew out of the field's border; the field grows with them. */
+    @Test fun nestedFractionsStayInsideTheField() = with(driver) {
+        openPage("05")
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        clearDefaultFunction()
+        repeat(5) { key("1"); key("fraction") }
+        key("x")
+        waitFieldText("\\frac{1}{\\frac{1}{\\frac{1}{\\frac{1}{\\frac{1}{x}}}}}")
+        screenshot("6-nested-fractions.png")
+        // Nested in numerators: the formula grows upward.
+        repeat(20) { key("backspace") }
+        waitFieldText("")
+        repeat(4) { key("fraction") }
+        key("x")
+        screenshot("7-nested-numerators.png")
+        key("hide")
+    }
+
+    /** User feedback: a function that cannot be added says why, and a tap on Add marks empty boxes red. */
+    @Test fun aFunctionThatCannotBeAddedSaysWhy() = with(driver) {
+        openPage("06")
+        clickText(R.string.math_toolbar_function)
+        waitText(R.string.math_latex_equation)
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        clearDefaultFunction()
+        key("fraction")
+        waitFieldText("\\frac{}{}")
+        // The keypad covers the dialog's buttons: closed first, as a user would.
+        key("hide")
+        compose.waitUntil(5_000) { !keypadVisible() }
+        compose.onNodeWithTag("math_create").performScrollTo()
+        tapSemantics(compose.onNodeWithTag("math_create").fetchSemanticsNode())
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.math_reason_missing)).fetchSemanticsNodes().isNotEmpty() }
+        screenshot("8-missing-marked.png")
+        // An implicit equation with a letter other than x and y.
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        repeat(6) { key("backspace") }
+        waitFieldText("")
+        key("x"); key("square"); key("plus"); page("letters"); key("a"); page("numbers"); key("equals"); key("1")
+        waitFieldText("x^{2}+a=1")
+        val reason = context.getString(R.string.math_reason_implicit_xy, "a")
+        compose.waitUntil(20_000) { compose.onAllNodesWithText(reason).fetchSemanticsNodes().isNotEmpty() }
+        screenshot("9-implicit-reason.png")
         key("hide")
     }
 

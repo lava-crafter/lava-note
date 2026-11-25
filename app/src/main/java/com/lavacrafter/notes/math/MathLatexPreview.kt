@@ -44,17 +44,31 @@ fun LatexFormulaPreview(rawInput: String) {
             }
         } else buildPreviewFormulaLayout(LatexPreviewParser(stripPreviewDelimiters(rawInput.ifBlank { "0" })).parse(), size, textColor, typeface)
     }
-    // The 12dp padding on each side is in dp: adding it as pixels clipped wide formulas (cases rows).
-    val width = (with(density) { layout.width.toDp() } + 32.dp).coerceIn(150.dp, 340.dp)
-    val height = (with(density) { layout.height.toDp() } + 30.dp).coerceIn(56.dp, 150.dp)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(androidx.compose.ui.res.stringResource(com.lavacrafter.notes.R.string.math_latex_preview), style = MaterialTheme.typography.labelLarge)
-        Canvas(Modifier.width(width).height(height)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .34f), RoundedCornerShape(8.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)).padding(12.dp)) {
-            val x = ((size.width - layout.width) * .5f).coerceAtLeast(0f)
-            val baseline = (size.height - layout.height) * .5f + layout.ascent
-            drawIntoCanvas { layout.draw(it.nativeCanvas, x, baseline, paint) }
+        // The box fits the formula: as tall as it is (nested fractions used to grow out of a 150dp box), and
+        // a formula wider than the room it has is scaled down to fit. The 12dp padding on each side is in dp.
+        androidx.compose.foundation.layout.BoxWithConstraints {
+            val room = maxWidth.coerceAtLeast(150.dp)
+            val inner = room - 32.dp
+            val scale = if (layout.width <= 0f) 1f else minOf(1f, with(density) { inner.toPx() } / layout.width)
+            val width = (with(density) { (layout.width * scale).toDp() } + 32.dp).coerceIn(150.dp, room)
+            val height = (with(density) { (layout.height * scale).toDp() } + 30.dp).coerceAtLeast(56.dp)
+            Canvas(Modifier.width(width).height(height)
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .34f), RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)).padding(12.dp)) {
+                val x = ((size.width - layout.width * scale) * .5f).coerceAtLeast(0f)
+                val top = ((size.height - layout.height * scale) * .5f).coerceAtLeast(0f)
+                drawIntoCanvas {
+                    val canvas = it.nativeCanvas
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, size.width, size.height)
+                    canvas.translate(x, top)
+                    canvas.scale(scale, scale)
+                    layout.draw(canvas, 0f, layout.ascent, paint)
+                    canvas.restore()
+                }
+            }
         }
     }
 }

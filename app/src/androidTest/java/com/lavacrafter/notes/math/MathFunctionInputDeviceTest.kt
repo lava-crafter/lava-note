@@ -28,7 +28,10 @@ class MathFunctionInputDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private fun label(id: Int) = context.getString(id)
     private fun waitEnabled(id: Int) {
-        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false) }
+        compose.waitUntil(20_000) {
+            if (id == R.string.math_add_to_page) compose.mathAddReady()
+            else runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false)
+        }
     }
 
     @Test fun realCreationRetainsRawFunctionAndDirectionAcrossSourceReopen() {
@@ -71,7 +74,9 @@ class MathFunctionInputDeviceTest {
             MathFunctionSettingsDialog(true, widget, onPreviewChange = { preview = it }, onDismiss = {}, onDelete = {}, onConfirm = { committed = it })
         } }
         compose.onNodeWithText(label(R.string.math_latex_equation)).performTextReplacement("x+y+z")
-        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(R.string.math_result_unsupported)).assertExists(); true }.getOrDefault(false) }
+        // The reason, not just "unsupported" (user feedback).
+        val reason = context.getString(R.string.math_reason_unknown_letters, "z")
+        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(reason).assertExists(); true }.getOrDefault(false) }
         compose.onNodeWithText(label(R.string.math_confirm_changes)).assertIsNotEnabled()
         compose.onNodeWithText(label(R.string.math_latex_equation)).performTextReplacement("x=y^3")
         compose.onNodeWithText(label(R.string.math_latex_equation)).performTextReplacement("x=y^4")

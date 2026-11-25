@@ -139,6 +139,11 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         val ref = cursor.path.last()
         val parentPath = cursor.path.dropLast(1)
         if (ref.slot > 0) return copy(cursor = MathCursor(parentPath + ref.copy(slot = ref.slot - 1), row(parentPath + ref.copy(slot = ref.slot - 1)).nodes.size))
+        // From an exponent back into the base box a power key made (a template's boxes, in order).
+        val siblings = row(parentPath).nodes
+        val base = siblings.getOrNull(ref.node - 1)
+        if (siblings[ref.node] is MathPower && base is MathParen && base.implicit)
+            return copy(cursor = MathCursor(parentPath + MathSlotRef(ref.node - 1, 0), base.body.nodes.size))
         return copy(cursor = MathCursor(parentPath, ref.node))
     }
 
@@ -154,6 +159,9 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         val parentPath = cursor.path.dropLast(1)
         val node = row(parentPath).nodes[ref.node]
         if (ref.slot < node.slots.lastIndex) return copy(cursor = MathCursor(parentPath + ref.copy(slot = ref.slot + 1), 0))
+        // From the base box a power key made straight into its exponent (a template's boxes, in order).
+        if (node is MathParen && node.implicit && row(parentPath).nodes.getOrNull(ref.node + 1) is MathPower)
+            return copy(cursor = MathCursor(parentPath + MathSlotRef(ref.node + 1, 0), 0))
         return copy(cursor = MathCursor(parentPath, ref.node + 1))
     }
 
@@ -216,14 +224,15 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
 
     /**
      * An exponent on the operand before the caret; with none (at the start or after an operator) an
-     * empty bracket becomes the base and takes the caret. A filled [exponent] (x²) leaves the caret after it.
+     * empty base box takes the caret (brackets appear only if the base needs them, see [MathParen.bare]).
+     * A filled [exponent] (x²) leaves the caret after it.
      */
     private fun power(exponent: MathRow): MathEditState {
         val previous = row().nodes.getOrNull(cursor.offset - 1)
         val hasBase = previous != null && !(previous is MathGlyph && (previous.isOperator || previous.isText)) && previous !is MathCases
         if (!hasBase) {
             val at = cursor.offset
-            val nodes = row().nodes.toMutableList().apply { add(at, MathParen(MathRow.Empty)); add(at + 1, MathPower(exponent)) }
+            val nodes = row().nodes.toMutableList().apply { add(at, MathParen(MathRow.Empty, implicit = true)); add(at + 1, MathPower(exponent)) }
             return replaceRow(cursor.path, MathRow(nodes), at).copy(cursor = MathCursor(cursor.path + MathSlotRef(at, 0), 0))
         }
         val inserted = insert(MathPower(exponent))

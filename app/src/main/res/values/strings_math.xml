@@ -58,7 +58,6 @@
     <string name="math_axes">Axes</string>
     <string name="math_function_instruction">Functions are drawn directly on the coordinate system.</string>
     <string name="math_latex_equation">Equation</string>
-    <string name="math_variable_name">Variable name</string>
     <string name="math_search_sequential_instruction">Select the object, left boundary, and right boundary in order, then place the guess point.</string>
     <string name="math_search_instruction">Enter the boundaries and guess point, then confirm on the canvas.</string>
     <string name="math_search_start_boundary">Left boundary</string>
@@ -74,6 +73,10 @@
     <string name="math_axis_end_x">Axis end X</string>
     <string name="math_axis_end_y">Axis end Y</string>
     <string name="math_cannot_create">The current configuration cannot create a geometry object.</string>
+    <string name="math_reason_missing">Some parts are not filled in (marked in red)</string>
+    <string name="math_reason_implicit_xy">Implicit equations support only x and y, not %1$s</string>
+    <string name="math_reason_unknown_letters">Unknown letter %1$s: a function\'s variable is x (y in x = …)</string>
+    <string name="math_reason_unreadable">The math plugin cannot read this expression</string>
     <string name="math_add_to_page">Add to page</string>
     <string name="math_function_settings">Function settings</string>
     <string name="math_display_labels">Display labels</string>

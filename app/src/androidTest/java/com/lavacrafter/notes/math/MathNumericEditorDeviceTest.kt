@@ -31,7 +31,10 @@ class MathNumericEditorDeviceTest {
         UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).takeScreenshot(File(directory, name))
     }
     private fun waitEnabled(id: Int) {
-        compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false) }
+        compose.waitUntil(20_000) {
+            if (id == R.string.math_add_to_page) compose.mathAddReady()
+            else runCatching { compose.onNodeWithText(label(id)).assertIsEnabled(); true }.getOrDefault(false)
+        }
     }
 
     @Test fun realCreationFormComputesRawCoordinatesAndSavesV9Definition() {

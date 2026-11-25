@@ -1,6 +1,7 @@
 package com.lavacrafter.notes.automation
 
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import com.lavacrafter.notes.math.mathAddReady
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
@@ -49,7 +50,7 @@ class MainActivityMathComplexFunctionE2eTest {
             hideKeyboard()
             android.os.SystemClock.sleep(1500)
             screenshot("input-$i.png")
-            val addable = compose.onAllNodes(androidx.compose.ui.test.hasText(label(R.string.math_add_to_page)) and androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            val addable = compose.mathAddReady()
             if (addable) clickText(R.string.math_add_to_page) else clickText(R.string.math_cancel)
             android.os.SystemClock.sleep(1500)
             screenshot("page-$i.png")

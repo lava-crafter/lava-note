@@ -19,7 +19,27 @@ class MathKeypadFeedbackTest {
         // With no operand an empty bracket is the base and takes the caret.
         val bare = type("a+b", MathEditState.Empty.template(MathTemplate.SQUARE))
         assertEquals("(a+b)^{2}", bare.text)
-        assertEquals("2+(y)^{2}", type("2+").template(MathTemplate.SQUARE).type("y").text)
+        assertEquals("2+y^{2}", type("2+").template(MathTemplate.SQUARE).type("y").text)
+    }
+
+    /** User feedback: x² and xⁿ give the same result whether the base is typed before or after the key. */
+    @Test fun powerKeysGiveTheSameFormulaInEitherOrder() {
+        for (template in listOf(MathTemplate.SQUARE, MathTemplate.POWER)) {
+            fun keyFirst(base: String) = type(base, MathEditState.Empty.template(template)).let { if (template == MathTemplate.POWER) it.moveRight().type("3") else it }
+            fun baseFirst(base: String) = type(base).template(template).let { if (template == MathTemplate.POWER) it.type("3") else it }
+            for (base in listOf("x", "12", "y")) assertEquals("$template $base", baseFirst(base).text, keyFirst(base).text)
+        }
+        // A base that needs brackets keeps them (shown and written), whichever key made it.
+        assertEquals("(x+1)^{2}", type("x+1", MathEditState.Empty.template(MathTemplate.SQUARE)).text)
+        assertEquals("(2x)^{2}", type("2x", MathEditState.Empty.template(MathTemplate.SQUARE)).text)
+        // A letter typed before a bare base stays separate from it (x then 2² is x·2², not the name x2).
+        val before = MathEditState.Empty.template(MathTemplate.SQUARE).type("2").moveHome().type("x")
+        assertEquals("x\\cdot2^{2}", before.text)
+        assertEquals(before.text, MathEditState.fromText(before.text)!!.text)
+        // The empty base is a box, not a pair of brackets.
+        val layout = MathFormulaLayout.of(MathEditState.Empty.template(MathTemplate.POWER).root, 20f, metrics)
+        assertTrue(layout.ops.none { it is MathDrawOp.Stroke })
+        assertEquals(2, layout.ops.count { it is MathDrawOp.Placeholder })
     }
 
     @Test fun aPowerWithoutABaseStartsWithAnEmptyBracket() {

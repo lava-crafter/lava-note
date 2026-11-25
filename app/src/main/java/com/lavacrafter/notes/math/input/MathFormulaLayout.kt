@@ -136,7 +136,7 @@ class MathFormulaLayout private constructor(
             return when (node) {
                 is MathGlyph -> glyph(node, previous, size)
                 is MathFunctionCall -> sequence(text(node.name, size, false), bracketed(slot(0), size, "(", ")"))
-                is MathParen -> bracketed(slot(0), size, "(", ")")
+                is MathParen -> if (node.bare) slot(0) else bracketed(slot(0), size, "(", ")")
                 is MathAbs -> bars(slot(0), size)
                 is MathFraction -> fraction(slot(0, max(size * .9f, 6f)), slot(1, max(size * .9f, 6f)), size)
                 is MathPower -> power(slot(0, small), previousBox, size)
