@@ -42,6 +42,17 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
         }
     }
 
+    /**
+     * Clips the ink layer to the stroke's page as soon as the stroke starts. Waiting for the next composition left the
+     * whole stroke unclipped on device: the composition that applies [setClipRect] did not run while the pen was down,
+     * so ink past the page edge showed until the hand-off (Phase 10 record §9).
+     */
+    fun applyStrokeClip(clip: Rect?) {
+        val valid = clip?.takeUnless { it.isEmpty || it.right <= 0 || it.bottom <= 0 || it.left >= width || it.top >= height }
+        setClipRect(valid)
+        updateMaskPath(valid, lastMaskOcclusionBounds)
+    }
+
     fun updateMaskPath(visibleBounds: Rect?, occlusionBounds: List<Rect>) {
         if (lastMaskWidth == width &&
             lastMaskHeight == height &&
