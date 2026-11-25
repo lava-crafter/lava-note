@@ -23,7 +23,10 @@ internal class MathWorkspaceService(
      */
     fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) })
+        // With each source page's coordinates and existence: without them the thumbnail drew a polar page's embed
+        // on a rectangular grid, and an embed of a page without widgets as "Math source missing".
+        val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) },
+            sharedContentStore.readMathPageSettings(noteId))
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
         branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
         return@mathTransaction {

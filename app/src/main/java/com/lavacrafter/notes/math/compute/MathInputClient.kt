@@ -123,7 +123,10 @@ internal class MathInputClient(context: Context) {
 
     private suspend fun <T> compute(requiredMinor: Int, exact: Boolean,
         send: (IMathPlugin, String, ParcelFileDescriptor) -> Unit, decode: (File, String) -> T): T = (if (exact) scalarRequests else graphRequests).withLock {
-        withContext(Dispatchers.IO) { withTimeout(15_000) { boundComputation(requiredMinor, exact, send, decode) } }
+        // A plugin that does not answer is an ordinary failure. withTimeout's TimeoutCancellationException is a
+        // CancellationException, which callers rethrow as their own cancellation: live drawing stopped for good
+        // and editors stayed on "Calculating…".
+        withContext(Dispatchers.IO) { withPluginTimeout(COMPUTE_TIMEOUT_MILLIS) { boundComputation(requiredMinor, exact, send, decode) } }
     }
 
     private suspend fun <T> boundComputation(requiredMinor: Int, exact: Boolean,
@@ -165,7 +168,8 @@ internal class MathInputClient(context: Context) {
                 if (error.isEmpty()) finished.complete(Unit) else fail(IllegalStateException(error))
             }
         }
-        val binding = MathPluginBinding.acquire(context)
+        // Review: a bind that failed threw here and left the result file behind until the next app start.
+        val binding = try { MathPluginBinding.acquire(context) } catch (failure: Throwable) { output.delete(); throw failure }
         try {
             val binder = binding.binder.await()
             val capability = MathComputeConfig.connect(binder, requiredMinor)
@@ -268,3 +272,14 @@ internal object MathPluginBinding {
     /** Ends an idle binding now (tests that replace or remove the plugin). */
     @Synchronized fun endIdle() { current?.takeIf { it.users == 0 }?.let(::end) }
 }
+
+private const val COMPUTE_TIMEOUT_MILLIS = 15_000L
+
+/** The plugin did not answer a computation in time; not a cancellation of the caller. */
+internal class MathPluginTimeoutException(millis: Long) : java.io.IOException("Math plugin did not answer within ${millis}ms")
+
+private class Answer<T>(val value: T)
+
+/** [block] within [millis], or [MathPluginTimeoutException]: an ordinary failure, unlike withTimeout's cancellation. */
+internal suspend fun <T> withPluginTimeout(millis: Long, block: suspend CoroutineScope.() -> T): T =
+    (withTimeoutOrNull(millis) { Answer(block()) } ?: throw MathPluginTimeoutException(millis)).value

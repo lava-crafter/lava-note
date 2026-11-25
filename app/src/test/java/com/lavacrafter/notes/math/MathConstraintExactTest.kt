@@ -1,6 +1,8 @@
 package com.lavacrafter.notes.math
 
 import com.lavacrafter.notes.data.math.*
+import com.lavacrafter.notes.data.toMathWidget
+import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.math.compute.MathNumericInputs
 import java.math.BigInteger
 import org.junit.Assert.*
@@ -84,6 +86,30 @@ class MathConstraintExactTest {
             point = MathPoint(values.getValue(x).double(), values.getValue(y).double()),
             pointConstraintWidgetId = constraint, pointConstraintLineIndex = constraint?.let { 0 },
             scalarInputs = mapOf("pointX" to typed(x), "pointY" to typed(y))), widgets, solver = PureGeometryOnly).single().copy(id = id)
+    /**
+     * Review: a rotated (or mirrored) copy kept its source object's identity, and the page then could not be
+     * saved. As on the page: the point is saved and read back (with its stored identity) before it is rotated.
+     */
+    @Test fun aRotatedCopyIsANewObjectAndThePageSaves() {
+        val root = java.nio.file.Files.createTempDirectory("rotated-copy-").toFile()
+        try {
+            val store = com.lavacrafter.notes.data.MathSourceSnapshotStore(kotlinx.serialization.protobuf.ProtoBuf)
+            val file = java.io.File(root, "math_snapshot.bin")
+            store.write(file, com.lavacrafter.notes.data.MathSnapshot(widgets = listOf(point(1, "1", "3").toSnapshot())))
+            val source = store.read(file)!!.widgets.single().toMathWidget()
+            val rotated = buildMathWidgetsFromRequest(MathEditorRequest(MathEditorOperation.ROTATE, MathPoint(0.0, 0.0), angle = 90.0,
+                selectedWidgetIds = listOf(1L)), listOf(source), solver = PureGeometryOnly).single().copy(id = 2)
+            val sourceObject = source.geoObjects.single().metadata!!
+            val copyObject = rotated.geoObjects.single().metadata!!
+            assertNotEquals(sourceObject.id, copyObject.id)
+            assertTrue(copyObject.derivedValues.isEmpty())
+            store.write(file, com.lavacrafter.notes.data.MathSnapshot(widgets = listOf(source, rotated).map { it.toSnapshot() }))
+            val saved = store.read(file)!!.widgets.associate { it.id to it.toMathWidget().geoObjects.single().metadata!!.id }
+            assertEquals(sourceObject.id, saved[1L])
+            assertNotEquals(sourceObject.id, saved[2L])
+        } finally { root.deleteRecursively() }
+    }
+
     private fun midpoint(id: Long, of: List<Long>, guess: MathPoint, widgets: List<MathWidget>) =
         buildMathWidgetsFromRequest(MathEditorRequest(MathEditorOperation.MIDPOINT, MathPoint(0.0, 0.0), guess = guess,
             selectedWidgetIds = of), widgets, solver = PureGeometryOnly).single().copy(id = id)

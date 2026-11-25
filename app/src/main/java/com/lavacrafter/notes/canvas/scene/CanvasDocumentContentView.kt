@@ -37,6 +37,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         private set
 
     fun setPreparedFunctions(functions: com.lavacrafter.notes.math.MathPreparedFunctions, stale: Boolean, message: String) {
+        // Called on every recomposition: redraw only for a change (review: drawing work on the ink path).
+        if (preparedFunctions === functions && mathRenderer.functionsStale == stale && mathRenderer.functionStatusText == message) return
         preparedFunctions = functions
         mathRenderer.preparedFunctions = functions
         mathRenderer.functionsStale = stale

@@ -104,4 +104,29 @@ class MainActivityMathCoordinatesE2eTest {
         android.os.SystemClock.sleep(800)
         screenshot("5-embed.png")
     }
+
+    /** Review: the coordinate save ran on the page's own scope, so leaving right after Apply could cancel it. */
+    @Test fun coordinatesAppliedJustBeforeLeavingThePageAreSaved() = with(driver) {
+        val fixture = DeviceTestFixture()
+        val testId = "MATH-P7-COORDINATES-02"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "Math coordinates leave")
+        val repository = NoteContentRepository(context, StrokeManager())
+        openNote(noteId)
+        openMathWorkspaceFromCanvasMenu()
+        fun page() = runBlocking { repository.loadMathWorkspacePages(noteId, DEFAULT_MATH_WORKSPACE_ID) }.first()
+
+        clickText(R.string.math_toolbar_coordinates)
+        waitText(R.string.math_coordinates_title)
+        clickText(R.string.math_coordinates_polar)
+        type(R.string.math_coordinates_radius_step, "1")
+        type(R.string.math_coordinates_angle_step, "\\pi/6")
+        compose.waitUntil(15_000) { compose.onAllNodesWithText("= π/6").fetchSemanticsNodes().isNotEmpty() }
+        waitEnabled(R.string.math_coordinates_apply)
+        clickText(R.string.math_coordinates_apply)
+        // Straight back to the note, as a user leaving at once.
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitCanvas()
+        compose.waitUntil(15_000) { runCatching { page().coordinates?.polar == true }.getOrDefault(false) }
+    }
 }

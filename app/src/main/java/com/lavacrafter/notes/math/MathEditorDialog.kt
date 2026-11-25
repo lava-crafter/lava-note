@@ -143,7 +143,7 @@ internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: Strin
 
 @Composable
 internal fun MathFunctionSupportingText(input: MathFunctionInput) {
-    if (input.status == MathFunctionStatus.UNSUPPORTED && !input.curvesUnavailable) {
+    if (input.status == MathFunctionStatus.UNSUPPORTED && !input.curvesUnavailable && !input.pluginOutdated) {
         Text(mathFunctionProblemText(input.input.orEmpty()))
         return
     }
@@ -155,7 +155,11 @@ internal fun MathFunctionSupportingText(input: MathFunctionInput) {
             MathCurveKind.IMPLICIT -> R.string.math_curve_validated_implicit
             null -> if (input.fromSource) R.string.math_function_existing else R.string.math_function_validated
         }
-        MathFunctionStatus.UNSUPPORTED -> if (input.curvesUnavailable) R.string.math_curve_needs_plugin_update else R.string.math_result_unsupported
+        MathFunctionStatus.UNSUPPORTED -> when {
+            input.pluginOutdated -> R.string.math_function_needs_plugin_update
+            input.curvesUnavailable -> R.string.math_curve_needs_plugin_update
+            else -> R.string.math_result_unsupported
+        }
         MathFunctionStatus.TIMEOUT -> R.string.math_result_timeout
         MathFunctionStatus.UNAVAILABLE -> R.string.math_compute_unavailable
     }
@@ -1282,7 +1286,7 @@ fun MathEditorDialog(
 
             // Why it cannot be created yet. A function the plugin cannot read already says why under its field.
             val functionUnreadable = operation == MathEditorOperation.FUNCTION && curveKind == null &&
-                functionInput.input == expression && functionInput.status == MathFunctionStatus.UNSUPPORTED && !functionInput.curvesUnavailable
+                functionInput.input == expression && functionInput.status == MathFunctionStatus.UNSUPPORTED && !functionInput.curvesUnavailable && !functionInput.pluginOutdated
             if (!canCreate && !functionUnreadable) {
                 Text(
                     text = when {

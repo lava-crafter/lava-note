@@ -187,14 +187,16 @@ class MathOverlayView @JvmOverloads constructor(
         conditionScreenTextPx = 12f * context.resources.displayMetrics.density
         holeScreenRadiusPx = 5f * context.resources.displayMetrics.density
     }
+    // Set on every recomposition: like the other properties, redraw only for a change (review).
     var preparedFunctions: MathPreparedFunctions? = null
-        set(value) { field = value; renderer.preparedFunctions = value; postInvalidate() }
+        set(value) { if (field === value) return; field = value; renderer.preparedFunctions = value; postInvalidate() }
     var functionsStale: Boolean = false
-        set(value) { field = value; renderer.functionsStale = value; postInvalidate() }
+        set(value) { if (field == value) return; field = value; renderer.functionsStale = value; postInvalidate() }
     var functionStatusText: String? = null
-        set(value) { field = value; renderer.functionStatusText = value; postInvalidate() }
+        set(value) { if (field == value) return; field = value; renderer.functionStatusText = value; postInvalidate() }
     var computedMathContent: Map<Long, MathComputedContent> = emptyMap()
         set(value) {
+            if (field == value) return
             field = value.toMap()
             renderer.computedContent = field
             postInvalidate()

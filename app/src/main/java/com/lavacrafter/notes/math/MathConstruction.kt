@@ -1107,7 +1107,21 @@ private fun MathWidget.withTransformRecipes(sources: List<GeoObject>, transform:
         }
     }
     var index = 0
-    return withExactRecipes { recipes.getOrElse(index++) { emptyList() } }
+    // A rotated or mirrored copy is a new object: it must not keep the source object's identity (two objects
+    // with one ID fail the page's save), nor the source's derived values.
+    val copies = copy(geoObjects = geoObjects.map { it.asNewObject() })
+    return copies.withExactRecipes { recipes.getOrElse(index++) { emptyList() } }
+}
+
+private fun GeoObject.asNewObject(): GeoObject {
+    val metadata = metadata?.copy(id = java.util.UUID.randomUUID().toString(), sourceId = "", widgetId = 0, derivedValues = emptyMap()) ?: return this
+    return when (this) {
+        is GeoObject.Point -> copy(metadata = metadata)
+        is GeoObject.LineSegment -> copy(metadata = metadata)
+        is GeoObject.Circle -> copy(metadata = metadata)
+        is GeoObject.FunctionGraph -> copy(metadata = metadata)
+        is GeoObject.Curve -> copy(metadata = metadata)
+    }
 }
 
 /**

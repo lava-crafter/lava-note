@@ -1722,7 +1722,8 @@ internal fun MathPaperEditor(
                                 axisMenuExpanded = false
                                 val previous = pageCoordinates
                                 pageCoordinates = settings
-                                scope.launch {
+                                // As widget saves: outlives the screen, so leaving right after Apply still saves.
+                                persistenceScope.launch {
                                     try {
                                         contentRepository.saveMathPageCoordinates(noteId, workspaceId, workspacePageId, settings)
                                         pageStateStore.notifySourceChanged(noteId)

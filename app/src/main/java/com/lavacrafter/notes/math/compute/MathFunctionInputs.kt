@@ -59,10 +59,12 @@ internal fun GraphResult.toHostFunction(query: MathGraphQuery, expectedEngine: S
 /**
  * The plugin's reading of the function field: a function graph ([graph]) or, P7-B4, a parametric, polar
  * or implicit curve ([curve], math2/7). [curvesUnavailable]: the text is no function and the installed
- * plugin cannot read curves.
+ * plugin cannot read curves. [pluginOutdated]: the installed plugin cannot read functions at all (older than
+ * the graph lane), so nothing is known about the text.
  */
 internal data class MathFunctionInput(val input: String?, val defaultVariable: String, val status: MathFunctionStatus, val graph: ParsedGraphInput? = null,
-    val fromSource: Boolean = false, val curve: MathCurveKind? = null, val curvesUnavailable: Boolean = false) {
+    val fromSource: Boolean = false, val curve: MathCurveKind? = null, val curvesUnavailable: Boolean = false,
+    val pluginOutdated: Boolean = false) {
     fun graphFor(raw: String, variable: String): ParsedGraphInput? =
         graph.takeIf { input == raw && defaultVariable == variable && status == MathFunctionStatus.READY }
     fun curveFor(raw: String): MathCurveKind? = curve.takeIf { input == raw && status == MathFunctionStatus.READY }
@@ -101,8 +103,17 @@ internal fun rememberMathFunctionInput(input: String?, defaultVariable: String, 
         state = try {
             readMathFunctionInput(input, defaultVariable, client::evaluateGraph, client::evaluateCurve)
         } catch (cancel: CancellationException) { throw cancel
-        } catch (_: IllegalArgumentException) { MathFunctionInput(input, defaultVariable, MathFunctionStatus.UNSUPPORTED)
-        } catch (_: Exception) { MathFunctionInput(input, defaultVariable, MathFunctionStatus.UNAVAILABLE) }
+        } catch (error: Exception) { functionReadFailure(input, defaultVariable, error) }
     }
     return state
+}
+
+/**
+ * Why reading failed. Review: an older plugin's missing capability is an IllegalArgumentException as well, and was
+ * reported as text the plugin cannot read; it is a plugin that needs an update.
+ */
+internal fun functionReadFailure(input: String, defaultVariable: String, error: Exception): MathFunctionInput = when {
+    error.isCapabilityUnsupported() -> MathFunctionInput(input, defaultVariable, MathFunctionStatus.UNSUPPORTED, pluginOutdated = true)
+    error is IllegalArgumentException -> MathFunctionInput(input, defaultVariable, MathFunctionStatus.UNSUPPORTED)
+    else -> MathFunctionInput(input, defaultVariable, MathFunctionStatus.UNAVAILABLE)
 }

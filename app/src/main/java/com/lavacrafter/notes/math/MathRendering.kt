@@ -535,7 +535,8 @@ class MathWidgetRenderer(
             embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
             embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
             val status = if (unsupported) text.status(com.lavacrafter.notes.data.math.MathCalculationStatus.UNSUPPORTED) else functionStatusText ?: text.pending
-            canvas.drawText(status, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
+            // Upright in a mirrored (y-up) coordinate system, as a curve's status.
+            drawUnmirroredText(canvas, status, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
         }
     }
 

@@ -218,6 +218,18 @@ class MathSourceMigrationTest {
         assertTrue(restored.single { it.id == 99L }.geoObjects.none { it.metadata!!.id in originalIds })
     }
 
+    /** Review: two objects claiming one identity (not yet stamped with a widget) failed every save of the page. */
+    @Test fun twoObjectsClaimingOneIdentityAreSavedWithTwo() = fixture { file, store ->
+        val claimed = com.lavacrafter.notes.math.MathObjectMetadata(java.util.UUID.randomUUID().toString())
+        val point = GeoObject.Point(1.0, 2.0, metadata = claimed)
+        val first = widget(42).copy(geoObjects = listOf(point))
+        val second = widget(43).copy(geoObjects = listOf(point.copy(x = -2.0, y = 1.0)))
+        store.write(file, MathSnapshot(widgets = listOf(first.toSnapshot(), second.toSnapshot())))
+        val saved = store.read(file)!!.widgets.associate { it.id to it.metadata().single().id }
+        assertEquals(claimed.id, saved[42L])
+        assertNotEquals(claimed.id, saved[43L])
+    }
+
     @Test fun unchangedUserGeometryDoesNotBecomeAnEditWhenSourceMetadataIsInitialized() {
         val root = Files.createTempDirectory("math-source-changes-").toFile()
         try {

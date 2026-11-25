@@ -70,9 +70,11 @@ internal class CanvasMathController(
         val branchId = currentBranchId()
         val pageIds = documentState.changedMathPageIds()
         val widgets = documentState.mathWidgets.toList()
-        documentState.recordMathPersisted(pageIds, widgets)
         persistChanges("saveMathWidgets noteId=$noteId") {
             contentRepository.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
+            // Saved only once written (back on the main thread): a failed write leaves the pages changed, so the
+            // next save writes them again and a refresh does not reload the older version over the edit.
+            documentState.recordMathPersisted(pageIds, widgets)
         }
     }
 }

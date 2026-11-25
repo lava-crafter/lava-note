@@ -113,9 +113,12 @@ internal class MathSourceSnapshotStore(
                 val prior = shape.metadata
                 val owned = prior != null && (prior.sourceId.isEmpty() || prior.sourceId == sourceId) &&
                     (prior.widgetId == 0L || prior.widgetId == widgetId)
-                val id = prior?.id?.takeIf { owned }
-                    ?: UUID.nameUUIDFromBytes("$sourceId/$widgetId/$index".toByteArray(Charsets.UTF_8)).toString()
-                require(UUID.fromString(id).toString() == id && seenObjects.add(id)) { "Duplicate math object identity" }
+                // An ID already taken by an earlier object (e.g. a copy that kept its source's identity) is given
+                // up for a new one: failing here would fail every later save of the page.
+                val derived = UUID.nameUUIDFromBytes("$sourceId/$widgetId/$index".toByteArray(Charsets.UTF_8)).toString()
+                val id = sequenceOf(prior?.id?.takeIf { owned && runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) }, derived)
+                    .filterNotNull().firstOrNull(seenObjects::add)
+                    ?: generateSequence { UUID.randomUUID().toString() }.first(seenObjects::add)
                 val rawInputs = if (shape is GeoObject.Curve) prior?.rawInputs.orEmpty() + ("expression" to shape.rawInput)
                     else if (shape is GeoObject.FunctionGraph)
                     prior?.rawInputs.orEmpty() + ("expression" to (shape.rawInput ?: widget.preciseDependency?.takeIf { it.operation == com.lavacrafter.notes.math.MathEditorOperation.FUNCTION }?.expression
