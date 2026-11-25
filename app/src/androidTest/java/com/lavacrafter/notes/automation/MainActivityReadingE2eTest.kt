@@ -73,9 +73,9 @@ class MainActivityReadingE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
         listOf(
             "lava-menu-item:add",
             "lava-menu-item:export-pdf",
@@ -99,7 +99,7 @@ class MainActivityReadingE2eTest {
             assertFalse("power policy should suppress the keep-screen-on flag", keepScreenOnFlagIsSet())
         }
         composeRule.onAllNodesWithText(statusText(expectedScreenOnStatus)).assertCountEquals(1)
-        composeRule.onAllNodesWithContentDescription("More options").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Toggle sidebar").assertCountEquals(0)
         composeRule.onAllNodesWithTag("fast-scroll-thumb").assertCountEquals(0)
         composeRule.onNodeWithTag("reading-exit").assertIsDisplayed()
@@ -136,9 +136,9 @@ class MainActivityReadingE2eTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) { !keepScreenOnFlagIsSet() }
         assertFalse("leaving reading mode should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }

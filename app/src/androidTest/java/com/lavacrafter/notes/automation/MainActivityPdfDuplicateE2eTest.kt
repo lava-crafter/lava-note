@@ -94,7 +94,7 @@ class MainActivityPdfDuplicateE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
         }
         // The crash happened while the demand for the shared raster was built, and a draw proves the
         // raster was requested and produced. Wait for that evidence, not for a fixed time.
@@ -102,7 +102,7 @@ class MainActivityPdfDuplicateE2eTest {
             DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId).isNotEmpty() &&
                 DebugTestDiagnostics.pdfRenderSnapshots(noteId).isNotEmpty()
         }
-        assertTrue(composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty())
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "pdf-duplicate", "opened", mapOf("noteId" to noteId))
     }
 

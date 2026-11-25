@@ -59,7 +59,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
 
         pullUntilAPageIsAdded(fixture, noteId)
 
-        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
@@ -82,7 +82,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
         pullUntilAPageIsAdded(fixture, noteId)
         val newPageId = fixture.pageIds(noteId).last()
 
-        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:math-workspace").fetchSemanticsNodes().isNotEmpty()
         }
@@ -124,7 +124,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
         return noteId
