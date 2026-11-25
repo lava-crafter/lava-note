@@ -269,9 +269,15 @@ class SharedNoteContentStore(
         )
     }
 
+    /**
+     * The source a note without one starts from. It is given its identity here, not on first write: a save
+     * compares user content before writing ([MathSourceSnapshotStore.userContent]), which needs an identity,
+     * and the first write keeps this one.
+     */
     private fun defaultMathSnapshot(): MathSnapshot {
         val now = System.currentTimeMillis()
         return MathSnapshot(
+            sourceId = java.util.UUID.randomUUID().toString(),
             workspaces = listOf(MathWorkspaceData(DEFAULT_MATH_WORKSPACE_ID, "Math", now, now, 0, lastOpenedWorkspacePageId = DEFAULT_MATH_WORKSPACE_PAGE_ID)),
             workspacePages = listOf(MathWorkspacePageData(DEFAULT_MATH_WORKSPACE_PAGE_ID, DEFAULT_MATH_WORKSPACE_ID, 0, createdAt = now, updatedAt = now)),
         )

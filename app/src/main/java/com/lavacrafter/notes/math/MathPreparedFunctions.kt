@@ -79,6 +79,13 @@ class MathPreparedFunctions internal constructor(
     internal fun notPrepared(widget: MathWidget): Boolean = (failed.isNotEmpty() || unsupportedFunctions.isNotEmpty()) &&
         widget.geoObjects.any { widget.plottedGeometryKey(it).let { key -> key in failed || key in unsupportedFunctions } }
 
+    /**
+     * [widget] has a curve the installed plugin cannot draw (no math2/7). On screen that is only a note in
+     * place of the curve; an export, which must not silently leave math out, refuses it.
+     */
+    internal fun hasUnsupportedCurve(widget: MathWidget): Boolean = unsupportedCurves.isNotEmpty() &&
+        widget.geoObjects.any { it is GeoObject.Curve && widget.curveGeometryKey(it) in unsupportedCurves }
+
     /** The plugin cannot draw this function: not drawn, never an error (as [curveUnsupported]). */
     internal fun functionUnsupported(widget: MathWidget, graph: GeoObject.FunctionGraph): Boolean =
         widget.plottedGeometryKey(graph) in unsupportedFunctions

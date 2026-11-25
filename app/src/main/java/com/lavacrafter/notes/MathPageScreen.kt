@@ -311,14 +311,18 @@ internal fun MathPaperEditor(
     var tangentMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
     // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
     var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
+    // Coordinate saves still running (main thread only). While any is, a reload would read the settings
+    // they replace, so the grid would flip back until the save ends; the last one to end reloads instead.
+    val coordinateSaves = remember(noteId, workspaceId, workspacePageId) { object { var inFlight = 0 } }
+    suspend fun loadPageCoordinates() {
+        if (coordinateSaves.inFlight > 0) return
+        pageCoordinates = runCatching {
+            contentRepository.loadMathWorkspacePages(noteId, workspaceId).firstOrNull { it.workspacePageId == workspacePageId }?.coordinates
+        }.getOrElse { if (it is java.util.concurrent.CancellationException) throw it; pageCoordinates }
+    }
     LaunchedEffect(noteId, workspaceId, workspacePageId) {
-        suspend fun load() {
-            pageCoordinates = runCatching {
-                contentRepository.loadMathWorkspacePages(noteId, workspaceId).firstOrNull { it.workspacePageId == workspacePageId }?.coordinates
-            }.getOrElse { if (it is java.util.concurrent.CancellationException) throw it; pageCoordinates }
-        }
-        load()
-        pageStateStore.sourceChanges.collect { changed -> if (changed == noteId) load() }
+        loadPageCoordinates()
+        pageStateStore.sourceChanges.collect { changed -> if (changed == noteId) loadPageCoordinates() }
     }
     var stylusPointPreviewPinned by mathDraftState::stylusPointPreviewPinned
     var circleRadiusPreviewPinned by mathDraftState::circleRadiusPreviewPinned
@@ -862,8 +866,10 @@ internal fun MathPaperEditor(
         dependentSolveJob.set(scope.launch {
             delay(MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS)
             var transient = emptyMap<MathSolveProblem, MathSolveOutcome>()
+            val attempted = mutableSetOf<Long>()
             repeat(4) {
                 val ids = pendingDependentIds.toSet()
+                attempted += ids
                 val attempt = rebuildMathWorkspaceDependentWidgets(mathWidgets, ids, constructionSolver.cache, transient)
                 // Exact solution sets (optional) are fetched after the numerical rebuild, then rebuilt once more.
                 val wanted = attempt.pending + attempt.optional.filter { it !in transient }
@@ -876,6 +882,9 @@ internal fun MathPaperEditor(
                 if (attempt.rebuilt) refreshOverlay()
                 transient = transient + constructionSolver.resolve(wanted)
             }
+            // Still unsolved after every round: kept as they are, and asked again when their sources change,
+            // not on every later edit of something else (each could wait out the plugin's timeout).
+            pendingDependentIds.removeAll(attempted)
             refreshOverlay()
             scheduleMathWidgetsPersist()
         })
@@ -1720,18 +1729,25 @@ internal fun MathPaperEditor(
                             },
                             onApply = { settings ->
                                 axisMenuExpanded = false
-                                val previous = pageCoordinates
                                 pageCoordinates = settings
+                                coordinateSaves.inFlight++
                                 // As widget saves: outlives the screen, so leaving right after Apply still saves.
                                 persistenceScope.launch {
-                                    try {
+                                    val failure = try {
                                         contentRepository.saveMathPageCoordinates(noteId, workspaceId, workspacePageId, settings)
-                                        pageStateStore.notifySourceChanged(noteId)
-                                        refreshMathPreviewLatest()
+                                        null
                                     } catch (t: Throwable) {
                                         if (t is java.util.concurrent.CancellationException) throw t
-                                        Log.e("MathPageScreen", "Cannot save coordinates for page=$workspacePageId", t)
-                                        pageCoordinates = previous
+                                        t
+                                    } finally { coordinateSaves.inFlight-- }
+                                    if (failure == null) {
+                                        pageStateStore.notifySourceChanged(noteId)
+                                        refreshMathPreviewLatest()
+                                    } else {
+                                        Log.e("MathPageScreen", "Cannot save coordinates for page=$workspacePageId", failure)
+                                        // Not rolled back to the settings before this Apply: a later Apply may have
+                                        // saved since. What storage holds is shown once no save is running.
+                                        loadPageCoordinates()
                                         mathDraftState.saveErrorMessage = saveFailed
                                     }
                                 }

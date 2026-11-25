@@ -220,8 +220,10 @@ internal object MathPluginBinding {
     }
     private var current: Bound? = null
     /**
-     * Counts bindings made. A plugin update kills the plugin's process and so ends the binding: answers
-     * that depend on what the installed plugin offers are asked again under a later binding (review H3).
+     * Counts bindings made and ended. A plugin update kills the plugin's process and so ends the binding:
+     * answers that depend on what the installed plugin offers are asked again under a later binding (review
+     * H3). Counting the end too matters: a cached "unsupported" answer sends nothing, so nothing would bind
+     * again to move the count, and the answer would outlive the update.
      */
     @Volatile var epoch = 0L
         private set
@@ -264,6 +266,7 @@ internal object MathPluginBinding {
     private fun end(bound: Bound) {
         if (bound.ended) return
         bound.ended = true
+        epoch++
         if (current === bound) current = null
         bound.binder.completeExceptionally(DeadObjectException())
         runCatching { bound.context.unbindService(bound.connection) }

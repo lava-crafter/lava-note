@@ -57,6 +57,10 @@ internal fun functionDemands(widgets: List<MathWidget>, visibleDocumentRect: Rec
     }.distinct()
 }
 
+/** The first pause before a failed preparation is tried again; each further failure doubles it, up to the max. */
+internal const val LIVE_FUNCTION_RETRY_MILLIS = 2_000L
+internal const val LIVE_FUNCTION_RETRY_MAX_MILLIS = 60_000L
+
 /** Half the view beyond each edge: a pan of half a screen keeps the prepared geometry. */
 internal const val LIVE_FUNCTION_MARGIN = .5f
 
@@ -138,14 +142,27 @@ internal fun rememberMathPreparedFunctions(widgets: List<MathWidget>, viewport: 
     // P8-4: the flow sees what the view wants and needs, never the reused demands. Fed with those, two
     // earlier preparations that both covered the view were prepared in turn forever (each finishing made
     // the other the conflated next one), so a still page re-sampled its functions several times a second.
-    val latest = rememberUpdatedState(wanted to visible)
+    // A preparation that failed (wholly, or for some functions: a timeout, a dead binding, no plugin yet)
+    // is tried again after a growing pause. Without it a still page kept the failure until the view moved.
+    var retryTick by remember { mutableIntStateOf(0) }
+    var consecutiveFailures by remember { mutableIntStateOf(0) }
+    LaunchedEffect(consecutiveFailures) {
+        if (consecutiveFailures == 0) return@LaunchedEffect
+        delay((LIVE_FUNCTION_RETRY_MILLIS shl (consecutiveFailures - 1).coerceAtMost(5)).coerceAtMost(LIVE_FUNCTION_RETRY_MAX_MILLIS))
+        retryTick++
+    }
+    val latest = rememberUpdatedState(Triple(wanted, visible, retryTick))
     LaunchedEffect(preparer) {
+        var handledTick = 0
         // Conflated rather than restarted: during a long pan or pinch each preparation finishes and the
         // next one is for the view at that time, so geometry keeps up instead of waiting for the gesture to end.
-        snapshotFlow { latest.value }.distinctUntilChanged().conflate().collect { (next, needed) ->
-            if (next.isEmpty()) { completed = next to MathPreparedFunctions.Empty; failed = null; return@collect }
+        snapshotFlow { latest.value }.distinctUntilChanged().conflate().collect { (next, needed, tick) ->
+            val retry = tick != handledTick
+            handledTick = tick
+            if (next.isEmpty()) { completed = next to MathPreparedFunctions.Empty; failed = null; consecutiveFailures = 0; return@collect }
             val done = completed?.first
-            if (done == next || (done != null && needed != null && done.covers(needed))) return@collect
+            val doneHasFailures = failed != null || (completed?.second?.failedCount ?: 0) > 0
+            if (!(retry && doneHasFailures) && (done == next || (done != null && needed != null && done.covers(needed)))) return@collect
             delay(40)
             try {
                 val functions = preparer.prepareDemands(next, isolateFailures = true)
@@ -153,8 +170,9 @@ internal fun rememberMathPreparedFunctions(widgets: List<MathWidget>, viewport: 
                 completed = next to functions
                 // A function the plugin could not prepare is left undrawn with its own message; the others are current.
                 failed = null
+                consecutiveFailures = if (functions.failedCount > 0) consecutiveFailures + 1 else 0
             } catch (cancel: CancellationException) { throw cancel
-            } catch (_: Exception) { failed = next }
+            } catch (_: Exception) { failed = next; consecutiveFailures++ }
         }
     }
     val prepared = if (active) completed?.second ?: MathPreparedFunctions.Empty else MathPreparedFunctions.Empty

@@ -269,6 +269,16 @@ sealed class PreciseMathGeoObjectData {
  * The oldest source version that holds these widgets: curves (P7-B4) and undefined constructions
  * (P7-C1) need v10, so older apps refuse rather than misread (draw a stale undefined object).
  */
+/** Math snapshot versions this app reads; anything above was written by a newer app. */
+internal val READABLE_MATH_SNAPSHOT_VERSIONS: Set<Int> = (7..12).toSet()
+
+/**
+ * A math file from a newer app is refused, never set aside: that app reads it fine, so quarantining it
+ * here (a downgrade, a restored backup) would delete the note's math to save opening it without it.
+ */
+internal fun newerMathSnapshot(version: Int, file: java.io.File): Nothing = throw java.io.IOException(
+    "Math written by a newer app (version $version, this app reads up to ${READABLE_MATH_SNAPSHOT_VERSIONS.max()}): ${file.path}")
+
 /**
  * The oldest source version that can hold [widgets]: v12 for P7-C3 points carrying an exact solution
  * set, v11 for P7-C2 derivatives and function tangents (older versions would rebuild them as nothing),

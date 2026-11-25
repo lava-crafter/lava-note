@@ -92,6 +92,17 @@ class MathLiveFunctionTest {
         assertTrue(unsupported.notPrepared(bad))
         assertNotNull(unsupported.geometryFor(good, good.geoObjects.single()))
     }
+    /** A curve the installed plugin cannot draw is only a note on screen, but blocks an export (it would be missing). */
+    @Test fun aCurveThePluginCannotDrawIsKnownPerWidget() {
+        val curve = pageWidget().copy(id = 80, geoObjects = listOf(GeoObject.Curve(rawInput = "(cos(t), sin(t))", kind = MathCurveKind.PARAMETRIC)))
+        val other = pageWidget()
+        val key = curve.curveGeometryKey(curve.geoObjects.single() as GeoObject.Curve)
+        val prepared = MathPreparedFunctions(emptyMap(), 1, null, unsupportedCurves = setOf(key))
+        assertTrue(prepared.hasUnsupportedCurve(curve))
+        assertFalse(prepared.hasUnsupportedCurve(other))
+        assertFalse(prepared.notPrepared(curve))
+    }
+
     @Test fun repeatedSourceObjectsInDifferentEmbedsKeepTheirOwnVisibleGeometry() = runBlocking {
         val first = widget().copy(backgroundColor = android.graphics.Color.WHITE)
         val second = first.copy(id = 78, bounds = RectF(70f, 0f, 170f, 100f))

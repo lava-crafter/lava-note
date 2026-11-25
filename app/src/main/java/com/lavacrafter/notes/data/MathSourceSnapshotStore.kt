@@ -16,10 +16,10 @@ import kotlinx.serialization.protobuf.ProtoBuf
 internal class MathSourceSnapshotStore(
     proto: ProtoBuf,
     /**
-     * Keeps a math source that cannot be read (undecodable, or a version this app does not know) before
+     * Keeps a math source that cannot be read (undecodable, or an unknown older version) before
      * it is set aside: given the file and its recovery copies, it copies them into the note's quarantine.
      * With it, such a source reads as none, so the note opens without that math instead of not opening;
-     * without it (tests), the read fails.
+     * without it (tests), the read fails. A source from a newer app always fails the read (see [newerMathSnapshot]).
      */
     private val setAside: ((files: List<File>, detail: String) -> Unit)? = null,
 ) {
@@ -28,11 +28,13 @@ internal class MathSourceSnapshotStore(
     fun <T> transaction(file: File, action: () -> T): T = snapshots.transaction(file, action)
 
     private fun readRaw(file: File): MathSnapshot? = when (
-        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))
+        val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, READABLE_MATH_SNAPSHOT_VERSIONS)
     ) {
         SnapshotReadResult.Missing -> null
         is SnapshotReadResult.Unreadable -> unreadable(file, "Unreadable math source", result.cause)
-        is SnapshotReadResult.UnsupportedVersion -> unreadable(file, "Unsupported math source ${result.version}", null)
+        is SnapshotReadResult.UnsupportedVersion ->
+            if (result.version > READABLE_MATH_SNAPSHOT_VERSIONS.max()) newerMathSnapshot(result.version, file)
+            else unreadable(file, "Unsupported math source ${result.version}", null)
         is SnapshotReadResult.Present -> result.value
     }
 
@@ -95,7 +97,7 @@ internal class MathSourceSnapshotStore(
     }
 
     private fun canonical(snapshot: MathSnapshot, legacyHash: String): MathSnapshot {
-        require(snapshot.version in setOf(7, 8, 9, 10, 11, 12))
+        require(snapshot.version in READABLE_MATH_SNAPSHOT_VERSIONS)
         require(snapshot.sourceRevision >= 0)
         val sourceId = snapshot.sourceId.ifEmpty {
             require(legacyHash.isNotEmpty()) { "Math source identity is missing" }

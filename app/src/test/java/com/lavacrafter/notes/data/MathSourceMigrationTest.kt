@@ -174,6 +174,26 @@ class MathSourceMigrationTest {
         }
     }
 
+    /** A source from a newer app is refused, never quarantined and deleted (a downgrade must not lose it). */
+    @Test fun aSourceFromANewerAppIsRefusedAndKeptWhileAnUndecodableOneIsSetAside() {
+        val root = Files.createTempDirectory("math-source-newer-").toFile()
+        try {
+            val file = File(root, "math_snapshot.bin")
+            val setAside = mutableListOf<String>()
+            val store = MathSourceSnapshotStore(proto) { _, detail -> setAside += detail }
+            val newer = bytes(MathSnapshot(version = READABLE_MATH_SNAPSHOT_VERSIONS.max() + 1))
+            file.writeBytes(newer)
+            assertThrows(IOException::class.java) { store.read(file) }
+            assertThrows(IOException::class.java) { store.write(file, MathSnapshot()) }
+            assertArrayEquals(newer, file.readBytes())
+            assertTrue(setAside.isEmpty())
+            file.writeBytes(byteArrayOf(1, 2, 3))
+            assertNull(store.read(file))
+            assertEquals(1, setAside.size)
+            assertFalse(file.exists())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun conflictingArchivePreventsPublicationAndNeverOverwritesTheOriginal() = fixture { file, store ->
         val original = bytes(MathSnapshot(version = 7, widgets = listOf(widget().toSnapshot())))
         file.writeBytes(original)
@@ -228,6 +248,19 @@ class MathSourceMigrationTest {
         val saved = store.read(file)!!.widgets.associate { it.id to it.metadata().single().id }
         assertEquals(claimed.id, saved[42L])
         assertNotEquals(claimed.id, saved[43L])
+    }
+
+    /** A page saved before its note has a math source (no math_snapshot.bin) is written, not refused. */
+    @Test fun aPageSavesWhenTheNoteHasNoMathSourceYet() {
+        val root = Files.createTempDirectory("math-source-missing-").toFile()
+        try {
+            val context = RuntimeEnvironment.getApplication()
+            val store = SharedNoteContentStore(context, NoteContentFileStore(context, root), proto)
+            val changed = mutableListOf<Boolean>()
+            store.writeWorkspacePageWidgets(1, DEFAULT_MATH_WORKSPACE_ID, DEFAULT_MATH_WORKSPACE_PAGE_ID, listOf(widget())) { changed += it }
+            assertEquals(listOf(true), changed)
+            assertEquals(listOf(42L), store.readMathWorkspaceWidgets(1).map { it.id })
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun unchangedUserGeometryDoesNotBecomeAnEditWhenSourceMetadataIsInitialized() {

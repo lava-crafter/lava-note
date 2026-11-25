@@ -118,6 +118,10 @@ class NotePdfExporter(
                 val missing = preparedWidgets.filter(preparedFunctions::notPrepared)
                 if (missing.isNotEmpty()) throw IllegalStateException(applicationContext.getString(R.string.math_pdf_export_function_not_prepared,
                     missing.joinToString(", ") { it.functionDisplayName() }))
+                // Nor without a curve the installed plugin cannot draw (it would export as placeholder text).
+                val undrawableCurves = preparedWidgets.filter(preparedFunctions::hasUnsupportedCurve)
+                if (undrawableCurves.isNotEmpty()) throw IllegalStateException(applicationContext.getString(R.string.math_pdf_export_curve_needs_plugin_update,
+                    undrawableCurves.joinToString(", ") { it.functionDisplayName() }))
                 mathOutputEngine = com.lavacrafter.notes.math.consistentMathOutputEngine(mathOutputEngine, preparedFunctions)
                 currentCoroutineContext().ensureActive()
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
