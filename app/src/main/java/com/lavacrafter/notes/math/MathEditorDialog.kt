@@ -1105,7 +1105,9 @@ fun MathEditorDialog(
                     label = { Text(stringResource(R.string.math_latex_equation)) },
                     singleLine = false,
                     supportingText = { MathFunctionSupportingText(functionInput) },
-                    isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE),
+                    // Empty boxes are marked in the field itself (red after a tap on Add), not by a red field.
+                    isError = functionInput.status in setOf(MathFunctionStatus.UNSUPPORTED, MathFunctionStatus.TIMEOUT, MathFunctionStatus.UNAVAILABLE) &&
+                        com.lavacrafter.notes.math.input.MathFunctionProblem.of(expression) != com.lavacrafter.notes.math.input.MathFunctionProblem.Missing,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (curveRanged && curveKind != null) {
@@ -1486,7 +1488,7 @@ internal fun MathFunctionSettingsDialog(
                 singleLine = false,
                 // A derivative's text is the plugin's and follows its source.
                 readOnly = isDerivative,
-                isError = !hasValidFunction,
+                isError = !hasValidFunction && com.lavacrafter.notes.math.input.MathFunctionProblem.of(expressionText) != com.lavacrafter.notes.math.input.MathFunctionProblem.Missing,
                 supportingText = {
                     if (isDerivative) Text(stringResource(R.string.math_derivative_of, derivativeOf ?: "f"))
                     else MathFunctionSupportingText(functionInput)

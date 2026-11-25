@@ -40,6 +40,10 @@ class MathKeypadFeedbackTest {
         val layout = MathFormulaLayout.of(MathEditState.Empty.template(MathTemplate.POWER).root, 20f, metrics)
         assertTrue(layout.ops.none { it is MathDrawOp.Stroke })
         assertEquals(2, layout.ops.count { it is MathDrawOp.Placeholder })
+        // Review: read back from its text (a reopened draft), the empty base is still the box.
+        val reread = MathEditState.fromText(MathEditState.Empty.template(MathTemplate.POWER).text)!!
+        assertTrue(MathFormulaLayout.of(reread.root, 20f, metrics).ops.none { it is MathDrawOp.Stroke })
+        assertEquals("x^{}", reread.copy(cursor = MathCursor(listOf(MathSlotRef(0, 0)), 0)).type("x").text)
     }
 
     @Test fun aPowerWithoutABaseStartsWithAnEmptyBracket() {

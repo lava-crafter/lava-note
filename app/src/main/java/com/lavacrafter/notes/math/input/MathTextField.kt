@@ -147,7 +147,6 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
     // An empty required field shows its one box once missing parts are marked.
     val markEmpty = markMissing && required
     val layout = remember(edit.root, fontSize, otherwise, markEmpty) { MathFormulaLayout.of(edit.root, fontSize, metrics, otherwise, placeholderWhenEmpty = markEmpty) }
-    val missing = markMissing && (edit.root.hasEmptySlot() || (required && edit.root.isEmpty))
     val currentLayout by rememberUpdatedState(layout)
     val editable = enabled && !readOnly
 
@@ -261,7 +260,8 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                             }
                             drawIntoCanvas { layout.draw(it.nativeCanvas, padX, baseline, metrics,
                                 (if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f)).toArgb(), colors.onSurfaceVariant.toArgb(),
-                                placeholderColor = (if (markMissing) colors.error else colors.onSurfaceVariant).toArgb()) }
+                                // User feedback: only the empty boxes turn red (clearly), not the whole field.
+                                placeholderColor = (if (markMissing) colors.error.copy(alpha = .7f) else colors.onSurfaceVariant.copy(alpha = .3f)).toArgb()) }
                             if (focused && caretOn && caret != null) {
                                 drawLine(if (isError) colors.error else colors.primary, Offset(padX + caret.x, baseline + caret.top),
                                     Offset(padX + caret.x, baseline + caret.bottom), strokeWidth = 2.dp.toPx())
@@ -274,7 +274,7 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
             singleLine = true,
             visualTransformation = VisualTransformation.None,
             interactionSource = interaction,
-            isError = isError || missing,
+            isError = isError,
             label = label,
             placeholder = placeholder,
             supportingText = supportingText,

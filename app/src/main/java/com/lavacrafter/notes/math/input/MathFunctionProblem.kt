@@ -20,11 +20,15 @@ internal sealed interface MathFunctionProblem {
         fun of(text: String): MathFunctionProblem {
             val root = MathFormulaParser.parse(text) ?: return if (text.isBlank()) Missing else Unreadable
             if (root.isEmpty || root.hasEmptySlot()) return Missing
-            val letters = root.letters().filterNot { it in Allowed }.distinct().sorted()
-            if (letters.isEmpty()) return Unreadable
             val nodes = root.nodes
             val equals = nodes.indexOfFirst { it is MathGlyph && it.token == "=" }
             val explicit = equals == 1 && (nodes[0] as? MathGlyph)?.token in setOf("y", "x", "r")
+            // The left side of y = …, x = …, r = … (polar) is not a letter the function uses; nor is a
+            // parametric pair's t, (f(t), g(t)).
+            val parametric = nodes.size == 1 && (nodes[0] as? MathParen)?.body?.nodes?.any { it is MathGlyph && it.token == "," } == true
+            val used = if (explicit) MathRow(nodes.drop(2)).letters() else root.letters()
+            val letters = used.filterNot { it in Allowed || (parametric && it == "t") }.distinct().sorted()
+            if (letters.isEmpty()) return Unreadable
             return if (equals >= 0 && !explicit) ImplicitLetters(letters) else UnknownLetters(letters)
         }
     }

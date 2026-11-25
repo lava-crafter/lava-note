@@ -1,5 +1,6 @@
 package com.lavacrafter.notes.automation
 
+import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -37,7 +38,19 @@ class MainActivityMathKeypadE2eTest {
         tapSemantics(compose.onNodeWithTag("math_key_$id").fetchSemanticsNode())
         compose.waitForIdle()
     }
-    private fun MathE2eDriver.page(name: String) { tapSemantics(compose.onNodeWithTag("math_keypad_page_$name").fetchSemanticsNode()); compose.waitForIdle() }
+    /**
+     * Switches the keypad page. The tab is tapped near its right end: the S Pen's floating Air command
+     * button (a system overlay that takes the taps under it) can sit over the left of the first tab.
+     */
+    private fun MathE2eDriver.page(name: String) {
+        val node = compose.onNodeWithTag("math_keypad_page_$name").fetchSemanticsNode()
+        val box = node.layoutInfo.coordinates
+        val at = box.positionOnScreen()
+        tap(androidx.compose.ui.geometry.Offset(at.x + box.size.width * .85f, at.y + box.size.height / 2f), android.view.MotionEvent.TOOL_TYPE_FINGER)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onNodeWithTag("math_keypad_page_$name").fetchSemanticsNode().config
+            .getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Selected) { null } == true }
+    }
     /** The equation field's own text (its value: the raw dialect text). */
     private fun MathE2eDriver.fieldText(field: Int = R.string.math_latex_equation) = runCatching {
         compose.onNodeWithText(label(field)).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
@@ -199,6 +212,16 @@ class MainActivityMathKeypadE2eTest {
         tapSemantics(compose.onNodeWithTag("math_create").fetchSemanticsNode())
         compose.waitUntil(10_000) { compose.onAllNodesWithText(label(R.string.math_reason_missing)).fetchSemanticsNodes().isNotEmpty() }
         screenshot("8-missing-marked.png")
+        // An exponent left empty: only its box turns red (the field itself is not marked as an error).
+        tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
+        compose.waitUntil(5_000) { keypadVisible() }
+        repeat(6) { key("backspace") }
+        waitFieldText("")
+        key("x"); key("power")
+        waitFieldText("x^{}")
+        key("hide")
+        compose.waitUntil(5_000) { !keypadVisible() }
+        screenshot("8b-empty-exponent-marked.png")
         // An implicit equation with a letter other than x and y.
         tapNode(compose.onNodeWithText(label(R.string.math_latex_equation)))
         compose.waitUntil(5_000) { keypadVisible() }

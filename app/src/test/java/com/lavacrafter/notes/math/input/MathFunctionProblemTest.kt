@@ -23,4 +23,12 @@ class MathFunctionProblemTest {
         // e is the constant; nothing unknown, so the plugin simply cannot read it.
         assertEquals(MathFunctionProblem.Unreadable, MathFunctionProblem.of("y=e^{x}+"))
     }
+
+    /** Review: a polar curve's r and a parametric curve's t are not unknown letters. */
+    @Test fun polarAndParametricCurvesAreNotBlamedForTheirOwnLetters() {
+        assertEquals(MathFunctionProblem.Unreadable, MathFunctionProblem.of("r=\\theta+"))
+        assertEquals(MathFunctionProblem.Unreadable, MathFunctionProblem.of("(\\cos(t),\\sin(t)+)"))
+        assertEquals(MathFunctionProblem.UnknownLetters(listOf("a")), MathFunctionProblem.of("r=a\\cdot\\theta"))
+        assertEquals(MathFunctionProblem.UnknownLetters(listOf("t")), MathFunctionProblem.of("x=t+1"))
+    }
 }

@@ -24,18 +24,22 @@ class BranchMathEmbedStore(
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
     private val quarantine = NoteQuarantine(fileStore)
 
-    fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
+    /**
+     * Read under the math transaction its writes take: a file found unreadable is set aside (and replaced)
+     * only while no write can have replaced it with readable math in between.
+     */
+    fun readWidgets(noteId: Long, branchId: String): List<MathWidget> = snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
         val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> return setAside(noteId, branchId, file, "Unsupported math embed version=${result.version}")
-            is SnapshotReadResult.Unreadable -> return setAside(noteId, branchId, file, "Unreadable math embeds: ${result.cause}")
+            is SnapshotReadResult.UnsupportedVersion -> return@transaction setAside(noteId, branchId, file, "Unsupported math embed version=${result.version}")
+            is SnapshotReadResult.Unreadable -> return@transaction setAside(noteId, branchId, file, "Unreadable math embeds: ${result.cause}")
         }
         val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
-        return widgets
+        widgets
     }
 
     /**

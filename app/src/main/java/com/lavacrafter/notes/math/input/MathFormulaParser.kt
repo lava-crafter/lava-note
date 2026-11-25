@@ -205,7 +205,9 @@ object MathFormulaParser {
             }
         }
 
-        private fun paren(): MathParen = MathParen(closeParen())
+        // An empty bracket before a power is the base box a power key made (written as `()^{…}`): read back
+        // as such, it stays a box and takes no brackets once filled with a single name or number.
+        private fun paren(): MathParen = closeParen().let { body -> MathParen(body, implicit = body.isEmpty && peek() == '^') }
 
         /** After `(`: the row up to `)` or `\right)`. */
         private fun closeParen(): MathRow {

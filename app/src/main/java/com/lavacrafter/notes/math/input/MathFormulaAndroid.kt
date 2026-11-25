@@ -18,7 +18,7 @@ class PaintMathMetrics(private val regular: Typeface = Typeface.create(Typeface.
 
 /** Draws the layout with its baseline at ([x], [baseline]); muted ink for `otherwise` and empty slots. */
 fun MathFormulaLayout.draw(canvas: Canvas, x: Float, baseline: Float, metrics: PaintMathMetrics, color: Int, mutedColor: Int,
-    paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG), placeholderColor: Int = mutedColor) {
+    paint: Paint = Paint(Paint.ANTI_ALIAS_FLAG), placeholderColor: Int = (mutedColor and 0xFFFFFF) or ((mutedColor ushr 24) * 30 / 100 shl 24)) {
     val path = Path()
     for (op in ops) when (op) {
         is MathDrawOp.Text -> {
@@ -40,9 +40,9 @@ fun MathFormulaLayout.draw(canvas: Canvas, x: Float, baseline: Float, metrics: P
             canvas.drawPath(path, paint)
         }
         is MathDrawOp.Placeholder -> {
-            // P8-4: an empty slot is a translucent shade (not an outline), visible without drawing the eye.
+            // P8-4: an empty slot is a translucent shade (not an outline); its alpha comes with the colour.
             paint.style = Paint.Style.FILL
-            paint.color = (placeholderColor and 0xFFFFFF) or ((placeholderColor ushr 24) * 30 / 100 shl 24)
+            paint.color = placeholderColor
             val corner = (op.bottom - op.top) * .14f
             canvas.drawRoundRect(x + op.left, baseline + op.top, x + op.right, baseline + op.bottom, corner, corner, paint)
         }

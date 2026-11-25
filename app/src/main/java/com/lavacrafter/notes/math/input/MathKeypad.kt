@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
@@ -205,6 +206,7 @@ private fun RowScope.KeyButton(label: String, tag: String, italic: Boolean = fal
         .semantics {
             role = Role.Button
             description?.let { contentDescription = it }
+            if (tone == KeyTone.TAB) this.selected = selected
             onClick { onKey(); true }
         }
         .pointerInput(repeat) {
