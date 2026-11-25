@@ -73,6 +73,22 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         assertTrue(failure.orEmpty(), failure == null)
     }
 
+    /**
+     * W1 follow-up (record §4.11, T1): the finer tile from before a zoom-out is replaced once newer tiles at the
+     * target scale cover it, so the append transition ends when the view settles. Before T1 it stayed a fallback and
+     * every later stroke stayed in the append tail.
+     */
+    @Test
+    fun theAppendTransitionEndsAfterAZoomOutOnceTheViewSettles() {
+        val variants = listOf(
+            listOf("zoom:0.75", "frame", "writeAt:250,90", "settle", "expectTransitionEnded"),
+            listOf("zoom:0.75", "frame", "writeAt:250,90", "settle", "pan:150,0", "settle", "penDown", "writeRealtime", "settle",
+                "expectTransitionEnded"),
+        )
+        val failures = variants.mapNotNull { script -> runScript(script)?.let { "$script -> $it" } }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     /** Seed 3, reduced: zoom out, write A, settle, one frame, write B while the pen is down. */
     @Test
     fun strokeWrittenAfterZoomOutStaysVisibleWhileTheNextStrokeIsWritten() {
@@ -258,6 +274,12 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                         command.startsWith("zoom:") -> { scale = command.substringAfter(':').toFloat(); generation++; null }
                         command == "frame" -> drawAndCheck("frame", realtime = false)
                         command == "penDown" -> drawAndCheck("penDown", realtime = true)
+                        command == "expectTransitionEnded" -> renderer.mutationTransitionForTest().let { (kind, fallback) ->
+                            if (kind == HistoryMutationKind.NONE && fallback.isEmpty()) null
+                            else "transition $kind still open, fallback=" + fallback.joinToString {
+                                "(${it.tileX},${it.tileY} b${it.scaleBucket.permille} r${it.pageIdentity.content.contentRevision})"
+                            }
+                        }
                         command.startsWith("writeAt:") -> {
                             val (x, y) = command.substringAfter(':').split(',').map { it.toFloat() }
                             write(realtime = false, at = RectF(x, y, x + 40f, y + 10f))

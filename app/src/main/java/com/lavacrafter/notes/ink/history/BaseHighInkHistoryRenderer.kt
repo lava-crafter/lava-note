@@ -140,6 +140,8 @@ internal class BaseHighInkHistoryRenderer(
     private val confirmationPlans = LinkedHashMap<ConfirmationKey, ConfirmationPlan>()
     /** Tests only: the prepared confirmation plans, compared by identity to see what a prepare rebuilt. */
     internal fun confirmationPlansForTest(): List<Any> = confirmationPlans.values.toList()
+    internal fun mutationTransitionForTest(): Pair<HistoryMutationKind, Set<HistoryHighKey>> =
+        coordinator.mutationTransitionKind() to coordinator.highPresentation().fallbackKeys
     private var preparedInkTileCount = 0
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
     /** Measurement-only content bounds of one page; [chunks] are the stroke blocks they were built from. */
