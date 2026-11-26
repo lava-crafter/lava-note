@@ -82,6 +82,34 @@ class NoteLockReadTest {
         }
     }
 
+    /**
+     * Setting aside an unreadable math source changes the note even under the read lock, so a
+     * session no longer serves from memory on the generation it read before.
+     */
+    @Test
+    fun settingAsideTheMathSourceInAReadMovesTheWriteGeneration() = runBlocking {
+        val workspacePage = openExistingNote()
+        val first = repository.loadPageContents(noteId, branch).single()
+        val session = repository.openDocumentSession(noteId, branch)
+        try {
+            session.updateDemand(DocumentPageDemand("pane", setOf(first.pageId), motion = DocumentViewportMotion.PowerSaver))
+            assertTrue(session.servesFromMemory(setOf(first.pageId)))
+            val source = fileStore.mathSnapshotFile(noteId)
+            assertTrue(source.isFile)
+            source.writeBytes(byteArrayOf(0x13, 0x37, 0x00, 0x7F))
+
+            val modes = recordModes { repository.loadMathWorkspacePages(noteId, workspacePage.workspaceId) }
+
+            assertEquals(listOf("loadMathWorkspacePages" to NoteLockMode.READ), modes)
+            assertTrue(!source.exists())
+            val kept = fileStore.quarantineDir(noteId).listFiles().orEmpty().map { it.name }
+            assertTrue("$kept", kept.any { "unreadable-math-source" in it })
+            assertTrue(!session.servesFromMemory(setOf(first.pageId)))
+        } finally {
+            session.close()
+        }
+    }
+
     @Test
     fun aNewNoteIsStillInitializedByItsFirstRead() = runBlocking {
         val modes = recordModes { repository.loadPageContents(noteId, branch) }

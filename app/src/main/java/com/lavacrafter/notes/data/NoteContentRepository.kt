@@ -70,7 +70,10 @@ class NoteContentRepository internal constructor(
     private val quarantine = NoteQuarantine(fileStore)
     private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto, quarantine)
     private val imageBranchStore = ImageBranchStore(fileStore, proto)
-    private val sharedContentStore = SharedNoteContentStore(context, fileStore, proto)
+    // Setting aside an unreadable math source changes the note, also under readLocked (#141 PR8).
+    private val sharedContentStore = SharedNoteContentStore(context, fileStore, proto) { noteId ->
+        mutexFor(noteId).markWritten()
+    }
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
     private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
     private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
