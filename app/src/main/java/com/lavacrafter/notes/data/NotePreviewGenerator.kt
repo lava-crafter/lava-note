@@ -54,10 +54,12 @@ sealed interface NotePreviewGenerationResult {
 internal class NotePreviewGenerator(
     context: Context,
     private val fileStore: NoteContentFileStore,
-    private val pagePainter: NotePreviewPagePainter = NotePdfPagePainter(
-        context.applicationContext,
-        retainInkCacheBetweenPages = false,
-    ),
+    /**
+     * Null draws each preview with a painter of its own (#141 PR8). Previews are drawn without the
+     * note lock, so two of the same note can draw at once, and a painter is not safe to share: it
+     * restyles its paper paint per page and caches ink renderers. Tests pass one painter.
+     */
+    private val pagePainter: NotePreviewPagePainter? = null,
     private val prepareFunctions: suspend (List<MathWidget>, android.graphics.RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions =
         // A missing plugin or a timeout keeps the previous thumbnail (never one without the curve); a function
         // the plugin answers it cannot draw is drawn as unsupported, so the thumbnail still updates (review H1).
@@ -66,6 +68,8 @@ internal class NotePreviewGenerator(
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
     },
 ) {
+    private val applicationContext = context.applicationContext
+
     suspend fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
         val rendered = render(noteId, content)
         currentCoroutineContext().ensureActive()
@@ -122,7 +126,7 @@ internal class NotePreviewGenerator(
                         canvas.translate(frame.offsetX, frame.offsetY)
                         canvas.scale(frame.scale, frame.scale)
                         canvas.clipRect(0f, 0f, firstPage.widthPx, firstPage.heightPx)
-                        pagePainter.drawPdfAndInkPage(
+                        (pagePainter ?: NotePdfPagePainter(applicationContext, retainInkCacheBetweenPages = false)).drawPdfAndInkPage(
                             canvas = canvas,
                             noteId = noteId,
                             drawingData = drawingData,
