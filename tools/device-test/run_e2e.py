@@ -248,6 +248,8 @@ def main() -> int:
     parser.add_argument("--no-install", action="store_true", help="use the APKs already on the device")
     parser.add_argument("--timeout", type=float, default=600, help="seconds per class")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    parser.add_argument("--no-device-settings", action="store_true",
+                        help="change no device setting and send no wake key (some remote device labs drop the device on svc power)")
     args = parser.parse_args()
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -268,8 +270,9 @@ def main() -> int:
     if not args.no_install:
         install(adb, serial)
 
-    original = runner.snapshot_device_settings(adb, serial)
-    (root / "original-settings.json").write_text(json.dumps(original, indent=2), encoding="utf-8")
+    original = None if args.no_device_settings else runner.snapshot_device_settings(adb, serial)
+    if original is not None:
+        (root / "original-settings.json").write_text(json.dumps(original, indent=2), encoding="utf-8")
     stop = threading.Event()
 
     def awake():
@@ -279,8 +282,9 @@ def main() -> int:
     results = []
     plugin_present = plugin_installed(adb, serial)
     try:
-        runner.prepare_device(adb, serial, keep_screen_awake=True, orientation="portrait", settings=original)
-        threading.Thread(target=awake, daemon=True).start()
+        if original is not None:
+            runner.prepare_device(adb, serial, keep_screen_awake=True, orientation="portrait", settings=original)
+            threading.Thread(target=awake, daemon=True).start()
         for index, step in enumerate(steps, 1):
             if step.startswith("@"):
                 result = run_action(adb, serial, step)
@@ -301,7 +305,7 @@ def main() -> int:
         stop.set()
         if plugin_present and not plugin_installed(adb, serial):
             install_plugin(adb, serial)
-        restored = runner.restore_device_settings(adb, serial, original)
+        restored = runner.restore_device_settings(adb, serial, original) if original is not None else None
         (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored}, indent=2), encoding="utf-8")
     passed = sum(r["passed"] for r in results if not r["test"].startswith("@"))
     tests = sum(not r["test"].startswith("@") for r in results)
