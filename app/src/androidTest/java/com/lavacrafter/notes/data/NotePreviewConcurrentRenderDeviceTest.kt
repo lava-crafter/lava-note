@@ -47,6 +47,7 @@ class NotePreviewConcurrentRenderDeviceTest {
     fun sharedPainterMismatchesAreReported() = runBlocking {
         val mismatches = concurrentMismatches(shared = NotePdfPagePainter(context, retainInkCacheBetweenPages = false))
         Log.i(TAG, "PREVIEW_CONCURRENCY sharedPainterMismatches=$mismatches of ${WORKERS * ROUNDS}")
+        Unit
     }
 
     private suspend fun concurrentMismatches(shared: NotePdfPagePainter?): Int {
