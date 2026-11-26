@@ -67,6 +67,12 @@ class StorageBaselineDeviceTest {
     private fun emit(kind: String, vararg fields: Pair<String, Any?>) {
         val body = (listOf("kind" to kind, "device" to Build.MODEL, "sdk" to Build.VERSION.SDK_INT) + fields)
             .joinToString(",", "{", "}") { (k, v) -> "\"$k\":" + if (v is Number || v is Boolean) v.toString() else "\"${v.toString().replace("\\", "/").replace("\"", "'").replace("\n", " | ")}\"" }
+        // Also kept whole in files/e2e, which run_e2e.py pulls after the step: a long run can push
+        // early lines out of a small logcat buffer.
+        runCatching {
+            File(context.getExternalFilesDir(null), "e2e").apply { mkdirs() }
+                .resolve("storage-baseline.jsonl").appendText(body + "\n")
+        }
         if (body.length <= LOG_CHUNK) {
             Log.i(TAG, body)
             return
