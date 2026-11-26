@@ -268,9 +268,11 @@ fun createMathFunctionWidget(
     frameHeightPx: Float = FUNCTION_PLANE_SIZE_PX,
     pageIndex: Int = 0,
     interactionMode: MathWidgetInteractionMode = MathWidgetInteractionMode.FUNCTION,
-    dependency: MathWidgetDependencySpec? = null
+    dependency: MathWidgetDependencySpec? = null,
+    // The math plugin's interpretation of [input]; the host has no expression parser of its own.
+    preparedInput: ParsedGraphInput,
 ): MathWidget {
-    val parsed = parseGraphInput(input, variableName)
+    val parsed = preparedInput
     val widget = createMathPageWidget(
         center = center,
         frameWidthPx = frameWidthPx,
@@ -284,19 +286,32 @@ fun createMathFunctionWidget(
         expression = parsed.expression,
         variableName = parsed.variableName,
         orientation = parsed.orientation,
+        rawInput = input,
         label = label
     )
     return widget.appendObject(graph, expandViewport = false)
 }
 
-fun createFunctionPageWidget(
-    center: Offset = Offset.Zero,
-    expression: String,
-    variableName: String = "x",
+/** P7-B4: a curve the math plugin recognized ([kind]) from [input]; drawn on the page like a function. */
+fun createMathCurveWidget(
+    input: String,
+    kind: MathCurveKind,
+    parameterStart: MathScalarInput = DefaultCurveStart,
+    parameterEnd: MathScalarInput = DefaultCurveEnd,
     label: String? = null,
-    pageIndex: Int = 0
+    pageIndex: Int = 0,
+    dependency: MathWidgetDependencySpec? = null,
 ): MathWidget {
-    return createMathFunctionWidget(center = center, input = expression, variableName = variableName, label = label, pageIndex = pageIndex)
+    val widget = createMathPageWidget(
+        center = Offset.Zero,
+        frameWidthPx = FUNCTION_PLANE_SIZE_PX,
+        frameHeightPx = FUNCTION_PLANE_SIZE_PX,
+        pageIndex = pageIndex,
+        label = label,
+        interactionMode = MathWidgetInteractionMode.FUNCTION,
+        dependency = dependency
+    )
+    return widget.appendObject(GeoObject.Curve(input, kind, parameterStart, parameterEnd, label = label), expandViewport = false)
 }
 
 fun addObjectToWidget(widget: MathWidget, geoObject: GeoObject, autoExpandViewport: Boolean = true): MathWidget {

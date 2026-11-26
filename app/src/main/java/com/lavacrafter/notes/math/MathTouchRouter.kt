@@ -35,7 +35,8 @@ class MathTouchRouter(
     private val onWidgetsChanged: (Set<Long>) -> Unit = {},
     private val onDragFinished: (MathWidget) -> Unit = {},
     private val onFocusedWidgetChanged: (Long?) -> Unit = {},
-    private val onWidgetTapped: (Long, Int) -> Unit = { _, _ -> }
+    private val onWidgetTapped: (Long, Int) -> Unit = { _, _ -> },
+    private val functionGeometryProvider: () -> MathPreparedFunctions? = { null },
 ) {
     var bubblePreviewEnabled: Boolean = false
     var allowStylusDirectInteraction: Boolean = false
@@ -129,12 +130,48 @@ class MathTouchRouter(
                 return MathWidgetPickTarget.Anchor(anchorHit)
             }
 
-            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
-                return geometryTarget
+                val nearest = nearestPlottedIndex(widgets, widgetIndex, point, effectiveHitRadius)
+                return if (nearest == widgetIndex) geometryTarget else MathWidgetPickTarget.Widget(widgets[nearest].id)
             }
         }
         return null
+    }
+
+    /**
+     * P7-B4: curves and function graphs overlap and the touch radius is generous; when the widget hit
+     * first holds only plotted objects, the nearest plotted curve under the radius is taken instead of
+     * the topmost one (a tap on a circle must not open the rose petal next to it).
+     */
+    /**
+     * P7-C1: the widget whose point is nearest to [point] within [radius] (topmost on a tie). The touch
+     * radius is generous (about one unit on the math page): the topmost point under it was often not
+     * the one under the pen (a tap on F at (3, 0) edited the crossing at (2, 0)).
+     */
+    private fun nearestPointIndex(widgets: List<MathWidget>, point: Offset, radius: Float): Int? {
+        var best: Int? = null
+        var bestDistance = Float.MAX_VALUE
+        for (index in widgets.indices.reversed()) {
+            val distance = widgets[index].pointObjectDistance(point, radius) ?: continue
+            if (distance < bestDistance) { best = index; bestDistance = distance }
+        }
+        return best
+    }
+
+    private fun nearestPlottedIndex(widgets: List<MathWidget>, hitIndex: Int, point: Offset, radius: Float): Int {
+        val functions = functionGeometryProvider() ?: return hitIndex
+        fun plottedOnly(widget: MathWidget) = !widget.isEmbedWidget() && widget.geoObjects.isNotEmpty() && widget.geoObjects.all { it.isPlotted() }
+        if (!plottedOnly(widgets[hitIndex])) return hitIndex
+        var best = hitIndex
+        var bestDistance = functions.plottedDistance(widgets[hitIndex], point, radius) ?: return hitIndex
+        for (index in hitIndex - 1 downTo 0) {
+            val widget = widgets[index]
+            if (!plottedOnly(widget)) continue
+            val distance = functions.plottedDistance(widget, point, radius) ?: continue
+            if (distance < bestDistance) { best = index; bestDistance = distance }
+        }
+        return best
     }
 
     fun pickSearchTargetAt(point: Offset): MathWidgetPickTarget? {
@@ -146,7 +183,7 @@ class MathTouchRouter(
             if (!widget.hasSearchTargetObject()) {
                 continue
             }
-            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(point, effectiveHitRadius, functionGeometryProvider())
             if (geometryTarget != null) {
                 return geometryTarget
             }
@@ -158,13 +195,7 @@ class MathTouchRouter(
         if (!interactionReadyProvider()) return null
         val widgets = widgetsProvider()
         val effectiveHitRadius = currentHitRadiusPx()
-        for (widgetIndex in widgets.indices.reversed()) {
-            val widget = widgets[widgetIndex]
-            if (widget.hitTestPointObject(point, effectiveHitRadius)) {
-                return MathWidgetPickTarget.Widget(widget.id)
-            }
-        }
-        return null
+        return nearestPointIndex(widgets, point, effectiveHitRadius)?.let { MathWidgetPickTarget.Widget(widgets[it].id) }
     }
 
     private fun handleMove(event: MotionEvent): Boolean {
@@ -258,12 +289,7 @@ class MathTouchRouter(
         val effectiveHitRadius = currentHitRadiusPx()
         val effectiveFrameHandleRadius = currentFrameHandleRadiusPx()
         val rotationHandleOffset = currentRotationHandleOffsetPx()
-        for (widgetIndex in widgets.indices.reversed()) {
-            val widget = widgets[widgetIndex]
-            if (widget.hitTestPointObject(documentPoint, effectiveHitRadius)) {
-                return widgetIndex to (MathWidgetFrameHandle.NONE to null)
-            }
-        }
+        nearestPointIndex(widgets, documentPoint, effectiveHitRadius)?.let { return it to (MathWidgetFrameHandle.NONE to null) }
         for (widgetIndex in widgets.indices.reversed()) {
             val widget = widgets[widgetIndex]
             val frameHandle = if (allowFrameHandleInteraction) {
@@ -283,7 +309,11 @@ class MathTouchRouter(
                 }
             }
 
-            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius)
+            val geometryTarget = widget.hitTestGeometry(documentPoint, effectiveHitRadius, functionGeometryProvider())
+            if (geometryTarget is MathWidgetPickTarget.Widget) {
+                val nearest = nearestPlottedIndex(widgets, widgetIndex, documentPoint, effectiveHitRadius)
+                if (nearest != widgetIndex) return nearest to (MathWidgetFrameHandle.NONE to null)
+            }
             if (geometryTarget != null) {
                 return widgetIndex to when (geometryTarget) {
                     is MathWidgetPickTarget.PointOnLine -> MathWidgetFrameHandle.NONE to null

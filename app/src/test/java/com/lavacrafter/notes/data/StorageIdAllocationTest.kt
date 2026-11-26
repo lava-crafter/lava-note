@@ -161,7 +161,7 @@ class StorageIdAllocationTest {
         // Written before #141 PR6: the snapshot has no counters.
         val snapshots = RecoverableCompressedSnapshotStore(ProtoBuf)
         val file = fileStore.mathSnapshotFile(noteId)
-        val current = (snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7)) as SnapshotReadResult.Present).value
+        val current = (snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12)) as SnapshotReadResult.Present).value
         snapshots.write(file, MathSnapshot.serializer(), current.copy(nextWorkspaceId = 0L, nextWorkspacePageId = 0L))
 
         shared.deleteMathWorkspacePageSource(noteId, newest.workspaceId, extra.workspacePageId)

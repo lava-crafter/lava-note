@@ -53,7 +53,6 @@ internal object AutomationTags {
     const val canvasActionImportPdf = "canvas-action-import-pdf"
     const val canvasActionLasso = "canvas-action-lasso"
     const val canvasActionMathPage = "canvas-action-math-page"
-    const val canvasActionMathEditor = "canvas-action-math-editor"
     const val canvasActionShapes = "canvas-action-shapes"
     const val canvasActionUndo = "canvas-action-undo"
     const val canvasActionRedo = "canvas-action-redo"

@@ -56,6 +56,7 @@ internal interface NotePreviewPagePainter {
         mathWidgets: List<MathWidget> = emptyList(),
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         outputScale: Float = 1f,
+        preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null,
     ): PdfBackgroundRenderStatus
 }
 
@@ -63,11 +64,13 @@ internal class NotePdfPagePainter(
     context: Context,
     private val retainInkCacheBetweenPages: Boolean = true,
     private val inkRendererFactory: () -> com.lavacrafter.notes.ink.InkHistoryRenderer = { AndroidxInkHistoryRenderer() },
+    computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
 ) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
+    private val mathText = com.lavacrafter.notes.math.MathRenderText.of(context)
     private val inkRenderer by lazy(inkRendererFactory)
     private val imageObjectRenderer = FileImageObjectRenderer()
-    private val mathWidgetRenderer = MathWidgetRenderer()
+    private val computedMathContent = computedMathContent.toMap()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -92,9 +95,9 @@ internal class NotePdfPagePainter(
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         pdfStripBudgetBytes: Long = 16L * 1024L * 1024L,
         isCanceled: () -> Boolean = { false },
+        preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null,
     ) {
         throwIfCanceled(isCanceled)
-        mathWidgetRenderer.renderConfig = mathRenderConfig
         val safeScale = outputScale.coerceAtLeast(0.001f)
         val saveCount = canvas.save()
         try {
@@ -127,6 +130,8 @@ internal class NotePdfPagePainter(
                     pageSpec = pageSpec,
                     mathWidgets = mathWidgets,
                     embedOnly = true,
+                    mathRenderConfig = mathRenderConfig,
+                    preparedFunctions = preparedFunctions,
                 )
                 drawImageObjects(
                     canvas = canvas,
@@ -157,6 +162,8 @@ internal class NotePdfPagePainter(
                     pageSpec = pageSpec,
                     mathWidgets = mathWidgets,
                     embedOnly = false,
+                    mathRenderConfig = mathRenderConfig,
+                    preparedFunctions = preparedFunctions,
                 )
                 throwIfCanceled(isCanceled)
             } finally {
@@ -183,8 +190,8 @@ internal class NotePdfPagePainter(
         mathWidgets: List<MathWidget>,
         mathRenderConfig: MathRenderConfig,
         outputScale: Float,
+        preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
     ): PdfBackgroundRenderStatus {
-        mathWidgetRenderer.renderConfig = mathRenderConfig
         val safeScale = outputScale.coerceAtLeast(0.001f)
         drawPaperBackground(canvas, pageSpec.widthPx, pageSpec.heightPx)
         val pdfStatus = drawPdfBackground(
@@ -197,6 +204,15 @@ internal class NotePdfPagePainter(
             noteContentFileStore = noteContentFileStore,
             handlesByPath = handlesByPath,
             outputScale = safeScale,
+        )
+        drawMathWidgets(
+            canvas = canvas,
+            pageLayout = pageLayout,
+            pageSpec = pageSpec,
+            mathWidgets = mathWidgets,
+            embedOnly = true,
+            mathRenderConfig = mathRenderConfig,
+            preparedFunctions = preparedFunctions,
         )
         drawInkPage(
             canvas = canvas,
@@ -215,6 +231,8 @@ internal class NotePdfPagePainter(
             pageSpec = pageSpec,
             mathWidgets = mathWidgets,
             embedOnly = false,
+            mathRenderConfig = mathRenderConfig,
+            preparedFunctions = preparedFunctions,
         )
         return pdfStatus
     }
@@ -414,6 +432,8 @@ internal class NotePdfPagePainter(
         pageSpec: PageSpec,
         mathWidgets: List<MathWidget>,
         embedOnly: Boolean,
+        mathRenderConfig: MathRenderConfig,
+        preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
     ) {
         val pageRect = pageLayout.pageRect(pageSpec)
         val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.pageId, pageSpec.index, pageRect)
@@ -422,6 +442,8 @@ internal class NotePdfPagePainter(
             return
         }
         val visibleRect = RectF(pageRect)
+        val mathWidgetRenderer = MathWidgetRenderer(mathRenderConfig, computedMathContent, preparedFunctions, strictFunctions = preparedFunctions != null)
+            .apply { text = mathText }
         val saveCount = canvas.save()
         try {
             canvas.translate(-pageRect.left, -pageRect.top)
@@ -432,6 +454,7 @@ internal class NotePdfPagePainter(
                     viewport = visibleRect,
                     zoom = 1f,
                     renderer = mathWidgetRenderer,
+                    showDocumentLabels = true,
                 )
             }
         } finally {

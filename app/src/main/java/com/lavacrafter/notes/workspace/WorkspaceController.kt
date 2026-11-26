@@ -136,6 +136,16 @@ class WorkspaceController(
         updateViewState(tabId, transform)
     }
 
+    /** Every tab of [noteId] showing its canvas re-reads its math (embeds follow their sources). */
+    fun refreshCanvasMath(noteId: Long): Boolean {
+        val stale = state.tabs.filterValues { it.noteId == noteId && it.persistedViewState.destination is PaneDestination.Canvas }
+        if (stale.isEmpty()) return false
+        state = state.copy(tabs = state.tabs + stale.mapValues { (_, tab) ->
+            tab.copy(persistedViewState = tab.persistedViewState.let { it.copy(mathRefreshToken = it.mathRefreshToken + 1) })
+        })
+        return true
+    }
+
     fun switchPaneBranch(paneId: PaneId, noteId: Long, branchId: String): Boolean =
         updatePaneNoteBranch(paneId, noteId) { it.copy(activeBranchId = branchId, branchInitialized = true) }
 

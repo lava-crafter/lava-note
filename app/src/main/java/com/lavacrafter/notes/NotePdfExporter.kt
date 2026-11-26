@@ -27,6 +27,7 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.functionDisplayName
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.PageLayout
@@ -39,13 +40,16 @@ import com.lavacrafter.notes.data.DocumentPageSnapshot
 
 class NotePdfExporter(
     private val context: Context,
+    computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
 ) {
     private companion object {
         const val BASE_CANVAS_DPI = 96f
     }
 
     private val applicationContext: Context = context.applicationContext
-    private val pagePainter = NotePdfPagePainter(applicationContext)
+    private val computedMathContent = computedMathContent.toMap()
+    private val pagePainter = NotePdfPagePainter(applicationContext, computedMathContent = this.computedMathContent)
+    private val functionPreparer = com.lavacrafter.notes.math.compute.MathFunctionPreparer(applicationContext)
 
     suspend fun exportToUri(
         targetUri: Uri,
@@ -61,6 +65,9 @@ class NotePdfExporter(
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         pageSnapshotLoader: (suspend (PageSpec) -> DocumentPageSnapshot?)? = null,
     ) {
+        require(computedMathContent.values.all { it.geometry != null && !it.stale }) {
+            "Current computed math geometry is required for PDF export"
+        }
         val document = PdfDocument()
         val handlesByPath = LinkedHashMap<String, PdfiumDocumentHandle>()
         val outputScale = options.dpi.coerceAtLeast(1) / BASE_CANVAS_DPI
@@ -93,6 +100,7 @@ class NotePdfExporter(
         }
 
         try {
+            var mathOutputEngine: String? = null
             pagesToExport.forEachIndexed { exportIndex, pageSpec ->
                 currentCoroutineContext().ensureActive()
                 val streamedPage = pageSnapshotLoader?.invoke(pageSpec)
@@ -101,8 +109,21 @@ class NotePdfExporter(
                         synchronized(data.lock) { data.strokes.addAll(snapshot.strokes) }
                     }
                 } ?: drawingData
-                val pageMathWidgets = streamedPage?.mathWidgets ?: mathWidgets
+                val pageMathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(streamedPage?.mathWidgets ?: mathWidgets)
                 val pageImageObjects = streamedPage?.imageObjects ?: imageObjects
+                val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.pageId, pageSpec.index, pageLayout.pageRect(pageSpec))
+                val preparedWidgets = renderWidgets.filterNot { it.id in computedMathContent }
+                val preparedFunctions = functionPreparer.prepareViewport(preparedWidgets, pageLayout.pageRect(pageSpec), 1f, isolateFailures = true)
+                // Review H1: the PDF is still all or nothing (never silently without a function), but it says which.
+                val missing = preparedWidgets.filter(preparedFunctions::notPrepared)
+                if (missing.isNotEmpty()) throw IllegalStateException(applicationContext.getString(R.string.math_pdf_export_function_not_prepared,
+                    missing.joinToString(", ") { it.functionDisplayName() }))
+                // Nor without a curve the installed plugin cannot draw (it would export as placeholder text).
+                val undrawableCurves = preparedWidgets.filter(preparedFunctions::hasUnsupportedCurve)
+                if (undrawableCurves.isNotEmpty()) throw IllegalStateException(applicationContext.getString(R.string.math_pdf_export_curve_needs_plugin_update,
+                    undrawableCurves.joinToString(", ") { it.functionDisplayName() }))
+                mathOutputEngine = com.lavacrafter.notes.math.consistentMathOutputEngine(mathOutputEngine, preparedFunctions)
+                currentCoroutineContext().ensureActive()
                 val pageWidth = (pageSpec.widthPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageHeight = (pageSpec.heightPx * outputScale).roundToInt().coerceAtLeast(1)
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, exportIndex + 1).create()
@@ -125,6 +146,7 @@ class NotePdfExporter(
                         mathRenderConfig = mathRenderConfig,
                         pdfStripBudgetBytes = stripBudgetBytes,
                         isCanceled = { exportJob?.isActive == false },
+                        preparedFunctions = preparedFunctions,
                     )
                 } finally {
                     document.finishPage(page)

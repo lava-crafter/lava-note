@@ -32,8 +32,13 @@ class MathPageNavigationDeviceTest {
     @Before
     fun keepTestWindowVisible() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            compose.activity.setShowWhenLocked(true)
-            compose.activity.setTurnScreenOn(true)
+            if (android.os.Build.VERSION.SDK_INT >= 27) {
+                compose.activity.setShowWhenLocked(true)
+                compose.activity.setTurnScreenOn(true)
+            } else {
+                compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
             compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
@@ -62,7 +67,8 @@ class MathPageNavigationDeviceTest {
         compose.onNodeWithText(context.getString(R.string.math_toolbar_point)).performClick()
         compose.onNodeWithText(context.getString(R.string.math_x)).performTextReplacement("1")
         compose.onNodeWithText(context.getString(R.string.math_y)).performTextReplacement("2")
-        compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performScrollTo().assertIsEnabled()
+        compose.waitUntil(20_000) { compose.mathAddReady() }
+        compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performScrollTo()
         compose.onNodeWithText(context.getString(R.string.math_add_to_page)).performClick()
         compose.waitUntil(20_000) { runBlocking {
             repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId).isNotEmpty()
@@ -70,9 +76,9 @@ class MathPageNavigationDeviceTest {
         assertTrue(runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, first.workspacePageId).isEmpty() })
         compose.onNodeWithText(context.getString(R.string.math_pages)).performClick()
         compose.onNodeWithTag("math_page_preview_${first.workspacePageId}").performClick()
-        compose.onNodeWithTag("math_page_tab_${first.workspacePageId}").assertIsSelected()
+        awaitSelectedTab(first.workspacePageId)
         compose.onNodeWithTag("math_page_tab_${second.workspacePageId}").performClick()
-        compose.onNodeWithTag("math_page_tab_${second.workspacePageId}").assertIsSelected()
+        awaitSelectedTab(second.workspacePageId)
         assertTrue(runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId).isNotEmpty() })
     }
 
@@ -85,13 +91,20 @@ class MathPageNavigationDeviceTest {
         runBlocking {
             repository.saveMathWorkspaceContent(noteId, 1, second.workspacePageId, listOf(
                 createMathPointWidgetAt(MathPoint(5.0, 7.0)).copy(
-                    geoObjects = listOf(GeoObject.Point(5.0, 7.0, color = android.graphics.Color.RED)),
+                    geoObjects = listOf(
+                        GeoObject.Point(5.0, 7.0, color = android.graphics.Color.RED),
+                        GeoObject.FunctionGraph("7", rawInput = "y=7", color = android.graphics.Color.BLUE),
+                    ),
                     workspaceId = 1, workspacePageId = second.workspacePageId,
                     storageRole = MathWidgetStorageRole.WORKSPACE,
                 ),
             ))
         }
         val database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val savedGraph = runBlocking { repository.loadMathWorkspaceWidgets(noteId, 1, second.workspacePageId) }
+            .flatMap { it.geoObjects }.filterIsInstance<GeoObject.FunctionGraph>().single()
+        assertEquals("y=7", savedGraph.rawInput)
+        assertEquals(android.graphics.Color.BLUE, savedGraph.color)
         val sessionRepository = WorkspaceRepository(database.workspaceDao())
         val store = MathPageStateStore(repository, sessionRepository)
         val saved = MathPageViewportSnapshot(second.workspacePageId, 64f, 5.0, 7.0, 800f, 600f)
@@ -115,6 +128,17 @@ class MathPageNavigationDeviceTest {
         compose.waitForIdle()
         val bounds = compose.onNodeWithTag("math_page_preview_image_${second.workspacePageId}", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInWindow
+        compose.waitUntil(25_000) {
+            val image = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return@waitUntil false
+            try {
+                (bounds.top.toInt().coerceAtLeast(0) until bounds.bottom.toInt().coerceAtMost(image.height)).any { y ->
+                    (bounds.left.toInt().coerceAtLeast(0) until bounds.right.toInt().coerceAtMost(image.width)).any { x ->
+                        image.getPixel(x, y).let { pixel -> android.graphics.Color.blue(pixel) > 190 &&
+                            android.graphics.Color.red(pixel) < 77 && android.graphics.Color.green(pixel) < 77 }
+                    }
+                }
+            } finally { image.recycle() }
+        }
         val screenshot = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         var redPixels = 0
         for (y in bounds.top.toInt().coerceAtLeast(0) until bounds.bottom.toInt().coerceAtMost(screenshot.height)) {
@@ -159,5 +183,12 @@ class MathPageNavigationDeviceTest {
             sessionRepository.loadNoteLastSession(noteId)?.mathNavigation?.viewports?.get(first.workspacePageId)
                 ?.let { kotlin.math.abs(it.centerX - 12.0) < 0.001 && kotlin.math.abs(it.centerY - 22.0) < 0.001 } == true
         } }
+    }
+
+    // Page switches finish after the async save of the current page; tabs stay disabled until then.
+    private fun awaitSelectedTab(pageId: Long) {
+        val tag = "math_page_tab_$pageId"
+        compose.waitUntil(20_000) { compose.onAllNodes(hasTestTag(tag) and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(tag).assertIsSelected()
     }
 }

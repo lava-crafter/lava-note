@@ -65,6 +65,27 @@ class MathPageStatePersistenceTest {
     }
 
     @Test
+    fun sourceChangesReportWidgetWritesButNotViewportOnlyWrites() = runBlocking {
+        val events = mutableListOf<Long>()
+        val collecting = launch(Dispatchers.Unconfined) { store.sourceChanges.collect { events += it } }
+        val session = store.pageSession(noteId, page.workspaceId, page.workspacePageId)
+        fun viewport(x: Double) = MathPageViewportSnapshot(page.workspacePageId, 64f, x, 0.0, 800f, 600f)
+        assertTrue(store.saveMathPageState(session.capture(listOf(MathWidget(id = 1)), viewport(0.0))))
+        assertEquals(listOf(noteId), events)
+        // Panning saves the page again with the same widgets: nothing for other panes to redraw.
+        assertTrue(store.saveMathPageState(session.capture(listOf(MathWidget(id = 1)), viewport(5.0))))
+        assertEquals(listOf(noteId), events)
+        assertTrue(store.saveMathPageState(session.capture(listOf(MathWidget(id = 1, label = "A")), viewport(5.0))))
+        assertEquals(listOf(noteId, noteId), events)
+        // A rejected (stale) save wrote nothing.
+        val stale = session.capture(listOf(MathWidget(id = 2)), null)
+        assertTrue(store.saveMathPageState(session.capture(listOf(MathWidget(id = 1, label = "A")), null)))
+        assertFalse(store.saveMathPageState(stale))
+        assertEquals(listOf(noteId, noteId), events)
+        collecting.cancel()
+    }
+
+    @Test
     fun revisionsAreIndependentPerPageAndViewportCannotChangeSelection() = runBlocking {
         val other = repository.createMathWorkspacePage(noteId, page.workspaceId)
         val first = snapshot(1)

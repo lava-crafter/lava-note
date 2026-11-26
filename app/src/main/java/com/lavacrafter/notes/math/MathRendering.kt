@@ -30,19 +30,21 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.math.compute.functionRenderViewport
 
 class MathWidgetRenderer(
     var renderConfig: MathRenderConfig = MathRenderConfig.Default,
+    var computedContent: Map<Long, MathComputedContent> = emptyMap(),
+    var preparedFunctions: MathPreparedFunctions? = null,
+    var strictFunctions: Boolean = false,
 ) {
-    private companion object {
-        const val RENDER_OVERSCAN_SCREEN_PX = 48f
-    }
-
+    private val exactRenderer = MathExactRenderer()
     private val graphPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val coordinateLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5A6472.toInt() }
     private val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val measurementFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -53,10 +55,20 @@ class MathWidgetRenderer(
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
-    private val graphPathCache = object : LinkedHashMap<FunctionGraphSampleKey, Path>(24, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FunctionGraphSampleKey, Path>): Boolean =
-            size > 64
-    }
+    var functionsStale: Boolean = false
+    /** Words drawn on math content; owners set it from their context ([MathRenderText.of]). */
+    var text: MathRenderText = MathRenderText.Fallback
+    var functionStatusText: String? = null
+    /**
+     * P6-3: size of each function's conditions text ("x ≠ 1", drawn below its label point): screen px
+     * when set (the math page), else 12 document px like the other document labels (canvas, PDF).
+     */
+    var conditionScreenTextPx: Float? = null
+    /** P6-3: open-circle radius in screen px when set (the math page), else 5 document px. */
+    var holeScreenRadiusPx: Float? = null
+    private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val conditionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
+    private val conditionLabels = mutableListOf<Triple<Float, Float, Pair<String, Int>>>()
 
     fun draw(
         canvas: Canvas,
@@ -66,7 +78,8 @@ class MathWidgetRenderer(
         selected: Boolean = false,
         showAnchors: Boolean = false,
         showWidgetChrome: Boolean = true,
-        showPointCoordinates: Boolean = false
+        showPointCoordinates: Boolean = false,
+        showDocumentLabels: Boolean = false,
     ) {
         if (!widget.rendersFunctionOutsideBounds() && !RectF.intersects(widget.documentBounds(), viewport)) {
             CanvasPerformanceMetrics.recordMathOffscreenSkip()
@@ -75,7 +88,7 @@ class MathWidgetRenderer(
 
         val saveCount = canvas.save()
         try {
-            drawBody(canvas, widget, zoom)
+            drawBody(canvas, widget, zoom, visibleDocumentRect = viewport)
             drawChrome(
                 canvas = canvas,
                 widget = widget,
@@ -84,7 +97,8 @@ class MathWidgetRenderer(
                 selected = selected,
                 showAnchors = showAnchors,
                 showWidgetChrome = showWidgetChrome,
-                showPointCoordinates = showPointCoordinates
+                showPointCoordinates = showPointCoordinates,
+                showDocumentLabels = showDocumentLabels,
             )
         } finally {
             canvas.restoreToCount(saveCount)
@@ -97,8 +111,11 @@ class MathWidgetRenderer(
         zoom: Float,
         visibleDocumentRect: RectF? = null
     ) {
+        // P7-C1: an undefined construction is not drawn anywhere (page, canvas, preview, PDF).
+        if (!widget.isDefined) return
         CanvasPerformanceMetrics.recordMathRendererEntry()
-        val bodySaveCount = canvas.save()
+        // A timed-out rebuild shows the last result faded.
+        val bodySaveCount = if (widget.outdated) canvas.saveLayerAlpha(null, 115) else canvas.save()
         try {
             val renderZoom = (zoom * widget.contentToDocumentScale()).coerceAtLeast(0.001f)
             val renderOutsideBounds = widget.rendersFunctionOutsideBounds()
@@ -116,26 +133,40 @@ class MathWidgetRenderer(
             val contentToDocument = widget.contentToDocumentMatrix()
             val documentToContent = Matrix().takeIf { contentToDocument.invert(it) }
             canvas.concat(contentToDocument)
-            val renderViewport = resolveRenderViewport(
-                widget = widget,
-                visibleDocumentRect = visibleDocumentRect,
-                zoom = zoom,
-                allowOutsideContentViewport = renderOutsideBounds
-            )
+            val renderViewport = widget.functionRenderViewport(visibleDocumentRect, zoom)
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
-            if (widget.gridVisible) {
-                drawGrid(canvas, widget, renderZoom, renderViewport)
-            }
-            if (widget.axisVisible) {
-                drawAxes(canvas, widget, renderZoom, renderViewport)
+            if (widget.isEmbedWidget() && widget.gridVisible) {
+                // P7-B2: an embed draws its source page's coordinate system, with number labels.
+                drawEmbedCoordinates(canvas, widget, zoom, renderViewport, contentToDocument, documentToContent)
+            } else {
+                if (widget.gridVisible) {
+                    drawGrid(canvas, widget, renderZoom, renderViewport)
+                }
+                if (widget.axisVisible) {
+                    drawAxes(canvas, widget, renderZoom, renderViewport)
+                }
             }
             if (widget.embedSourceMissing) {
                 drawEmbedSourceMissingPlaceholder(canvas, widget, renderZoom, renderViewport)
                 return
             }
             val pointCenter = FloatArray(2)
+            conditionLabels.clear()
+            val computed = computedContent[widget.id]
+            if (computed != null) {
+                configurePaint(graphPaint, computed.color, if (computed.stale) 0.45f else 1f,
+                    Paint.Style.STROKE, computed.strokeWidthPx / renderZoom)
+                computed.geometry?.draw(canvas, graphPaint)
+                if (computed.stale || computed.geometry == null) {
+                    embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+                    embedPlaceholderPaint.textSize = 12f / renderZoom
+                    canvas.drawText(if (computed.geometry == null) text.pending else text.stale,
+                        renderViewport.centerX(), renderViewport.top + 18f / renderZoom, embedPlaceholderPaint)
+                }
+            }
             widget.geoObjects.forEach { geoObject ->
+                if (computed != null && geoObject.isPlotted()) return@forEach
                 when (geoObject) {
                     is GeoObject.Point -> drawPoint(
                         canvas, geoObject, zoom, renderZoom, contentToDocument, documentToContent, pointCenter,
@@ -147,62 +178,48 @@ class MathWidgetRenderer(
                         graph = geoObject,
                         zoom = renderZoom,
                         viewport = renderViewport,
-                        ignoreDomain = renderOutsideBounds
+                        widget = widget,
+                        // Where the overlay puts the function's label: the visible part of the widget.
+                        labelViewport = visibleDocumentRect?.let { widget.visibleLabelContentRect(it) } ?: renderViewport,
+                        documentZoom = zoom,
                     )
+                    is GeoObject.Curve -> drawCurve(canvas, geoObject, renderZoom, renderViewport, widget)
                 }
+            }
+            if (conditionLabels.isNotEmpty() && documentToContent != null) {
+                // Text in document space: drawn in the y-up math plane it would be mirrored.
+                val saved = canvas.save()
+                canvas.concat(documentToContent)
+                val screenPx = conditionScreenTextPx
+                val point = FloatArray(2)
+                // On a zoomed screen (the math page) a tiny text size under a large scale renders squashed;
+                // there the text is drawn in view pixels at the mapped point instead.
+                @Suppress("DEPRECATION") val toView = if (screenPx != null) android.graphics.Matrix().also(canvas::getMatrix) else null
+                conditionLabels.forEach { (x, y, label) ->
+                    point[0] = x; point[1] = y
+                    contentToDocument.mapPoints(point)
+                    conditionPaint.color = label.second
+                    if (toView != null && screenPx != null) {
+                        toView.mapPoints(point)
+                        val inner = canvas.save()
+                        canvas.setMatrix(android.graphics.Matrix())
+                        conditionPaint.textSize = screenPx
+                        canvas.drawText(label.first, point[0] + screenPx * .5f, point[1] + screenPx * 1.4f, conditionPaint)
+                        canvas.restoreToCount(inner)
+                    } else {
+                        conditionPaint.textSize = 12f
+                        canvas.drawText(label.first, point[0] + 6f, point[1] + 16.8f, conditionPaint)
+                    }
+                }
+                canvas.restoreToCount(saved)
+            }
+            if (computed?.calculation != null && documentToContent != null) {
+                canvas.concat(documentToContent)
+                exactRenderer.draw(canvas, computed.calculation, computed.calculationStale, widget.bounds, zoom, widget.rotationDegrees, text)
             }
         } finally {
             canvas.restoreToCount(bodySaveCount)
         }
-    }
-
-    private fun resolveRenderViewport(
-        widget: MathWidget,
-        visibleDocumentRect: RectF?,
-        zoom: Float,
-        allowOutsideContentViewport: Boolean
-    ): RectF {
-        val contentViewport = widget.contentViewportOrDefault()
-        if (visibleDocumentRect == null || visibleDocumentRect.width() <= 0f || visibleDocumentRect.height() <= 0f) {
-            return contentViewport
-        }
-
-        val mappedVisibleRect = mapDocumentRectToContent(widget, visibleDocumentRect) ?: return contentViewport
-        val overscan = (RENDER_OVERSCAN_SCREEN_PX / zoom.coerceAtLeast(0.001f)).coerceIn(0.05f, 48f)
-        mappedVisibleRect.inset(-overscan, -overscan)
-
-        if (allowOutsideContentViewport) {
-            return mappedVisibleRect
-        }
-
-        val left = max(contentViewport.left, mappedVisibleRect.left)
-        val top = max(contentViewport.top, mappedVisibleRect.top)
-        val right = min(contentViewport.right, mappedVisibleRect.right)
-        val bottom = min(contentViewport.bottom, mappedVisibleRect.bottom)
-        if (right <= left || bottom <= top) {
-            return contentViewport
-        }
-        return RectF(left, top, right, bottom)
-    }
-
-    private fun mapDocumentRectToContent(widget: MathWidget, documentRect: RectF): RectF? {
-        val mappedPoints = listOf(
-            Offset(documentRect.left, documentRect.top),
-            Offset(documentRect.right, documentRect.top),
-            Offset(documentRect.left, documentRect.bottom),
-            Offset(documentRect.right, documentRect.bottom)
-        ).mapNotNull { point ->
-            widget.documentToContent(point)
-        }
-        if (mappedPoints.isEmpty()) {
-            return null
-        }
-        return RectF(
-            mappedPoints.minOf { point -> point.x },
-            mappedPoints.minOf { point -> point.y },
-            mappedPoints.maxOf { point -> point.x },
-            mappedPoints.maxOf { point -> point.y }
-        )
     }
 
     internal fun drawChrome(
@@ -213,8 +230,14 @@ class MathWidgetRenderer(
         selected: Boolean = false,
         showAnchors: Boolean = false,
         showWidgetChrome: Boolean = true,
-        showPointCoordinates: Boolean = false
+        showPointCoordinates: Boolean = false,
+        /**
+         * Output without a screen overlay (PDF, cold preview): draws the coordinate, length and
+         * radius labels the overlay shows on screen for widgets whose labels are always on.
+         */
+        showDocumentLabels: Boolean = false,
     ) {
+        if (!widget.isDefined) return
         drawFrame(canvas, widget, zoom, selected, showWidgetChrome)
         if (showAnchors || selected) {
             drawAnchors(canvas, widget, zoom)
@@ -234,10 +257,11 @@ class MathWidgetRenderer(
             } else {
                 null
             }
-            if (showPointCoordinates) {
-                val pointCoordinateLabels = collectPointCoordinateLabels(displayWidget, viewport, measurementBounds)
-                if (pointCoordinateLabels.isNotEmpty()) {
-                    drawPointCoordinateLabels(canvas, pointCoordinateLabels)
+            val alwaysOnLabels = showDocumentLabels && displayWidget.measurementDisplayMode.shouldShowMeasurements(false)
+            if (showPointCoordinates || alwaysOnLabels) {
+                val labels = collectDocumentLabels(displayWidget, viewport, measurementBounds, includeMeasurements = alwaysOnLabels)
+                if (labels.isNotEmpty()) {
+                    drawPointCoordinateLabels(canvas, labels)
                 }
             }
         }
@@ -257,8 +281,30 @@ class MathWidgetRenderer(
         embedPlaceholderPaint.textSize = textSize.coerceIn(12f * strokeScale, 48f * strokeScale)
         embedPlaceholderPaint.color = widget.axisColor
         embedPlaceholderPaint.alpha = 220
-        canvas.drawText("数学源缺失", viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
+        embedPlaceholderPaint.textAlign = Paint.Align.CENTER
+        // Content space has y up: unmirror the text so it reads upright (it was drawn upside down).
+        val values = FloatArray(9).also { @Suppress("DEPRECATION") canvas.matrix.getValues(it) }
+        val mirrored = values[Matrix.MSCALE_X] * values[Matrix.MSCALE_Y] - values[Matrix.MSKEW_X] * values[Matrix.MSKEW_Y] < 0
+        val saved = canvas.save()
+        if (mirrored) canvas.scale(1f, -1f, viewport.centerX(), viewport.centerY())
+        canvas.drawText(text.sourceMissing, viewport.centerX(), viewport.centerY(), embedPlaceholderPaint)
+        canvas.restoreToCount(saved)
+        embedPlaceholderPaint.textAlign = Paint.Align.LEFT
         embedPlaceholderPaint.alpha = 255
+    }
+
+    /** Text centred at ([x], [y]) that reads upright under a y-up (mirrored) content matrix. */
+    private fun drawUnmirroredText(canvas: Canvas, value: String, x: Float, y: Float, paint: Paint) {
+        val values = FloatArray(9).also { @Suppress("DEPRECATION") canvas.matrix.getValues(it) }
+        val mirrored = values[Matrix.MSCALE_X] * values[Matrix.MSCALE_Y] - values[Matrix.MSKEW_X] * values[Matrix.MSKEW_Y] < 0
+        val saved = canvas.save()
+        val align = paint.textAlign
+        paint.textAlign = Paint.Align.CENTER
+        // The line sits below the top edge in both orientations.
+        if (mirrored) canvas.scale(1f, -1f, x, y - paint.textSize * .35f)
+        canvas.drawText(value, x, y, paint)
+        paint.textAlign = align
+        canvas.restoreToCount(saved)
     }
 
     private fun drawBackground(canvas: Canvas, widget: MathWidget) {
@@ -310,6 +356,28 @@ class MathWidgetRenderer(
             }
         }
         canvas.restoreToCount(saveCount)
+    }
+
+    private fun drawEmbedCoordinates(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF,
+        contentToDocument: Matrix, documentToContent: Matrix?) {
+        val grid = MathCoordinateGrid(minorColor = (widget.gridColor and 0x00FFFFFF) or (60 shl 24),
+            majorColor = (widget.gridColor and 0x00FFFFFF) or (150 shl 24), axisColor = widget.axisColor)
+        // Labels are document pixels on the canvas and in exports (screen pixels / zoom on the math page).
+        coordinateLabelPaint.textSize = (conditionScreenTextPx?.let { it / zoom.coerceAtLeast(.001f) } ?: 10f) * .9f
+        val labels = grid.draw(canvas, widget.embedCoordinates, viewport, { coordinateLabelPaint.measureText(it) * zoom })
+        if (documentToContent == null) return
+        val area = RectF(viewport).also(contentToDocument::mapRect)
+        val point = FloatArray(2)
+        val saved = canvas.save()
+        try {
+            canvas.concat(documentToContent)
+            drawMathCoordinateLabels(canvas, labels, { x, y ->
+                point[0] = x.toFloat(); point[1] = y.toFloat(); contentToDocument.mapPoints(point)
+                android.graphics.PointF(point[0], point[1])
+            }, area, coordinateLabelPaint)
+        } finally {
+            canvas.restoreToCount(saved)
+        }
     }
 
     private fun drawGrid(canvas: Canvas, widget: MathWidget, zoom: Float, viewport: RectF) {
@@ -445,34 +513,72 @@ class MathWidgetRenderer(
         }
     }
 
-    private fun drawFunctionGraph(
-        canvas: Canvas,
-        graph: GeoObject.FunctionGraph,
-        zoom: Float,
-        viewport: RectF,
-        ignoreDomain: Boolean = false
-    ) {
-        val polyline = sampleFunctionGraphPolyline(graph, viewport, zoom, ignoreDomain)
-        if (polyline.points.isEmpty()) return
-        val path = graphPathCache[polyline.key] ?: Path().also { created ->
-            var startsSegment = true
-            polyline.points.forEach { point ->
-                if (!point.x.isFinite() || !point.y.isFinite()) {
-                    startsSegment = true
-                } else if (startsSegment) {
-                    created.moveTo(point.x, point.y)
-                    startsSegment = false
-                } else {
-                    created.lineTo(point.x, point.y)
-                }
+    private fun drawFunctionGraph(canvas: Canvas, graph: GeoObject.FunctionGraph, zoom: Float, viewport: RectF, widget: MathWidget,
+        labelViewport: RectF = viewport, documentZoom: Float = zoom) {
+        val geometry = preparedFunctions?.geometryFor(widget, graph)
+        val unsupported = preparedFunctions?.functionUnsupported(widget, graph) == true
+        if (strictFunctions && !unsupported) requireNotNull(geometry) { "Current function geometry is required for rendering" }
+        if (geometry != null) {
+            val strokeScale = 1f / zoom.coerceAtLeast(.001f)
+            configurePaint(graphPaint, graph.color, graph.alpha * if (functionsStale) .45f else 1f,
+                Paint.Style.STROKE, graph.strokeWidth * strokeScale)
+            graphPaint.strokeCap = Paint.Cap.ROUND
+            graphPaint.strokeJoin = Paint.Join.ROUND
+            geometry.draw(canvas, graphPaint)
+            preparedFunctions?.analysisFor(widget, graph)?.let {
+                // Radius in content units: screen px through the document zoom, or document px.
+                val radius = (holeScreenRadiusPx?.div(documentZoom.coerceAtLeast(.001f)) ?: 5f) * (documentZoom / zoom.coerceAtLeast(.001f))
+                drawFunctionAnalysis(canvas, graph, it, strokeScale, radius, labelViewport, widget)
             }
-            graphPathCache[polyline.key] = created
         }
-        val strokeScale = 1f / zoom.coerceAtLeast(0.001f)
-        configurePaint(graphPaint, graph.color, graph.alpha, Paint.Style.STROKE, graph.strokeWidth * strokeScale)
-        graphPaint.strokeCap = Paint.Cap.ROUND
-        graphPaint.strokeJoin = Paint.Join.ROUND
-        canvas.drawPath(path, graphPaint)
+        if (geometry == null || functionsStale) {
+            embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+            embedPlaceholderPaint.textSize = 12f / zoom.coerceAtLeast(.001f)
+            val status = if (unsupported) text.status(com.lavacrafter.notes.data.math.MathCalculationStatus.UNSUPPORTED) else functionStatusText ?: text.pending
+            // Upright in a mirrored (y-up) coordinate system, as a curve's status.
+            drawUnmirroredText(canvas, status, viewport.centerX(), viewport.top + 18f / zoom.coerceAtLeast(.001f), embedPlaceholderPaint)
+        }
+    }
+
+    /** P7-B4: a curve from the geometry the plugin prepared for this view; nothing when the plugin has no curves. */
+    private fun drawCurve(canvas: Canvas, curve: GeoObject.Curve, zoom: Float, viewport: RectF, widget: MathWidget) {
+        val functions = preparedFunctions
+        val geometry = functions?.geometryFor(widget, curve)
+        val unsupported = functions?.curveUnsupported(widget, curve) == true
+        if (strictFunctions && !unsupported) requireNotNull(geometry) { "Current curve geometry is required for rendering" }
+        val strokeScale = 1f / zoom.coerceAtLeast(.001f)
+        if (geometry != null) {
+            configurePaint(graphPaint, curve.color, curve.alpha * if (functionsStale) .45f else 1f,
+                Paint.Style.STROKE, curve.strokeWidth * strokeScale)
+            graphPaint.strokeCap = Paint.Cap.ROUND
+            graphPaint.strokeJoin = Paint.Join.ROUND
+            geometry.draw(canvas, graphPaint)
+        }
+        if (geometry == null || functionsStale) {
+            embedPlaceholderPaint.color = android.graphics.Color.DKGRAY
+            embedPlaceholderPaint.textSize = 12f * strokeScale
+            val status = if (unsupported) text.curveUnsupported else functionStatusText ?: text.pending
+            drawUnmirroredText(canvas, status, viewport.centerX(), viewport.top + 18f * strokeScale, embedPlaceholderPaint)
+        }
+    }
+
+    /** Removable holes as open circles on the curve; the conditions as text beside the function. */
+    private fun drawFunctionAnalysis(canvas: Canvas, graph: GeoObject.FunctionGraph,
+        analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis, strokeScale: Float, radius: Float, viewport: RectF, widget: MathWidget) {
+        val low = listOfNotNull(graph.domainStart, graph.domainEnd).minOrNull()
+        val high = listOfNotNull(graph.domainStart, graph.domainEnd).maxOrNull()
+        analysis.holes.forEach { hole ->
+            if ((low != null && hole.axisApproximate < low) || (high != null && hole.axisApproximate > high)) return@forEach
+            val (x, y) = hole.contentPoint(graph.orientation)
+            holePaint.style = Paint.Style.FILL
+            holePaint.color = widget.backgroundColor.takeIf { android.graphics.Color.alpha(it) == 255 } ?: android.graphics.Color.WHITE
+            canvas.drawCircle(x, y, radius, holePaint)
+            configurePaint(holePaint, graph.color, graph.alpha, Paint.Style.STROKE, max(1.5f, graph.strokeWidth * .6f) * strokeScale)
+            canvas.drawCircle(x, y, radius, holePaint)
+        }
+        if (analysis.conditions.isEmpty()) return
+        val anchor = preparedFunctions?.labelPoint(widget, graph, viewport) ?: return
+        conditionLabels += Triple(anchor.x, anchor.y, analysis.conditionsText() to graph.color)
     }
 
     private fun drawAnchors(canvas: Canvas, widget: MathWidget, zoom: Float) {
@@ -564,15 +670,47 @@ class MathWidgetRenderer(
         return transformRect(contentToDocument, background)
     }
 
-    private fun collectPointCoordinateLabels(
+    /**
+     * Labels in document space, placed away from the other objects: point coordinates, and with
+     * [includeMeasurements] also line lengths and circle radii, with the same text as the overlay.
+     */
+    private fun collectDocumentLabels(
         widget: MathWidget,
         viewport: RectF,
-        measurementBounds: RectF?
+        measurementBounds: RectF?,
+        includeMeasurements: Boolean,
     ): List<PointCoordinateLabel> {
-        val pointObjects = widget.geoObjects.withIndex().mapNotNull { indexedObject ->
-            (indexedObject.value as? GeoObject.Point)?.let { indexedObject.index to it }
+        class Anchor(val objectIndex: Int, val point: Offset, val clearance: Float, val text: String)
+        val places = renderConfig.decimalPlaces
+        val contentViewport = widget.contentViewportOrDefault()
+        val labelContentRect = if (includeMeasurements) widget.visibleLabelContentRect(viewport) else null
+        val anchors = mutableListOf<Anchor>()
+        fun add(index: Int, content: Offset?, clearance: Float, text: String) {
+            val document = content?.let(widget::contentToDocument) ?: return
+            if (document.x.isFinite() && document.y.isFinite() && viewport.contains(document.x, document.y)) {
+                anchors += Anchor(index, document, clearance, text)
+            }
         }
-        if (pointObjects.isEmpty()) {
+        widget.geoObjects.forEachIndexed { index, shape ->
+            when (shape) {
+                is GeoObject.Point -> {
+                    val content = MathPoint(shape.x, shape.y).toOffset()
+                    if (content.x in contentViewport.left..contentViewport.right && content.y in contentViewport.top..contentViewport.bottom) {
+                        add(index, content, max(shape.radius, 8f),
+                            "(${shape.fieldLabelText("x", shape.x, places)}, ${shape.fieldLabelText("y", shape.y, places)})")
+                    }
+                }
+                is GeoObject.LineSegment -> labelContentRect?.let { rect ->
+                    val name = shape.label?.takeIf { it.isNotBlank() } ?: widget.label?.takeIf { it.isNotBlank() } ?: "Line"
+                    add(index, visibleLineLabelAnchor(shape, rect), 4f, "($name, ${shape.lineLabelValue(places)})")
+                }
+                is GeoObject.Circle -> labelContentRect?.let { rect ->
+                    add(index, visibleCircleLabelAnchor(shape, rect), 4f, "(r=${shape.fieldLabelText("radius", shape.labelRadius(), places)})")
+                }
+                is GeoObject.FunctionGraph, is GeoObject.Curve -> Unit
+            }
+        }
+        if (anchors.isEmpty()) {
             return emptyList()
         }
 
@@ -596,29 +734,26 @@ class MathWidgetRenderer(
 
         measurementBounds?.let { occupiedRects += it.expanded(labelPadding) }
 
-        return pointObjects.mapNotNull { (objectIndex, point) ->
-            val pointDocument = widget.contentToDocument(MathPoint(point.x, point.y).toOffset())
-            val pointRadiusDocument = max(point.radius, 8f)
-            val text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
-            val textWidth = pointCoordinateTextPaint.measureText(text)
+        return anchors.map { anchor ->
+            val textWidth = pointCoordinateTextPaint.measureText(anchor.text)
             val textHeight = fontMetrics.descent - fontMetrics.ascent
             val candidateRects = pointCoordinateCandidateRects(
-                point = pointDocument,
-                pointRadius = pointRadiusDocument,
+                point = anchor.point,
+                pointRadius = anchor.clearance,
                 textWidth = textWidth,
                 textHeight = textHeight,
                 padding = padding
             )
             val obstacleRects = widget.geoObjects.withIndex().mapNotNull { (otherIndex, geoObject) ->
-                if (otherIndex == objectIndex) {
+                if (otherIndex == anchor.objectIndex) {
                     null
                 } else {
                     geoObject.boundsOrNull()?.let { bounds -> transformRect(matrix, bounds).expanded(labelPadding) }
                 }
             } + occupiedRects
-            val placement = chooseBestPointCoordinatePlacement(candidateRects, obstacleRects, viewport = allowedBounds, point = pointDocument)
+            val placement = chooseBestPointCoordinatePlacement(candidateRects, obstacleRects, viewport = allowedBounds, point = anchor.point)
             occupiedRects += placement.expanded(labelPadding)
-            PointCoordinateLabel(bounds = placement, text = text, cornerRadius = cornerRadius, padding = padding)
+            PointCoordinateLabel(bounds = placement, text = anchor.text, cornerRadius = cornerRadius, padding = padding)
         }
     }
 
@@ -732,13 +867,6 @@ class MathWidgetRenderer(
         return RectF(left, top, right, bottom)
     }
 
-    private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
-    }
-
-    private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
-    }
 
     private data class PointCoordinateLabel(
         val bounds: RectF,
@@ -788,7 +916,8 @@ fun Canvas.drawMathWidget(
     selected: Boolean = false,
     showAnchors: Boolean = false,
     showWidgetChrome: Boolean = true,
-    showPointCoordinates: Boolean = false
+    showPointCoordinates: Boolean = false,
+    showDocumentLabels: Boolean = false,
 ) {
     renderer.draw(
         canvas = this,
@@ -798,6 +927,12 @@ fun Canvas.drawMathWidget(
         selected = selected,
         showAnchors = showAnchors,
         showWidgetChrome = showWidgetChrome,
-        showPointCoordinates = showPointCoordinates
+        showPointCoordinates = showPointCoordinates,
+        showDocumentLabels = showDocumentLabels,
     )
 }
+
+/** A hole's position in the widget's content (math) plane, whatever the function's direction. */
+internal fun com.lavacrafter.notes.math.compute.MathFunctionHole.contentPoint(orientation: GraphOrientation): Pair<Float, Float> =
+    if (orientation == GraphOrientation.X_OF_Y) valueApproximate.toFloat() to axisApproximate.toFloat()
+    else axisApproximate.toFloat() to valueApproximate.toFloat()

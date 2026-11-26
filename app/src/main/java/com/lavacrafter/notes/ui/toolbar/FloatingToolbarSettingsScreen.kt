@@ -266,7 +266,7 @@ private fun ColumnScope.ToolbarEditor(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ToolbarAction.entries
-                .filterNot { it in config.visibleActions || it in ToolbarLayoutConfig.essentialActions }
+                .filterNot { it in config.visibleActions || it in ToolbarLayoutConfig.essentialActions || it in ToolbarLayoutConfig.retiredActions }
                 .forEach { action ->
                     AssistChip(
                         onClick = { onAdd(action) },

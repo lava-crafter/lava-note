@@ -1,4 +1,6 @@
 package com.lavacrafter.notes.math
+
+import com.lavacrafter.notes.math.compute.coordinateText
 /*
 Copyright 2026 The Lava Note Authors
 
@@ -21,6 +23,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import com.lavacrafter.notes.math.input.draw
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.AttributeSet
@@ -52,6 +55,13 @@ internal fun GeoObject.LineSegment.labelLength(): Double {
 }
 
 internal fun GeoObject.Circle.labelRadius(): Double = radius
+
+/** A line's label value: its length, or for a tangent to a function (P7-C2) its slope "k=…". */
+internal fun GeoObject.LineSegment.lineLabelValue(decimalPlaces: Int): String {
+    val slope = if (isFunctionTangent) functionTangentSlope() else null
+    return if (slope != null) "k=${fieldLabelText(FUNCTION_TANGENT_SLOPE_KEY, slope, decimalPlaces)}"
+        else fieldLabelText("length", labelLength(), decimalPlaces)
+}
 
 internal fun visibleLineLabelAnchor(line: GeoObject.LineSegment, visibleContentRect: RectF): Offset? {
     val startX = line.startX
@@ -119,6 +129,49 @@ internal fun visibleCircleLabelAnchor(circle: GeoObject.Circle, visibleContentRe
     return Offset(closestX.toFloat(), closestY.toFloat())
 }
 
+/** The content-space part of [visibleDocumentRect] where this widget's labels may be anchored. */
+internal fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
+    // P8-4: an embed's labels belong inside the embed, even when its curves may be drawn beyond it.
+    val renderOutsideBounds = rendersFunctionOutsideBounds() && !isEmbedWidget()
+    val labelDocumentRect = if (renderOutsideBounds) {
+        visibleDocumentRect
+    } else {
+        functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
+    }
+    val mappedPoints = listOf(
+        Offset(labelDocumentRect.left, labelDocumentRect.top),
+        Offset(labelDocumentRect.right, labelDocumentRect.top),
+        Offset(labelDocumentRect.left, labelDocumentRect.bottom),
+        Offset(labelDocumentRect.right, labelDocumentRect.bottom)
+    ).mapNotNull { point -> documentToContent(point) }
+    if (mappedPoints.isEmpty()) {
+        return null
+    }
+    val mappedRect = RectF().apply {
+        left = mappedPoints.minOf { it.x }
+        top = mappedPoints.minOf { it.y }
+        right = mappedPoints.maxOf { it.x }
+        bottom = mappedPoints.maxOf { it.y }
+    }
+    if (renderOutsideBounds) {
+        return mappedRect
+    }
+    val contentViewport = contentViewportOrDefault()
+    val left = maxOf(mappedRect.left, contentViewport.left)
+    val top = maxOf(mappedRect.top, contentViewport.top)
+    val right = minOf(mappedRect.right, contentViewport.right)
+    val bottom = minOf(mappedRect.bottom, contentViewport.bottom)
+    if (right <= left || bottom <= top) {
+        return null
+    }
+    return RectF().apply {
+        this.left = left
+        this.top = top
+        this.right = right
+        this.bottom = bottom
+    }
+}
+
 private fun RectF.containsInclusive(point: Offset): Boolean {
     return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom
 }
@@ -129,7 +182,25 @@ class MathOverlayView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
     private val transformMatrix = Matrix()
-    private val renderer = MathWidgetRenderer()
+    private val renderer = MathWidgetRenderer().apply {
+        text = MathRenderText.of(context)
+        conditionScreenTextPx = 12f * context.resources.displayMetrics.density
+        holeScreenRadiusPx = 5f * context.resources.displayMetrics.density
+    }
+    // Set on every recomposition: like the other properties, redraw only for a change (review).
+    var preparedFunctions: MathPreparedFunctions? = null
+        set(value) { if (field === value) return; field = value; renderer.preparedFunctions = value; postInvalidate() }
+    var functionsStale: Boolean = false
+        set(value) { if (field == value) return; field = value; renderer.functionsStale = value; postInvalidate() }
+    var functionStatusText: String? = null
+        set(value) { if (field == value) return; field = value; renderer.functionStatusText = value; postInvalidate() }
+    var computedMathContent: Map<Long, MathComputedContent> = emptyMap()
+        set(value) {
+            if (field == value) return
+            field = value.toMap()
+            renderer.computedContent = field
+            postInvalidate()
+        }
     var renderConfig: MathRenderConfig = MathRenderConfig.Default
         set(value) {
             if (field == value) return
@@ -147,8 +218,33 @@ class MathOverlayView @JvmOverloads constructor(
 
     private data class ScreenPointCoordinateLabel(
         val screenPoint: Offset,
-        val text: String
+        val text: String,
+        /** P7-D3: an equation, drawn typeset when the formula model can show it. */
+        val equation: Boolean = false,
+        /** P8-4: the screen area the label stays in (an embed's frame); null: the whole view. */
+        val area: RectF? = null,
     )
+
+    private val formulaMetrics by lazy { com.lavacrafter.notes.math.input.PaintMathMetrics() }
+    private val formulaPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** Laid-out equation labels by text (null: shown as text); drawing runs every frame. */
+    private val formulaLabels = HashMap<String, com.lavacrafter.notes.math.input.MathFormulaLayout?>()
+    /** The equation labels of the last frame and whether each was typeset (device tests read it). */
+    @Volatile internal var drawnEquationLabels: List<Pair<String, Boolean>> = emptyList()
+        private set
+    /** Every label of the last frame with its drawn box in view coordinates (device tests read it). */
+    @Volatile internal var drawnLabelBoxes: List<Pair<String, RectF>> = emptyList()
+        private set
+    private val frameLabelBoxes = ArrayList<Pair<String, RectF>>()
+
+    private fun formulaLabel(text: String, size: Float): com.lavacrafter.notes.math.input.MathFormulaLayout? {
+        if (formulaLabels.size > 64) formulaLabels.clear()
+        return formulaLabels.getOrPut(text) {
+            com.lavacrafter.notes.math.input.MathFormulaParser.parse(text)?.let {
+                com.lavacrafter.notes.math.input.MathFormulaLayout.of(it, size, formulaMetrics, context.getString(com.lavacrafter.notes.R.string.math_cases_otherwise))
+            }
+        }
+    }
     var viewportRect: RectF? = null
         set(value) {
             if (field == value) {
@@ -302,6 +398,38 @@ class MathOverlayView @JvmOverloads constructor(
         return false
     }
 
+    /** P6-3: a removable hole under a hovering pen: its document position and exact coordinates. */
+    var hoveredHole: Pair<Offset, String>? = null
+        set(value) { if (field != value) { field = value; postInvalidate() } }
+
+    /** The removable hole nearest to [screenPoint] within [radiusPx], from the current function analyses. */
+    fun holeNear(screenPoint: Offset, radiusPx: Float): Pair<Offset, String>? {
+        val functions = preparedFunctions ?: return null
+        var best: Pair<Offset, String>? = null
+        var bestDistance = radiusPx
+        mathWidgets.forEach { widget ->
+            if (widget.id in hiddenWidgetIds) return@forEach
+            widget.geoObjects.forEach { geoObject ->
+                val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
+                val analysis = functions.analysisFor(widget, graph) ?: return@forEach
+                val low = listOfNotNull(graph.domainStart, graph.domainEnd).minOrNull()
+                val high = listOfNotNull(graph.domainStart, graph.domainEnd).maxOrNull()
+                analysis.holes.forEach { hole ->
+                    if ((low != null && hole.axisApproximate < low) || (high != null && hole.axisApproximate > high)) return@forEach
+                    val (x, y) = hole.contentPoint(graph.orientation)
+                    val document = widget.contentToDocument(Offset(x, y))
+                    val screen = viewportTransform.documentToScreen(document)
+                    val distance = kotlin.math.hypot(screen.x - screenPoint.x, screen.y - screenPoint.y)
+                    if (distance <= bestDistance) {
+                        bestDistance = distance
+                        best = document to hole.coordinateText(graph.orientation == GraphOrientation.X_OF_Y)
+                    }
+                }
+            }
+        }
+        return best
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
@@ -318,7 +446,7 @@ class MathOverlayView @JvmOverloads constructor(
         canvas.concat(transformMatrix)
         try {
             widgets.forEachIndexed { index, widget ->
-                if (widget.id in hiddenWidgetIds) {
+                if (widget.id in hiddenWidgetIds || !widget.isDefined) {
                     return@forEachIndexed
                 }
                 val isSelected = index == selectedWidgetIndex
@@ -338,6 +466,9 @@ class MathOverlayView @JvmOverloads constructor(
             canvas.restore()
         }
 
+        hoveredHole?.let { (document, text) ->
+            screenPointLabels += ScreenPointCoordinateLabel(screenPoint = viewportTransform.documentToScreen(document), text = text)
+        }
         drawScreenPointCoordinateLabels(canvas, screenPointLabels)
     }
 
@@ -348,6 +479,7 @@ class MathOverlayView @JvmOverloads constructor(
         outLabels: MutableList<ScreenPointCoordinateLabel>,
     ) {
         val allowTransientLabels = selected && !widget.isEmbedWidget()
+        val first = outLabels.size
         if (widget.measurementDisplayMode.shouldShowPointCoordinates(allowTransientLabels)) {
             collectScreenPointCoordinateLabels(widget, visibleDocumentRect, outLabels)
         }
@@ -356,6 +488,21 @@ class MathOverlayView @JvmOverloads constructor(
             collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
             collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)
         }
+        // P8-4: an embed's labels stay inside its frame on screen (they were kept only inside the view and
+        // spilled over the note around the embed).
+        if (widget.isEmbedWidget() && outLabels.size > first) {
+            val area = embedScreenArea(widget)
+            for (i in first until outLabels.size) outLabels[i] = outLabels[i].copy(area = area)
+        }
+    }
+
+    /** The embed's frame on screen (the bounding box of its rotated frame). */
+    private fun embedScreenArea(widget: MathWidget): RectF {
+        val b = widget.bounds
+        val corners = floatArrayOf(b.left, b.top, b.right, b.top, b.left, b.bottom, b.right, b.bottom)
+        if (widget.rotationDegrees != 0f) Matrix().apply { setRotate(widget.rotationDegrees, b.centerX(), b.centerY()) }.mapPoints(corners)
+        val screen = (0 until 4).map { viewportTransform.documentToScreen(Offset(corners[it * 2], corners[it * 2 + 1])) }
+        return RectF(screen.minOf { it.x }, screen.minOf { it.y }, screen.maxOf { it.x }, screen.maxOf { it.y })
     }
 
     private fun collectScreenPointCoordinateLabels(
@@ -386,7 +533,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(${formatCoordinate(point.x)}, ${formatCoordinate(point.y)})"
+                text = "(${point.fieldLabelText("x", point.x, renderConfig.decimalPlaces)}, ${point.fieldLabelText("y", point.y, renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -418,7 +565,7 @@ class MathOverlayView @JvmOverloads constructor(
                 ?: "Line"
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "($label, ${formatCoordinate(line.labelLength())})"
+                text = "($label, ${line.lineLabelValue(renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -447,7 +594,7 @@ class MathOverlayView @JvmOverloads constructor(
 
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = "(r=${formatCoordinate(circle.labelRadius())})"
+                text = "(r=${circle.fieldLabelText("radius", circle.labelRadius(), renderConfig.decimalPlaces)})"
             )
         }
     }
@@ -457,15 +604,15 @@ class MathOverlayView @JvmOverloads constructor(
         visibleDocumentRect: RectF,
         outLabels: MutableList<ScreenPointCoordinateLabel>
     ) {
-        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds()) {
+        val labelDocumentRect = if (widget.rendersFunctionOutsideBounds() && !widget.isEmbedWidget()) {
             visibleDocumentRect
         } else {
             widget.functionLabelSearchDocumentRect(visibleDocumentRect) ?: return
         }
         val visibleContentRect = widget.visibleLabelContentRect(visibleDocumentRect) ?: return
         widget.geoObjects.forEach { geoObject ->
-            val graph = geoObject as? GeoObject.FunctionGraph ?: return@forEach
-            val documentPoint = widget.functionLabelDocumentPoint(graph, visibleContentRect) ?: return@forEach
+            if (!geoObject.isPlotted()) return@forEach
+            val documentPoint = widget.functionLabelDocumentPoint(geoObject, visibleContentRect) ?: return@forEach
             if (!labelDocumentRect.contains(documentPoint.x, documentPoint.y)) {
                 return@forEach
             }
@@ -475,13 +622,17 @@ class MathOverlayView @JvmOverloads constructor(
             }
             outLabels += ScreenPointCoordinateLabel(
                 screenPoint = screenPoint,
-                text = widget.equationLabel(graph)
+                text = (geoObject as? GeoObject.FunctionGraph)?.let { widget.equationLabel(it) } ?: (geoObject as GeoObject.Curve).rawInput,
+                equation = true,
             )
         }
     }
 
     private fun drawScreenPointCoordinateLabels(canvas: Canvas, labels: List<ScreenPointCoordinateLabel>) {
+        if (labels.none { it.equation }) drawnEquationLabels = emptyList()
+        frameLabelBoxes.clear()
         if (labels.isEmpty()) {
+            drawnLabelBoxes = emptyList()
             return
         }
 
@@ -491,22 +642,68 @@ class MathOverlayView @JvmOverloads constructor(
         val offsetY = 10f * density
         val minMargin = 6f * density
         pointCoordinateTextPaint.textSize = textSize
+        val drawnEquations = ArrayList<Pair<String, Boolean>>()
 
+        val view = RectF(0f, 0f, width.toFloat(), height.toFloat())
         labels.forEach { label ->
-            val textWidth = pointCoordinateTextPaint.measureText(label.text)
-            val x = (label.screenPoint.x + offsetX).coerceIn(minMargin, width.toFloat() - textWidth - minMargin)
-            val y = (label.screenPoint.y - offsetY).coerceIn(textSize + minMargin, height.toFloat() - minMargin)
-            canvas.drawText(label.text, x, y, pointCoordinateTextPaint)
+            // The area the label stays in: the view, or an embed's frame (within the view).
+            val area = label.area?.let { a -> RectF(a).takeIf { it.intersect(view) } ?: return@forEach } ?: view
+            val margin = if (label.area == null) minMargin else minOf(minMargin, 2f * density)
+            val saved = canvas.save()
+            canvas.clipRect(area)
+            try {
+                if (label.equation && drawFormulaLabel(canvas, label, area, density, offsetX, offsetY, margin)) {
+                    drawnEquations += label.text to true
+                    return@forEach
+                }
+                if (label.equation) drawnEquations += label.text to false
+                // Too low for a line of text: not drawn.
+                if (area.height() < textSize + pointCoordinateTextPaint.descent() + 2 * margin) return@forEach
+                // A long equation (a complicated function) is cut to the area's width; wider than the area it
+                // made the clamp range empty, which threw while drawing.
+                val text = fitLabel(label.text, pointCoordinateTextPaint, area.width() - 2 * margin)
+                val textWidth = pointCoordinateTextPaint.measureText(text)
+                val x = (label.screenPoint.x + offsetX).clampWithin(area.left + margin, area.right - textWidth - margin)
+                val y = (label.screenPoint.y - offsetY).clampWithin(area.top + textSize + margin, area.bottom - pointCoordinateTextPaint.descent() - margin)
+                canvas.drawText(text, x, y, pointCoordinateTextPaint)
+                frameLabelBoxes += label.text to RectF(x, y - textSize, x + textWidth, y + pointCoordinateTextPaint.descent())
+            } finally {
+                canvas.restoreToCount(saved)
+            }
         }
+        drawnEquationLabels = drawnEquations
+        drawnLabelBoxes = frameLabelBoxes.toList()
     }
 
-    private fun formatCoordinate(value: Float): String {
-        return MathNumberFormatter.format(value.toDouble(), renderConfig.decimalPlaces)
+    /**
+     * P7-D3: an equation label typeset with the math field's layout, scaled down (to 60%) to fit the
+     * view; false when it cannot be shown that way and is drawn as text instead.
+     */
+    private fun drawFormulaLabel(canvas: Canvas, label: ScreenPointCoordinateLabel, area: RectF, density: Float, offsetX: Float, offsetY: Float, minMargin: Float): Boolean {
+        val layout = formulaLabel(label.text, 15f * density) ?: return false
+        // A translucent box, as the renderer gives point labels, keeps the formula clear of grid numbers.
+        val pad = 3f * density
+        val room = area.width() - 2 * (minMargin + pad)
+        val roomHeight = area.height() - 2 * (minMargin + pad)
+        val scale = minOf(1f, room / layout.width, roomHeight / layout.height)
+        if (scale < .6f) return false
+        val w = layout.width * scale
+        val x = (label.screenPoint.x + offsetX).clampWithin(area.left + minMargin + pad, area.right - w - minMargin - pad)
+        val baseline = (label.screenPoint.y - offsetY - layout.descent * scale)
+            .clampWithin(area.top + layout.ascent * scale + minMargin + pad, area.bottom - layout.descent * scale - minMargin - pad)
+        formulaPaint.style = Paint.Style.FILL
+        formulaPaint.color = Color.argb(220, 255, 255, 255)
+        canvas.drawRoundRect(x - pad, baseline - layout.ascent * scale - pad, x + w + pad, baseline + layout.descent * scale + pad, 4f * density, 4f * density, formulaPaint)
+        frameLabelBoxes += label.text to RectF(x - pad, baseline - layout.ascent * scale - pad, x + w + pad, baseline + layout.descent * scale + pad)
+        val saved = canvas.save()
+        canvas.translate(x, baseline)
+        canvas.scale(scale, scale)
+        val ink = pointCoordinateTextPaint.color
+        layout.draw(canvas, 0f, 0f, formulaMetrics, ink, Color.argb(Color.alpha(ink), 110, 110, 110), formulaPaint)
+        canvas.restoreToCount(saved)
+        return true
     }
 
-    private fun formatCoordinate(value: Double): String {
-        return MathNumberFormatter.format(value, renderConfig.decimalPlaces)
-    }
 
     private fun drawWidget(
         canvas: Canvas,
@@ -556,120 +753,15 @@ class MathOverlayView @JvmOverloads constructor(
         return "$left=$expressionText"
     }
 
-    private fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
-        val renderOutsideBounds = rendersFunctionOutsideBounds()
-        val labelDocumentRect = if (renderOutsideBounds) {
-            visibleDocumentRect
-        } else {
-            functionLabelSearchDocumentRect(visibleDocumentRect) ?: return null
-        }
-        val mappedPoints = listOf(
-            Offset(labelDocumentRect.left, labelDocumentRect.top),
-            Offset(labelDocumentRect.right, labelDocumentRect.top),
-            Offset(labelDocumentRect.left, labelDocumentRect.bottom),
-            Offset(labelDocumentRect.right, labelDocumentRect.bottom)
-        ).mapNotNull { point -> documentToContent(point) }
-        if (mappedPoints.isEmpty()) {
-            return null
-        }
-        val mappedRect = RectF().apply {
-            left = mappedPoints.minOf { it.x }
-            top = mappedPoints.minOf { it.y }
-            right = mappedPoints.maxOf { it.x }
-            bottom = mappedPoints.maxOf { it.y }
-        }
-        if (renderOutsideBounds) {
-            return mappedRect
-        }
-        val contentViewport = contentViewportOrDefault()
-        val left = maxOf(mappedRect.left, contentViewport.left)
-        val top = maxOf(mappedRect.top, contentViewport.top)
-        val right = minOf(mappedRect.right, contentViewport.right)
-        val bottom = minOf(mappedRect.bottom, contentViewport.bottom)
-        if (right <= left || bottom <= top) {
-            return null
-        }
-        return RectF().apply {
-            this.left = left
-            this.top = top
-            this.right = right
-            this.bottom = bottom
-        }
-    }
-
     private fun MathWidget.functionLabelDocumentPoint(
-        graph: GeoObject.FunctionGraph,
+        graph: GeoObject,
         visibleContentRect: RectF
     ): Offset? {
         if (visibleContentRect.width() <= 0f || visibleContentRect.height() <= 0f) {
             return null
         }
-        val normalized = normalizeMathExpression(graph.expression, graph.variableName)
-        val expression = buildExpression(normalized, graph.variableName) ?: return null
-        val ignoreDomain = rendersFunctionOutsideBounds()
-        val contentPoint = when (graph.orientation) {
-            GraphOrientation.Y_OF_X -> resolveVisibleGraphAxisRange(
-                graph = graph,
-                visibleStart = visibleContentRect.left,
-                visibleEnd = visibleContentRect.right,
-                ignoreDomain = ignoreDomain,
-            )?.let { axisRange ->
-                findVisibleFunctionPoint(
-                    start = axisRange.start,
-                    end = axisRange.end,
-                    dependentMin = visibleContentRect.top,
-                    dependentMax = visibleContentRect.bottom,
-                ) { axisValue ->
-                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
-                }
-            }?.let { (x, y) -> Offset(x, y) }
-            GraphOrientation.X_OF_Y -> resolveVisibleGraphAxisRange(
-                graph = graph,
-                visibleStart = visibleContentRect.top,
-                visibleEnd = visibleContentRect.bottom,
-                ignoreDomain = ignoreDomain,
-            )?.let { axisRange ->
-                findVisibleFunctionPoint(
-                    start = axisRange.start,
-                    end = axisRange.end,
-                    dependentMin = visibleContentRect.left,
-                    dependentMax = visibleContentRect.right,
-                ) { axisValue ->
-                    evaluateExpression(expression, graph.variableName, axisValue.toDouble())?.toFloat()
-                }
-            }?.let { (y, x) -> Offset(x, y) }
-        } ?: return null
-        return contentToDocument(contentPoint)
-    }
-
-    private fun findVisibleFunctionPoint(
-        start: Float,
-        end: Float,
-        dependentMin: Float,
-        dependentMax: Float,
-        evaluate: (Float) -> Float?
-    ): Pair<Float, Float>? {
-        if (!start.isFinite() || !end.isFinite() || end <= start) {
-            return null
-        }
-        val sampleCount = 81
-        val midpoint = (start + end) * 0.5f
-        var bestPoint: Pair<Float, Float>? = null
-        var bestScore = Float.POSITIVE_INFINITY
-        for (index in 0 until sampleCount) {
-            val ratio = index.toFloat() / (sampleCount - 1).toFloat()
-            val axisValue = start + (end - start) * ratio
-            val dependentValue = evaluate(axisValue) ?: continue
-            if (!dependentValue.isFinite() || dependentValue !in dependentMin..dependentMax) {
-                continue
-            }
-            val score = abs(axisValue - midpoint)
-            if (score < bestScore) {
-                bestScore = score
-                bestPoint = axisValue to dependentValue
-            }
-        }
-        return bestPoint
+        val point = preparedFunctions?.labelPoint(this, graph, visibleContentRect) ?: return null
+        return contentToDocument(point)
     }
 
 }

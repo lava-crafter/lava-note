@@ -59,6 +59,11 @@ class NoteContentFileStore(
 
     fun mathSnapshotFile(noteId: Long): File = File(mathDir(noteId), "math_snapshot.bin")
 
+    fun pluginDocumentsDir(noteId: Long, pluginId: String): File {
+        require(pluginId.matches(Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+")))
+        return File(File(noteDir(noteId), "plugins"), pluginId)
+    }
+
     fun pageIdAllocatorFile(noteId: Long): File = File(noteDir(noteId), "page_id_allocator.bin")
 
     fun pageDefaultsFile(noteId: Long): File = File(noteDir(noteId), "page_defaults.bin")

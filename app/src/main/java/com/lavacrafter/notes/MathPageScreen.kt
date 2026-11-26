@@ -36,6 +36,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -103,6 +107,8 @@ import com.lavacrafter.notes.math.MathEditorDialog
 import com.lavacrafter.notes.math.MathEditorDraft
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathEditorRequest
+import com.lavacrafter.notes.math.MathPoint
+import com.lavacrafter.notes.math.firstFunctionGraphOrNull
 import com.lavacrafter.notes.canvas.input.MathInputHandler
 import com.lavacrafter.notes.math.MathFunctionSettingsDialog
 import com.lavacrafter.notes.math.MathLineSettingsDialog
@@ -128,6 +134,8 @@ import com.lavacrafter.notes.math.createMathLineWidget
 import com.lavacrafter.notes.math.createMathPointWidget
 import com.lavacrafter.notes.math.createMathPointWidgetAt
 import com.lavacrafter.notes.math.createMathFunctionWidget
+import com.lavacrafter.notes.math.isPlotted
+import com.lavacrafter.notes.math.unresolvedMathWidgets
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.normalizeMathEmbedSelectionRect
 import com.lavacrafter.notes.math.requiresCanvasSelection
@@ -148,6 +156,9 @@ import com.lavacrafter.notes.math.normalizeMathWorkspaceWidget
 import com.lavacrafter.notes.math.primarySearchOrientation
 import com.lavacrafter.notes.math.primaryColor
 import com.lavacrafter.notes.math.rebuildMathWorkspaceDependentWidgets
+import com.lavacrafter.notes.math.MathSolveOutcome
+import com.lavacrafter.notes.math.MathSolveProblem
+import com.lavacrafter.notes.math.compute.MathConstructionSolver
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.ui.system.WindowExperienceController
 import com.lavacrafter.notes.workspace.MathPaneDraftState
@@ -176,6 +187,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MATH_SAVE_IDLE_DEBOUNCE_MS = 750L
+// Same coalescing window as live function geometry; drags only solve once they pause.
+private const val MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS = 120L
+// Exact values are labels and caches, not interaction: compute them once edits settle.
+private const val MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
 
 @OptIn(ExperimentalComposeUiApi::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
@@ -205,6 +220,10 @@ internal fun MathPaperEditor(
     val mathLoadFailedMessage = stringResource(R.string.math_load_failed)
     val activity = context as? ComponentActivity
     val persistenceScope = (context as? ComponentActivity)?.lifecycleScope ?: scope
+    val constructionSolver = remember(context) { MathConstructionSolver.from(context) }
+    val exactGeometry = remember(context) { com.lavacrafter.notes.math.compute.MathExactGeometrySolver.from(context) }
+    val pendingDependentIds = remember(noteId, workspaceId, workspacePageId) { mutableSetOf<Long>() }
+    val dependentSolveJob = remember(noteId, workspaceId, workspacePageId) { java.util.concurrent.atomic.AtomicReference<Job?>(null) }
     val density = LocalDensity.current
     val mathDecimalPlaces by appPreferences.mathDecimalPlaces.collectAsState(initial = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES)
     val mathRenderConfig = remember(mathDecimalPlaces) {
@@ -224,6 +243,8 @@ internal fun MathPaperEditor(
     }
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
+    // P6-3: the latest prepared functions, for the function settings' conditions and holes.
+    val latestPreparedFunctions = remember { mutableStateOf(com.lavacrafter.notes.math.MathPreparedFunctions.Empty) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
     var mathSelectionPreviewWidgetIndex by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<Int?>(null) }
     val rememberedViewportState = remember(noteId, workspaceId, workspacePageId) {
@@ -284,6 +305,25 @@ internal fun MathPaperEditor(
     var functionSettingsDraft by mathDraftState::functionSettingsDraft
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
     var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    var undefinedListVisible by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
+    // P7-C2: why the last derivative could not be made (shown in the function settings).
+    var derivativeMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
+    var tangentMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
+    // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
+    var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
+    // Coordinate saves still running (main thread only). While any is, a reload would read the settings
+    // they replace, so the grid would flip back until the save ends; the last one to end reloads instead.
+    val coordinateSaves = remember(noteId, workspaceId, workspacePageId) { object { var inFlight = 0 } }
+    suspend fun loadPageCoordinates() {
+        if (coordinateSaves.inFlight > 0) return
+        pageCoordinates = runCatching {
+            contentRepository.loadMathWorkspacePages(noteId, workspaceId).firstOrNull { it.workspacePageId == workspacePageId }?.coordinates
+        }.getOrElse { if (it is java.util.concurrent.CancellationException) throw it; pageCoordinates }
+    }
+    LaunchedEffect(noteId, workspaceId, workspacePageId) {
+        loadPageCoordinates()
+        pageStateStore.sourceChanges.collect { changed -> if (changed == noteId) loadPageCoordinates() }
+    }
     var stylusPointPreviewPinned by mathDraftState::stylusPointPreviewPinned
     var circleRadiusPreviewPinned by mathDraftState::circleRadiusPreviewPinned
     var circleThirdPointPreviewPinned by mathDraftState::circleThirdPointPreviewPinned
@@ -443,8 +483,17 @@ internal fun MathPaperEditor(
         circleSettingsPreviewWidget = null
     }
 
+    /**
+     * Review H6: a derivative or tangent is added only if, once the plugin has answered, its function is
+     * still on the page unchanged, its settings are still open and the page is not returning to the canvas.
+     */
+    fun functionSettingsStillFor(source: MathWidget): Boolean = !mathDraftState.returnInFlight &&
+        functionSettingsVisible && functionSettingsWidgetId == source.id && mathWidgets.firstOrNull { it.id == source.id } == source
+
     fun clearFunctionSettingsDraft() {
         functionSettingsVisible = false
+        derivativeMessage = null
+        tangentMessage = null
         functionSettingsWidgetId?.let { widgetId ->
             mathDraftState.functionSettingsDrafts.remove(widgetId)
             mathDraftState.functionSettingsPreviews.remove(widgetId)
@@ -806,6 +855,41 @@ internal fun MathPaperEditor(
         refreshOverlay()
     }
 
+    // Dependent constructions on functions (zeros, extrema, crossings) are solved by the math plugin.
+    // A rebuild that still needs an answer keeps those dependents as they were; this computes the
+    // answers off the main thread and rebuilds the same sources again once a drag or edit pauses.
+    fun rebuildDependents(changedIds: Set<Long>) {
+        val result = rebuildMathWorkspaceDependentWidgets(mathWidgets, changedIds, constructionSolver.cache)
+        if (result.pending.isEmpty() && result.optional.isEmpty()) return
+        pendingDependentIds += changedIds
+        dependentSolveJob.getAndSet(null)?.cancel()
+        dependentSolveJob.set(scope.launch {
+            delay(MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS)
+            var transient = emptyMap<MathSolveProblem, MathSolveOutcome>()
+            val attempted = mutableSetOf<Long>()
+            repeat(4) {
+                val ids = pendingDependentIds.toSet()
+                attempted += ids
+                val attempt = rebuildMathWorkspaceDependentWidgets(mathWidgets, ids, constructionSolver.cache, transient)
+                // Exact solution sets (optional) are fetched after the numerical rebuild, then rebuilt once more.
+                val wanted = attempt.pending + attempt.optional.filter { it !in transient }
+                if (wanted.isEmpty()) {
+                    pendingDependentIds.removeAll(ids)
+                    refreshOverlay()
+                    scheduleMathWidgetsPersist()
+                    return@launch
+                }
+                if (attempt.rebuilt) refreshOverlay()
+                transient = transient + constructionSolver.resolve(wanted)
+            }
+            // Still unsolved after every round: kept as they are, and asked again when their sources change,
+            // not on every later edit of something else (each could wait out the plugin's timeout).
+            pendingDependentIds.removeAll(attempted)
+            refreshOverlay()
+            scheduleMathWidgetsPersist()
+        })
+    }
+
     fun deletePointWidget(widgetIndex: Int) {
         if (mathDraftState.returnInFlight) return
         val removed = mathWidgets.getOrNull(widgetIndex) ?: return
@@ -813,7 +897,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearPointSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -825,7 +909,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearLineSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -837,7 +921,7 @@ internal fun MathPaperEditor(
         selectedWidgetIndex = null
         clearCircleSettingsDraft()
         hideSettingsFloats()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -848,7 +932,7 @@ internal fun MathPaperEditor(
         mathWidgets.removeAt(widgetIndex)
         selectedWidgetIndex = null
         clearFunctionSettingsDraft()
-        rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(removed.id))
+        rebuildDependents(setOf(removed.id))
         refreshOverlay()
         persistMathWidgets()
     }
@@ -893,8 +977,9 @@ internal fun MathPaperEditor(
                 hitRadiusPx = mathHitRadiusPx,
                 displayScaleProvider = { viewportTransformState.value.safeScale },
                 interactionReadyProvider = { mathWidgetsLoaded },
+                functionGeometryProvider = { mathOverlayViewRef.value?.preparedFunctions },
                 onWidgetsChanged = { changedWidgetIds ->
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, changedWidgetIds)
+                    rebuildDependents(changedWidgetIds)
                     changedWidgetIds.firstOrNull()?.let { changedWidgetId ->
                         selectedWidgetIndex = mathWidgets.indexOfFirst { it.id == changedWidgetId && it.pageIndex == mathPageIndex }.takeIf { it >= 0 }
                     }
@@ -937,15 +1022,31 @@ internal fun MathPaperEditor(
     }
 
     val previewSourceWidgets = mathWidgets.toList()
+    val constructionLabels = androidx.compose.ui.platform.LocalContext.current.let { remember(it) { com.lavacrafter.notes.math.MathConstructionLabels.of(it) } }
     LaunchedEffect(showMathEditor, mathEditorRequest, previewSourceWidgets) {
-        editorPreviewWidgets = if (!showMathEditor) {
+        editorPreviewWidgets = if (!showMathEditor || !mathEditorRequest.numericInputsReady) {
             emptyList()
         } else {
             withContext(Dispatchers.Default) {
-                buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets).map { it.asPreview() }
+                constructionSolver.build(debounceMillis = MATH_CONSTRUCTION_SOLVE_DEBOUNCE_MS) { solver ->
+                    buildMathWidgetsFromRequest(mathEditorRequest, previewSourceWidgets, solver = solver, labels = constructionLabels)
+                }.map { it.asPreview() }
             }
         }
         refreshOverlay()
+    }
+
+    // Exact coordinates and measurements for typed and constructed objects, computed by the math
+    // plugin off the main thread. Geometry is never changed; only matching objects receive values.
+    LaunchedEffect(previewSourceWidgets, mathWidgetsLoaded) {
+        if (!mathWidgetsLoaded) return@LaunchedEffect
+        delay(MATH_EXACT_GEOMETRY_DEBOUNCE_MS)
+        val enriched = withContext(Dispatchers.Default) { exactGeometry.enrich(previewSourceWidgets) }
+        val changes = com.lavacrafter.notes.math.mergeExactValues(mathWidgets.toList(), enriched)
+        if (changes.isEmpty()) return@LaunchedEffect
+        changes.forEach { (index, widget) -> if (index < mathWidgets.size && mathWidgets[index].id == widget.id) mathWidgets[index] = widget }
+        refreshOverlay()
+        scheduleMathWidgetsPersist()
     }
 
     LaunchedEffect(focused, mathWidgetsLoaded) {
@@ -1045,9 +1146,23 @@ internal fun MathPaperEditor(
         refreshOverlay()
     }
 
+    // In a split workspace this pane may sit low on the screen, where the keyboard covers part of
+    // it; editor panels are kept to the uncovered part so their fields and buttons stay reachable.
+    val imeDensity = androidx.compose.ui.platform.LocalDensity.current
+    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(imeDensity)
+    val windowHeight = androidx.compose.ui.platform.LocalView.current.rootView.height
+    var paneBottomInWindow by remember { mutableIntStateOf(0) }
+    val mathKeypad = remember { com.lavacrafter.notes.math.input.MathKeypadController() }
+    var mathKeypadHeight by remember { mutableIntStateOf(0) }
+    val keyboardOverlap = with(imeDensity) {
+        val ime = if (imeBottom == 0) 0.dp else (paneBottomInWindow - (windowHeight - imeBottom)).coerceAtLeast(0).toDp()
+        if (mathKeypad.visible) maxOf(ime, mathKeypadHeight.toDp()) else ime
+    }
+    androidx.compose.runtime.CompositionLocalProvider(com.lavacrafter.notes.math.input.LocalMathKeypad provides mathKeypad) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { paneBottomInWindow = it.boundsInWindow().bottom.roundToInt() }
             .background(ComposeColor(0xFFF5F2EA))
     ) {
         val viewportWidth = canvasSize.width.coerceAtLeast(1f)
@@ -1172,9 +1287,12 @@ internal fun MathPaperEditor(
             ) {
                 if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
                     setMathSelectionPreview(null)
+                    mathOverlayViewRef.value?.hoveredHole = null
                     return true
                 }
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
+                // P6-3: a pen over a removable hole previews its exact coordinates.
+                mathOverlayViewRef.value?.let { overlay -> overlay.hoveredHole = overlay.holeNear(screenPoint, with(density) { 24.dp.toPx() }) }
                 val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
                 val targetIndex = mathInputHandler.pickTargetAt(documentPoint).widgetIndexOrNull(mathWidgets)
                 setMathSelectionPreview(targetIndex?.takeIf {
@@ -1389,6 +1507,17 @@ internal fun MathPaperEditor(
                 }
                 return true
             }
+            if (gestureMode == MathGestureMode.ROUTER && event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                // A second finger: the gesture is a pinch or pan, not a drag of what the first finger
+                // touched (else the page could not be zoomed with a finger starting on an object).
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                try { mathInputHandler.onTouchEvent(cancel) } finally { cancel.recycle() }
+                gestureMode = MathGestureMode.TRANSFORM
+                lastTransformCentroid = event.centroid()
+                lastTransformSpan = event.averageSpan().coerceAtLeast(1f)
+                activePanPointerId = MotionEvent.INVALID_POINTER_ID
+                return true
+            }
             if (gestureMode == MathGestureMode.ROUTER) {
                 mathInputHandler.onTouchEvent(event)
                 if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -1524,6 +1653,21 @@ internal fun MathPaperEditor(
                     mathDraftState.saveErrorMessage?.let { message ->
                         Text(message, color = ComposeColor(0xFFFFB4AB))
                     }
+                    // P7-C1: constructions the page does not show (undefined) or shows faded (outdated),
+                    // first in the bar so it is seen.
+                    // Review H2: with them, functions the plugin could not prepare (not drawn, so not tappable).
+                    val notPrepared = latestPreparedFunctions.value.let { prepared -> mathWidgets.filter(prepared::notPrepared) }
+                    val unresolved = mathWidgets.unresolvedMathWidgets().let { undefined -> undefined + notPrepared.filterNot { it in undefined } }
+                    if (unresolved.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { if (!mathDraftState.returnInFlight) undefinedListVisible = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("math_undefined_chip")
+                        ) {
+                            Text(stringResource(R.string.math_undefined_chip, unresolved.size))
+                        }
+                    }
+
 
                     mathToolbarAction(stringResource(R.string.math_toolbar_point), Icons.Default.FiberManualRecord) { openMathEditor(MathEditorOperation.POINT) }
                     mathToolbarAction(stringResource(R.string.math_toolbar_line), Icons.Default.HorizontalRule) { openMathEditor(MathEditorOperation.LINE) }
@@ -1546,29 +1690,70 @@ internal fun MathPaperEditor(
                         Icon(imageVector = Icons.Default.ZoomIn, contentDescription = stringResource(R.string.math_toolbar_embed), modifier = Modifier.padding(end = 8.dp))
                         Text(stringResource(R.string.math_toolbar_embed))
                     }
-                    Box {
-                        FilledTonalButton(
-                            onClick = { if (!mathDraftState.returnInFlight) axisMenuExpanded = true },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_axes), modifier = Modifier.padding(end = 8.dp))
-                            Text(stringResource(R.string.math_toolbar_axes))
-                        }
-                        DropdownMenu(
-                            expanded = axisMenuExpanded,
-                            onDismissRequest = { axisMenuExpanded = false }
-                        ) {
-                            mathAxisScaleOptions.forEach { (label, presetScale) ->
-                                DropdownMenuItem(
-                                    text = { Text(if (abs(presetScale - scale) <= 0.01f) "✓ $label" else label) },
-                                    onClick = {
-                                        setWorkspaceScale(presetScale)
-                                        axisMenuExpanded = false
+                    FilledTonalButton(
+                        onClick = { if (!mathDraftState.returnInFlight) axisMenuExpanded = true },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.GridOn, contentDescription = stringResource(R.string.math_toolbar_coordinates), modifier = Modifier.padding(end = 8.dp))
+                        Text(stringResource(R.string.math_toolbar_coordinates))
+                    }
+                    if (undefinedListVisible && unresolved.isNotEmpty()) {
+                        com.lavacrafter.notes.math.MathUndefinedObjectsDialog(
+                            widgets = unresolved,
+                            notPrepared = notPrepared.mapTo(mutableSetOf()) { it.id },
+                            onDelete = { widget ->
+                                val index = mathWidgets.indexOfFirst { it.id == widget.id }
+                                if (index >= 0 && !mathDraftState.returnInFlight) {
+                                    mathWidgets.removeAt(index)
+                                    selectedWidgetIndex = null
+                                    rebuildDependents(setOf(widget.id))
+                                    refreshOverlay()
+                                    persistMathWidgets()
+                                }
+                            },
+                            onDismiss = { undefinedListVisible = false },
+                        )
+                    }
+                    if (axisMenuExpanded) {
+                        val coordinateContext = androidx.compose.ui.platform.LocalContext.current
+                        val saveFailed = stringResource(R.string.math_coordinates_save_failed)
+                        com.lavacrafter.notes.math.MathCoordinateSettingsDialog(
+                            initial = pageCoordinates,
+                            scale = scale,
+                            onScale = ::setWorkspaceScale,
+                            evaluate = { raw ->
+                                val client = (coordinateContext.applicationContext as? com.lavacrafter.notes.LavaNoteApplication)
+                                    ?.appContainer?.mathInputClient ?: com.lavacrafter.notes.math.compute.MathInputClient(coordinateContext)
+                                client.evaluate(listOf(raw), 0).single()
+                            },
+                            onApply = { settings ->
+                                axisMenuExpanded = false
+                                pageCoordinates = settings
+                                coordinateSaves.inFlight++
+                                // As widget saves: outlives the screen, so leaving right after Apply still saves.
+                                persistenceScope.launch {
+                                    val failure = try {
+                                        contentRepository.saveMathPageCoordinates(noteId, workspaceId, workspacePageId, settings)
+                                        null
+                                    } catch (t: Throwable) {
+                                        if (t is java.util.concurrent.CancellationException) throw t
+                                        t
+                                    } finally { coordinateSaves.inFlight-- }
+                                    if (failure == null) {
+                                        pageStateStore.notifySourceChanged(noteId)
+                                        refreshMathPreviewLatest()
+                                    } else {
+                                        Log.e("MathPageScreen", "Cannot save coordinates for page=$workspacePageId", failure)
+                                        // Not rolled back to the settings before this Apply: a later Apply may have
+                                        // saved since. What storage holds is shown once no save is running.
+                                        loadPageCoordinates()
+                                        mathDraftState.saveErrorMessage = saveFailed
                                     }
-                                )
-                            }
-                        }
+                                }
+                            },
+                            onDismiss = { axisMenuExpanded = false },
+                        )
                     }
                     mathToolbarAction(stringResource(R.string.math_toolbar_transform), Icons.Default.Transform) {
                         openMathEditor(MathEditorOperation.ROTATE)
@@ -1613,9 +1798,24 @@ internal fun MathPaperEditor(
                         viewportTransform = viewportTransformState.value,
                         widthPx = size.width,
                         heightPx = size.height,
-                        topInsetPx = contentTopInset
+                        topInsetPx = contentTopInset,
+                        settings = pageCoordinates,
                     )
                 }
+
+                val pointSettingsPreview = settingsPreviewOrNull(pointSettingsVisible, pointSettingsPreviewWidget)
+                val lineSettingsPreview = settingsPreviewOrNull(lineSettingsVisible, lineSettingsPreviewWidget)
+                val circleSettingsPreview = settingsPreviewOrNull(circleSettingsVisible, circleSettingsPreviewWidget)
+                val functionSettingsPreview = settingsPreviewOrNull(functionSettingsVisible, functionSettingsPreviewWidget)
+                val functionPreviewWidgets = buildList {
+                    if (showMathEditor) { mathIntersectionGuessPreviewWidget()?.let { add(it) }; addAll(editorPreviewWidgets) }
+                    pointSettingsPreview?.let { add(it) }; lineSettingsPreview?.let { add(it) }
+                    circleSettingsPreview?.let { add(it) }; functionSettingsPreview?.let { add(it) }
+                }
+                val liveFunctions = com.lavacrafter.notes.math.compute.rememberMathPreparedFunctions(
+                    mathWidgets.toList() + functionPreviewWidgets, viewportRect, viewportTransformState.value.safeScale)
+                SideEffect { latestPreparedFunctions.value = liveFunctions.functions }
+                val functionMessage = liveFunctions.message(androidx.compose.ui.platform.LocalContext.current)
 
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -1627,10 +1827,9 @@ internal fun MathPaperEditor(
                         }
                     },
                     update = { view ->
-                        val pointSettingsPreview = settingsPreviewOrNull(pointSettingsVisible, pointSettingsPreviewWidget)
-                        val lineSettingsPreview = settingsPreviewOrNull(lineSettingsVisible, lineSettingsPreviewWidget)
-                        val circleSettingsPreview = settingsPreviewOrNull(circleSettingsVisible, circleSettingsPreviewWidget)
-                        val functionSettingsPreview = settingsPreviewOrNull(functionSettingsVisible, functionSettingsPreviewWidget)
+                        view.preparedFunctions = liveFunctions.functions
+                        view.functionsStale = liveFunctions.stale
+                        view.functionStatusText = functionMessage
                         view.scaleX = 1f
                         view.scaleY = 1f
                         view.translationX = 0f
@@ -1641,16 +1840,7 @@ internal fun MathPaperEditor(
                         view.renderConfig = mathRenderConfig
                         view.viewportRect = viewportRect
                         view.mathWidgets = mathWidgets.toList()
-                        view.previewWidgets = buildList {
-                            if (showMathEditor) {
-                                mathIntersectionGuessPreviewWidget()?.let { add(it) }
-                                addAll(editorPreviewWidgets)
-                            }
-                            pointSettingsPreview?.let { add(it) }
-                            lineSettingsPreview?.let { add(it) }
-                            circleSettingsPreview?.let { add(it) }
-                            functionSettingsPreview?.let { add(it) }
-                        }
+                        view.previewWidgets = functionPreviewWidgets
                         val hiddenIds = mutableSetOf<Long>()
                         if (pointSettingsPreview != null) {
                             pointSettingsWidgetIndex?.let { index -> mathWidgets.getOrNull(index)?.id }?.let { hiddenIds.add(it) }
@@ -1785,6 +1975,7 @@ internal fun MathPaperEditor(
 
         if (showMathEditor) {
             MathEditorDialog(
+                modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap),
                 visible = showMathEditor,
                 request = mathEditorRequest,
                 widgets = mathWidgets.toList(),
@@ -1890,12 +2081,12 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearPointSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
         MathLineSettingsDialog(
@@ -1931,12 +2122,12 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearLineSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
         MathCircleSettingsDialog(
@@ -1972,17 +2163,23 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearCircleSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
 
+        val tangentFailedText = androidx.compose.ui.res.stringResource(R.string.math_tangent_failed)
+        val derivativeUnavailableText = androidx.compose.ui.res.stringResource(R.string.math_derivative_unavailable)
+        val derivativeFailedText = androidx.compose.ui.res.stringResource(R.string.math_derivative_failed)
         MathFunctionSettingsDialog(
             visible = functionSettingsVisible,
             widget = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) },
+            analysis = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) }?.let { widget ->
+                widget.geoObjects.firstNotNullOfOrNull { it as? GeoObject.FunctionGraph }?.let { latestPreparedFunctions.value.analysisFor(widget, it) }
+            },
             retainedDraft = functionSettingsDraft,
             colorPresets = quickColorSettings.penColors,
             onPreviewChange = { preview ->
@@ -2006,6 +2203,72 @@ internal fun MathPaperEditor(
             onDelete = {
                 functionSettingsWidgetIndex?.let { deleteFunctionWidget(it) }
             },
+            derivativeMessage = derivativeMessage,
+            derivativeOf = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) }?.dependency
+                ?.takeIf { it.operation == MathEditorOperation.DERIVATIVE }?.sourceWidgetIds?.firstOrNull()
+                ?.let { sourceId -> mathWidgets.firstOrNull { it.id == sourceId } }
+                ?.let { source -> source.firstFunctionGraphOrNull()?.label ?: source.label },
+            tangentMessage = tangentMessage,
+            onTangent = onTangent@{ at ->
+                // P7-C2: the tangent at the typed position, a line that follows its function.
+                if (mathDraftState.returnInFlight) return@onTangent
+                val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onTangent
+                val graph = source.firstFunctionGraphOrNull() ?: return@onTangent
+                val sideways = graph.orientation == com.lavacrafter.notes.math.GraphOrientation.X_OF_Y
+                val request = MathEditorRequest(MathEditorOperation.TANGENT, MathPoint(0.0, 0.0), selectedWidgetIds = listOf(source.id),
+                    guess = if (sideways) MathPoint(0.0, at.projection) else MathPoint(at.projection, 0.0),
+                    scalarInputs = mapOf((if (sideways) "guessY" else "guessX") to at),
+                    colorArgb = lastMathElementColor, measurementDisplayMode = com.lavacrafter.notes.math.MathMeasurementDisplayMode.ALWAYS_ON)
+                val sources = mathWidgets.toList()
+                val failed = tangentFailedText
+                scope.launch {
+                    val built = withContext(Dispatchers.Default) {
+                        constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
+                    }
+                    if (!functionSettingsStillFor(source)) return@launch
+                    if (built.isEmpty()) { tangentMessage = failed; return@launch }
+                    clearFunctionSettingsDraft()
+                    mathWidgets.addAll(built.map { widget ->
+                        normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex, workspaceId = workspaceId, workspacePageId = workspacePageId)
+                    })
+                    selectedWidgetIndex = mathWidgets.lastIndex
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
+            onDerivative = onDerivative@{
+                // P7-C2: the derivative of the saved function, as a new function that follows it.
+                if (mathDraftState.returnInFlight) return@onDerivative
+                val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onDerivative
+                val graph = source.firstFunctionGraphOrNull() ?: return@onDerivative
+                // A colour that looks different from its function's (a preset "black" is not quite 0xFF000000).
+                fun distance(a: Int, b: Int) = kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
+                    kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
+                    kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))
+                val color = quickColorSettings.penColors.firstOrNull { distance(it, graph.color) > 150 } ?: android.graphics.Color.rgb(25, 118, 210)
+                val request = MathEditorRequest(MathEditorOperation.DERIVATIVE, MathPoint(0.0, 0.0), selectedWidgetIds = listOf(source.id),
+                    colorArgb = color, measurementDisplayMode = source.measurementDisplayMode)
+                val sources = mathWidgets.toList()
+                val unavailable = derivativeUnavailableText
+                val failed = derivativeFailedText
+                scope.launch {
+                    val built = withContext(Dispatchers.Default) {
+                        constructionSolver.build { solver -> buildMathWidgetsFromRequest(request, sources, solver = solver, labels = constructionLabels) }
+                    }
+                    if (!functionSettingsStillFor(source)) return@launch
+                    if (built.isEmpty()) {
+                        derivativeMessage = if (constructionSolver.derivativesUnavailable) unavailable else failed
+                        return@launch
+                    }
+                    clearFunctionSettingsDraft()
+                    mathWidgets.addAll(built.map { widget ->
+                        normalizeMathWorkspaceWidget(widget).copy(pageIndex = mathPageIndex, workspaceId = workspaceId, workspacePageId = workspacePageId)
+                    })
+                    selectedWidgetIndex = mathWidgets.lastIndex
+                    refreshOverlay()
+                    persistMathWidgets()
+                }
+            },
             onConfirm = { updatedWidget ->
                 val index = functionSettingsWidgetIndex ?: return@MathFunctionSettingsDialog
                 if (index in mathWidgets.indices) {
@@ -2013,13 +2276,19 @@ internal fun MathPaperEditor(
                     scope.launch { appPreferences.setLastMathElementColor(updatedWidget.geoObjects.first().primaryColor()) }
                     selectedWidgetIndex = index
                     clearFunctionSettingsDraft()
-                    rebuildMathWorkspaceDependentWidgets(mathWidgets, setOf(updatedWidget.id))
+                    rebuildDependents(setOf(updatedWidget.id))
                     refreshOverlay()
                     persistMathWidgets()
                 }
             },
-            modifier = Modifier.align(Alignment.TopStart)
+            modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
+        // P7-D2: the math keypad of the focused math field, docked under the panels (they shrink above it).
+        if (mathKeypad.visible) {
+            com.lavacrafter.notes.math.input.MathKeypad(mathKeypad, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .onSizeChanged { mathKeypadHeight = it.height })
+        }
+    }
     }
 }
 
@@ -2222,8 +2491,9 @@ private fun MathWidget?.isCircleWidget(): Boolean {
     return this?.geoObjects?.any { it is GeoObject.Circle } == true
 }
 
+/** A function graph or, P7-B4, a curve: both open the function settings. */
 private fun MathWidget?.isFunctionWidget(): Boolean {
-    return this?.geoObjects?.any { it is GeoObject.FunctionGraph } == true
+    return this?.geoObjects?.any { it.isPlotted() } == true
 }
 
 private fun MathWidget?.isSearchTargetWidget(): Boolean {

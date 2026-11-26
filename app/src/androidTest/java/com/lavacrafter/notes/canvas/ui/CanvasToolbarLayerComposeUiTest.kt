@@ -131,7 +131,6 @@ class CanvasToolbarLayerComposeUiTest {
                         pdfImportInFlight = false,
                         onOpenPdfImport = {},
                         onNavigateToMathPage = {},
-                        onOpenMathEditor = {},
                         selectedShapeMode = ShapeToolMode.AUTO,
                         regularShapeEnabled = false,
                         onSelectedShapeModeChange = {},
@@ -749,7 +748,6 @@ class CanvasToolbarLayerComposeUiTest {
                         pdfImportInFlight = false,
                         onOpenPdfImport = {},
                         onNavigateToMathPage = {},
-                        onOpenMathEditor = {},
                         selectedShapeMode = ShapeToolMode.AUTO,
                         regularShapeEnabled = false,
                         onSelectedShapeModeChange = {},
@@ -773,7 +771,7 @@ class CanvasToolbarLayerComposeUiTest {
         ToolbarAction.ADD_PAGE -> AutomationTags.canvasActionAddPage
         ToolbarAction.PDF_IMPORT -> AutomationTags.canvasActionImportPdf
         ToolbarAction.MATH_PAGE -> AutomationTags.canvasActionMathPage
-        ToolbarAction.MATH_EDITOR -> AutomationTags.canvasActionMathEditor
+        ToolbarAction.MATH_EDITOR -> error("retired: never shown")
         ToolbarAction.SHAPES -> AutomationTags.canvasActionShapes
         ToolbarAction.UNDO -> AutomationTags.canvasActionUndo
         ToolbarAction.REDO -> AutomationTags.canvasActionRedo

@@ -18,15 +18,9 @@ limitations under the License.
 
 import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.data.DocumentSource
-import com.lavacrafter.notes.math.MathEditorOperation
-import com.lavacrafter.notes.math.MathEditorRequest
-import com.lavacrafter.notes.math.MathPointDefinitionMode
-import com.lavacrafter.notes.math.defaultMathEditorRequest
-import com.lavacrafter.notes.math.selectionChangedComparedTo
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import androidx.compose.ui.geometry.Offset
 
 internal class CanvasMathController(
     private val noteId: Long,
@@ -67,45 +61,9 @@ internal class CanvasMathController(
         documentState.addMathWidgets(newWidgets)
     }
 
-    fun openMathEditor(operation: MathEditorOperation) {
-        state.mathEditorOperation = operation
-        state.mathEditorRequest = defaultMathEditorRequest(
-            operation = operation,
-            workspaceOrigin = Offset.Zero,
-            selectedWidgetIndex = state.selectedMathWidgetIndex,
-            widgets = currentMathPageWidgets(),
-        )
-        state.mathSelectionPreviewWidgetIndex = null
-        state.stylusPointPreviewPinned = false
-        state.mathModeEnabled = true
-        state.showMathEditor = true
-    }
-
     fun onCurrentPageChanged(pageIndex: Int) {
         state.activeMathPageIndex = pageIndex
         state.selectedMathWidgetIndex = null
-        state.mathSelectionPreviewWidgetIndex = null
-    }
-
-    fun onMathEditorDismissed() {
-        state.showMathEditor = false
-        state.mathModeEnabled = false
-        state.stylusPointPreviewPinned = false
-        state.mathSelectionPreviewWidgetIndex = null
-    }
-
-    fun onMathEditorRequestChange(newRequest: MathEditorRequest): Boolean {
-        val previous = state.mathEditorRequest
-        val selectionChanged = newRequest.selectionChangedComparedTo(previous)
-        val supportsPinnedPointHover = newRequest.operation == MathEditorOperation.POINT &&
-            newRequest.pointMode in setOf(MathPointDefinitionMode.COORDINATE, MathPointDefinitionMode.INTEGER)
-        if (!supportsPinnedPointHover) {
-            state.stylusPointPreviewPinned = false
-        }
-        state.mathEditorRequest = newRequest
-        state.mathEditorOperation = newRequest.operation
-        state.selectedMathWidgetIndex = newRequest.selectedWidgetIndex
-        return selectionChanged
     }
 
     fun persistMathWidgets() {
@@ -114,6 +72,9 @@ internal class CanvasMathController(
         val widgets = documentState.mathWidgets.toList()
         persistChanges("saveMathWidgets noteId=$noteId") {
             contentRepository.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
+            // Saved only once written (back on the main thread): a failed write leaves the pages changed, so the
+            // next save writes them again and a refresh does not reload the older version over the edit.
+            documentState.recordMathPersisted(pageIds, widgets)
         }
     }
 }

@@ -98,6 +98,8 @@ class WorkspaceViewModel(
             sessionRegistry.handleMemoryPressure(level, viewModelScope)
         }
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
+        // A math page saved in one pane; canvases of that note in other panes redraw their embeds.
+        viewModelScope.launch { mathPageStateStore.sourceChanges.collect(::refreshCanvasMath) }
         viewModelScope.launch {
             workspaceRepository.cleanupLegacySingleTabWorkspaces()
             launch {
@@ -726,6 +728,10 @@ class WorkspaceViewModel(
         }
         publish()
     }
+    internal fun refreshCanvasMath(noteId: Long) {
+        if (controller.refreshCanvasMath(noteId)) publish()
+    }
+
     fun showCanvas(paneId: PaneId, noteId: Long) {
         controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)

@@ -45,6 +45,53 @@ class MathWorkspaceRepositoryTest {
         fileStore.deleteNoteFiles(noteId)
     }
 
+    /** P7-B2: a page's coordinate system is saved with the page and reaches its embeds when they load. */
+    @Test
+    fun pageCoordinatesAreSavedAndResolvedOntoTheirEmbeds() = runBlocking {
+        val notePage = repository.loadPageContents(noteId).single()
+        val page = repository.ensureDefaultMathWorkspacePage(noteId)
+        repository.saveMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId,
+            listOf(MathWidget(id = 100L, geoObjects = listOf(GeoObject.Point(1.0, 2.0)), storageRole = MathWidgetStorageRole.WORKSPACE)))
+        val payload = MathEmbedInsertPayload(MathEmbedReturnTarget(noteId = noteId, notePageId = notePage.pageId, notePageIndex = 0,
+            workspaceId = page.workspaceId, workspacePageId = page.workspacePageId, viewportCenterDocumentX = 500f, viewportCenterDocumentY = 500f),
+            selectedRectLeft = 0f, selectedRectTop = 0f, selectedRectRight = 10f, selectedRectBottom = 10f)
+        val pageRect = RectF(0f, 0f, 1000f, 1400f)
+        repository.saveMathWidgets(noteId, upsertMathEmbedWidget(repository.loadMathWidgets(noteId), payload, pageRect, pageRect).widgets)
+        fun embed() = runBlocking { repository.loadMathWidgets(noteId) }.single { it.isEmbedWidget() }
+        assertEquals(null, embed().embedCoordinates)
+
+        val polar = com.lavacrafter.notes.math.MathCoordinateSettings(polar = true,
+            xStep = com.lavacrafter.notes.math.MathStep("2", 2.0, com.lavacrafter.notes.math.MathStepKind.RATIONAL, 2, 1))
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, polar)
+        assertEquals(polar, repository.loadMathWorkspacePages(noteId, page.workspaceId).single().coordinates)
+        assertEquals(polar, embed().embedCoordinates)
+        // The embed's own stored record never carries it; widgets on the page are unchanged.
+        assertEquals(listOf(100L), repository.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).map { it.id })
+        // Back to the default.
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, com.lavacrafter.notes.math.MathCoordinateSettings.Default)
+        assertEquals(null, repository.loadMathWorkspacePages(noteId, page.workspaceId).single().coordinates)
+        assertEquals(null, embed().embedCoordinates)
+    }
+
+    /** P7-B2: an embed of an existing page with nothing on it (only its coordinate system) is not a missing source. */
+    @Test
+    fun anEmbedOfAnExistingEmptyPageIsNotMissing() = runBlocking {
+        val notePage = repository.loadPageContents(noteId).single()
+        val page = repository.ensureDefaultMathWorkspacePage(noteId)
+        val polar = com.lavacrafter.notes.math.MathCoordinateSettings(polar = true)
+        repository.saveMathPageCoordinates(noteId, page.workspaceId, page.workspacePageId, polar)
+        val payload = MathEmbedInsertPayload(MathEmbedReturnTarget(noteId = noteId, notePageId = notePage.pageId, notePageIndex = 0,
+            workspaceId = page.workspaceId, workspacePageId = page.workspacePageId, viewportCenterDocumentX = 500f, viewportCenterDocumentY = 500f),
+            selectedRectLeft = 0f, selectedRectTop = 0f, selectedRectRight = 10f, selectedRectBottom = 10f)
+        val pageRect = RectF(0f, 0f, 1000f, 1400f)
+        repository.saveMathWidgets(noteId, upsertMathEmbedWidget(repository.loadMathWidgets(noteId), payload, pageRect, pageRect).widgets)
+        val embed = repository.loadMathWidgets(noteId).single { it.isEmbedWidget() }
+        assertFalse(embed.embedSourceMissing)
+        assertTrue(embed.embedSourcePageExists)
+        assertEquals(polar, embed.embedCoordinates)
+        assertTrue(embed.geoObjects.isEmpty())
+    }
+
     @Test
     fun workspacePagesAreSharedWhileEmbedPlacementsRemainBranchLocal() = runBlocking {
         val notePage = repository.loadPageContents(noteId).single()
@@ -171,32 +218,42 @@ class MathWorkspaceRepositoryTest {
             val materialized = session.updateDemand(demand)
             val loaded = materialized.readyPages.single().mathWidgets
             assertEquals(2, loaded.size)
-            assertTrue(loaded.all { it.geoObjects == listOf(point) && !it.embedSourceMissing })
+            assertTrue(loaded.all { it.geoObjects.geometryOnly() == listOf(point) && !it.embedSourceMissing })
             assertTrue(loaded[0].id != loaded[1].id)
             assertTrue(loaded.all { it.isRenderableOnMainNote() })
             assertFalse(RectF.intersects(loaded[0].bounds, loaded[1].bounds))
             assertTrue(loaded[0].contentViewport != loaded[1].contentViewport)
             val canvasState = CanvasDocumentState()
             canvasState.applyMaterialization(materialized)
-            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[0].geoObjects)
-            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[1].geoObjects)
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[0].geoObjects.geometryOnly())
+            assertEquals(listOf(point), canvasState.currentMainNoteMathWidgets()[1].geoObjects.geometryOnly())
             val addedPoint = GeoObject.Point(4.0, 5.0)
             repository.saveMathWorkspaceWidgets(
                 noteId, workspacePage.workspaceId, workspacePage.workspacePageId,
                 listOf(MathWidget(id = 101L, geoObjects = listOf(point, addedPoint), storageRole = MathWidgetStorageRole.WORKSPACE)),
             )
             assertTrue(session.loadPagesForAggregate(setOf(page.pageId)).single().mathWidgets.all {
-                it.geoObjects == listOf(point)
+                it.geoObjects.geometryOnly() == listOf(point)
             })
             val afterSourceEdit = session.refreshMathWidgets(setOf(page.pageId)).single().mathWidgets
             assertEquals(2, afterSourceEdit.size)
-            assertTrue(afterSourceEdit.all { it.geoObjects == listOf(point, addedPoint) && !it.embedSourceMissing })
+            assertTrue(afterSourceEdit.all { it.geoObjects.geometryOnly() == listOf(point, addedPoint) && !it.embedSourceMissing })
             assertTrue(session.updateDemand(demand).readyPages.single().mathWidgets.all {
-                it.geoObjects == listOf(point, addedPoint)
+                it.geoObjects.geometryOnly() == listOf(point, addedPoint)
             })
             assertEquals(1, repository.loadMathWorkspaceWidgets(noteId, workspacePage.workspaceId, workspacePage.workspacePageId).size)
         } finally {
             session.close()
         }
     }
+    private fun List<GeoObject>.geometryOnly() = map { shape ->
+        when (shape) {
+            is GeoObject.Point -> shape.copy(metadata = null)
+            is GeoObject.LineSegment -> shape.copy(metadata = null)
+            is GeoObject.Circle -> shape.copy(metadata = null)
+            is GeoObject.FunctionGraph -> shape.copy(metadata = null)
+            is GeoObject.Curve -> shape.copy(metadata = null)
+        }
+    }
+
 }

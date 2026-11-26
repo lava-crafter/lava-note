@@ -134,14 +134,19 @@ data class MathMeasurement(
     val label: String,
     val value: Double,
     val unit: String = "",
+    /** Typeset exact value from the math plugin, shown instead of the decimal when present. */
+    val exactText: String? = null,
+    /** Core computed this value but only approximately; the decimal is then marked. */
+    val approximate: Boolean = false,
 ) {
     fun formattedValue(decimalPlaces: Int = DEFAULT_MATH_DECIMAL_PLACES): String {
-        val formatted = MathNumberFormatter.format(value, decimalPlaces)
+        val formatted = exactText ?: approximateLabelText(value, decimalPlaces, approximate)
         return if (unit.isBlank()) formatted else "$formatted $unit"
     }
 }
 
 sealed class GeoObject {
+    open val metadata: MathObjectMetadata? get() = null
     open fun anchors(): List<GeoObjectAnchor> = emptyList()
 
     open fun boundsOrNull(): RectF? = null
@@ -165,6 +170,7 @@ sealed class GeoObject {
         val constraintLineStartY: Double? = null,
         val constraintLineEndX: Double? = null,
         val constraintLineEndY: Double? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(GeoObjectAnchor(x = x, y = y, kind = GeoObjectAnchorKind.CENTER))
@@ -234,6 +240,7 @@ sealed class GeoObject {
         val alpha: Float = 1f,
         val representation: LineRepresentation = LineRepresentation.SEGMENT,
         val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -268,9 +275,12 @@ sealed class GeoObject {
                 LineRepresentation.LINE -> "Line"
                 LineRepresentation.RAY -> "Ray"
             }
-            return listOf(
+            // P7-C2: a tangent to a function also measures its slope (exact when the plugin gave it).
+            val slope = if (isFunctionTangent) functionTangentSlope() else null
+            return listOfNotNull(
                 MathMeasurement("$name.length", length),
-                MathMeasurement("$name.angle", angle, unit = "°")
+                MathMeasurement("$name.angle", angle, unit = "°"),
+                slope?.let { MathMeasurement("$name.$FUNCTION_TANGENT_SLOPE_KEY", it) },
             )
         }
 
@@ -305,6 +315,7 @@ sealed class GeoObject {
         val fillColor: Int? = null,
         val fillAlpha: Float = 0f,
         val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun anchors(): List<GeoObjectAnchor> {
             return listOf(
@@ -365,6 +376,8 @@ sealed class GeoObject {
         val domainStart: Double? = null,
         val domainEnd: Double? = null,
         val label: String? = null,
+        val rawInput: String? = null,
+        override val metadata: MathObjectMetadata? = null,
     ) : GeoObject() {
         override fun measurements(): List<MathMeasurement> {
             if (domainStart == null || domainEnd == null) {
@@ -382,7 +395,57 @@ sealed class GeoObject {
 
         override fun transformedBy(matrix: Matrix): GeoObject = this
     }
+
+    /**
+     * P7-B4: a parametric `(x(t), y(t))`, polar `r = f(θ)` or implicit `F(x, y) = G(x, y)` curve. The raw
+     * text is the only mathematical source; [kind] is the math plugin's reading of it (math2/7), kept so
+     * the editor shows the right range fields without asking the plugin. The parameter range applies to
+     * parametric and polar curves; its typed text is kept for editing. Geometry is prepared per view by
+     * the plugin and never stored.
+     */
+    data class Curve(
+        val rawInput: String,
+        val kind: MathCurveKind,
+        val parameterStart: MathScalarInput = DefaultCurveStart,
+        val parameterEnd: MathScalarInput = DefaultCurveEnd,
+        val strokeWidth: Float = 4f,
+        val color: Int = Color.BLACK,
+        val alpha: Float = 1f,
+        val label: String? = null,
+        override val metadata: MathObjectMetadata? = null,
+    ) : GeoObject() {
+        init {
+            require(rawInput.isNotBlank())
+            require(kind == MathCurveKind.IMPLICIT || validCurveRange(parameterStart.projection, parameterEnd.projection)) { "Invalid curve range" }
+        }
+    }
 }
+
+/** P7-C1: why a construction is undefined. */
+@kotlinx.serialization.Serializable
+enum class MathUndefinedReason {
+    /** The construction exists but has no result (e.g. the line no longer meets the circle). */
+    NO_RESULT,
+    /** An object it is built from was deleted. */
+    SOURCE_MISSING,
+    /** An object it is built from is itself undefined. */
+    SOURCE_UNDEFINED,
+    /** Its dependencies form a cycle (only from stored data; the editor cannot make one). */
+    CYCLE,
+}
+
+/** P7-B4: the curve kinds the math plugin recognizes (math2/7), with the parameter each one takes. */
+enum class MathCurveKind(val parameter: String) { PARAMETRIC("t"), POLAR("θ"), IMPLICIT("") }
+
+val DefaultCurveStart = MathScalarInput("0", 0.0)
+val DefaultCurveEnd = MathScalarInput("2\\pi", 2 * Math.PI)
+
+/** The range the curve contract accepts (CurveResult.validateRequest): ordered and within ±1e6. */
+fun validCurveRange(start: Double, end: Double): Boolean =
+    start.isFinite() && end.isFinite() && start < end && kotlin.math.abs(start) <= 1e6 && kotlin.math.abs(end) <= 1e6
+
+/** Function graphs and curves: drawn from geometry the math plugin prepares for the view. */
+fun GeoObject.isPlotted(): Boolean = this is GeoObject.FunctionGraph || this is GeoObject.Curve
 
 data class MathWidgetFramePositions(
     val topLeft: Offset,
@@ -437,7 +500,20 @@ data class MathWidget(
     val embedSourceMissing: Boolean = false,
     val rotationDegrees: Float = 0f,
     val embedDisplaySources: List<MathEmbedDisplaySource> = emptyList(),
+    /** P7-B2: an embed's source page coordinate system, resolved at load like its content; never saved with the embed. */
+    val embedCoordinates: MathCoordinateSettings? = null,
+    /** P7-B2: the embed's source page exists (resolved at load); an existing empty page is not a missing source. */
+    val embedSourcePageExists: Boolean = false,
+    /**
+     * P7-C1: the construction has no result now (saved with the source). The widget keeps its last
+     * geometry but is not drawn, hit or used as a source; a later rebuild that succeeds restores it.
+     */
+    val undefinedReason: MathUndefinedReason? = null,
+    /** P7-C1: the last rebuild timed out or the plugin was unreachable; the last result is shown faded (not saved). */
+    val outdated: Boolean = false,
 ) {
+    val isDefined: Boolean get() = undefinedReason == null
+
     fun isEmbedWidget(): Boolean {
         return storageRole == MathWidgetStorageRole.EMBED || interactionMode == MathWidgetInteractionMode.EMBED
     }
@@ -618,7 +694,7 @@ data class MathWidget(
     }
 
     fun hitTestFrameHandle(point: Offset, handleRadiusPx: Float, rotationHandleOffset: Float): MathWidgetFrameHandle {
-        if (!supportsFrameEditing()) {
+        if (!supportsFrameEditing() || !isDefined) {
             return MathWidgetFrameHandle.NONE
         }
         val positions = frameHandlePositions(rotationHandleOffset)
@@ -639,7 +715,7 @@ data class MathWidget(
     }
 
     fun hitTestKeyPoint(point: Offset, hitRadiusPx: Float): MathWidgetAnchorHit? {
-        if (interactionMode != MathWidgetInteractionMode.DIRECT) {
+        if (interactionMode != MathWidgetInteractionMode.DIRECT || !isDefined) {
             return null
         }
         geoObjects.forEachIndexed { objectIndex, geoObject ->
@@ -656,8 +732,16 @@ data class MathWidget(
         return null
     }
 
+    /** Distance to this widget's nearest point object within [hitRadiusPx], or null. */
+    fun pointObjectDistance(point: Offset, hitRadiusPx: Float): Float? {
+        if (isEmbedWidget() || !isDefined) return null
+        return geoObjects.filterIsInstance<GeoObject.Point>()
+            .map { distance(point, contentToDocument(MathPoint(it.x, it.y).toOffset())) }
+            .filter { it <= hitRadiusPx }.minOrNull()
+    }
+
     fun hitTestPointObject(point: Offset, hitRadiusPx: Float): Boolean {
-        if (isEmbedWidget()) {
+        if (isEmbedWidget() || !isDefined) {
             return false
         }
         geoObjects.forEach { geoObject ->
@@ -671,7 +755,8 @@ data class MathWidget(
         return false
     }
 
-    fun hitTestGeometry(point: Offset, hitRadiusPx: Float): MathWidgetPickTarget? {
+    fun hitTestGeometry(point: Offset, hitRadiusPx: Float, functions: MathPreparedFunctions? = null): MathWidgetPickTarget? {
+        if (!isDefined) return null
         val framePoint = documentToFrame(point)
         if (isEmbedWidget() && bounds.contains(framePoint.x, framePoint.y)) {
             return MathWidgetPickTarget.Widget(widgetId = id)
@@ -726,23 +811,9 @@ data class MathWidget(
                     }
                 }
 
-                is GeoObject.FunctionGraph -> {
-                    val viewport = contentViewportOrDefault()
-                    val sampledPoints = sampleFunctionGraph(
-                        graph = geoObject,
-                        viewport = viewport,
-                        zoom = contentToDocumentScale(),
-                    )
-                    var previousPoint: Offset? = null
-                    for (samplePoint in sampledPoints) {
-                        val documentPoint = contentToDocument(samplePoint)
-                        val previousDocumentPoint = previousPoint?.let { contentToDocument(it) }
-                        if (previousDocumentPoint != null && previousDocumentPoint.x.isFinite() && previousDocumentPoint.y.isFinite() && documentPoint.x.isFinite() && documentPoint.y.isFinite()) {
-                            if (distanceToSegment(point, previousDocumentPoint, documentPoint) <= hitRadiusPx) {
-                                return MathWidgetPickTarget.Widget(widgetId = id)
-                            }
-                        }
-                        previousPoint = samplePoint
+                is GeoObject.FunctionGraph, is GeoObject.Curve -> {
+                    if (functions?.hitTest(this, geoObject, point, hitRadiusPx) == true) {
+                        return MathWidgetPickTarget.Widget(widgetId = id)
                     }
                 }
             }
@@ -816,7 +887,9 @@ data class MathWidget(
         geoObjects.forEachIndexed { index, geoObject ->
             val prefix = geoObjectLabel(index, geoObject)
             geoObject.measurements().forEach { measurement ->
-                items += measurement.copy(label = "$prefix.${measurement.label}")
+                val known = geoObject.exactValue(measurement.label.substringAfterLast('.'))
+                val exact = known?.exactDisplayText()
+                items += measurement.copy(label = "$prefix.${measurement.label}", exactText = exact, approximate = known != null && exact == null)
             }
         }
         return items
@@ -828,12 +901,14 @@ data class MathWidget(
             is GeoObject.LineSegment -> geoObject.label
             is GeoObject.Circle -> geoObject.label
             is GeoObject.FunctionGraph -> geoObject.label
+            is GeoObject.Curve -> geoObject.label
         }
         return explicit?.takeIf { it.isNotBlank() } ?: when (geoObject) {
             is GeoObject.Point -> "Point${index + 1}"
             is GeoObject.LineSegment -> "Line${index + 1}"
             is GeoObject.Circle -> "Circle${index + 1}"
             is GeoObject.FunctionGraph -> "Graph${index + 1}"
+            is GeoObject.Curve -> "Curve${index + 1}"
         }
     }
 }
@@ -856,7 +931,7 @@ fun MathWidget.measurementDisplayWidgets(): List<MathWidget> {
 
 internal fun MathWidget.rendersFunctionOutsideBounds(): Boolean {
     val rendersBeyondStoredBounds = geoObjects.any { geoObject ->
-        geoObject is GeoObject.FunctionGraph ||
+        geoObject.isPlotted() ||
             (geoObject is GeoObject.LineSegment && geoObject.representation != LineRepresentation.SEGMENT)
     }
     return rendersBeyondStoredBounds &&
@@ -925,6 +1000,7 @@ fun GeoObject.asPreview(alphaScale: Float = 0.55f): GeoObject {
             fillAlpha = (fillAlpha * clampedScale).coerceIn(0f, 1f)
         )
         is GeoObject.FunctionGraph -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
+        is GeoObject.Curve -> copy(alpha = (alpha * clampedScale).coerceIn(0.1f, 1f))
     }
 }
 
@@ -933,7 +1009,7 @@ fun MathWidget.asPreview(alphaScale: Float = 0.55f): MathWidget {
     val hasPoint = geoObjects.any { it is GeoObject.Point }
     val hasLine = geoObjects.any { it is GeoObject.LineSegment }
     val hasCircle = geoObjects.any { it is GeoObject.Circle }
-    val hasFunction = geoObjects.any { it is GeoObject.FunctionGraph }
+    val hasFunction = geoObjects.any { it.isPlotted() }
     return copy(
         geoObjects = geoObjects.map { it.asPreview(alphaScale) },
         backgroundColor = if (hasGeometry) android.graphics.Color.TRANSPARENT else backgroundColor,

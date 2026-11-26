@@ -20,6 +20,8 @@ Lava Note is a Jetpack Compose note app for handwriting, PDF annotation, math ed
 
 ## Requirements
 
+Android 7.0 (API 24) or newer is required to run the app. Builds use compileSdk and targetSdk 37.
+
 1. JDK 17
 2. Android SDK 37
 3. `local.properties` with `sdk.dir`
@@ -39,6 +41,12 @@ app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Release signing is optional; the app still builds without the files under `~/.android/`.
+
+Builds also require the sibling `../lava_plugin_api` checkout. The **Math Plugin PoC**
+Debug launcher entry uses an independently installed `lava_math_plugin` APK for batched
+math computation while keeping input and drawing in this app. It uses an isolated test
+document; the existing math workspace has not been migrated. See
+`docs/ARCHITECTURE_AND_MIGRATION_PLAN.md` and the plugin repository's `plan/`.
 
 ## Current scope
 

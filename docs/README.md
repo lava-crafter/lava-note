@@ -11,6 +11,10 @@ acceptance records are indexed under [`plans`](./archive/plans/README.md).
 - [`performance/README.md`](./performance/README.md) — evidence and historical-method index; it does not define a second execution contract.
 - [`storage-optimization-plan.md`](./storage-optimization-plan.md) — phased PR plan for storage durability, page operations and imports (#141).
 
+## Math plugin migration proposal
+
+- [`ARCHITECTURE_AND_MIGRATION_PLAN.md`](./ARCHITECTURE_AND_MIGRATION_PLAN.md) — proposed cross-process math plugin architecture and confirmed API 30 minimum; phase execution plans live in the sibling `lava_math_plugin/plan/` repository. This is not a description of implemented functionality.
+
 ## Current system documentation
 
 - [`current-architecture.md`](./current-architecture.md) — implemented ownership, runtime boundaries, and data flow.

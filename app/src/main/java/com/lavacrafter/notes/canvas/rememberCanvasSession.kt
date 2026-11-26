@@ -20,7 +20,6 @@ import android.widget.OverScroller
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CoroutineScope
 import com.lavacrafter.notes.NotePdfExporter
 import com.lavacrafter.notes.SelectionController
@@ -57,9 +56,7 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.canvas.scene.CanvasSceneCoordinator
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathRenderConfig
-import com.lavacrafter.notes.math.defaultMathEditorRequest
 import com.lavacrafter.notes.model.CanvasConfig
 
 @Composable
@@ -145,15 +142,7 @@ internal fun rememberCanvasSession(
         onDispose { historyRedrawBridge.close() }
     }
     val dialogState = rememberCanvasDialogState(noteId)
-    val mathState = rememberCanvasMathState(
-        noteId = noteId,
-        initialMathEditorRequest = defaultMathEditorRequest(
-            operation = MathEditorOperation.FUNCTION,
-            workspaceOrigin = Offset.Zero,
-            selectedWidgetIndex = null,
-            widgets = documentState.currentMathPageWidgets(0),
-        ),
-    )
+    val mathState = rememberCanvasMathState(noteId = noteId)
     val imageSelectionController = remember(noteId, documentState.imageObjects) {
         ImageSelectionController(imageObjects = documentState.imageObjects)
     }

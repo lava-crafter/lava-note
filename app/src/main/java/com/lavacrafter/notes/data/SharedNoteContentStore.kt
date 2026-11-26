@@ -27,7 +27,17 @@ class SharedNoteContentStore(
     }
 
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
-    private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val quarantine = NoteQuarantine(fileStore)
+    // An unreadable math source (e.g. written by an incompatible build) is quarantined and read as none:
+    // the note opens without that math rather than not at all. The file is notes/<noteId>/math/math_snapshot.bin.
+    private val mathSource = MathSourceSnapshotStore(proto) { files, detail ->
+        val noteId = files.first().parentFile?.parentFile?.name?.toLongOrNull() ?: throw IOException(detail)
+        val entry = quarantine.newEntry(noteId, "unreadable-math-source", detail)
+        files.forEach { quarantine.copyFile(entry, it) }
+    }
+
+    internal fun <T> mathTransaction(noteId: Long, action: () -> T): T =
+        mathSource.transaction(fileStore.mathSnapshotFile(noteId), action)
 
     fun readPageDefaults(noteId: Long): NotePageDefaults = pageMetadataStore.readDefaults(noteId)
 
@@ -37,7 +47,7 @@ class SharedNoteContentStore(
 
     fun allocatePageIds(noteId: Long, count: Int): List<Long> = pageMetadataStore.allocatePageIds(noteId, count)
 
-    fun writeMathWorkspaceWidgets(noteId: Long, widgets: List<MathWidget>) {
+    fun writeMathWorkspaceWidgets(noteId: Long, widgets: List<MathWidget>) = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = readMathSnapshot(noteId) ?: defaultMathSnapshot()
         val normalized = normalizeWorkspaceWidgets(widgets.filter { it.isWorkspaceWidgetForMathPage() })
         val pages = normalized.mapNotNull { widget ->
@@ -53,7 +63,7 @@ class SharedNoteContentStore(
         writeMathSnapshotAtomically(
             fileStore.mathSnapshotFile(noteId),
             snapshot.copy(
-                version = 7,
+                version = 9,
                 workspaces = normalizedWorkspaceMetadata(snapshot.workspaces, snapshot.workspacePages).first,
                 workspacePages = normalizedWorkspaceMetadata(snapshot.workspaces, snapshot.workspacePages).second,
                 widgets = (retained + normalized).filter { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() },
@@ -71,15 +81,46 @@ class SharedNoteContentStore(
             .sortedBy { it.orderIndex }
     }
 
-    fun ensureDefaultMathWorkspace(noteId: Long): MathWorkspacePageData {
-        val snapshot = normalizedSnapshot(noteId)
-        val existing = snapshot.workspacePages.firstOrNull { it.workspaceId == DEFAULT_MATH_WORKSPACE_ID }
-        if (existing != null && fileStore.mathSnapshotFile(noteId).exists()) return existing
-        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot)
-        return snapshot.workspacePages.first { it.workspaceId == DEFAULT_MATH_WORKSPACE_ID }
+    /** P7-B2: every existing math page by workspace page id, with its coordinate system (null: default). */
+    fun readMathPageSettings(noteId: Long): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
+        mathPageSettings(readMathSnapshot(noteId))
+
+    private fun mathPageSettings(loaded: MathSnapshot?): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
+        normalizedWorkspaceMetadata(loaded?.workspaces.orEmpty(), loaded?.workspacePages.orEmpty()).second
+            .associate { page -> page.workspacePageId to page.coordinates }
+
+    /**
+     * [branchWidgets] with their embeds resolved against the math pages: the pages' widgets and coordinate
+     * settings come from one read of the math source (each read decodes and canonicalizes all of it).
+     */
+    fun resolveMathEmbeds(noteId: Long, branchWidgets: List<MathWidget>): List<MathWidget> {
+        val loaded = readMathSnapshot(noteId)
+        return com.lavacrafter.notes.math.resolveMathEmbedWidgets(readMathWorkspaceWidgets(noteId, loaded) + branchWidgets, mathPageSettings(loaded))
     }
 
-    fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData {
+    /** P7-B2: replaces one page's coordinate settings; widgets and other pages are unchanged. */
+    fun writeMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
+        coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData =
+        mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
+            val snapshot = normalizedSnapshot(noteId)
+            val page = snapshot.workspacePages.firstOrNull { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId }
+                ?: throw IllegalArgumentException("Unknown math page $workspacePageId")
+            val updated = page.copy(coordinates = coordinates?.takeIf { it != com.lavacrafter.notes.math.MathCoordinateSettings.Default },
+                updatedAt = System.currentTimeMillis())
+            writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
+                workspacePages = snapshot.workspacePages.map { if (it === page) updated else it }))
+            return@transaction updated
+        }
+
+    fun ensureDefaultMathWorkspace(noteId: Long): MathWorkspacePageData = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
+        val snapshot = normalizedSnapshot(noteId)
+        val existing = snapshot.workspacePages.firstOrNull { it.workspaceId == DEFAULT_MATH_WORKSPACE_ID }
+        if (existing != null && fileStore.mathSnapshotFile(noteId).exists()) return@transaction existing
+        writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot)
+        return@transaction snapshot.workspacePages.first { it.workspaceId == DEFAULT_MATH_WORKSPACE_ID }
+    }
+
+    fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         val now = System.currentTimeMillis()
         val workspace = MathWorkspaceData(
@@ -102,10 +143,10 @@ class SharedNoteContentStore(
             nextWorkspaceId = workspace.workspaceId + 1L,
             nextWorkspacePageId = page.workspacePageId + 1L,
         ))
-        return workspace
+        return@transaction workspace
     }
 
-    fun createMathWorkspacePage(noteId: Long, workspaceId: Long, name: String? = null): MathWorkspacePageData {
+    fun createMathWorkspacePage(noteId: Long, workspaceId: Long, name: String? = null): MathWorkspacePageData = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         require(snapshot.workspaces.any { it.workspaceId == workspaceId }) { "Unknown math workspace $workspaceId" }
         val now = System.currentTimeMillis()
@@ -121,7 +162,7 @@ class SharedNoteContentStore(
             workspacePages = snapshot.workspacePages + page,
             nextWorkspacePageId = page.workspacePageId + 1L,
         ))
-        return page
+        return@transaction page
     }
 
     /**
@@ -134,7 +175,7 @@ class SharedNoteContentStore(
         workspacePageId: Long,
         widgets: List<MathWidget>,
         beforeWrite: (widgetsChanged: Boolean) -> Unit = {},
-    ) {
+    ) = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         require(snapshot.workspacePages.any { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId }) {
             "Unknown math workspace page $workspaceId/$workspacePageId"
@@ -146,7 +187,8 @@ class SharedNoteContentStore(
             it.isWorkspaceWidgetForMathPage() && it.workspaceId == workspaceId && it.workspacePageId == workspacePageId
         }
         val written = normalized.map { it.toSnapshot() }
-        beforeWrite(replaced.map { it.toSnapshot() } != written)
+        beforeWrite(mathSource.userContent(snapshot.copy(widgets = replaced.map { it.toSnapshot() })) !=
+            mathSource.userContent(snapshot.copy(widgets = written)))
         val now = System.currentTimeMillis()
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             widgets = retained.map { it.toSnapshot() } + written,
@@ -159,7 +201,7 @@ class SharedNoteContentStore(
         ))
     }
 
-    fun deleteMathWorkspaceSource(noteId: Long, workspaceId: Long) {
+    fun deleteMathWorkspaceSource(noteId: Long, workspaceId: Long) = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             workspaces = snapshot.workspaces.filterNot { it.workspaceId == workspaceId }.withWorkspaceOrder(),
@@ -171,7 +213,7 @@ class SharedNoteContentStore(
         ))
     }
 
-    fun deleteMathWorkspacePageSource(noteId: Long, workspaceId: Long, workspacePageId: Long) {
+    fun deleteMathWorkspacePageSource(noteId: Long, workspaceId: Long, workspacePageId: Long) = mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
         val snapshot = normalizedSnapshot(noteId)
         writeMathSnapshotAtomically(fileStore.mathSnapshotFile(noteId), snapshot.copy(
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId && it.workspacePageId == workspacePageId },
@@ -180,8 +222,8 @@ class SharedNoteContentStore(
         ))
     }
 
-    fun readMathWorkspaceWidgets(noteId: Long): List<MathWidget> {
-        val loadedWidgets = readMathSnapshot(noteId)?.widgets?.map { it.toMathWidget() }
+    fun readMathWorkspaceWidgets(noteId: Long, loaded: MathSnapshot? = readMathSnapshot(noteId)): List<MathWidget> {
+        val loadedWidgets = loaded?.widgets?.map { it.toMathWidget() }
             ?.filter { it.isWorkspaceWidgetForMathPage() }
             ?: emptyList()
         if (loadedWidgets.isEmpty()) {
@@ -220,16 +262,22 @@ class SharedNoteContentStore(
         val loaded = readMathSnapshot(noteId) ?: defaultMathSnapshot()
         val metadata = normalizedWorkspaceMetadata(loaded.workspaces, loaded.workspacePages)
         return loaded.copy(
-            version = 7,
+            version = 9,
             workspaces = metadata.first,
             workspacePages = metadata.second,
             widgets = normalizeWorkspaceWidgets(loaded.widgets.map { it.toMathWidget() }).map { it.toSnapshot() },
         )
     }
 
+    /**
+     * The source a note without one starts from. It is given its identity here, not on first write: a save
+     * compares user content before writing ([MathSourceSnapshotStore.userContent]), which needs an identity,
+     * and the first write keeps this one.
+     */
     private fun defaultMathSnapshot(): MathSnapshot {
         val now = System.currentTimeMillis()
         return MathSnapshot(
+            sourceId = java.util.UUID.randomUUID().toString(),
             workspaces = listOf(MathWorkspaceData(DEFAULT_MATH_WORKSPACE_ID, "Math", now, now, 0, lastOpenedWorkspacePageId = DEFAULT_MATH_WORKSPACE_PAGE_ID)),
             workspacePages = listOf(MathWorkspacePageData(DEFAULT_MATH_WORKSPACE_PAGE_ID, DEFAULT_MATH_WORKSPACE_ID, 0, createdAt = now, updatedAt = now)),
         )
@@ -319,18 +367,10 @@ class SharedNoteContentStore(
         return (safeWidth * scale).coerceAtLeast(1f) to (safeHeight * scale).coerceAtLeast(1f)
     }
 
-    private fun readMathSnapshot(noteId: Long): MathSnapshot? {
-        val mathSnapshotFile = fileStore.mathSnapshotFile(noteId)
-        return when (val result = snapshots.read(mathSnapshotFile, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
-            is SnapshotReadResult.Present -> result.value
-            SnapshotReadResult.Missing -> null
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math snapshot version=${result.version} noteId=$noteId")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math snapshot noteId=$noteId", result.cause)
-        }
-    }
+    private fun readMathSnapshot(noteId: Long): MathSnapshot? = mathSource.read(fileStore.mathSnapshotFile(noteId))
 
     private fun writeMathSnapshotAtomically(mathSnapshotFile: File, snapshot: MathSnapshot) {
-        snapshots.write(mathSnapshotFile, MathSnapshot.serializer(), snapshot)
+        mathSource.write(mathSnapshotFile, snapshot)
     }
 
 }

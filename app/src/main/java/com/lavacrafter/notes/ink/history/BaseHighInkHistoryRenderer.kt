@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
+import com.lavacrafter.notes.ink.quickRejectCompat
 import android.os.Build
 import com.lavacrafter.notes.BuildConfig
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
@@ -1001,7 +1002,7 @@ internal class BaseHighInkHistoryRenderer(
             canvas.clipRect(snapshot.coreDocumentRect.toRectF())
             if (includedClipRects != null) canvas.clipHistoryRects(includedClipRects, page)
             excludedRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
-            if (canvas.quickReject(snapshot.coreDocumentRect.toRectF())) return
+            if (canvas.quickRejectCompat(snapshot.coreDocumentRect.toRectF())) return
              canvas.drawBitmap(bitmap, null, snapshot.renderDocumentRect.toRectF(), bitmapPaint)
              recordPresentationDraw(canvas, snapshot, excludedRects, includedClipRects)
             confirmBitmapIds(canvas, snapshot, page, excludedRects, includedClipRects, confirmed)
@@ -1145,7 +1146,7 @@ internal class BaseHighInkHistoryRenderer(
         return try {
             canvas.clipRect(snapshot.coreDocumentRect.toRectF())
             excludedCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
-            if (canvas.quickReject(snapshot.coreDocumentRect.toRectF())) return false
+            if (canvas.quickRejectCompat(snapshot.coreDocumentRect.toRectF())) return false
             // Retain the padded bitmap's original pixel transform. Cropping to the core and
             // drawing its antialiased fractional edge loses alpha at cross-grid tile seams.
             val left = snapshot.coreDocumentRect.left - snapshot.coreBitmapRect.left / snapshot.renderScale
@@ -1259,7 +1260,7 @@ internal class BaseHighInkHistoryRenderer(
             }
             excludedCoreRects.forEach { canvas.clipOutHistoryRect(it.toRectF()) }
             costProbe?.let { it.clipNanos += System.nanoTime() - clipStarted }
-            if (canvas.quickReject(pageRect)) return
+            if (canvas.quickRejectCompat(pageRect)) return
             val candidates = preparedVectors[page.identity]?.takeIf {
                 it.viewport == state.viewportRect?.let(HistoryRect::from)
             }
@@ -1291,7 +1292,7 @@ internal class BaseHighInkHistoryRenderer(
                     val iterationStarted = if (sampleCandidate) System.nanoTime() else 0L
                     try {
                         val snapshot = candidate.snapshot
-                        if (canvas.quickReject(candidate.bounds)) return@forEach
+                        if (canvas.quickRejectCompat(candidate.bounds)) return@forEach
                         val stroke = snapshot.stroke
                         val buildsMatrix = if (stroke.coordinateSpace == StrokeCoordinateSpace.PageLocal)
                             localMatrix == null else globalMatrix == null
@@ -1668,7 +1669,7 @@ internal class BaseHighInkHistoryRenderer(
             val bounds = candidate.bounds
             if (bounds.left < viewport.right && bounds.right > viewport.left &&
                 bounds.top < viewport.bottom && bounds.bottom > viewport.top &&
-                !canvas.quickReject(bounds)) confirmed += candidate.snapshot.stroke.id
+                !canvas.quickRejectCompat(bounds)) confirmed += candidate.snapshot.stroke.id
         }
         costProbe?.let { it.confirmationNanos += System.nanoTime() - started }
     }

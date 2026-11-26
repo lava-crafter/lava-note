@@ -94,6 +94,35 @@ class WorkspaceViewModelTest {
     }
 
     @Test
+    fun savingAMathPageInOnePaneRefreshesTheCanvasOfTheSameNoteInAnother() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val files = com.lavacrafter.notes.data.NoteContentFileStore(context)
+        try {
+            assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+            val bottom = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Bottom, 1L))
+            val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 0f, viewportCenterDocumentY = 0f)
+            viewModel.openMath(bottom, 1L, target)
+            fun view(pane: PaneId) = viewModel.state.value.let { state ->
+                state.tabs.getValue(requireNotNull(state.panes.getValue(pane).activeTabId)).persistedViewState
+            }
+            val canvasBefore = view(ROOT_PANE_ID).mathRefreshToken
+            val mathBefore = view(bottom).mathRefreshToken
+
+            val page = com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager())
+                .ensureDefaultMathWorkspacePage(1L)!!
+            val session = viewModel.mathPageStateStore.pageSession(1L, page.workspaceId, page.workspacePageId)
+            assertTrue(viewModel.mathPageStateStore.saveMathPageState(session.capture(listOf(com.lavacrafter.notes.math.MathWidget(id = 1)), null)))
+
+            awaitMain { view(ROOT_PANE_ID).mathRefreshToken == canvasBefore + 1 }
+            // The pane editing the math page refreshes when it returns to its canvas (showCanvas).
+            assertEquals(mathBefore, view(bottom).mathRefreshToken)
+            assertEquals(PaneDestination.Canvas, view(ROOT_PANE_ID).destination)
+        } finally {
+            files.deleteNoteFiles(1L)
+        }
+    }
+
+    @Test
     fun lateMathPageSelectionDoesNotPullAPaneBackFromCanvas() = runBlocking {
         assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
         val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 250f, viewportCenterDocumentY = 300f)

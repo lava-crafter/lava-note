@@ -43,6 +43,11 @@ data class MathSnapshot(
     /** Next workspace and workspace-page IDs (#141 I7); zero means "max + 1", as before these fields. */
     val nextWorkspaceId: Long = 0L,
     val nextWorkspacePageId: Long = 0L,
+    // Math plugin migration (v8+). After main's fields: kotlinx ProtoBuf numbers fields by position, and
+    // files written by main already use positions 5-6 for the next-id fields.
+    val sourceId: String = "",
+    val sourceRevision: Long = 0,
+    val legacySourceSha256: String = "",
 )
 
 @Serializable
@@ -67,6 +72,8 @@ data class MathWorkspacePageData(
     val updatedAt: Long,
     val pageSize: PageSizeData? = null,
     val background: PageBackgroundData? = null,
+    /** P7-B2: the page's coordinate system; null is the default (rectangular, automatic steps). Last field (ProtoBuf numbering). */
+    val coordinates: com.lavacrafter.notes.math.MathCoordinateSettings? = null,
 )
 
 data class MathWorkspaceDeleteResult(
@@ -105,6 +112,8 @@ data class MathWidgetData(
     val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
     val preciseDependency: MathWidgetDependencySpec? = null,
     val rotationDegrees: Float = 0f,
+    /** P7-C1 (source v10): an undefined construction. Last field (ProtoBuf numbering). */
+    val undefinedReason: com.lavacrafter.notes.math.MathUndefinedReason? = null,
 )
 
 /** Version-7 wire shape. Do not reorder or change these Float fields. */
@@ -217,6 +226,7 @@ sealed class PreciseMathGeoObjectData {
         val label: String? = null, val constraintLineWidgetId: Long? = null, val constraintLineIndex: Int? = null,
         val constraintLineStartX: Double? = null, val constraintLineStartY: Double? = null,
         val constraintLineEndX: Double? = null, val constraintLineEndY: Double? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -224,6 +234,7 @@ sealed class PreciseMathGeoObjectData {
         val startX: Double, val startY: Double, val endX: Double, val endY: Double,
         val strokeWidth: Float, val color: Int, val alpha: Float,
         val representation: LineRepresentation = LineRepresentation.SEGMENT, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -231,6 +242,7 @@ sealed class PreciseMathGeoObjectData {
         val centerX: Double, val centerY: Double, val radius: Double,
         val strokeWidth: Float, val color: Int, val alpha: Float,
         val fillColor: Int? = null, val fillAlpha: Float = 0f, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
     @Serializable
@@ -239,8 +251,55 @@ sealed class PreciseMathGeoObjectData {
         val alpha: Float, val sampleSpacingPx: Float,
         val orientation: GraphOrientation = GraphOrientation.Y_OF_X,
         val domainStart: Double? = null, val domainEnd: Double? = null, val label: String? = null,
+        val rawInput: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
+    ) : PreciseMathGeoObjectData()
+
+    /** P7-B4 (source v10): a parametric, polar or implicit curve; only its raw text and range are mathematical source. */
+    @Serializable
+    data class Curve(
+        val rawInput: String, val kind: com.lavacrafter.notes.math.MathCurveKind,
+        val parameterStart: com.lavacrafter.notes.math.MathScalarInput, val parameterEnd: com.lavacrafter.notes.math.MathScalarInput,
+        val strokeWidth: Float, val color: Int, val alpha: Float, val label: String? = null,
+        val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 }
+
+/**
+ * The oldest source version that holds these widgets: curves (P7-B4) and undefined constructions
+ * (P7-C1) need v10, so older apps refuse rather than misread (draw a stale undefined object).
+ */
+/** Math snapshot versions this app reads; anything above was written by a newer app. */
+internal val READABLE_MATH_SNAPSHOT_VERSIONS: Set<Int> = (7..12).toSet()
+
+/**
+ * A math file from a newer app is refused, never set aside: that app reads it fine, so quarantining it
+ * here (a downgrade, a restored backup) would delete the note's math to save opening it without it.
+ */
+internal fun newerMathSnapshot(version: Int, file: java.io.File): Nothing = throw java.io.IOException(
+    "Math written by a newer app (version $version, this app reads up to ${READABLE_MATH_SNAPSHOT_VERSIONS.max()}): ${file.path}")
+
+/**
+ * The oldest source version that can hold [widgets]: v12 for P7-C3 points carrying an exact solution
+ * set, v11 for P7-C2 derivatives and function tangents (older versions would rebuild them as nothing),
+ * v10 for P7-B4 curves and P7-C1 undefined objects.
+ */
+internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int = when {
+    widgets.any { widget -> widget.preciseGeoObjects.any { (it as? PreciseMathGeoObjectData.Point)?.metadata?.solution != null } } -> 12
+    widgets.any { widget -> widget.preciseDependency?.operation == com.lavacrafter.notes.math.MathEditorOperation.DERIVATIVE ||
+        widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.LineSegment &&
+            it.metadata?.derivedValues?.containsKey(com.lavacrafter.notes.math.FUNCTION_TANGENT_SLOPE_KEY) == true } } -> 11
+    widgets.any { widget -> widget.undefinedReason != null || widget.preciseGeoObjects.any { it is PreciseMathGeoObjectData.Curve } } -> 10
+    else -> 9
+}
+
+/**
+ * The version a branch embed snapshot or a page's `math.bin` is written with. Content that needs v10 or
+ * later (curves, undefined reasons, derivatives, tangents, solution sets) is labelled with that version so
+ * an older host refuses the file instead of misreading it; anything else stays v7, which older hosts read.
+ */
+internal fun requiredMathWidgetFileVersion(widgets: List<MathWidgetData>): Int =
+    requiredMathSourceVersion(widgets).takeIf { it >= 10 } ?: 7
 
 fun MathWidget.toSnapshot(): MathWidgetData {
     return MathWidgetData(
@@ -249,7 +308,8 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         contentViewport = contentViewport?.toSnapshot(),
         transform = transform.toSnapshot(),
         rotationDegrees = rotationDegrees,
-        geoObjects = geoObjects.map { it.toLegacySnapshot() },
+        // The v7 list has no curves; v10 readers use the precise list.
+        geoObjects = geoObjects.mapNotNull { it.toLegacySnapshot() },
         preciseGeoObjects = geoObjects.map { it.toPreciseSnapshot() },
         gridVisible = gridVisible,
         axisVisible = axisVisible,
@@ -272,6 +332,7 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         workspacePageId = workspacePageId,
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds,
+        undefinedReason = undefinedReason,
     )
 }
 
@@ -310,11 +371,13 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         workspacePageId = workspacePageId?.takeIf { it > 0L },
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
         embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),
+        undefinedReason = undefinedReason,
     )
 }
 
-private fun GeoObject.toLegacySnapshot(): MathGeoObjectData {
+private fun GeoObject.toLegacySnapshot(): MathGeoObjectData? {
     return when (this) {
+        is GeoObject.Curve -> null
         is GeoObject.Point -> MathGeoObjectData.Point(
             x = x.toFloat(),
             y = y.toFloat(),
@@ -419,20 +482,23 @@ private fun MathGeoObjectData.toGeoObject(): GeoObject {
     }
 }
 
-private fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
+internal fun GeoObject.toPreciseSnapshot(): PreciseMathGeoObjectData = when (this) {
     is GeoObject.Point -> PreciseMathGeoObjectData.Point(
         x, y, radius, color, alpha, label, constraintLineWidgetId, constraintLineIndex,
-        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY,
+        constraintLineStartX, constraintLineStartY, constraintLineEndX, constraintLineEndY, metadata,
     )
     is GeoObject.LineSegment -> PreciseMathGeoObjectData.LineSegment(
-        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label,
+        startX, startY, endX, endY, strokeWidth, color, alpha, representation, label, metadata,
     )
     is GeoObject.Circle -> PreciseMathGeoObjectData.Circle(
-        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label,
+        centerX, centerY, radius, strokeWidth, color, alpha, fillColor, fillAlpha, label, metadata,
     )
     is GeoObject.FunctionGraph -> PreciseMathGeoObjectData.FunctionGraph(
         expression, variableName, strokeWidth, color, alpha, sampleSpacingPx,
-        orientation, domainStart, domainEnd, label,
+        orientation, domainStart, domainEnd, label, rawInput, metadata,
+    )
+    is GeoObject.Curve -> PreciseMathGeoObjectData.Curve(
+        rawInput, kind, parameterStart, parameterEnd, strokeWidth, color, alpha, label, metadata,
     )
 }
 
@@ -442,19 +508,27 @@ private fun PreciseMathGeoObjectData.toGeoObject(): GeoObject = when (this) {
         constraintLineWidgetId = constraintLineWidgetId, constraintLineIndex = constraintLineIndex,
         constraintLineStartX = constraintLineStartX, constraintLineStartY = constraintLineStartY,
         constraintLineEndX = constraintLineEndX, constraintLineEndY = constraintLineEndY,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.LineSegment -> GeoObject.LineSegment(
         startX = startX, startY = startY, endX = endX, endY = endY,
         strokeWidth = strokeWidth, color = color, alpha = alpha, representation = representation, label = label,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.Circle -> GeoObject.Circle(
         centerX = centerX, centerY = centerY, radius = radius,
         strokeWidth = strokeWidth, color = color, alpha = alpha, fillColor = fillColor, fillAlpha = fillAlpha, label = label,
+        metadata = metadata,
     )
     is PreciseMathGeoObjectData.FunctionGraph -> GeoObject.FunctionGraph(
         expression = expression, variableName = variableName, strokeWidth = strokeWidth, color = color,
         alpha = alpha, sampleSpacingPx = sampleSpacingPx, orientation = orientation,
-        domainStart = domainStart, domainEnd = domainEnd, label = label,
+        domainStart = domainStart, domainEnd = domainEnd, label = label, rawInput = rawInput,
+        metadata = metadata,
+    )
+    is PreciseMathGeoObjectData.Curve -> GeoObject.Curve(
+        rawInput = rawInput, kind = kind, parameterStart = parameterStart, parameterEnd = parameterEnd,
+        strokeWidth = strokeWidth, color = color, alpha = alpha, label = label, metadata = metadata,
     )
 }
 

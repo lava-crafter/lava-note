@@ -39,6 +39,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -190,7 +192,11 @@ import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
 
+// Exact values are labels and caches, not interaction: compute them once edits settle.
+private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
+
 @Composable
 internal fun CanvasScreen(
     noteId: Long,
@@ -567,12 +573,6 @@ internal fun CanvasScreen(
     val toolbarHeightPx = with(density) { toolbarHeightDp.toPx() }
     val canvasTopGapPx = with(density) { 12.dp.toPx() }
     val selectionHandleTouchRadiusPx = with(density) { 48.dp.toPx() }
-    var mathModeEnabled by mathState::mathModeEnabled
-    var mathMenuVisible by routeViewportState::mathMenuVisible
-    var showMathEditor by mathState::showMathEditor
-    var stylusPointPreviewPinned by mathState::stylusPointPreviewPinned
-    var mathEditorOperation by mathState::mathEditorOperation
-    var mathSelectionPreviewWidgetIndex by mathState::mathSelectionPreviewWidgetIndex
     val dialogState = session.dialogState
     val pdfImport = dialogState.pdfImport
     val imageImport = dialogState.imageImport
@@ -623,7 +623,6 @@ internal fun CanvasScreen(
             pdfImport.errorMessage != null ||
             imageImport.errorMessage != null ||
             pdfExport.errorMessage != null ||
-            showMathEditor ||
             effectiveSidebarVisible
     var sidebarOpenResetToken by remember(noteId) { mutableIntStateOf(0) }
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
@@ -951,6 +950,28 @@ internal fun CanvasScreen(
         mathController.persistMathWidgets()
     }
 
+    // Exact coordinates and measurements for math widgets placed directly on note pages, computed
+    // by the math plugin once edits settle (as on the math page). Embeds show their workspace
+    // source's values and are not computed here. Geometry is never changed: answers are merged
+    // only into widgets that are still identical, and are not user edits or history entries.
+    val exactGeometry = remember(context) { com.lavacrafter.notes.math.compute.MathExactGeometrySolver.from(context) }
+    LaunchedEffect(noteId, exactGeometry) {
+        androidx.compose.runtime.snapshotFlow { mathWidgets.filter { it.isRenderableOnMainNote() && !it.isEmbedWidget() } }
+            .distinctUntilChanged()
+            .collectLatest { pageWidgets ->
+                if (pageWidgets.isEmpty()) return@collectLatest
+                delay(CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS)
+                val enriched = withContext(kotlinx.coroutines.Dispatchers.Default) { exactGeometry.enrich(pageWidgets) }
+                val changed = mergeExactValues(mathWidgets.toList(), enriched).values
+                if (changed.isEmpty()) return@collectLatest
+                changed.forEach { merged ->
+                    documentState.updateMathWidgetById(merged.id) { live -> mergeExactValues(listOf(live), enriched)[0] ?: live }
+                }
+                mathOverlayBridge.onWidgetsChanged()
+                persistMathWidgets()
+            }
+    }
+
     fun persistImageObjects() {
         val branchId = documentState.activeNoteBranchId
         val snapshot = imageObjects.toList()
@@ -1010,6 +1031,7 @@ internal fun CanvasScreen(
         onPageBackgroundInvalidated = { pageBackgroundCanvasViewRef.value?.invalidate() },
         mathOverlayBridge = mathOverlayBridge,
         documentSession = retainedDocumentSession,
+        awaitPersistence = { persistenceController.flush().join() },
     )
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
@@ -1029,9 +1051,6 @@ internal fun CanvasScreen(
         )
     }
 
-    fun openMathEditor(operation: MathEditorOperation) {
-        mathController.openMathEditor(operation)
-    }
 
     LaunchedEffect(appPreferences) {
         appPreferences.quickColorSettings.collect { settings ->
@@ -1291,15 +1310,6 @@ internal fun CanvasScreen(
         toolbarRouteBindings.activeMenuTool = null
         toolChangeActions.onToolChanged(toolType)
         selectedToolType = toolType
-    }
-
-    LaunchedEffect(mathState.mathModeEnabled, selectedToolType) {
-        if (!mathState.mathModeEnabled) {
-            mathMenuVisible = false
-            mathController.onMathEditorDismissed()
-        } else if (selectedToolType == ToolType.LASSO) {
-            selectCanvasTool(ToolType.PEN)
-        }
     }
 
     LaunchedEffect(selectedToolType) {
@@ -2321,15 +2331,31 @@ internal fun CanvasScreen(
             try {
                 val branchId = documentState.activeNoteBranchId
                 val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
-                val upsertResult = upsertMathEmbedWidget(
+                val built = upsertMathEmbedWidget(
                     widgets = latestWidgets,
                     payload = payload,
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
+                // P7-B2: the placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
+                val sourcePage = contentRepository.loadMathWorkspacePages(noteId, payload.returnTarget.workspaceId)
+                    .firstOrNull { it.workspacePageId == payload.returnTarget.workspacePageId }
+                val upsertResult = built.copy(widgets = built.widgets.map {
+                    if (it.id != built.selectedWidgetId) it else it.copy(embedCoordinates = sourcePage?.coordinates,
+                        embedSourcePageExists = sourcePage != null, embedSourceMissing = it.embedSourceMissing && sourcePage == null)
+                })
                 val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
                 onPreviewPathUpdated(previewResult)
                 documentState.replaceMathWidgets(upsertResult.widgets)
+                documentState.recordMathPersisted(documentState.materializedPageIds(), upsertResult.widgets)
+                // Placing an embed (or re-placing the one being edited) is undoable like a paste or a transform.
+                val placed = upsertResult.widgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                val previous = latestWidgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                when {
+                    placed == null || placed == previous -> Unit
+                    previous == null -> historyController.addUndoAction(HistoryAction.AddMathWidgets(listOf(placed)))
+                    else -> historyController.addUndoAction(HistoryAction.ReplaceMathWidgets(listOf(previous), listOf(placed)))
+                }
                 val insertedWidgets = mathController.currentMainNoteWidgets()
                 selectedMathWidgetIndex = insertedWidgets
                     .indexOfFirst { it.id == upsertResult.selectedWidgetId }
@@ -2344,14 +2370,6 @@ internal fun CanvasScreen(
             } finally {
                 onConsumePendingMathEmbedInsert()
             }
-        }
-
-        fun setMathSelectionPreview(previewWidgetIndex: Int?) {
-            if (mathSelectionPreviewWidgetIndex == previewWidgetIndex) {
-                return
-            }
-            mathSelectionPreviewWidgetIndex = previewWidgetIndex
-            mathOverlayViewRef.value?.previewWidgetIndex = previewWidgetIndex
         }
 
         val inputEnvironment = CanvasRouteInputEnvironmentFactory.create(
@@ -3473,7 +3491,6 @@ internal fun CanvasScreen(
             )
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
-                onOpenMathEditor = ::openMathEditor,
                 onSelectedShapeModeChange = {
                     com.lavacrafter.notes.shape.ShapeDebugRecorder.log("mode_changed", "mode=$it")
                     selectedShapeMode = it
@@ -3483,39 +3500,6 @@ internal fun CanvasScreen(
                     regularShapeEnabled = it
                 },
                 onFlushPendingShapeStrokesForModeChange = { strokeSession.flushPendingShapeStrokes("shape-mode-changed") },
-                onDismissMathEditor = {
-                    mathController.onMathEditorDismissed()
-                    setMathSelectionPreview(null)
-                    mathOverlayBridge.onMathEditorDismissed()
-                },
-                onMathEditorRequestChange = { newRequest ->
-                    val selectionChanged = mathController.onMathEditorRequestChange(newRequest)
-                    if (selectionChanged) {
-                        setMathSelectionPreview(null)
-                        mathOverlayBridge.syncMathOverlay()
-                    }
-                },
-                onCreateMathWidgets = { newWidgets ->
-                    val storedPageIndex = notePageIndexToStoredMathPageIndex(currentPageIndex)
-                    mathController.addMathWidgets(
-                        newWidgets.map { widget ->
-                            widget.copy(
-                                pageIndex = storedPageIndex,
-                                storageRole = MathWidgetStorageRole.NOTE_PAGE,
-                            )
-                        },
-                    )
-                    setMathSelectionPreview(null)
-                    mathOverlayBridge.onWidgetsChanged()
-                    persistMathWidgets()
-                },
-                onRenameSelectedWidget = { newLabel ->
-                    selectedMathWidgetIndex?.let { index ->
-                        mathController.updateMathWidget(index) { widget -> widget.copy(label = newLabel) }
-                        mathOverlayBridge.onWidgetsChanged()
-                        persistMathWidgets()
-                    }
-                },
             )
             val dialogActions = rememberCanvasDialogActions(
                 onPdfImportInsertionPointChange = { pdfImport.insertionPoint = it },
@@ -3588,7 +3572,6 @@ internal fun CanvasScreen(
                 noteContentFileStore = noteContentFileStore,
                 mathRenderConfig = mathRenderConfig,
                 mathState = mathState,
-                currentMathPageWidgets = mathController.currentMathPageWidgets(),
             )
             val toolbarChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) {

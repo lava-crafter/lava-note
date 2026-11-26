@@ -54,7 +54,6 @@ internal object AutomationTags {
     inline val canvasActionImportPdf: String? get() = null
     inline val canvasActionLasso: String? get() = null
     inline val canvasActionMathPage: String? get() = null
-    inline val canvasActionMathEditor: String? get() = null
     inline val canvasActionShapes: String? get() = null
     inline val canvasActionUndo: String? get() = null
     inline val canvasActionRedo: String? get() = null

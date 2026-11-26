@@ -344,6 +344,21 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             .mapTo(linkedSetOf(), PageContentData::pageId)
     }
 
+    /**
+     * The math of [pageIds] has been handed to storage as [widgets]. Later edits are compared with
+     * what is saved, not with what was loaded: otherwise undoing an addition (or redoing a deletion)
+     * returns the page to its loaded state, it is no longer "changed", and the removal is never saved.
+     */
+    fun recordMathPersisted(pageIds: Set<Long>, widgets: List<MathWidget>) {
+        if (lastMaterializedManifest == null || pageIds.isEmpty()) return
+        val pagesById = pageContents.associateBy(PageContentData::pageId)
+        lastMaterializedSnapshots = lastMaterializedSnapshots.map { snapshot ->
+            val page = pagesById[snapshot.pageId]
+            if (snapshot.pageId !in pageIds || page == null) snapshot
+            else snapshot.copy(mathWidgets = widgets.filter { it.matchesCanvasNotePage(page.pageId, page.pageIndex) })
+        }
+    }
+
     fun clearHeavyweightState() {
         invalidateMaterializationFingerprint()
         synchronized(drawingData.lock) { drawingData.strokes.clear() }
@@ -442,6 +457,19 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             val refreshedById = refreshedPages.associateBy(DocumentPageSnapshot::pageId)
             lastMaterializedSnapshots = lastMaterializedSnapshots.map { refreshedById[it.pageId] ?: it }
         }
+    }
+
+    /**
+     * Review H4: the stored math of [refreshedPages] (a math page saved in another pane changed their embeds),
+     * except pages whose math this pane has changed and not saved yet: those keep their widgets, so an edit in
+     * progress is neither reverted on screen nor saved back reverted.
+     */
+    fun mergeMathWidgetsFromStorage(refreshedPages: List<DocumentPageSnapshot>) {
+        val unsaved = changedMathPageIds()
+        val pages = refreshedPages.filter { it.pageId !in unsaved }
+        if (pages.isEmpty()) return
+        val kept = mathWidgets.filterNot { widget -> pages.any { widget.matchesCanvasNotePage(it.pageId, it.pageIndex) } }
+        replaceMathWidgetsFromStorage((kept + pages.flatMap { it.mathWidgets }).distinctBy { it.id }, pages)
     }
 
     fun snapshotForExport(

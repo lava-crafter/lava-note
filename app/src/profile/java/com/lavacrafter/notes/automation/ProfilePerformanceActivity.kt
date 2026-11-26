@@ -16,8 +16,9 @@ import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.PdfExportRasterPolicy
 import com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
-import com.lavacrafter.notes.math.GeoObject
-import com.lavacrafter.notes.math.sampleFunctionGraph
+import com.lavacrafter.notes.math.compute.MathGraphQuery
+import com.lavacrafter.notes.math.compute.MathInputClient
+import com.lavacrafter.notes.math.compute.MathFunctionStatus
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -157,17 +158,30 @@ class ProfilePerformanceActivity : Activity() {
     }
 
     private fun runMathSampling(runId: String) {
-        val graph = GeoObject.FunctionGraph(expression = "sin(x) * x", sampleSpacingPx = 2f)
+        // Function contours are prepared by the math plugin; this measures that production path
+        // (bind, Core sampling, transfer, decode) at the zoom levels the former host sampler used.
+        val client = MathInputClient(this)
         val startedAt = SystemClock.elapsedRealtimeNanos()
-        val sampleCounts = listOf(0.5f, 1f, 2f, 4f).map { zoom ->
-            sampleFunctionGraph(graph, android.graphics.RectF(-2_000f, -1_200f, 2_000f, 1_200f), zoom).size
+        val outcome = runCatching {
+            listOf(0.5f, 1f, 2f, 4f).map { zoom ->
+                // The former 2px screen spacing over a 4000-unit axis.
+                val count = (kotlin.math.ceil(4_000.0 * zoom / 2.0).toInt() + 1).coerceIn(2, 16_384)
+                val result = kotlinx.coroutines.runBlocking {
+                    client.evaluateGraph(MathGraphQuery("sin(x) * x", "x", 0, -2_000.0, 2_000.0, -1_200.0, 1_200.0,
+                        sampleCount = count))
+                }
+                check(result.status == MathFunctionStatus.READY) { "Graph ${result.status}" }
+                result.samples.size
+            }
         }
+        val sampleCounts = outcome.getOrDefault(emptyList())
         event(runId, "scenario-result", mapOf(
             "scenario" to "math-graph-zoom",
             "zoomSteps" to sampleCounts.size,
             "samplePointCount" to sampleCounts.sum(),
             "maxSamplePointCount" to (sampleCounts.maxOrNull() ?: 0),
             "durationMs" to elapsedMs(startedAt),
+            "computeError" to (outcome.exceptionOrNull()?.let { it.javaClass.simpleName + ": " + it.message } ?: ""),
             // Persistence is separately asserted with a fake repository because this profile
             // activity deliberately has no user note or debug automation state.
             "saveCount" to 0,

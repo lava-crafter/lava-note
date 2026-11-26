@@ -40,6 +40,10 @@ internal class NotePreviewGenerator(
         context.applicationContext,
         retainInkCacheBetweenPages = false,
     ),
+    private val prepareFunctions: suspend (List<MathWidget>, android.graphics.RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions =
+        // A missing plugin or a timeout keeps the previous thumbnail (never one without the curve); a function
+        // the plugin answers it cannot draw is drawn as unsupported, so the thumbnail still updates (review H1).
+        com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepareViewport,
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())
     },
@@ -47,6 +51,7 @@ internal class NotePreviewGenerator(
     suspend fun generate(noteId: Long, content: NotePreviewContent): NotePreviewGenerationResult {
         val generationContext = currentCoroutineContext()
         generationContext.ensureActive()
+        val mathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(content.mathWidgets)
         val pageLayout = PageLayout.build(
             pageContents = content.pageContents,
             defaultPageWidthPx = DEFAULT_PAGE_WIDTH_PX,
@@ -54,9 +59,17 @@ internal class NotePreviewGenerator(
             pageGapPx = 0f,
         )
         val firstPage = pageLayout.pageSpec(0) ?: return emptyPreview(noteId)
-        if (!hasEligibleFirstPageContent(content, firstPage)) {
+        if (!hasEligibleFirstPageContent(content.copy(mathWidgets = mathWidgets), firstPage)) {
             return emptyPreview(noteId)
         }
+
+        val preparedFunctions = try {
+            prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.pageId, firstPage.index, pageLayout.pageRect(firstPage)), pageLayout.pageRect(firstPage), 1f)
+        } catch (error: Throwable) {
+            if (error is java.util.concurrent.CancellationException) throw error
+            return NotePreviewGenerationResult.Failed(error)
+        }
+        generationContext.ensureActive()
 
         val bitmap = try {
             Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
@@ -84,9 +97,10 @@ internal class NotePreviewGenerator(
                             pageContents = content.pageContents,
                             noteContentFileStore = fileStore,
                             handlesByPath = handlesByPath,
-                            mathWidgets = content.mathWidgets,
+                            mathWidgets = mathWidgets,
                             mathRenderConfig = renderConfigProvider(),
                             outputScale = frame.scale,
+                            preparedFunctions = preparedFunctions,
                         )
                     } finally {
                         canvas.restore()

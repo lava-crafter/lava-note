@@ -9,6 +9,10 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,11 +25,26 @@ class MathPageStateStore(
     internal data class PageKey(val noteId: Long, val workspaceId: Long, val pageId: Long)
     private val pages = WeakHashMap<PageKey, WeakReference<PageSession>>()
     private val owner = Any()
+    private val sourceChangeEvents = MutableSharedFlow<Long>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Note ids whose math page widgets were just written with content that differs from that
+     * page's previous write in this process. Viewport-only saves rewrite the same widgets and do
+     * not appear; the first write of a page session does, since its predecessor is unknown here.
+     * Embeds on canvases of the note (other panes) are resolved from these widgets.
+     */
+    val sourceChanges: SharedFlow<Long> = sourceChangeEvents.asSharedFlow()
+
+    /** P7-B2: a note's math source changed outside widget saves (a page's coordinate system). */
+    fun notifySourceChanged(noteId: Long) {
+        sourceChangeEvents.tryEmit(noteId)
+    }
 
     class PageSession internal constructor(internal val key: PageKey, internal val owner: Any) {
         internal val revision = AtomicLong()
         internal val mutex = Mutex()
         internal var persistedRevision = 0L
+        internal var persistedWidgets: List<MathWidget>? = null
 
         fun capture(widgets: List<MathWidget>, viewport: MathPageViewportSnapshot?): MathPageStateSnapshot {
             require(viewport == null || viewport.pageId == key.pageId)
@@ -49,6 +68,10 @@ class MathPageStateStore(
             // Finish only the accepted save; cancellation still removes waiting callers.
             withContext(NonCancellable) {
                 content.saveMathWorkspaceContent(snapshot.noteId, snapshot.workspaceId, snapshot.pageId, snapshot.widgets)
+                if (writes.persistedWidgets != snapshot.widgets) {
+                    writes.persistedWidgets = snapshot.widgets
+                    sourceChangeEvents.tryEmit(snapshot.noteId)
+                }
                 snapshot.viewport?.let {
                     navigation.saveMathNavigation(snapshot.noteId, MathNavigationSnapshot(viewports = mapOf(it.pageId to it)))
                 }
