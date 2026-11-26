@@ -275,11 +275,16 @@ class NoteContentRepository internal constructor(
      */
     private class PreviewLedger {
         var captured = 0L
-        var published = 0L
         /** The first input sequence that includes the last write that marked the preview stale. */
         var staleMark = 0L
-        var lastPublished: NotePreviewGenerationResult? = null
+        /**
+         * Written only under the lock. Also read without it, by renders checking whether a newer
+         * input has already been published (then they stop early and return this).
+         */
+        @Volatile var lastPublished: PublishedPreview? = null
     }
+
+    private class PublishedPreview(val sequence: Long, val result: NotePreviewGenerationResult)
 
     /** A preview input taken under the note lock; [content] fails only the preview. */
     private class PreviewCapture(
@@ -1002,18 +1007,30 @@ class NoteContentRepository internal constructor(
         val diagnostic = com.lavacrafter.notes.performance.PreviewGenerationDiagnostics.observer
         diagnostic?.invoke(noteId, "started")
         var outcome = "cancelled"
+        val ledger = mutexFor(noteId).preview
+        // Once a newer input is published, finishing this one would only be dropped at publication:
+        // stop between steps instead (building ink, preparing functions with the plugin, drawing).
+        fun overtaken(): NotePreviewGenerationResult? =
+            ledger.lastPublished?.takeIf { it.sequence > capture.sequence }?.result
         try {
             val rendered = try {
                 // Building the ink and drawing both run without the note lock.
-                previewGenerator.render(noteId, capture.content.getOrThrow().invoke())
+                if (overtaken() != null) {
+                    NotePreviewRender.Superseded
+                } else {
+                    val content = capture.content.getOrThrow().invoke()
+                    previewGenerator.render(noteId, content) { overtaken() != null }
+                }
             } catch (error: Throwable) {
                 if (error is java.util.concurrent.CancellationException) throw error
                 NotePreviewRender.Failed(error)
             }
-            val result = if (rendered is NotePreviewRender.Failed) {
-                NotePreviewGenerationResult.Failed(rendered.cause)
-            } else {
-                mutexFor(noteId).readLocked { publishPreviewLocked(capture, rendered) }
+            val result = when (rendered) {
+                // Overtaken: the file already shows newer content, so this returns what was published
+                // for it, as publication does. That holds for a failed older render as well.
+                NotePreviewRender.Superseded -> requireNotNull(overtaken())
+                is NotePreviewRender.Failed -> overtaken() ?: NotePreviewGenerationResult.Failed(rendered.cause)
+                else -> mutexFor(noteId).readLocked { publishPreviewLocked(capture, rendered) }
             }
             outcome = if (result is NotePreviewGenerationResult.Failed) "failed" else "completed"
             if (result is NotePreviewGenerationResult.Failed) {
@@ -1029,15 +1046,14 @@ class NoteContentRepository internal constructor(
         val noteId = capture.noteId
         val ledger = mutexFor(noteId).preview
         // A newer input was published while this one rendered: the file already shows newer content.
-        if (capture.sequence < ledger.published) return requireNotNull(ledger.lastPublished)
+        ledger.lastPublished?.takeIf { it.sequence > capture.sequence }?.let { return it.result }
         // Deleted while this rendered (deleting does not take the lock): do not create the note again.
         if (!fileStore.noteDir(noteId).isDirectory) {
             return NotePreviewGenerationResult.Failed(IOException("Note files gone before the preview was published noteId=$noteId"))
         }
         val result = previewGenerator.publish(noteId, rendered)
         if (result !is NotePreviewGenerationResult.Failed) {
-            ledger.published = capture.sequence
-            ledger.lastPublished = result
+            ledger.lastPublished = PublishedPreview(capture.sequence, result)
             if (capture.sequence >= ledger.staleMark) clearPreviewStaleLocked(noteId)
         }
         return result

@@ -54,6 +54,7 @@ class NotePreviewLockTest {
     private lateinit var fileStore: NoteContentFileStore
     private lateinit var repository: NoteContentRepository
     private val painter = GatedPainter()
+    private lateinit var preparer: GatedPreparer
     private val branch = DEFAULT_NOTE_BRANCH_ID
     private var noteId = 0L
     private lateinit var firstPage: PageContentData
@@ -62,8 +63,9 @@ class NotePreviewLockTest {
     fun setUp() = runBlocking {
         context = RuntimeEnvironment.getApplication()
         fileStore = NoteContentFileStore(context)
+        preparer = GatedPreparer(com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepareViewport)
         repository = NoteContentRepository(context, StrokeManager(), null) { store ->
-            NotePreviewGenerator(context, store, painter) { MathRenderConfig.Default }
+            NotePreviewGenerator(context, store, painter, preparer::prepare) { MathRenderConfig.Default }
         }
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
@@ -75,6 +77,7 @@ class NotePreviewLockTest {
     @After
     fun tearDown() {
         painter.releaseAll()
+        preparer.releaseAll()
         fileStore.deleteNoteFiles(noteId)
     }
 
@@ -118,6 +121,22 @@ class NotePreviewLockTest {
 
         assertEquals("the database follows the file", NotePreviewGenerationResult.Empty, older.await())
         assertFalse(fileStore.previewFile(noteId).exists())
+    }
+
+    /** Overtaken before it draws, an older preview stops there and returns what was published. */
+    @Test
+    fun anOlderPreviewOvertakenBeforeItDrawsStopsWithoutDrawing() = runBlocking {
+        preparer.hold(1L)
+        val older = async(Dispatchers.Default) { repository.refreshPreview(noteId, branch) }
+        preparer.awaitPreparing(1L)
+        val drawsBefore = painter.draws(1L)
+        val newer = withContext(Dispatchers.Default) { repository.saveMathWidgets(noteId, branch, 0, listOf(widget(2L))) }
+        assertTrue(newer is NotePreviewGenerationResult.Generated)
+        preparer.release(1L)
+
+        assertEquals(newer, older.await())
+        assertEquals("the older input is never drawn", drawsBefore, painter.draws(1L))
+        assertEquals(colorFor(2L), previewColor())
     }
 
     @Test
@@ -223,9 +242,41 @@ class NotePreviewLockTest {
         return bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
     }
 
+    /** Holds function preparation (the plugin call) for chosen widget IDs, then delegates. */
+    private class GatedPreparer(
+        private val delegate: suspend (List<MathWidget>, RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions,
+    ) {
+        private val holds = ConcurrentHashMap<Long, CountDownLatch>()
+        private val preparing = ConcurrentHashMap<Long, CountDownLatch>()
+
+        fun hold(widgetId: Long) {
+            holds[widgetId] = CountDownLatch(1)
+            preparing[widgetId] = CountDownLatch(1)
+        }
+
+        fun awaitPreparing(widgetId: Long) =
+            check(requireNotNull(preparing[widgetId]).await(5, TimeUnit.SECONDS)) { "widget $widgetId never prepared" }
+
+        fun release(widgetId: Long) {
+            holds.remove(widgetId)?.countDown()
+        }
+
+        fun releaseAll() = holds.keys.toList().forEach(::release)
+
+        suspend fun prepare(widgets: List<MathWidget>, viewport: RectF, zoom: Float): com.lavacrafter.notes.math.MathPreparedFunctions {
+            val id = widgets.firstOrNull()?.id ?: 0L
+            preparing[id]?.countDown()
+            holds[id]?.await(10, TimeUnit.SECONDS)
+            return delegate(widgets, viewport, zoom)
+        }
+    }
+
     private class GatedPainter : NotePreviewPagePainter {
         private val holds = ConcurrentHashMap<Long, CountDownLatch>()
         private val drawing = ConcurrentHashMap<Long, CountDownLatch>()
+        private val drawCounts = ConcurrentHashMap<Long, AtomicInteger>()
+
+        fun draws(widgetId: Long): Int = drawCounts[widgetId]?.get() ?: 0
 
         fun hold(widgetId: Long) {
             holds[widgetId] = CountDownLatch(1)
@@ -258,6 +309,7 @@ class NotePreviewLockTest {
             preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
         ): PdfBackgroundRenderStatus {
             val id = mathWidgets.firstOrNull()?.id ?: 0L
+            drawCounts.getOrPut(id) { AtomicInteger() }.incrementAndGet()
             canvas.drawColor(colorFor(id))
             drawing[id]?.countDown()
             holds[id]?.await(10, TimeUnit.SECONDS)

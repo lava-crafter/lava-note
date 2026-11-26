@@ -40,6 +40,8 @@ internal sealed interface NotePreviewRender {
     class Pixels(val png: ByteArray) : NotePreviewRender
     data object Empty : NotePreviewRender
     class Failed(val cause: Throwable) : NotePreviewRender
+    /** Stopped because a newer preview was published meanwhile; never published. */
+    data object Superseded : NotePreviewRender
 }
 
 sealed interface NotePreviewGenerationResult {
@@ -70,8 +72,16 @@ internal class NotePreviewGenerator(
         return publish(noteId, rendered)
     }
 
-    /** Draws [content]'s first page and encodes it as PNG. Writes nothing. */
-    suspend fun render(noteId: Long, content: NotePreviewContent): NotePreviewRender {
+    /**
+     * Draws [content]'s first page and encodes it as PNG. Writes nothing. [superseded] is asked
+     * before each costly step (preparing functions, drawing, encoding); once it answers true the
+     * render stops with [NotePreviewRender.Superseded].
+     */
+    suspend fun render(
+        noteId: Long,
+        content: NotePreviewContent,
+        superseded: () -> Boolean = { false },
+    ): NotePreviewRender {
         val generationContext = currentCoroutineContext()
         generationContext.ensureActive()
         val mathWidgets = com.lavacrafter.notes.math.snapshotMathRenderWidgets(content.mathWidgets)
@@ -85,6 +95,7 @@ internal class NotePreviewGenerator(
         if (!hasEligibleFirstPageContent(content.copy(mathWidgets = mathWidgets), firstPage)) {
             return NotePreviewRender.Empty
         }
+        if (superseded()) return NotePreviewRender.Superseded
 
         val preparedFunctions = try {
             prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.pageId, firstPage.index, pageLayout.pageRect(firstPage)), pageLayout.pageRect(firstPage), 1f)
@@ -93,6 +104,7 @@ internal class NotePreviewGenerator(
             return NotePreviewRender.Failed(error)
         }
         generationContext.ensureActive()
+        if (superseded()) return NotePreviewRender.Superseded
 
         val bitmap = try {
             Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
@@ -140,6 +152,7 @@ internal class NotePreviewGenerator(
                     )
                 }
                 generationContext.ensureActive()
+                if (superseded()) return NotePreviewRender.Superseded
                 try {
                     val png = java.io.ByteArrayOutputStream()
                     if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, png)) {
@@ -163,6 +176,7 @@ internal class NotePreviewGenerator(
     /** Writes [render] to the note's preview file, or deletes the file for [NotePreviewRender.Empty]. */
     fun publish(noteId: Long, render: NotePreviewRender): NotePreviewGenerationResult = when (render) {
         is NotePreviewRender.Failed -> NotePreviewGenerationResult.Failed(render.cause)
+        NotePreviewRender.Superseded -> throw IllegalArgumentException("A superseded render is never published")
         NotePreviewRender.Empty -> emptyPreview(noteId)
         is NotePreviewRender.Pixels -> {
             val previewFile = fileStore.previewFile(noteId)
