@@ -14,6 +14,10 @@ Each argument is one step, run in order:
     @install-plugin=<apk>                 install another build of it (an A/B baseline)
     :group           a named list of steps (see GROUPS)
 
+With --trace <perfetto text config>, every test step runs inside its own perfetto session (started just
+before the step, stopped with SIGINT right after it) and the trace lands in <Step>/trace.pftrace. The
+config needs `write_into_file: true`; tools/device-test/perfetto-pr8-contention.txtpb is one.
+
 Each test step runs on its own, under a time limit, with the device kept awake in portrait and
 its settings restored afterwards (the plugin is reinstalled if a run removed it). Per test step,
 the artifacts directory gets:
@@ -30,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -183,6 +188,49 @@ def install(adb: str, serial: str) -> None:
             raise RuntimeError(f"install {apk.name} failed:\n{result.stdout}{result.stderr}")
 
 
+TRACE_DIR = "/data/misc/perfetto-traces"
+
+
+def adb_with_input(adb: str, serial: str, *args: str, text_input: str, timeout: float) -> subprocess.CompletedProcess:
+    """runner.command with stdin (perfetto reads its config there); same Release guard."""
+    runner.require_not_release([adb, "-s", serial, *args])
+    return subprocess.run([adb, "-s", serial, *args], input=text_input, capture_output=True, text=True,
+                          timeout=timeout, check=False, cwd=runner.ROOT)
+
+
+def start_trace(adb: str, serial: str, config: str, name: str) -> tuple[int, str]:
+    """One background perfetto session writing to TRACE_DIR/<name>.pftrace; returns (pid, device path)."""
+    path = f"{TRACE_DIR}/{name}.pftrace"
+    result = adb_with_input(adb, serial, "shell", "perfetto", "--background-wait", "--txt", "-c", "-", "-o", path,
+                            text_input=config, timeout=30)
+    pid = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    if result.returncode != 0 or not pid.isdigit():
+        raise RuntimeError(f"perfetto did not start: {(result.stdout + result.stderr)[-400:]}")
+    return int(pid), path
+
+
+def stop_trace(adb: str, serial: str, pid: int, path: str, local: Path) -> str:
+    """SIGINT our own session (only if its cmdline names our file), wait for it, pull, check, remove."""
+    alive = lambda: runner.command(adb, serial, "shell", "ls", f"/proc/{pid}", check=False, timeout=10).returncode == 0
+    if alive():
+        cmdline = runner.command(adb, serial, "shell", "cat", f"/proc/{pid}/cmdline", check=False, timeout=10).stdout
+        if path not in cmdline.replace("\x00", " "):
+            raise RuntimeError(f"pid {pid} is not our perfetto session; not signalling it")
+        runner.command(adb, serial, "shell", "kill", "-2", str(pid), check=True, timeout=10)
+        deadline = time.monotonic() + 60
+        while alive():
+            if time.monotonic() > deadline:
+                raise TimeoutError("perfetto did not stop within 60 s of SIGINT")
+            time.sleep(0.5)
+    runner.command(adb, serial, "pull", path, str(local), check=True, timeout=600)
+    remote = runner.command(adb, serial, "shell", "sha256sum", path, check=True, timeout=60).stdout.split()[0]
+    digest = hashlib.sha256(local.read_bytes()).hexdigest()
+    if digest != remote:
+        raise RuntimeError("pulled trace differs from the device file")
+    runner.command(adb, serial, "shell", "rm", path, check=False, timeout=30)
+    return digest
+
+
 def collect(action, fallback):
     try:
         return action()
@@ -250,6 +298,7 @@ def main() -> int:
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting and send no wake key (some remote device labs drop the device on svc power)")
+    parser.add_argument("--trace", type=Path, help="perfetto text config; each test step is traced into <Step>/trace.pftrace")
     args = parser.parse_args()
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -261,6 +310,9 @@ def main() -> int:
         latest.symlink_to(root.name)
 
     steps = expand(args.steps)
+    trace_config = args.trace.read_text(encoding="utf-8") if args.trace else None
+    if trace_config is not None and "write_into_file: true" not in trace_config:
+        raise SystemExit(f"{args.trace}: the config needs write_into_file: true (the session runs in the background)")
     adb, serial = args.adb, args.serial or default_serial(args.adb)
     if not args.no_build and not args.no_install:
         build(plugin="@install-plugin" in steps)
@@ -292,7 +344,22 @@ def main() -> int:
             else:
                 test = step.removeprefix("!")
                 name = f"{index:02d}-" + test.rsplit(".", 1)[-1].replace("#", "-")
+                trace, trace_error = None, None
+                if trace_config is not None:
+                    try:
+                        trace = start_trace(adb, serial, trace_config, f"run-e2e-{stamp}-{index:02d}")
+                    except (RuntimeError, subprocess.TimeoutExpired) as error:
+                        trace_error = f"start: {error}"
                 result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout, expect_death=step.startswith("!"))
+                if trace is not None:
+                    try:
+                        result["traceSha256"] = stop_trace(adb, serial, *trace, root / name / "trace.pftrace")
+                        result["files"].append("trace.pftrace")
+                    except (RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
+                        trace_error = f"stop: {error}"
+                if trace_error is not None:
+                    result["traceError"] = trace_error
+                    print(f"  trace not recorded ({trace_error})", flush=True)
             results.append(result)
             print(f"{'PASS' if result['passed'] else 'FAIL'} {name} ({result['seconds']}s)", flush=True)
             if not result["passed"]:

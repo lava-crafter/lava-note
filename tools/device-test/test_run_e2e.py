@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import subprocess
 import unittest
 
 spec = importlib.util.spec_from_file_location("run_e2e", Path(__file__).with_name("run_e2e.py"))
@@ -43,6 +44,33 @@ class RunE2eTest(unittest.TestCase):
         passed, summary = run_e2e.summarize("INSTRUMENTATION_FAILED: com.x.test/Runner\n")
         self.assertFalse(passed)
         self.assertIn("INSTRUMENTATION_FAILED", summary)
+
+    def test_stop_trace_refuses_a_process_that_is_not_our_session(self):
+        calls = []
+
+        def command(adb, serial, *args, check=True, timeout=None):
+            calls.append(args)
+            out = {"ls": "", "cat": "/system/bin/perfetto\x00-o\x00/data/misc/perfetto-traces/someone-else.pftrace"}
+            return subprocess.CompletedProcess(args, 0, stdout=out.get(args[1], ""), stderr="")
+
+        original = run_e2e.runner.command
+        run_e2e.runner.command = command
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.stop_trace("adb", "s", 42, "/data/misc/perfetto-traces/ours.pftrace", Path("/nonexistent"))
+        finally:
+            run_e2e.runner.command = original
+        self.assertNotIn(("shell", "kill", "-2", "42"), calls)
+
+    def test_start_trace_needs_a_pid_from_perfetto(self):
+        original = run_e2e.adb_with_input
+        run_e2e.adb_with_input = lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="bad config")
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.start_trace("adb", "s", "duration_ms: 1", "x")
+        finally:
+            run_e2e.adb_with_input = original
+
 
 
 if __name__ == "__main__":
