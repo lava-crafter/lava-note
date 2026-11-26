@@ -3694,6 +3694,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    parser.add_argument("--no-device-settings", action="store_true",
+                        help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
@@ -3809,7 +3811,7 @@ def main() -> int:
             install_apks(args.adb, serial, include_test_apk=False)
         else:
             install_debug_apks(args.adb, serial)
-        prepare_device(
+        if not getattr(args, "no_device_settings", False): prepare_device(
             args.adb,
             serial,
             keep_screen_awake=args.suite in {"pdf-performance", "tasks-phase8", "task-draft-recovery", *PROFILE_SUITES},
@@ -4023,7 +4025,11 @@ def main() -> int:
             except Exception as error:
                 note_error("debug log tag artifact", error)
 
-        if settings_snapshot_complete:
+        if settings_snapshot_complete and getattr(args, "no_device_settings", False):
+            # Nothing was changed, so nothing is restored.
+            device_settings_restored = True
+            restored_device_settings.update({name: True for name in DEVICE_SETTING_NAMES})
+        elif settings_snapshot_complete:
             try:
                 device_settings_restored = restore_device_settings(
                     args.adb,
