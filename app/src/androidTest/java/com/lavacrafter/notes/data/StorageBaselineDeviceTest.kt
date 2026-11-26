@@ -457,7 +457,8 @@ class StorageBaselineDeviceTest {
                 previewOperations = repository,
             )
             val librarySource = pdf(20)
-            val libraryNotes = List(3) { System.nanoTime() and Long.MAX_VALUE }.onEach { noteIds += it }
+            // Offset by index: three nanoTime() calls in a row can return the same value on some devices.
+            val libraryNotes = List(3) { index -> (System.nanoTime() + index) and Long.MAX_VALUE }.onEach { noteIds += it }
             // As LibraryRepository.createNote does before the import: one blank page 0 (outside the timing).
             libraryNotes.forEach { PageMetadataStore(fileStore).initializeNote(it, NotePageDefaults()) }
             measure("library-import-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
