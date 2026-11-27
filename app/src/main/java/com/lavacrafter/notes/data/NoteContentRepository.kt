@@ -192,59 +192,117 @@ class NoteContentRepository internal constructor(
 
         val writeGeneration: Long get() = writes.get()
 
+        /**
+         * Diagnostics only (#141 PR8 §20): whether a holder that took the lock with [withLock] or
+         * [withLockWritingIf] holds it now, and how many such holders there have been. With them a read
+         * can tell whether it waited only behind other reads, the wait a read/write lock would remove.
+         * Kept only while a probe or a profile measurement runs.
+         */
+        @Volatile var exclusiveHeld = false
+        val exclusiveEntries = AtomicLong()
+
+        fun diagnosing(probe: NoteLockObserver?): Boolean = probe != null || CanvasPerformanceMetrics.measurement != null
+
         suspend inline fun <T> withLock(block: () -> T): T {
             val probe = NoteLockProbe.observer
+            val diagnose = diagnosing(probe)
             val requested = if (probe != null) System.nanoTime() else 0L
             return mutex.withLock {
                 val acquired = if (probe != null) System.nanoTime() else 0L
+                if (diagnose) enterExclusive()
                 try {
                     block()
                 } finally {
                     traceWrite(writes.incrementAndGet())
                     if (probe != null) reportHold(probe, NoteLockMode.WRITE, requested, acquired)
+                    if (diagnose) exclusiveHeld = false
                 }
             }
         }
 
         suspend inline fun <T> readLocked(block: () -> T): T {
             val probe = NoteLockProbe.observer
-            val requested = if (probe != null) System.nanoTime() else 0L
-            return mutex.withLock {
-                val acquired = if (probe != null) System.nanoTime() else 0L
-                try {
-                    block()
-                } finally {
-                    if (probe != null) reportHold(probe, NoteLockMode.READ, requested, acquired)
+            val diagnose = diagnosing(probe)
+            val requested = if (diagnose) System.nanoTime() else 0L
+            val exclusiveBefore = if (diagnose) exclusiveEntries.get() else 0L
+            val exclusiveAtRequest = diagnose && exclusiveHeld
+            var waited = 0L
+            var onlyReads = false
+            try {
+                return mutex.withLock {
+                    val acquired = if (diagnose) System.nanoTime() else 0L
+                    waited = acquired - requested
+                    // No exclusive holder at the request and none since: all this read waited behind were reads.
+                    onlyReads = diagnose && !exclusiveAtRequest && exclusiveEntries.get() == exclusiveBefore
+                    try {
+                        block()
+                    } finally {
+                        if (probe != null) reportHold(probe, NoteLockMode.READ, requested, acquired, onlyReads)
+                    }
                 }
+            } finally {
+                // After the release, so the log line is not part of the hold.
+                if (diagnose) traceRead(waited, onlyReads)
             }
         }
 
         /** For a holder that knows whether it wrote; one that throws still counts as a write. */
         suspend inline fun <T> withLockWritingIf(wrote: (T) -> Boolean, block: () -> T): T {
             val probe = NoteLockProbe.observer
+            val diagnose = diagnosing(probe)
             val requested = if (probe != null) System.nanoTime() else 0L
             return mutex.withLock {
                 val acquired = if (probe != null) System.nanoTime() else 0L
-                val result = try {
-                    block()
-                } catch (failure: Throwable) {
-                    traceWrite(writes.incrementAndGet())
-                    if (probe != null) reportHold(probe, NoteLockMode.WRITE, requested, acquired)
-                    throw failure
+                if (diagnose) enterExclusive()
+                try {
+                    val result = try {
+                        block()
+                    } catch (failure: Throwable) {
+                        traceWrite(writes.incrementAndGet())
+                        if (probe != null) reportHold(probe, NoteLockMode.WRITE, requested, acquired)
+                        throw failure
+                    }
+                    val written = wrote(result)
+                    if (written) traceWrite(writes.incrementAndGet())
+                    if (probe != null) reportHold(probe, if (written) NoteLockMode.WRITE else NoteLockMode.READ, requested, acquired)
+                    result
+                } finally {
+                    if (diagnose) exclusiveHeld = false
                 }
-                val written = wrote(result)
-                if (written) traceWrite(writes.incrementAndGet())
-                if (probe != null) reportHold(probe, if (written) NoteLockMode.WRITE else NoteLockMode.READ, requested, acquired)
-                result
             }
         }
 
+        fun enterExclusive() {
+            exclusiveEntries.incrementAndGet()
+            exclusiveHeld = true
+        }
+
         /** #141 PR8: called before the mutex is released, so the hold ends a little early. */
-        fun reportHold(probe: NoteLockObserver, mode: NoteLockMode, requestedNanos: Long, acquiredNanos: Long) {
+        fun reportHold(
+            probe: NoteLockObserver,
+            mode: NoteLockMode,
+            requestedNanos: Long,
+            acquiredNanos: Long,
+            waitedOnlyBehindReads: Boolean = false,
+        ) {
             val released = System.nanoTime()
             probe.onReleased(
-                NoteLockHold(noteId, NoteLockProbe.holder(), mode, acquiredNanos - requestedNanos, released - acquiredNanos),
+                NoteLockHold(
+                    noteId, NoteLockProbe.holder(), mode, acquiredNanos - requestedNanos, released - acquiredNanos,
+                    waitedOnlyBehindReads,
+                ),
             )
+        }
+
+        /**
+         * Profile measurement only (#141 PR8 §20), after the release: every [readLocked] with its wait,
+         * and whether it waited only behind other reads. tools/device-test/count_read_on_read_waits.py counts them.
+         */
+        fun traceRead(waitNanos: Long, onlyReads: Boolean) {
+            if (CanvasPerformanceMetrics.measurement == null) return
+            // The holder is named from the stack only for a read that waited at least 0.1 ms.
+            val holder = if (waitNanos >= 100_000L) NoteLockProbe.holder() else "-"
+            android.util.Log.d("NoteLockRead", "noteId=$noteId holder=$holder waitUs=${waitNanos / 1000} onlyReads=$onlyReads")
         }
 
         /** For a write that cannot take the lock, such as deleting the note's files. */

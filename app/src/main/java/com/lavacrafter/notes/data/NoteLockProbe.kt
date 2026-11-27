@@ -41,6 +41,11 @@ internal data class NoteLockHold(
     val waitNanos: Long,
     /** From getting the lock to releasing it. */
     val holdNanos: Long,
+    /**
+     * A [NoteLockMode.READ] taken with `readLocked` whose whole wait was behind other `readLocked`
+     * holders: the wait a read/write lock would have removed (#141 PR8 §20). False otherwise.
+     */
+    val waitedOnlyBehindReads: Boolean = false,
 )
 
 internal fun interface NoteLockObserver {

@@ -4,10 +4,16 @@ import android.content.Context
 import com.lavacrafter.notes.manager.StrokeManager
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -74,6 +80,62 @@ class NoteLockProbeTest {
         repository.setActiveNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID)
 
         assertEquals(listOf("setActiveNoteBranch" to NoteLockMode.READ), holds.map { it.holder to it.mode })
+    }
+
+    @Test
+    fun aReadQueuedOnlyBehindAReadIsMarked() = runBlocking {
+        val second = waitBehind(first = { repository.readFrozenNoteFiles(noteId) { } }, queued = listOf { repository.readFrozenNoteFiles(noteId) { } })
+        assertEquals(NoteLockMode.READ, second.mode)
+        assertTrue(second.waitNanos > 0L)
+        assertTrue(second.waitedOnlyBehindReads)
+    }
+
+    @Test
+    fun aReadQueuedBehindAWriteIsNotMarked() = runBlocking {
+        val second = waitBehind(first = { repository.appendClear(noteId, DEFAULT_NOTE_BRANCH_ID) }, queued = listOf { repository.readFrozenNoteFiles(noteId) { } })
+        assertEquals(NoteLockMode.READ, second.mode)
+        assertFalse(second.waitedOnlyBehindReads)
+    }
+
+    @Test
+    fun aReadWithAWriteQueuedAheadOfItIsNotMarked() = runBlocking {
+        // A read holds the lock; a write queues, then a read: the read waits behind the write too.
+        val last = waitBehind(
+            first = { repository.readFrozenNoteFiles(noteId) { } },
+            queued = listOf({ repository.appendClear(noteId, DEFAULT_NOTE_BRANCH_ID) }, { repository.readFrozenNoteFiles(noteId) { } }),
+        )
+        assertEquals(NoteLockMode.READ, last.mode)
+        assertFalse(last.waitedOnlyBehindReads)
+    }
+
+    /**
+     * Holds the lock with [first] (its probe callback runs before the release and blocks), queues
+     * [queued] in order, lets [first] go, and returns the hold of the last queued holder.
+     */
+    private suspend fun waitBehind(first: suspend () -> Unit, queued: List<suspend () -> Unit>): NoteLockHold {
+        repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val blocked = AtomicBoolean(false)
+        NoteLockProbe.observer = NoteLockObserver { hold ->
+            holds.add(hold)
+            if (blocked.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        }
+        return kotlinx.coroutines.coroutineScope {
+            val holder = async(Dispatchers.IO) { first() }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            val waiters = queued.map { action ->
+                async(Dispatchers.IO) { action() }.also { Thread.sleep(200) } // queued in this order
+            }
+            release.countDown()
+            holder.await()
+            waiters.forEach { it.await() }
+            assertEquals(queued.size + 1, holds.size)
+            holds.last()
+        }
     }
 
     @Test
