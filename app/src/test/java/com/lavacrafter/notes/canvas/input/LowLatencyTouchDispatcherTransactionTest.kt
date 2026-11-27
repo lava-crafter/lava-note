@@ -13,6 +13,7 @@ import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.ink.InkInputBackend
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.model.ToolType
 import org.junit.Assert.assertEquals
@@ -402,6 +403,85 @@ class LowLatencyTouchDispatcherTransactionTest {
         assertFalse(fixture.navigation.interactionCallbackActive)
     }
 
+    /**
+     * PR #162 review: a pen that leaves the page while erasing and comes back somewhere else does not erase along the
+     * straight line between where it left and where it returned. Its MOVEs off the page are dropped, so the first one
+     * back sweeps only its own point.
+     */
+    @Test
+    fun anEraserThatLeavesThePageDoesNotSweepAcrossTheGapWhenItReturns() {
+        val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val inputState = StrokeInputState(uiState)
+        val sweeps = mutableListOf<Pair<Offset, Offset>>()
+        val brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 1f)
+        val dispatcher = LowLatencyTouchDispatcher(
+            state = inputState,
+            isSamsungSpenLike = { false },
+            environment = CanvasInputEnvironment(
+                viewportTransformProvider = { CanvasViewportTransform(scale = 1f, offsetX = 0f, offsetY = 0f) },
+                pageGeometryResolver = PageGeometryResolver(
+                    pageLayoutProvider = { null },
+                    currentDocumentHeightPxProvider = { null },
+                    canvasConfigProvider = { CanvasConfig(format = CanvasFormat.A4) },
+                    currentScaleProvider = { 1f },
+                    currentBrushProvider = { brush },
+                ),
+                currentStrokeUnitLengthCm = { 0.01f },
+                selectedToolType = { ToolType.ERASER },
+                palmRejectionEnabled = { true },
+            ),
+            touchNavigationController = TouchNavigationController(
+                state = inputState,
+                configuration = TouchNavigationConfiguration(touchSlopPx = 8f, minimumFlingVelocityPxPerSecond = 0f),
+            ),
+            stylusPresent = { true },
+            onApplyTouchNavigationGesture = { error("a stylus eraser does not navigate") },
+            cancelViewportFling = {},
+            beginSpeculativeViewportTransactionCallback = {},
+            commitSpeculativeViewportTransactionCallback = {},
+            rollbackSpeculativeViewportTransactionCallback = {},
+            onTouchNavigationInteractionStart = {},
+            onTouchNavigationInteractionEnd = {},
+            canStartViewportFling = { false },
+            startViewportFling = { _, _ -> },
+            onRealtimeInkInputActivity = {},
+            strokeInputController = noOpStrokeInputController(uiState),
+            eraserController = CanvasEraserController(
+                state = inputState,
+                eraseStrokesAlong = { from, to, _, _ -> sweeps += from to to; emptyList() },
+                eraserSizeProvider = { 1f },
+                historyRedrawScheduler = NoOpHistoryRedrawScheduler,
+                currentBranchIdProvider = { "main" },
+                persistRemovedStrokeIds = { _, _ -> },
+            ),
+        )
+        val inkView = allocateWithoutConstructor(InProgressStrokesView::class.java)
+        fun pen(time: Long, action: Int, x: Float, y: Float) {
+            val event = motionEvent(time, action, floatArrayOf(x), floatArrayOf(y), toolType = MotionEvent.TOOL_TYPE_STYLUS,
+                source = InputDevice.SOURCE_STYLUS)
+            try { dispatcher.onTouch(inkView, event) } finally { event.recycle() }
+        }
+
+        // The A4 page is 794 wide; its input area reaches 24 past each edge.
+        pen(0, MotionEvent.ACTION_DOWN, 700f, 100f)
+        pen(8, MotionEvent.ACTION_MOVE, 780f, 100f)
+        pen(16, MotionEvent.ACTION_MOVE, 900f, 100f)
+        pen(24, MotionEvent.ACTION_MOVE, 900f, 600f)
+        pen(32, MotionEvent.ACTION_MOVE, 780f, 600f)
+        pen(40, MotionEvent.ACTION_MOVE, 760f, 610f)
+        pen(48, MotionEvent.ACTION_UP, 760f, 610f)
+
+        assertEquals(
+            listOf(
+                Offset(700f, 100f) to Offset(700f, 100f),
+                Offset(700f, 100f) to Offset(780f, 100f),
+                Offset(780f, 600f) to Offset(780f, 600f),
+                Offset(780f, 600f) to Offset(760f, 610f),
+            ),
+            sweeps,
+        )
+    }
+
     private fun fixture(palmConfirmationTimeMs: Long = 0L, twoFingerOnly: Boolean = false): Fixture {
         val uiState = CanvasUiState(initialSavedCanvasPageHeight = null)
         val inputState = StrokeInputState(uiState)
@@ -513,7 +593,7 @@ class LowLatencyTouchDispatcherTransactionTest {
     private fun noOpEraserController(inputState: StrokeInputState): CanvasEraserController {
         return CanvasEraserController(
             state = inputState,
-            eraseStrokesAt = { _, _, _, _ -> emptyList() },
+            eraseStrokesAlong = { _, _, _, _ -> emptyList() },
             eraserSizeProvider = { 1f },
             historyRedrawScheduler = NoOpHistoryRedrawScheduler,
             currentBranchIdProvider = { "main" },
@@ -559,11 +639,13 @@ class LowLatencyTouchDispatcherTransactionTest {
         flags: Int = 0,
         touchMajors: FloatArray = FloatArray(xs.size),
         sizes: FloatArray = FloatArray(xs.size) { 0.1f },
+        toolType: Int = MotionEvent.TOOL_TYPE_FINGER,
+        source: Int = InputDevice.SOURCE_TOUCHSCREEN,
     ): MotionEvent {
         val pointerProperties = Array(xs.size) { index ->
             MotionEvent.PointerProperties().apply {
                 id = index
-                toolType = MotionEvent.TOOL_TYPE_FINGER
+                this.toolType = toolType
             }
         }
         val pointerCoords = Array(xs.size) { index ->
@@ -593,7 +675,7 @@ class LowLatencyTouchDispatcherTransactionTest {
             1f,
             0,
             0,
-            InputDevice.SOURCE_TOUCHSCREEN,
+            source,
             flags,
         )
     }

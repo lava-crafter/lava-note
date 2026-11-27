@@ -27,7 +27,8 @@ import com.lavacrafter.notes.performance.MeasurementTrace
 
 internal class CanvasEraserController(
     private val state: StrokeInputState,
-    private val eraseStrokesAt: (Float, Float, Float, Int) -> List<Stroke>,
+    /** Erases what lies within the radius of the segment from the first point to the second, on the page. */
+    private val eraseStrokesAlong: (from: Offset, to: Offset, radius: Float, pageIndex: Int) -> List<Stroke>,
     private val eraserSizeProvider: () -> Float,
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBranchIdProvider: () -> String,
@@ -37,6 +38,9 @@ internal class CanvasEraserController(
     private val onEraseGestureStarted: () -> Unit = {},
     private val onEraseGestureEnded: () -> Unit = {},
 ) {
+    /** The last point hit-tested in this gesture; the next MOVE sweeps from it (Phase 10 W4). */
+    private var lastSweepPoint: Offset? = null
+
     fun handleDown(
         pointerId: Int,
         eventToDocumentMatrix: Matrix,
@@ -51,12 +55,13 @@ internal class CanvasEraserController(
         state.activeStrokePageBounds = RectF(pageGeometry.visualPageRect)
         state.activeStrokeInputBounds = RectF(pageGeometry.inputAcceptRect)
         updateCursor(documentPoint)
+        lastSweepPoint = documentPoint
         onEraseGestureStarted()
         val removedStrokes = MeasurementTrace.section("p8c:eraser-down") {
             MeasurementTrace.section("p8b:eraser-hit-test") {
-                eraseStrokesAt(
-                    documentPoint.x,
-                    documentPoint.y,
+                eraseStrokesAlong(
+                    documentPoint,
+                    documentPoint,
                     EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
                     pageGeometry.pageIndex,
                 )
@@ -72,11 +77,13 @@ internal class CanvasEraserController(
         documentPoint: Offset,
     ): Boolean {
         updateCursor(documentPoint)
+        val from = lastSweepPoint ?: documentPoint
+        lastSweepPoint = documentPoint
         val removedStrokes = MeasurementTrace.section("p8c:eraser-move") {
             MeasurementTrace.section("p8b:eraser-hit-test") {
-                eraseStrokesAt(
-                    documentPoint.x,
-                    documentPoint.y,
+                eraseStrokesAlong(
+                    from,
+                    documentPoint,
                     EraserRadius.documentRadius(eraserSizeProvider(), currentScale),
                     eraserPageIndex,
                 )
@@ -84,6 +91,14 @@ internal class CanvasEraserController(
         }
         handleRemovedStrokes(removedStrokes)
         return true
+    }
+
+    /**
+     * A MOVE outside the page's input area was dropped. The next accepted MOVE hit-tests only its own point: sweeping
+     * from the last point before the pen left would erase along a line it never crossed (PR #162 review).
+     */
+    fun breakSweep() {
+        lastSweepPoint = null
     }
 
     fun handleUpOrCancel() {
@@ -102,6 +117,7 @@ internal class CanvasEraserController(
     }
 
     private fun clearActiveEraserState() {
+        lastSweepPoint = null
         state.activePointerId = -1
         state.activeStrokePageIndex = null
         state.activeStrokePageBounds = null

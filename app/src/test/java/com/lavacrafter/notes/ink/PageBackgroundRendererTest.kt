@@ -291,6 +291,79 @@ class PageBackgroundRendererTest {
         }
     }
 
+    /**
+     * Phase 10 W3: while the pen writes (REALTIME_INK) the PDF layer asks for no new visible HIGH, and since Phase 9
+     * there is no BASE under it, so an area the viewport passively scrolls into while writing stays paper until the
+     * pen has been up for the realtime window. Already shown tiles must not cost new raster work while writing.
+     */
+    @Test
+    fun writingAfterAPassiveScrollRastersOnlyTheNewlyExposedArea() {
+        val context = RuntimeEnvironment.getApplication()
+        val root = File(context.cacheDir, "pdf-realtime-exposed").apply { deleteRecursively(); mkdirs() }
+        val store = NoteContentFileStore(context, root)
+        File(store.noteDir(7L), "pdf/source.pdf").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        val rastered = java.util.Collections.synchronizedList(mutableListOf<PdfRasterRequest>())
+        val coordinator = PdfRenderCoordinator(
+            rasterizer = object : PdfRasterizer {
+                override fun rasterize(request: PdfRasterRequest, isCanceled: () -> Boolean): PdfBackendRenderResult {
+                    rastered += request
+                    return PdfBackendRenderResult.Success(Bitmap.createBitmap(request.widthPx, request.heightPx, Bitmap.Config.ARGB_8888))
+                }
+            },
+            highCacheBytes = 64L * 1024L * 1024L,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val renderer = PageBackgroundRenderer(context) { _, _ -> coordinator }
+        val identity = PdfPageIdentity(7L, "pdf/source.pdf", 0)
+        val layout = com.lavacrafter.notes.model.PageLayout.build(
+            pageContents = listOf(PageContentData(pageIndex = 0, type = PageContentType.PDF,
+                sourcePath = "pdf/source.pdf", sourcePageWidth = 612f, sourcePageHeight = 792f)),
+            defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f,
+        )
+        val settled = InkHistoryRenderState(
+            drawingData = null, hiddenStrokeIds = emptySet(),
+            canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(600, 600),
+            pageLayout = layout, pageGapPx = 0f,
+            viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(2f, 0f, 0f),
+            renderScaleBucket = 2f, viewportRect = RectF(0f, 0f, 300f, 300f), stableRenderScale = 2f,
+            rasterTargetScale = 2f, contentRevision = 1L, noteId = 7L, activeBranchId = "main",
+            noteContentFileStore = store, pageBackgroundRenderer = renderer,
+        )
+        val realtime = com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
+            state = PdfViewportMotionState.REALTIME_INK)
+        fun waitCached(keys: Set<com.lavacrafter.notes.ink.pdf.PdfHighTileKey>): Boolean {
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadline) {
+                if (keys.all { coordinator.getHigh(it) != null }) return true
+                Thread.sleep(10L)
+            }
+            return false
+        }
+        try {
+            renderer.scheduleViewport(settled)
+            val shown = coordinator.visibleHighKeys(identity)
+            assertTrue(shown.isNotEmpty() && waitCached(shown))
+            val rasteredBefore = rastered.size
+
+            // Writing without moving: nothing new to raster.
+            renderer.scheduleViewport(settled.copy(viewportGeneration = 1L, pdfMotion = realtime))
+            Thread.sleep(50L)
+            assertEquals("writing in place rasters nothing", 0, rastered.size - rasteredBefore)
+
+            // The viewport moves 480 units down (past the guard ring) while the pen is still writing.
+            renderer.scheduleViewport(settled.copy(viewportGeneration = 2L, viewportRect = RectF(0f, 480f, 300f, 780f),
+                viewportTransform = com.lavacrafter.notes.model.CanvasViewportTransform(2f, 0f, -960f), pdfMotion = realtime))
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (rastered.size == rasteredBefore && System.currentTimeMillis() < deadline) Thread.sleep(10L)
+            val newlyRastered = rastered.drop(rasteredBefore).map { it.key }
+            assertTrue("the newly exposed area is rastered while writing", newlyRastered.isNotEmpty())
+            assertTrue("already shown tiles are not rastered again: $newlyRastered", newlyRastered.none { it in shown })
+        } finally {
+            renderer.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun pdfLookaheadBandOnlyForMovingStatesThatOweHighAndOnlyAheadOfTheMotion() {
         val viewport = RectF(0f, 400f, 1_000f, 800f)
