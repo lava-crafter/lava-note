@@ -49,8 +49,16 @@ internal class LowLatencyInProgressStrokesHost(context: Context) : android.widge
      */
     fun applyStrokeClip(clip: Rect?) {
         val valid = clip?.takeUnless { it.isEmpty || it.right <= 0 || it.bottom <= 0 || it.left >= width || it.top >= height }
-        setClipRect(valid)
-        updateMaskPath(valid, lastMaskOcclusionBounds)
+        // A finished stroke that history has not taken over yet is still drawn here, inside the clip it started with.
+        // Keep that area too, or a stroke that starts on another page cuts it out until the hand-off (PR #162 review).
+        val held = lastClipRect
+        val applied = if (valid != null && held != null && held != valid && inProgressView.getFinishedStrokes().isNotEmpty()) {
+            Rect(valid).apply { union(held) }
+        } else {
+            valid
+        }
+        setClipRect(applied)
+        updateMaskPath(applied, lastMaskOcclusionBounds)
     }
 
     fun updateMaskPath(visibleBounds: Rect?, occlusionBounds: List<Rect>) {

@@ -93,6 +93,14 @@ internal class CanvasEraserController(
         return true
     }
 
+    /**
+     * A MOVE outside the page's input area was dropped. The next accepted MOVE hit-tests only its own point: sweeping
+     * from the last point before the pen left would erase along a line it never crossed (PR #162 review).
+     */
+    fun breakSweep() {
+        lastSweepPoint = null
+    }
+
     fun handleUpOrCancel() {
         onEraseGestureEnded()
         clearActiveEraserState()

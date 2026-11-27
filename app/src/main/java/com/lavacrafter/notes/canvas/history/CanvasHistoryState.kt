@@ -6,6 +6,19 @@ internal class CanvasHistoryState {
     val mutationLock = Any()
     val undoStack = mutableListOf<HistoryAction>()
     val redoStack = mutableListOf<HistoryAction>()
+
+    /**
+     * Eraser gestures whose open undo entry is in this history and may still have hits buffered (Phase 10 W5). Panes
+     * showing the same note and branch share this history, so the buffer lives here: every pane merges all of them
+     * before it reads or changes the stacks, and an undo in another pane sees the whole gesture. Guarded by
+     * [mutationLock].
+     */
+    internal val openEraseGestures = ArrayList<EraseGestureUndo>(1)
+
+    /** Merges every open gesture's buffered hits into its entry. Caller holds [mutationLock]. */
+    internal fun flushPendingErases() {
+        openEraseGestures.forEach { it.flushInto(this) }
+    }
 }
 
 /** Coordinates redo invalidation for every pane attached to the same note. */

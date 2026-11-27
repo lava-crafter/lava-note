@@ -209,6 +209,70 @@ class CanvasHistoryEraseGestureTest {
         assertEquals((1..5_000).toList(), many.strokes.map { it.id })
     }
 
+    /**
+     * PR #162 review: panes showing the same note and branch share one history. An undo in another pane during the
+     * gesture must restore every stroke the gesture erased so far, not only the first hit.
+     */
+    @Test
+    fun undoInAnotherPaneDuringAGestureRestoresEveryHitSoFar() {
+        val otherPane = CanvasHistoryController(
+            drawingData = drawing,
+            imageObjects = mutableListOf<ImageObjectData>(),
+            historyStateProvider = { history },
+            currentBranchId = { "main" },
+            coordinator = coordinator,
+        )
+        controller.beginEraseGesture()
+        erase(12)
+        erase(5)
+        erase(8, 2)
+        otherPane.performUndo()
+
+        assertEquals((1..20).toSet(), ids())
+        assertEquals(listOf(2, 5, 8, 12), drawing.strokes.map { it.id }.takeLast(4))
+        controller.endEraseGesture()
+        assertEquals(listOf(listOf(2, 5, 8, 12)), history.redoStack.map { (it as HistoryAction.RemoveStrokes).strokes.map(Stroke::id) })
+        otherPane.performRedo()
+        assertEquals((1..20).toSet() - setOf(2, 5, 8, 12), ids())
+    }
+
+    /** PR #162 review: a branch switch before the gesture ends leaves its hits in the entry of the branch it began on. */
+    @Test
+    fun aBranchSwitchDuringAGestureKeepsEveryHitInTheEarlierBranchEntry() {
+        var branch = "main"
+        val other = CanvasHistoryState().also { coordinator.register("other", it) }
+        val switching = CanvasHistoryController(
+            drawingData = drawing,
+            imageObjects = mutableListOf<ImageObjectData>(),
+            historyStateProvider = { if (branch == "main") history else other },
+            currentBranchId = { branch },
+            coordinator = coordinator,
+        )
+        fun eraseWith(vararg ids: Int) = switching.eraseStrokes(drawing.strokes.filter { it.id in ids.toSet() })
+
+        switching.beginEraseGesture()
+        eraseWith(9)
+        eraseWith(3)
+        eraseWith(15, 4)
+        branch = "other"
+        switching.endEraseGesture()
+        assertEquals(listOf(3, 4, 9, 15), (history.undoStack.single() as HistoryAction.RemoveStrokes).strokes.map { it.id })
+        assertTrue(other.undoStack.isEmpty())
+
+        branch = "main"
+        switching.beginEraseGesture()
+        eraseWith(1)
+        eraseWith(2)
+        branch = "other"
+        eraseWith(6)
+        eraseWith(7)
+        switching.endEraseGesture()
+        assertEquals(listOf(listOf(3, 4, 9, 15), listOf(1, 2)),
+            history.undoStack.map { (it as HistoryAction.RemoveStrokes).strokes.map(Stroke::id) })
+        assertEquals(listOf(listOf(6, 7)), other.undoStack.map { (it as HistoryAction.RemoveStrokes).strokes.map(Stroke::id) })
+        assertTrue("no gesture stays registered", history.openEraseGestures.isEmpty() && other.openEraseGestures.isEmpty())
+    }
+
     private fun stroke(id: Int): Stroke {
         val bounds = RectF(id * 10f, 10f, id * 10f + 4f, 16f)
         return Stroke(
