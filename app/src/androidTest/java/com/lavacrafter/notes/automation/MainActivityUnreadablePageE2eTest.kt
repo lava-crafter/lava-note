@@ -69,7 +69,7 @@ class MainActivityUnreadablePageE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
         }
         if (damageLegacyToo) {
             composeRule.waitUntil(timeoutMillis = 30_000L) {
@@ -83,7 +83,7 @@ class MainActivityUnreadablePageE2eTest {
             composeRule.waitForIdle()
             assertTrue(composeRule.onAllNodesWithText(placeholder).fetchSemanticsNodes().isEmpty())
         }
-        assertTrue(composeRule.onAllNodesWithContentDescription("More options").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty())
         DebugTestDiagnostics.record(
             fixture.context, TestRun.runId, testId, "unreadable-page", "opened",
             mapOf("noteId" to noteId, "legacyDamaged" to damageLegacyToo),

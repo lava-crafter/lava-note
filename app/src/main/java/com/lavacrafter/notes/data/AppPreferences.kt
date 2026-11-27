@@ -212,7 +212,8 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     }
 
     val recentOpenedNoteIds: Flow<List<Long>> = preferencesStore.data.map {
-        it[RECENT_OPENED_NOTES].orEmpty().split(',').mapNotNull(String::toLongOrNull).distinct().take(20)
+        it[RECENT_OPENED_NOTES].orEmpty().split(',').mapNotNull(String::toLongOrNull).distinct()
+            .take(com.lavacrafter.notes.library.RECENT_OPENED_HISTORY_LIMIT)
     }
 
     suspend fun recordNoteOpened(noteId: Long) {

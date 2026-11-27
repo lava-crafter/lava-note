@@ -45,17 +45,9 @@ class MathPaperDeviceIntegrationTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun latexDoubleCalculationAndFormattingRunOnDevice() {
-        assertEquals(1.0 / 3.0, evaluateMathConstant("\\frac{1}{3}")!!, 1e-14)
-        assertEquals(kotlin.math.sqrt(2.0), evaluateMathConstant("\\sqrt{2}")!!, 1e-14)
-        assertEquals(Math.PI, evaluateMathConstant("\\pi")!!, 1e-14)
-        assertEquals(1e-7, evaluateMathConstant("1e-7")!!, 0.0)
-        assertNull(evaluateMathConstant("1e9999999999"))
-        assertNull(evaluateMathConstant("1e1000000"))
+    fun doubleFormattingAndPluginFunctionIntersectionsRunOnDevice() {
         assertEquals("16777217.125", editableMathDouble(16_777_217.125))
-        assertEquals(16_777_217.125, parseMathCoordinate(editableMathDouble(16_777_217.125))!!.doubleValue, 0.0)
-        assertNull(evaluateMathConstant("x = 1"))
-        assertNull(evaluateMathInteger("2.5", minimum = 2))
+        assertEquals(16_777_217.125, editableMathDouble(16_777_217.125).toDouble(), 0.0)
         assertEquals("1.23", MathNumberFormatter.format(1.23001, 2))
         assertEquals("0", MathNumberFormatter.format(-0.00001, 2))
 
@@ -71,37 +63,35 @@ class MathPaperDeviceIntegrationTest {
         assertNotNull(intersection)
         assertEquals(-1.0, intersection!!.x.toDouble(), 1e-5)
 
-        val roots = rootPointsInRangeDouble(
-            start = -2.0,
-            end = 2.0,
-            valueTolerance = 1e-12,
-            rootTolerance = 1e-14,
-            minSamples = 64,
-            maxSamples = 256,
-            residual = { x -> (x - 1.0 / 3.0) * (x - 1.0 / 3.0) },
-            pointAt = { x -> MathPoint(x, 0.0) },
-        )
-        assertTrue(roots.any { kotlin.math.abs(it.x.toDouble() - 1.0 / 3.0) < 1e-6 })
-
+        // Function crossings are now computed by the installed math plugin (math2/4 solveGraphs).
+        val solver = com.lavacrafter.notes.math.compute.MathConstructionSolver.from(
+            InstrumentationRegistry.getInstrumentation().targetContext)
+        fun crossing(objects: List<GeoObject>, guess: MathPoint) = runBlocking {
+            solver.build { nearestIntersection(objects, guess, solver = it) }
+        }
         val graph = GeoObject.FunctionGraph("0", domainStart = 0.0, domainEnd = 1.0)
         val disjointGraph = GeoObject.FunctionGraph("x - 5", domainStart = 10.0, domainEnd = 11.0)
-        assertNull(nearestIntersection(listOf(graph, disjointGraph), MathPoint(5.0, 0.0)))
+        assertNull(crossing(listOf(graph, disjointGraph), MathPoint(5.0, 0.0)))
         val disjointSegment = GeoObject.LineSegment(
             startX = 10.0,
             startY = -1.0,
             endX = 10.0,
             endY = 1.0,
         )
-        assertNull(nearestIntersection(listOf(graph, disjointSegment), MathPoint(10.0, 0.0)))
+        assertNull(crossing(listOf(graph, disjointSegment), MathPoint(10.0, 0.0)))
 
         val endpointLine = disjointSegment.copy(startX = 1.0, endX = 1.0)
-        assertNotNull(nearestIntersection(listOf(graph, endpointLine), MathPoint(1.0, 0.0)))
+        assertEquals(MathPoint(1.0, 0.0), crossing(listOf(graph, endpointLine), MathPoint(1.0, 0.0)))
         val touchingGraph = GeoObject.FunctionGraph("0", domainStart = 1.0, domainEnd = 2.0)
-        assertNotNull(nearestIntersection(listOf(graph, touchingGraph), MathPoint(1.0, 0.0)))
+        assertEquals(MathPoint(1.0, 0.0), crossing(listOf(graph, touchingGraph), MathPoint(1.0, 0.0)))
         val endpointCircle = GeoObject.Circle(centerX = 2.0, centerY = 0.0, radius = 1.0)
-        assertNotNull(nearestIntersection(listOf(graph, endpointCircle), MathPoint(1.0, 0.0)))
+        assertEquals(MathPoint(1.0, 0.0), crossing(listOf(graph, endpointCircle), MathPoint(1.0, 0.0)))
         val outsideLine = endpointLine.copy(startX = 1.0001, endX = 1.0001)
-        assertNull(nearestIntersection(listOf(graph, outsideLine), MathPoint(1.0001, 0.0)))
+        assertNull(crossing(listOf(graph, outsideLine), MathPoint(1.0001, 0.0)))
+        // A tangent root (never changes sign) found by the plugin through a zero construction.
+        val tangent = GeoObject.FunctionGraph("(x-1/3)^2", rawInput = "(x-1/3)^2")
+        val zero = runBlocking { solver.build { nearestZeroPoint(tangent, MathPoint(0.3, 0.0), searchRadiusPx = 2.0, solver = it) } }
+        assertEquals(1.0 / 3.0, zero!!.x, 1e-3)
     }
 
     @Test
@@ -225,7 +215,7 @@ class MathPaperDeviceIntegrationTest {
     }
 
     @Test
-    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() {
+    fun rotatedMathEmbedRendersItsExistingMathContentOnDevice() = kotlinx.coroutines.runBlocking {
         val bitmap = Bitmap.createBitmap(500, 500, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
         val widget = MathWidget(
@@ -242,7 +232,7 @@ class MathPaperDeviceIntegrationTest {
             rotationDegrees = 135f,
         )
 
-        MathWidgetRenderer().draw(
+        MathWidgetRenderer(preparedFunctions = com.lavacrafter.notes.math.compute.MathFunctionPreparer(InstrumentationRegistry.getInstrumentation().targetContext).prepare(listOf(widget))).draw(
             canvas = Canvas(bitmap),
             widget = widget,
             viewport = RectF(75f, 230f, 95f, 270f),
@@ -352,6 +342,10 @@ class MathPaperDeviceIntegrationTest {
         ): Int {
             val bitmap = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.WHITE)
+            val functions = kotlinx.coroutines.runBlocking {
+                com.lavacrafter.notes.math.compute.MathFunctionPreparer(context).prepareDemands(
+                    com.lavacrafter.notes.math.compute.functionDemands(listOf(widget), RectF(0f, 0f, 800f, 800f), 1f))
+            }
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 MathOverlayView(context).apply {
                     layout(0, 0, 800, 800)
@@ -359,6 +353,7 @@ class MathPaperDeviceIntegrationTest {
                     renderWidgetBody = false
                     showWidgetChrome = false
                     mathWidgets = listOf(widget)
+                    preparedFunctions = functions
                     selectedWidgetIndex = 0.takeIf { selected }
                     draw(Canvas(bitmap))
                 }

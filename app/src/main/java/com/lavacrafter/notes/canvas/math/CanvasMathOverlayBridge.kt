@@ -13,10 +13,6 @@ internal class CanvasMathOverlayBridge(
         syncMathOverlay()
     }
 
-    fun onMathEditorDismissed() {
-        syncMathOverlay()
-    }
-
     fun onWidgetsChanged() {
         syncMathOverlay()
     }

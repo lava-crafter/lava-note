@@ -247,6 +247,7 @@ fun moveMathWidgetAnchor(
             }
         }
         is GeoObject.FunctionGraph -> geoObject
+        is GeoObject.Curve -> geoObject
     }
     updatedObjects[anchorHit.objectIndex] = updatedObject
 

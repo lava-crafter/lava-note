@@ -131,6 +131,34 @@ class HomeComposeUiTest {
     }
 
     @Test
+    fun recentlyOpenedSortIsOfferedOnlyWhenRequested() {
+        var sort by mutableStateOf(LibrarySort.RECENTLY_OPENED)
+        var showRecentlyOpened by mutableStateOf(true)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.width(320.dp)) {
+                    LibraryTopBar(rememberTextFieldState(), rememberSearchBarWithGapState(), "Search recent notes",
+                        {}, LibraryContentMode.GRID, {}, sort, { sort = it }, LavaWindowWidthClass.COMPACT,
+                        showRecentlyOpenedSort = showRecentlyOpened)
+                }
+            }
+        }
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:sort-recent-opened").assertIsDisplayed().assertIsSelected()
+        composeRule.onNodeWithTag("lava-menu-item:sort-name").assertIsNotSelected().performClick()
+        composeRule.runOnIdle { assertEquals(LibrarySort.NAME, sort) }
+
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:sort-recent-opened").assertIsNotSelected().performClick()
+        composeRule.runOnIdle { assertEquals(LibrarySort.RECENTLY_OPENED, sort) }
+
+        composeRule.runOnIdle { showRecentlyOpened = false }
+        composeRule.onNodeWithTag("library-action-compact").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:sort-name").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("lava-menu-item:sort-recent-opened").assertCountEquals(0)
+    }
+
+    @Test
     fun emptyRuntimeWorkspaceIsNotPresented() {
         val emptyWorkspace = WorkspaceState(
             workspaceId = WorkspaceId("empty-runtime"),

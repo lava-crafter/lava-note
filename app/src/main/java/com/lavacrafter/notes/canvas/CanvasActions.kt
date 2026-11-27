@@ -33,8 +33,6 @@ import com.lavacrafter.notes.canvas.pdf.CanvasPdfImportController
 import com.lavacrafter.notes.canvas.image.CanvasImageImportController
 import com.lavacrafter.notes.canvas.selection.CanvasSelectionController
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
-import com.lavacrafter.notes.math.MathEditorRequest
-import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
@@ -305,14 +303,9 @@ internal data class CanvasImportExportUiState(
 
 internal data class CanvasMathActions(
     val onNavigateToMathPage: () -> Unit,
-    val onOpenMathEditor: (com.lavacrafter.notes.math.MathEditorOperation) -> Unit,
     val onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
     val onRegularShapeEnabledChange: (Boolean) -> Unit,
     val onFlushPendingShapeStrokesForModeChange: () -> Unit,
-    val onDismissMathEditor: () -> Unit,
-    val onMathEditorRequestChange: (MathEditorRequest) -> Unit,
-    val onCreateMathWidgets: (List<MathWidget>) -> Unit,
-    val onRenameSelectedWidget: (String?) -> Unit,
 )
 
 internal data class CanvasDialogActions(
@@ -481,25 +474,15 @@ internal fun rememberCanvasImportExportActions(
 
 internal fun rememberCanvasMathActions(
     onNavigateToMathPage: () -> Unit,
-    onOpenMathEditor: (com.lavacrafter.notes.math.MathEditorOperation) -> Unit,
     onSelectedShapeModeChange: (ShapeToolMode) -> Unit,
     onRegularShapeEnabledChange: (Boolean) -> Unit,
     onFlushPendingShapeStrokesForModeChange: () -> Unit,
-    onDismissMathEditor: () -> Unit,
-    onMathEditorRequestChange: (MathEditorRequest) -> Unit,
-    onCreateMathWidgets: (List<MathWidget>) -> Unit,
-    onRenameSelectedWidget: (String?) -> Unit,
 ): CanvasMathActions {
     return CanvasMathActions(
         onNavigateToMathPage = onNavigateToMathPage,
-        onOpenMathEditor = onOpenMathEditor,
         onSelectedShapeModeChange = onSelectedShapeModeChange,
         onRegularShapeEnabledChange = onRegularShapeEnabledChange,
         onFlushPendingShapeStrokesForModeChange = onFlushPendingShapeStrokesForModeChange,
-        onDismissMathEditor = onDismissMathEditor,
-        onMathEditorRequestChange = onMathEditorRequestChange,
-        onCreateMathWidgets = onCreateMathWidgets,
-        onRenameSelectedWidget = onRenameSelectedWidget,
     )
 }
 

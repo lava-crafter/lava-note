@@ -38,7 +38,6 @@ import com.lavacrafter.notes.StrokeSelectionState
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.manager.StrokePredictionSession
-import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
@@ -113,7 +112,6 @@ internal class CanvasInputState(private val state: CanvasUiState) {
 internal class CanvasTransientState(private val state: CanvasUiState) {
     var savedCanvasPageHeight by state::savedCanvasPageHeight
     var pendingPdfExportOptions by state::pendingPdfExportOptions
-    var mathMenuVisible by state::mathMenuVisible
     var cursorPosition by state::cursorPosition
     var isEraserActive by state::isEraserActive
 }
@@ -206,12 +204,6 @@ internal class CanvasUiState(
     var savedCanvasPageHeight by mutableStateOf(initialSavedCanvasPageHeight)
     var viewportFlingJob by mutableStateOf<Job?>(null)
 
-    var mathModeEnabled by mutableStateOf(false)
-    var mathMenuVisible by mutableStateOf(false)
-    var showMathEditor by mutableStateOf(false)
-    var stylusPointPreviewPinned by mutableStateOf(false)
-    var mathEditorOperation by mutableStateOf(MathEditorOperation.FUNCTION)
-    var mathSelectionPreviewWidgetIndex by mutableStateOf<Int?>(null)
 
     var pendingPdfExportOptions by mutableStateOf<NotePdfExportOptions?>(null)
     var toolbarBoundsPx by mutableStateOf<Rect?>(null)

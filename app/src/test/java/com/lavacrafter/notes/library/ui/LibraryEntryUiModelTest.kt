@@ -32,6 +32,51 @@ class LibraryEntryUiModelTest {
     }
 
     @Test
+    fun nameSortOrdersNumbersByValueAndKeepsFoldersFirst() {
+        val numbered = listOf(
+            noteEntry(id = 10L, title = "10", createdAt = 1L),
+            folderEntry(id = 11L, title = "第10章"),
+            noteEntry(id = 12L, title = "2", createdAt = 2L),
+            folderEntry(id = 13L, title = "第2章"),
+            noteEntry(id = 14L, title = "1", createdAt = 3L),
+            noteEntry(id = 15L, title = "11", createdAt = 4L),
+        )
+
+        assertEquals(
+            listOf("第2章", "第10章", "1", "2", "10", "11"),
+            numbered.filteredAndSorted(query = "", sort = LibrarySort.NAME).map(LibraryEntryUiModel::title),
+        )
+    }
+
+    @Test
+    fun nameSortKeepsTheRepositoryOrderForIdenticalTitles() {
+        val untitled = listOf(12L, 10L, 9L, 2L).map { noteEntry(id = it, title = "Untitled", createdAt = it) }
+
+        assertEquals(
+            listOf("note:12", "note:10", "note:9", "note:2"),
+            untitled.filteredAndSorted(query = "", sort = LibrarySort.NAME).map(LibraryEntryUiModel::id),
+        )
+    }
+
+    @Test
+    fun recentlyOpenedSortKeepsTheDeliveredOrderAfterFiltering() {
+        val recent = listOf(
+            noteEntry(id = 7L, title = "Plan B", createdAt = 1L),
+            noteEntry(id = 5L, title = "Diary", createdAt = 3L),
+            noteEntry(id = 6L, title = "Plan A", createdAt = 2L),
+        )
+
+        assertEquals(
+            listOf("note:7", "note:5", "note:6"),
+            recent.filteredAndSorted(query = "", sort = LibrarySort.RECENTLY_OPENED).map(LibraryEntryUiModel::id),
+        )
+        assertEquals(
+            listOf("note:7", "note:6"),
+            recent.filteredAndSorted(query = "plan", sort = LibrarySort.RECENTLY_OPENED).map(LibraryEntryUiModel::id),
+        )
+    }
+
+    @Test
     fun blankOrWhitespaceQueryReturnsTheCurrentScopeBeforeSorting() {
         assertEquals(
             entries.filteredAndSorted(query = "", sort = LibrarySort.NAME),

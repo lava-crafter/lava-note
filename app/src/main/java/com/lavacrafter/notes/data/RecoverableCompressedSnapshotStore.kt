@@ -108,6 +108,9 @@ internal class RecoverableCompressedSnapshotStore(private val proto: ProtoBuf) {
         }
     }
 
+    /** Runs [action] under the lock every read and write of [target] takes (multi-file math source writes). */
+    internal fun <T> transaction(target: File, action: () -> T): T = synchronized(lockFor(target), action)
+
     /**
      * Where AtomicFile holds the new bytes before [AtomicFile.finishWrite]: `<target>.new` from
      * API 30; before that it moves the old file to `<target>.bak` and writes the target itself.

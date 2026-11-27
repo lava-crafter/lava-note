@@ -1,8 +1,19 @@
 package com.lavacrafter.notes.data.backup
 
+import com.lavacrafter.notes.data.MathSnapshot
+import com.lavacrafter.notes.data.MathSourceSnapshotStore
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.data.math.MathCalculation
+import com.lavacrafter.notes.data.math.MathCalculationStatus
+import com.lavacrafter.notes.data.math.MathValueNode
+import com.lavacrafter.notes.data.math.MathValueKind
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.lavacrafter.notes.data.tasks.TaskSchema
+import com.lavacrafter.notes.data.toMathWidget
+import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
@@ -82,6 +93,102 @@ class NoteLibraryBackupServiceTest {
         targetDatabase.close()
         sourceNotesRoot.deleteRecursively()
         targetNotesRoot.deleteRecursively()
+    }
+
+    /** P7-B4: a curve source (v10) is restored and copied with its raw text, kind and typed range. */
+    @Test
+    fun curveSourceSurvivesLibraryBackupRestoreAndNoteCopy() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Curves", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val curve = GeoObject.Curve("r=2\\cos(3\\theta)", com.lavacrafter.notes.math.MathCurveKind.POLAR,
+            com.lavacrafter.notes.math.MathScalarInput("-\\pi", -Math.PI), com.lavacrafter.notes.math.MathScalarInput("\\pi", Math.PI))
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        store.write(file, MathSnapshot(widgets = listOf(MathWidget(id = 71, storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1, workspacePageId = 1, geoObjects = listOf(curve)).toSnapshot())))
+        val saved = store.read(file)!!
+        assertEquals(10, saved.version)
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        val restored = store.read(targetFiles.mathSnapshotFile(restoredId))!!
+        assertEquals(saved, restored)
+        assertEquals(curve, (restored.widgets.single().toMathWidget().geoObjects.single() as GeoObject.Curve).copy(metadata = null))
+        targetFiles.copyNoteFiles(restoredId, restoredId + 1)
+        assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
+    }
+
+    /** Review H7: a math source left only as its recovery copy (a process death mid-write) is still backed up. */
+    @Test
+    fun aMathSourceLeftOnlyAsItsRecoveryCopyIsBackedUp() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Recovered math", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        val widget = MathWidget(id = 71, storageRole = MathWidgetStorageRole.WORKSPACE, workspaceId = 1, workspacePageId = 1,
+            geoObjects = listOf(GeoObject.FunctionGraph("x", rawInput = "x")))
+        store.write(file, store.read(file).let { it ?: MathSnapshot(version = 9) }.copy(widgets = listOf(widget.toSnapshot())))
+        val saved = store.read(file)!!
+        // As AtomicFile on API 24–29 leaves it: the base renamed to .bak before a write that never finished.
+        assertTrue(file.renameTo(File(file.path + ".bak")))
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId))!!.widgets)
+    }
+
+    @Test
+    fun exactMathSourceAndUntouchedV7OriginalSurviveLibraryBackupAndRestore() = runBlocking {
+        val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
+        val targetFiles = NoteContentFileStore(context, targetNotesRoot)
+        val note = sourceDatabase.noteDao().insertNote(NoteEntity(title = "Exact math", folderId = null))
+        val file = sourceFiles.mathSnapshotFile(note).apply { parentFile!!.mkdirs() }
+        val widget = MathWidget(id = 70,
+            storageRole = MathWidgetStorageRole.WORKSPACE,
+            workspaceId = 1, workspacePageId = 1,
+            geoObjects = listOf(GeoObject.FunctionGraph("1/3+1/6", rawInput = "1/3+1/6")))
+        val legacy = MathSnapshot(version = 7,
+            widgets = listOf(widget.toSnapshot()))
+        val original = ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use {
+            it.write(ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), legacy))
+        } }.toByteArray()
+        file.writeBytes(original)
+        val store = MathSourceSnapshotStore(ProtoBuf)
+        val migrated = store.read(file)!!
+        val calculation = MathCalculation(0,
+            MathCalculation.hash("1/3+1/6"), "test-core",
+            MathCalculationStatus.EXACT,
+            MathValueNode(MathValueKind.RATIONAL, "1", "2"))
+        val data = migrated.widgets.single()
+        val runtime = data.toMathWidget()
+        val graph = runtime.geoObjects.single() as GeoObject.FunctionGraph
+        val withCache = runtime.copy(geoObjects = listOf(graph.copy(metadata = graph.metadata!!.copy(calculationJson = calculation.json().toString()))))
+        store.write(file, migrated.copy(widgets = listOf(withCache.toSnapshot())))
+        val v8Bytes = ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use {
+            it.write(ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), store.read(file)!!.copy(version = 8)))
+        } }.toByteArray()
+        file.writeBytes(v8Bytes)
+        store.write(file, store.read(file)!!)
+        File(file.path + ".v8-original.new").writeBytes(byteArrayOf(1, 2))
+        File(file.path + ".v7-original.bak").writeBytes(byteArrayOf(3, 4))
+        val saved = store.read(file)!!
+        val archive = ByteArrayOutputStream()
+        NoteLibraryBackupService(context, sourceDatabase, sourceFiles).exportTo(archive)
+        NoteLibraryBackupService(context, targetDatabase, targetFiles).importFrom(ByteArrayInputStream(archive.toByteArray()))
+        val restoredId = targetDatabase.noteDao().getAllNotesSnapshot().single().id
+        val restoredFile = targetFiles.mathSnapshotFile(restoredId)
+        assertEquals(saved, store.read(restoredFile))
+        assertArrayEquals(original, File(restoredFile.path + ".v7-original").readBytes())
+        assertArrayEquals(v8Bytes, File(restoredFile.path + ".v8-original").readBytes())
+        // The capture is crash-consistent, so recovery leftovers are kept as they were (storage PR4).
+        assertArrayEquals(byteArrayOf(1, 2), File(restoredFile.path + ".v8-original.new").readBytes())
+        assertArrayEquals(byteArrayOf(3, 4), File(restoredFile.path + ".v7-original.bak").readBytes())
+        assertEquals("1/2", store.read(restoredFile)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!
+            .calculationFor("1/3+1/6")!!.value!!.plainText())
     }
 
     @Test

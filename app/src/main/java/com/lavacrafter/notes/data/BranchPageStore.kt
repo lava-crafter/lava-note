@@ -998,14 +998,14 @@ internal class BranchPageStore(
         snapshots.write(
             File(directory, "math.bin"),
             MathSnapshot.serializer(),
-            MathSnapshot(widgets = widgets.map(MathWidget::toSnapshot)),
+            widgets.map(MathWidget::toSnapshot).let { data -> MathSnapshot(version = requiredMathWidgetFileVersion(data), widgets = data) },
         )
     }
 
     private fun readMath(directory: File): List<MathWidget> {
         val file = File(directory, "math.bin")
         onFileRead?.invoke(file)
-        return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+        return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, READABLE_MATH_SNAPSHOT_VERSIONS)) {
             is SnapshotReadResult.Present -> result.value.widgets.map { it.toMathWidget() }
             SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page math ${file.path}")
             is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page math ${result.version} ${file.path}")

@@ -31,7 +31,6 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.math.MathEditorRequest
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.model.CanvasConfig
@@ -149,10 +148,6 @@ internal data class CanvasDialogsUiState(
     val pdfImportErrorMessage: String?,
     val imageImportErrorMessage: String?,
     val pdfExportErrorMessage: String?,
-    val showMathEditor: Boolean,
-    val mathEditorRequest: MathEditorRequest,
-    val currentMathPageWidgets: List<MathWidget>,
-    val activeMathPageIndex: Int,
 )
 
 internal data class CanvasHostedChromeContent(
@@ -226,7 +221,6 @@ internal fun BoxScope.CanvasToolbarChrome(
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,
         onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
         onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
-        onOpenMathEditor = controller.mathActions.onOpenMathEditor,
         selectedShapeMode = toolbarUiState.selectedShapeMode,
         regularShapeEnabled = toolbarUiState.regularShapeEnabled,
         onSelectedShapeModeChange = controller.mathActions.onSelectedShapeModeChange,
@@ -335,13 +329,5 @@ internal fun BoxScope.CanvasDialogsChrome(
         onDismissImageImportError = controller.dialogActions.onDismissImageImportError,
         pdfExportErrorMessage = dialogsUiState.pdfExportErrorMessage,
         onDismissPdfExportError = controller.dialogActions.onDismissPdfExportError,
-        showMathEditor = dialogsUiState.showMathEditor,
-        mathEditorRequest = dialogsUiState.mathEditorRequest,
-        currentMathPageWidgets = dialogsUiState.currentMathPageWidgets,
-        activeMathPageIndex = dialogsUiState.activeMathPageIndex,
-        onDismissMathEditor = controller.mathActions.onDismissMathEditor,
-        onMathEditorRequestChange = controller.mathActions.onMathEditorRequestChange,
-        onCreateMathWidgets = controller.mathActions.onCreateMathWidgets,
-        onRenameSelectedWidget = controller.mathActions.onRenameSelectedWidget,
     )
 }

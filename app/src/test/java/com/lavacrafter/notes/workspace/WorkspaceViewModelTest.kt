@@ -10,8 +10,13 @@ import com.lavacrafter.notes.data.WorkspaceDao
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -86,6 +91,35 @@ class WorkspaceViewModelTest {
         assertEquals(PaneDestination.Canvas, currentView().destination)
         assertEquals(embed, currentView().pendingMathEmbedInsert)
         assertEquals(2L, currentView().mathRefreshToken)
+    }
+
+    @Test
+    fun savingAMathPageInOnePaneRefreshesTheCanvasOfTheSameNoteInAnother() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val files = com.lavacrafter.notes.data.NoteContentFileStore(context)
+        try {
+            assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+            val bottom = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Bottom, 1L))
+            val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 0f, viewportCenterDocumentY = 0f)
+            viewModel.openMath(bottom, 1L, target)
+            fun view(pane: PaneId) = viewModel.state.value.let { state ->
+                state.tabs.getValue(requireNotNull(state.panes.getValue(pane).activeTabId)).persistedViewState
+            }
+            val canvasBefore = view(ROOT_PANE_ID).mathRefreshToken
+            val mathBefore = view(bottom).mathRefreshToken
+
+            val page = com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager())
+                .ensureDefaultMathWorkspacePage(1L)!!
+            val session = viewModel.mathPageStateStore.pageSession(1L, page.workspaceId, page.workspacePageId)
+            assertTrue(viewModel.mathPageStateStore.saveMathPageState(session.capture(listOf(com.lavacrafter.notes.math.MathWidget(id = 1)), null)))
+
+            awaitMain { view(ROOT_PANE_ID).mathRefreshToken == canvasBefore + 1 }
+            // The pane editing the math page refreshes when it returns to its canvas (showCanvas).
+            assertEquals(mathBefore, view(bottom).mathRefreshToken)
+            assertEquals(PaneDestination.Canvas, view(ROOT_PANE_ID).destination)
+        } finally {
+            files.deleteNoteFiles(1L)
+        }
     }
 
     @Test
@@ -681,6 +715,55 @@ class WorkspaceViewModelTest {
         awaitMain { workspaceId !in viewModel.managerState.value.workspaces }
 
         assertTrue(database.workspaceDao().getWorkspacesSnapshot().single { it.workspaceId == workspaceId.value }.isPinned)
+    }
+
+    @Test
+    fun openHistoryRecordsExplicitOpensAndTabPicksOnly() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val preferencesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val preferences = AppPreferences(
+                context,
+                PreferenceDataStoreFactory.create(scope = preferencesScope) {
+                    File(context.cacheDir, "open-history-test.preferences_pb").apply { delete() }
+                },
+            )
+            val persisted = workspaceWithNotes(5L, 6L)
+            repository.save(persisted)
+            val model = WorkspaceViewModel(
+                noteDao = database.noteDao(),
+                appPreferences = preferences,
+                workspaceRepository = repository,
+                mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(
+                    com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager()), repository),
+            )
+            suspend fun history() = preferences.recentOpenedNoteIds.first()
+
+            assertEquals(OpenNoteResult.Opened, model.openStandaloneNote(1L))
+            assertEquals(OpenNoteResult.Opened, model.openNote(2L))
+            awaitMain { history() == listOf(2L, 1L) }
+
+            // Switching to a saved workspace shows its focused tab but is not opening that note.
+            awaitMain { model.catalogWorkspaces.value.any { it.workspaceId == persisted.workspaceId } }
+            assertTrue(model.activateWorkspace(persisted.workspaceId))
+            settleMain()
+            assertEquals(listOf(2L, 1L), history())
+
+            val tab5 = model.state.value.tabs.values.single { it.noteId == 5L }
+            model.activate(WorkspaceTabRef(persisted.workspaceId, ROOT_PANE_ID, tab5.tabId, 5L))
+            awaitMain { history() == listOf(5L, 2L, 1L) }
+
+            val newPane = requireNotNull(model.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L))
+            awaitMain { history() == listOf(3L, 5L, 2L, 1L) }
+
+            // Moving focus between panes is not opening a note.
+            model.focusPane(ROOT_PANE_ID)
+            model.focusPane(newPane)
+            settleMain()
+            assertEquals(listOf(3L, 5L, 2L, 1L), history())
+        } finally {
+            preferencesScope.cancel()
+        }
     }
 
     @Test

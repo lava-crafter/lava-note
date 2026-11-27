@@ -23,30 +23,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.lavacrafter.notes.math.MathEditorOperation
-import com.lavacrafter.notes.math.MathEditorRequest
 
 @Stable
 internal class CanvasMathState(
     initialMathPageIndex: Int = 0,
-    initialMathEditorRequest: MathEditorRequest,
 ) {
     var activeMathPageIndex by mutableIntStateOf(initialMathPageIndex)
     var selectedMathWidgetIndex by mutableStateOf<Int?>(null)
-    var mathModeEnabled by mutableStateOf(false)
-    var showMathEditor by mutableStateOf(false)
-    var mathEditorOperation by mutableStateOf(MathEditorOperation.FUNCTION)
-    var mathEditorRequest by mutableStateOf(initialMathEditorRequest)
-    var mathSelectionPreviewWidgetIndex by mutableStateOf<Int?>(null)
-    var stylusPointPreviewPinned by mutableStateOf(false)
 }
 
 @Composable
-internal fun rememberCanvasMathState(
-    noteId: Long,
-    initialMathEditorRequest: MathEditorRequest,
-): CanvasMathState {
-    return remember(noteId) {
-        CanvasMathState(initialMathEditorRequest = initialMathEditorRequest)
-    }
+internal fun rememberCanvasMathState(noteId: Long): CanvasMathState {
+    return remember(noteId) { CanvasMathState() }
 }

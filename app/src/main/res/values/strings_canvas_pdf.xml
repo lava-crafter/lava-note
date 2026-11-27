@@ -78,7 +78,6 @@
     <string name="canvas_tool_add_page">Add page</string>
     <string name="canvas_tool_import_pdf">Import PDF</string>
     <string name="canvas_tool_math_page">Math page</string>
-    <string name="canvas_tool_math_editor">Math editor</string>
     <string name="canvas_tool_undo">Undo</string>
     <string name="canvas_tool_redo">Redo</string>
     <string name="canvas_add_next_page">Add next page</string>

@@ -32,7 +32,25 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : View(context, attrs, defStyleAttr) {
     private val compositor = CanvasDocumentCompositor()
-    private val mathRenderer = MathWidgetRenderer()
+    private val mathRenderer = MathWidgetRenderer().apply { text = com.lavacrafter.notes.math.MathRenderText.of(context) }
+    var preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null
+        private set
+
+    fun setPreparedFunctions(functions: com.lavacrafter.notes.math.MathPreparedFunctions, stale: Boolean, message: String) {
+        // Called on every recomposition: redraw only for a change (review: drawing work on the ink path).
+        if (preparedFunctions === functions && mathRenderer.functionsStale == stale && mathRenderer.functionStatusText == message) return
+        preparedFunctions = functions
+        mathRenderer.preparedFunctions = functions
+        mathRenderer.functionsStale = stale
+        mathRenderer.functionStatusText = message
+        postInvalidateOnAnimation()
+    }
+
+    fun setComputedMathContent(content: Map<Long, com.lavacrafter.notes.math.MathComputedContent>) {
+        if (mathRenderer.computedContent == content) return
+        mathRenderer.computedContent = content.toMap()
+        postInvalidateOnAnimation()
+    }
 
     fun setMathRenderConfig(renderConfig: MathRenderConfig) {
         if (mathRenderer.renderConfig == renderConfig) return
@@ -254,7 +272,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         mathRenderer.drawBody(
             canvas = canvas,
             widget = widget,
-            zoom = scene.viewport.transform.safeScale,
+            zoom = (presentedViewportTransform ?: scene.viewport.transform).safeScale,
             visibleDocumentRect = viewportRect,
         )
     }

@@ -59,6 +59,21 @@ class NotePreviewGeneratorTest {
     }
 
     @Test
+    fun functionPreparationFailurePreservesTheExistingPreviewBeforePainting() = runBlocking {
+        val noteId = 119L
+        val previous = fileStore.previewFile(noteId).apply { parentFile!!.mkdirs(); writeText("retained-preview") }
+        val generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter,
+            prepareFunctions = { _, _, _ -> throw IllegalStateException("Compute unavailable") })
+        val widget = MathWidget(id = 119, bounds = RectF(10f, 10f, 80f, 80f), pageIndex = 1, notePageId = 1,
+            storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            geoObjects = listOf(com.lavacrafter.notes.math.GeoObject.FunctionGraph("x")))
+        val result = generator.generate(noteId, NotePreviewContent(emptyList(), listOf(standardPage()), listOf(widget)))
+        assertTrue(result is NotePreviewGenerationResult.Failed)
+        assertEquals("retained-preview", previous.readText())
+        assertEquals(0, painter.callCount)
+    }
+
+    @Test
     fun emptyStandardFirstPageDoesNotCreatePreview() {
         val noteId = 101L
 
@@ -263,6 +278,7 @@ class NotePreviewGeneratorTest {
             mathWidgets: List<MathWidget>,
             mathRenderConfig: MathRenderConfig,
             outputScale: Float,
+            preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
         ): PdfBackgroundRenderStatus {
             callCount += 1
             lastPageSpec = pageSpec

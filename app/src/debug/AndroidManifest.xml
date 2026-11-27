@@ -7,5 +7,13 @@
         tools:replace="android:allowBackup">
         <activity android:name="com.lavacrafter.notes.automation.HistoryEditCostActivity"
             android:exported="false" android:hardwareAccelerated="true" />
+        <activity android:name="com.lavacrafter.notes.pluginpoc.MathPluginPocActivity"
+            android:exported="true" android:launchMode="singleTask"
+            android:label="Math Plugin PoC" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

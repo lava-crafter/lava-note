@@ -61,7 +61,7 @@ class TaskChromeThemeComposeUiTest {
 
     @Test fun editorActionsRemainReachableWithLargeFontAndReducedHeight() {
         val detail = TaskEditorUiState(session = TaskEditorSession("large-font", creationId = "creation",
-            value = TaskEditValues(title = "Large font task")), snapshot = TaskDefaults.snapshot(), loading = false)
+            value = TaskEditValues(title = "Large font task", materialsEnabled = true)), snapshot = TaskDefaults.snapshot(), loading = false)
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {

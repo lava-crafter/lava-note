@@ -114,7 +114,8 @@ fun normalizeMathEmbedSelectionRect(start: Offset, end: Offset): RectF {
 }
 
 fun collectWorkspaceGeoObjects(widgets: List<MathWidget>): List<GeoObject> {
-    return widgets.flatMap { widget -> widget.geoObjects }
+    // P7-C1: an undefined construction shows nowhere, embeds included.
+    return widgets.filter { it.isDefined }.flatMap { widget -> widget.geoObjects }
 }
 
 fun syncEmbedWidgetsWithWorkspace(
@@ -147,14 +148,30 @@ fun syncEmbedWidgetsWithWorkspaceWidgets(
     }
 }
 
-fun resolveMathEmbedWidgets(widgets: List<MathWidget>): List<MathWidget> {
+/**
+ * [pages] (P7-B2): every existing math page of the note with its coordinate system, from the loader.
+ * Embeds take their page's coordinate system and know that the page exists (an existing empty page
+ * is not a missing source). Null keeps what each embed already has (callers without the pages,
+ * re-resolving already loaded widgets).
+ */
+fun resolveMathEmbedWidgets(widgets: List<MathWidget>, pages: Map<Long, MathCoordinateSettings?>? = null): List<MathWidget> {
+    val known = if (pages == null) widgets else widgets.map { widget ->
+        if (!widget.isEmbedWidget()) widget else {
+            val pageId = widget.workspacePageId
+            widget.copy(embedCoordinates = pageId?.let(pages::get), embedSourcePageExists = pageId != null && pageId in pages)
+        }
+    }
+    return resolveMathEmbedContent(known)
+}
+
+private fun resolveMathEmbedContent(widgets: List<MathWidget>): List<MathWidget> {
     val workspaceWidgets = widgets.filter { it.isWorkspaceWidgetForMathPage() }
     if (workspaceWidgets.isEmpty()) {
         return widgets.map { widget ->
             if (widget.isEmbedWidget() && widget.hasExplicitEmbedSource()) {
                 widget.copy(
                     geoObjects = emptyList(),
-                    embedSourceMissing = true,
+                    embedSourceMissing = !widget.embedSourcePageExists,
                     embedDisplaySources = emptyList(),
                 ).normalizedEmbedDisplay()
             } else {
@@ -175,7 +192,7 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
     if (explicitSource && sourceWidgets.isEmpty()) {
         return copy(
             geoObjects = emptyList(),
-            embedSourceMissing = true,
+            embedSourceMissing = !embedSourcePageExists,
             embedDisplaySources = emptyList(),
         ).normalizedEmbedDisplay()
     }
@@ -194,7 +211,7 @@ private fun MathWidget.withResolvedEmbedSource(workspaceWidgets: List<MathWidget
 }
 
 private fun List<MathWidget>.toEmbedDisplaySources(): List<MathEmbedDisplaySource> {
-    return map { source ->
+    return filter { it.isDefined }.map { source ->
         MathEmbedDisplaySource(
             widgetId = source.id,
             geoObjects = source.geoObjects,

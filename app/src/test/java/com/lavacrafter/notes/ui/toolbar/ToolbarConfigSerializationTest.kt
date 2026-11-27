@@ -8,6 +8,22 @@ import org.junit.Test
 
 @OptIn(ExperimentalSerializationApi::class)
 class ToolbarConfigSerializationTest {
+    /** P7-B1: the note page has no math editor; saved layouts keep decoding to the same actions. */
+    @Test
+    fun retiredMathEditorIsDroppedAndLaterActionsKeepTheirMeaning() {
+        // ProtoBuf stores enum ordinals: the order of actions must never change.
+        assertEquals(listOf("PEN", "HIGHLIGHTER", "ERASER", "LASSO", "ADD_PAGE", "PDF_IMPORT", "MATH_PAGE", "MATH_EDITOR",
+            "SHAPES", "UNDO", "REDO", "TWO_FINGER_SCROLL"), ToolbarAction.entries.map { it.name })
+        val saved = ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.MATH_EDITOR, ToolbarAction.SHAPES,
+            ToolbarAction.UNDO), schemaVersion = 1)
+        val decoded = ProtoBuf.decodeFromByteArray(ToolbarLayoutConfig.serializer(),
+            ProtoBuf.encodeToByteArray(ToolbarLayoutConfig.serializer(), saved)).sanitized()
+        assertEquals(listOf(ToolbarAction.PEN, ToolbarAction.SHAPES, ToolbarAction.UNDO, ToolbarAction.ERASER), decoded.visibleActions)
+        assertEquals(ToolbarLayoutConfig.CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
+        // A layout of only retired actions falls back to the essentials, never to the retired action.
+        assertEquals(false, ToolbarAction.MATH_EDITOR in ToolbarLayoutConfig(visibleActions = listOf(ToolbarAction.MATH_EDITOR)).sanitized().visibleActions)
+    }
+
     @Test
     fun legacyConfigDecodesAsFloatingAtLegacyPosition() {
         val legacy = LegacyToolbarLayoutConfig(

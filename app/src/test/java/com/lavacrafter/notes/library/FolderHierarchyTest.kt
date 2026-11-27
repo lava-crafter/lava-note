@@ -51,6 +51,21 @@ class FolderHierarchyTest {
     }
 
     @Test
+    fun siblingFoldersUseNaturalNameOrder() {
+        val hierarchy = FolderHierarchy(
+            listOf(
+                folder(id = 1, name = "10"),
+                folder(id = 2, name = "2"),
+                folder(id = 3, name = "1"),
+                folder(id = 4, name = "Unit 10", parentId = 2),
+                folder(id = 5, name = "unit 9", parentId = 2),
+            )
+        )
+
+        assertEquals(listOf(3L, 2L, 5L, 4L, 1L), hierarchy.orderedTree().map { it.folder.id })
+    }
+
+    @Test
     fun moveDepthCheckAccountsForEntireSubtree() {
         val hierarchy = FolderHierarchy(
             listOf(

@@ -196,17 +196,21 @@ internal fun CanvasMathRefreshEffect(
     onPageBackgroundInvalidated: () -> Unit,
     mathOverlayBridge: CanvasMathOverlayBridge,
     documentSession: DocumentSession? = null,
+    /** Waits until this canvas's queued saves are written, so storage is not older than what it shows. */
+    awaitPersistence: suspend () -> Unit = {},
 ) {
     LaunchedEffect(noteId, mathRefreshToken, noteLoading, pendingMathEmbedInsert) {
         if (mathRefreshToken == 0L || noteLoading || pendingMathEmbedInsert != null) {
             return@LaunchedEffect
         }
+        awaitPersistence()
         val selectedWidgetIdBeforeRefresh = selectedMathWidgetIndex
             ?.let { index -> mathController.currentMainNoteWidgets().getOrNull(index) }
             ?.id
         val refreshedMathWidgets = try {
             if (documentSession != null) {
-                val pageIds = documentState.materializedPageIds()
+                // Pages with unsaved math changes (a drag in progress) are not reloaded (review H4).
+                val pageIds = documentState.materializedPageIds() - documentState.changedMathPageIds()
                 if (pageIds.isEmpty()) return@LaunchedEffect
                 val refreshedPages = documentSession.refreshMathWidgets(pageIds)
                 refreshedPages.flatMap { it.mathWidgets }.distinctBy { it.id } to refreshedPages
@@ -222,7 +226,7 @@ internal fun CanvasMathRefreshEffect(
         }
         if (refreshedMathWidgets != null) {
             val (widgets, refreshedPages) = refreshedMathWidgets
-            if (refreshedPages != null) documentState.replaceMathWidgetsFromStorage(widgets, refreshedPages)
+            if (refreshedPages != null) documentState.mergeMathWidgetsFromStorage(refreshedPages)
             else documentState.replaceMathWidgets(widgets)
             setSelectedMathWidgetIndex(
                 selectedWidgetIdBeforeRefresh

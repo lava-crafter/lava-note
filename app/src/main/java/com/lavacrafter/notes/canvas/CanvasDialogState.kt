@@ -102,7 +102,6 @@ internal class CanvasDialogState(
         noteContentFileStore: NoteContentFileStore?,
         mathRenderConfig: MathRenderConfig,
         mathState: CanvasMathState,
-        currentMathPageWidgets: List<MathWidget>,
     ): CanvasDialogsUiState {
         return CanvasDialogsUiState(
             pageLayout = pageLayout,
@@ -124,10 +123,6 @@ internal class CanvasDialogState(
             pdfImportErrorMessage = pdfImport.errorMessage,
             imageImportErrorMessage = imageImport.errorMessage,
             pdfExportErrorMessage = pdfExport.errorMessage,
-            showMathEditor = mathState.showMathEditor,
-            mathEditorRequest = mathState.mathEditorRequest,
-            currentMathPageWidgets = currentMathPageWidgets,
-            activeMathPageIndex = mathState.activeMathPageIndex,
         )
     }
 }

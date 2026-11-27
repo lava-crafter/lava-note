@@ -253,4 +253,26 @@ class CanvasDocumentStateTest {
         width = 10f,
         height = 10f,
     )
+
+    @Test
+    fun mathRemovedAfterASaveIsStillReportedAsAChangedPage() {
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        val manifest = NoteManifest(1L, "main", 1L, listOf(page), emptyList(), 0)
+        val empty = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = page)
+        state.applyMaterialization(DocumentMaterialization(manifest, listOf(empty), mapOf(1L to DocumentPageState.Ready(empty, 0L, 1L))))
+        val widget = MathWidget(id = 21L, bounds = RectF(0f, 0f, 100f, 100f), storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(page.pageIndex))
+
+        state.addMathWidgets(listOf(widget))
+        assertEquals(setOf(1L), state.changedMathPageIds())
+        state.recordMathPersisted(state.changedMathPageIds(), state.mathWidgets.toList())
+        assertEquals(emptySet<Long>(), state.changedMathPageIds())
+
+        // Undo of the add (or a redone deletion): back to the loaded state, but the page on disk has the widget.
+        assertTrue(state.removeMathWidgetById(widget.id))
+        assertEquals(setOf(1L), state.changedMathPageIds())
+        state.recordMathPersisted(setOf(1L), state.mathWidgets.toList())
+        assertEquals(emptySet<Long>(), state.changedMathPageIds())
+    }
 }

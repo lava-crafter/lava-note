@@ -2,7 +2,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
-ndk_root="${ANDROID_NDK_HOME:-/home/lava/Android/Sdk/ndk}"
+ndk_root="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}/ndk}"
 ndk="${NDK_VERSION:-30.0.16248370}"
 clang="$ndk_root/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android21-clang"
 [[ -x "$clang" ]] || { echo "NDK clang not found: $clang" >&2; exit 1; }

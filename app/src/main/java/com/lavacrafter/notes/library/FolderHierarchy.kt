@@ -18,7 +18,6 @@ limitations under the License.
 
 import com.lavacrafter.notes.data.FolderEntity
 import java.util.ArrayDeque
-import java.util.Locale
 
 /**
  * Immutable, cycle-safe view of the folder hierarchy.
@@ -27,9 +26,7 @@ import java.util.Locale
  * top-level trees so callers always receive every folder exactly once.
  */
 internal class FolderHierarchy(folders: List<FolderEntity>) {
-    private val folderComparator = compareBy<FolderEntity> {
-        it.name.lowercase(Locale.ROOT)
-    }.thenBy { it.id }
+    private val folderComparator = compareBy(NaturalNameOrder, FolderEntity::name).thenBy { it.id }
 
     private val foldersById: Map<Long, FolderEntity> = folders.associateBy(FolderEntity::id)
 

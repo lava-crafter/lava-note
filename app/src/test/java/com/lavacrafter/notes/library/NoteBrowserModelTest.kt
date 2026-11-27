@@ -17,6 +17,16 @@ class NoteBrowserModelTest {
         assertEquals("Root / Nested / Deep", model.path(matches[0]))
         assertEquals("", model.path(matches[1]))
     }
+    @Test fun notesUseNaturalTitleOrder() {
+        val numbered = NoteBrowserModel(emptyList(), listOf("10", "2", "1", "第10章", "第2章").mapIndexed { index, title ->
+            BrowserNote("${index + 1}", title, null)
+        })
+        assertEquals(listOf("1", "2", "10", "第2章", "第10章"), numbered.notes.map { it.title })
+    }
+    @Test fun identicalTitlesFallBackToNumericIdOrder() {
+        val same = NoteBrowserModel(emptyList(), listOf("10", "9", "2").map { BrowserNote(it, "Untitled", null) })
+        assertEquals(listOf("2", "9", "10"), same.notes.map { it.id })
+    }
     @Test fun unavailableLocationsAreExcludedIncludingDeletedAncestors() {
         assertEquals(setOf("1", "2", "3"), model.notes.map { it.id }.toSet())
         assertEquals(listOf(1L, 2L, 3L), model.tree.map { it.folder.id })
@@ -34,8 +44,8 @@ class NoteBrowserModelTest {
     }
     @Test fun activationPromotesExistingNoteAndBoundsStoredHistory() {
         assertEquals(listOf(2L, 3L, 1L), updatedRecentNoteIds(listOf(3, 2, 1, 2), 2))
-        val ids = updatedRecentNoteIds((30L downTo 1L).toList(), 31)
-        assertEquals(20, ids.size)
-        assertEquals((31L downTo 12L).toList(), ids)
+        val ids = updatedRecentNoteIds((130L downTo 1L).toList(), 131)
+        assertEquals(RECENT_OPENED_HISTORY_LIMIT, ids.size)
+        assertEquals((131L downTo 32L).toList(), ids)
     }
 }

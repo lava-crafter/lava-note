@@ -22,26 +22,48 @@ class BranchMathEmbedStore(
         const val TAG = "BranchMathEmbedStore"
     }
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+    private val quarantine = NoteQuarantine(fileStore)
 
-    fun readWidgets(noteId: Long, branchId: String): List<MathWidget> {
+    /**
+     * Read under the math transaction its writes take: a file found unreadable is set aside (and replaced)
+     * only while no write can have replaced it with readable math in between.
+     */
+    fun readWidgets(noteId: Long, branchId: String): List<MathWidget> = snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
         val file = fileStore.branchMathEmbedFile(noteId, branchId)
-        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7))) {
+        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, READABLE_MATH_SNAPSHOT_VERSIONS)) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> if (result.version > READABLE_MATH_SNAPSHOT_VERSIONS.max()) newerMathSnapshot(result.version, file)
+                else return@transaction setAside(noteId, branchId, file, "Unsupported math embed version=${result.version}")
+            is SnapshotReadResult.Unreadable -> return@transaction setAside(noteId, branchId, file, "Unreadable math embeds: ${result.cause}")
         }
         val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
-        return widgets
+        widgets
     }
 
-    fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) {
+    /**
+     * Branch math this app cannot decode (e.g. written by an incompatible build) is quarantined and replaced
+     * by an empty list: the note opens without it rather than not at all. The page store's math, when it is
+     * readable, is unaffected; when it is not, it is rebuilt from this (now empty) copy (storage PR3).
+     * Math from a newer app is refused instead (see [newerMathSnapshot]).
+     */
+    private fun setAside(noteId: Long, branchId: String, file: File, detail: String): List<MathWidget> =
+        snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
+            val entry = quarantine.newEntry(noteId, "unreadable-branch-math", "branch=$branchId $detail")
+            (listOf(file) + listOf(".new", ".bak", ".tmp").map { File(file.path + it) }.filter(File::isFile))
+                .forEach { quarantine.copyFile(entry, it) }
+            writeWidgets(noteId, branchId, emptyList())
+            emptyList()
+        }
+
+    fun writeWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>) = snapshots.transaction(fileStore.mathSnapshotFile(noteId)) {
         fileStore.ensureBranchDir(noteId, branchId)
         writeSnapshotAtomically(
             fileStore.branchMathEmbedFile(noteId, branchId),
-            MathSnapshot(widgets = widgets.filterNot { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() }),
+            widgets.filterNot { it.isWorkspaceWidgetForMathPage() }.map { it.toSnapshot() }
+                .let { data -> MathSnapshot(version = requiredMathWidgetFileVersion(data), widgets = data) },
         )
     }
 

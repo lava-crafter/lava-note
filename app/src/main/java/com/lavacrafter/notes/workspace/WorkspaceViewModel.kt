@@ -80,16 +80,17 @@ class WorkspaceViewModel(
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
     private val memoryPressureOwner = Any()
-    private var lastRecentTab: WorkspaceTabRef? = null
-
     private fun setWorkspaceState(workspace: WorkspaceState) {
         _state.value = workspace
-        val activeTabId = workspace.panes[workspace.focusedPaneId]?.activeTabId
-        val tab = activeTabId?.let(workspace.tabs::get)?.takeIf { it.availability == WorkspaceTabAvailability.Available }
-        val active = tab?.let { WorkspaceTabRef(workspace.workspaceId, workspace.focusedPaneId, it.tabId, it.noteId) }
-        if (active == lastRecentTab) return
-        lastRecentTab = active
-        active?.let { viewModelScope.launch { appPreferences.recordNoteOpened(it.noteId) } }
+    }
+
+    /**
+     * Open history (home Recent, note browser) records only notes the user opened or switched to:
+     * opening a note, splitting one into a pane, or picking a tab. Restoring or switching
+     * workspaces, focusing a pane and closing a tab do not count (#163).
+     */
+    private fun recordOpened(noteId: Long) {
+        viewModelScope.launch { appPreferences.recordNoteOpened(noteId) }
     }
 
     init {
@@ -97,6 +98,8 @@ class WorkspaceViewModel(
             sessionRegistry.handleMemoryPressure(level, viewModelScope)
         }
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
+        // A math page saved in one pane; canvases of that note in other panes redraw their embeds.
+        viewModelScope.launch { mathPageStateStore.sourceChanges.collect(::refreshCanvasMath) }
         viewModelScope.launch {
             workspaceRepository.cleanupLegacySingleTabWorkspaces()
             launch {
@@ -181,6 +184,7 @@ class WorkspaceViewModel(
         val result = controller.openNoteInFocusedPane(noteId)
         note.title?.let { controller.updateDocumentTitle(noteId, it) }
         publish()
+        if (result == OpenNoteResult.Opened || result == OpenNoteResult.Activated) recordOpened(noteId)
         if (result == OpenNoteResult.MaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
         return result
     }
@@ -207,6 +211,7 @@ class WorkspaceViewModel(
         controller = standalone
         val workspace = standalone.state
         setWorkspaceState(workspace)
+        recordOpened(noteId)
         _managerState.value = WorkspaceManagerState(
             workspace.workspaceId,
             _managerState.value.workspaces + (workspace.workspaceId to workspace),
@@ -225,6 +230,7 @@ class WorkspaceViewModel(
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
         note.title?.let { controller.updateDocumentTitle(noteId, it) }
         publish()
+        if (newPaneId != null) recordOpened(noteId)
         return newPaneId
     }
     fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> =
@@ -665,6 +671,10 @@ class WorkspaceViewModel(
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
         controller.activateTab(tab)
         publish()
+        val state = controller.state
+        val activated = state.panes[tab.paneId]?.activeTabId == tab.tabId &&
+            state.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available
+        if (activated) recordOpened(tab.noteId)
     }
     fun duplicate(tab: WorkspaceTabRef): WorkspaceTabRef? {
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
@@ -718,6 +728,10 @@ class WorkspaceViewModel(
         }
         publish()
     }
+    internal fun refreshCanvasMath(noteId: Long) {
+        if (controller.refreshCanvasMath(noteId)) publish()
+    }
+
     fun showCanvas(paneId: PaneId, noteId: Long) {
         controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)

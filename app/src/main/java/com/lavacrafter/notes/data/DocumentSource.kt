@@ -229,6 +229,10 @@ interface MathWorkspaceStore : NoteDocumentReader {
 
     suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData? = null
 
+    /** P7-B2: saves a math page's coordinate system (null restores the default). */
+    suspend fun saveMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
+        coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData? = null
+
     suspend fun createMathWorkspace(noteId: Long, name: String): MathWorkspaceData? = null
 
     suspend fun createMathWorkspacePage(noteId: Long, workspaceId: Long, name: String? = null): MathWorkspacePageData? = null

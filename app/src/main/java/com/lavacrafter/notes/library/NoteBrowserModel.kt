@@ -8,7 +8,7 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
     private val hierarchy = FolderHierarchy(folders)
     val tree = hierarchy.orderedTree().filter { hierarchy.isActiveLocation(it.folder.id) }
     val notes = notes.filter { hierarchy.isActiveLocation(it.folderId) }
-        .sortedWith(compareBy<BrowserNote, String>(String.CASE_INSENSITIVE_ORDER) { it.title }.thenBy { it.id })
+        .sortedWith(compareBy(NaturalNameOrder, BrowserNote::title).thenBy(NaturalNameOrder, BrowserNote::id))
 
     fun ancestors(noteId: String?): Set<Long> = notes.firstOrNull { it.id == noteId }?.folderId?.let { id ->
         (hierarchy.ancestors(id).map { it.id } + id).toSet()
@@ -30,4 +30,4 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
 }
 
 internal fun updatedRecentNoteIds(ids: List<Long>, noteId: Long): List<Long> =
-    (listOf(noteId) + ids).filter { it > 0 }.distinct().take(20)
+    (listOf(noteId) + ids).filter { it > 0 }.distinct().take(RECENT_OPENED_HISTORY_LIMIT)
