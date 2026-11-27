@@ -203,10 +203,15 @@ def start_trace(adb: str, serial: str, config: str, name: str) -> tuple[int, str
     path = f"{TRACE_DIR}/{name}.pftrace"
     result = adb_with_input(adb, serial, "shell", "perfetto", "--background-wait", "--txt", "-c", "-", "-o", path,
                             text_input=config, timeout=30)
-    pid = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-    if result.returncode != 0 or not pid.isdigit():
-        raise RuntimeError(f"perfetto did not start: {(result.stdout + result.stderr)[-400:]}")
-    return int(pid), path
+    pids = [line.strip() for line in result.stdout.splitlines() if line.strip().isdigit()]
+    if result.returncode == 0 and pids:
+        return int(pids[-1]), path
+    if result.returncode == 0:
+        # Started, but no PID to stop it by: stop it by its output file now, or it keeps tracing (up to the
+        # config's duration) over the next steps. pkill -f matches only a command line naming that file.
+        runner.command(adb, serial, "shell", "pkill", "-2", "-f", path, check=False, timeout=10)
+        runner.command(adb, serial, "shell", "rm", "-f", path, check=False, timeout=10)
+    raise RuntimeError(f"perfetto did not start: {(result.stdout + result.stderr)[-400:]}")
 
 
 def stop_trace(adb: str, serial: str, pid: int, path: str, local: Path) -> str:
@@ -223,9 +228,14 @@ def stop_trace(adb: str, serial: str, pid: int, path: str, local: Path) -> str:
                 raise TimeoutError("perfetto did not stop within 60 s of SIGINT")
             time.sleep(0.5)
     runner.command(adb, serial, "pull", path, str(local), check=True, timeout=600)
-    remote = runner.command(adb, serial, "shell", "sha256sum", path, check=True, timeout=60).stdout.split()[0]
-    digest = hashlib.sha256(local.read_bytes()).hexdigest()
-    if digest != remote:
+    remote = runner.command(adb, serial, "shell", "sha256sum", path, check=True, timeout=60).stdout.split()
+    if not remote:
+        raise RuntimeError("sha256sum printed nothing for the device trace")
+    try:
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+    except OSError as error:
+        raise RuntimeError(f"cannot read the pulled trace: {error}") from error
+    if digest != remote[0]:
         raise RuntimeError("pulled trace differs from the device file")
     runner.command(adb, serial, "shell", "rm", path, check=False, timeout=30)
     return digest
@@ -348,14 +358,14 @@ def main() -> int:
                 if trace_config is not None:
                     try:
                         trace = start_trace(adb, serial, trace_config, f"run-e2e-{stamp}-{index:02d}")
-                    except (RuntimeError, subprocess.TimeoutExpired) as error:
+                    except Exception as error:  # a trace never stops the steps that follow
                         trace_error = f"start: {error}"
                 result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout, expect_death=step.startswith("!"))
                 if trace is not None:
                     try:
                         result["traceSha256"] = stop_trace(adb, serial, *trace, root / name / "trace.pftrace")
                         result["files"].append("trace.pftrace")
-                    except (RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
+                    except Exception as error:  # a trace never stops the steps that follow
                         trace_error = f"stop: {error}"
                 if trace_error is not None:
                     result["traceError"] = trace_error
