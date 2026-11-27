@@ -89,6 +89,21 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
+    /**
+     * PR #162 review: W1 draws newer content first in removal transitions too, and T1 relaxed the replacement scale only
+     * for append. An erase right after a zoom-out must still end its transition once the view settles.
+     */
+    @Test
+    fun aRemovalTransitionEndsAfterAZoomOutOnceTheViewSettles() {
+        val variants = listOf(
+            listOf("zoom:0.75", "frame", "eraseAt:230,100", "settle", "expectTransitionEnded"),
+            listOf("zoom:0.75", "frame", "eraseAt:230,100", "frame", "eraseAt:330,140", "settle", "expectTransitionEnded"),
+            listOf("zoom:0.75", "frame", "writeAt:250,90", "frame", "eraseAt:230,100", "settle", "expectTransitionEnded"),
+        )
+        val failures = variants.mapNotNull { script -> runScript(script)?.let { "$script -> $it" } }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     /** Seed 3, reduced: zoom out, write A, settle, one frame, write B while the pen is down. */
     @Test
     fun strokeWrittenAfterZoomOutStaysVisibleWhileTheNextStrokeIsWritten() {
@@ -283,6 +298,16 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                         command.startsWith("writeAt:") -> {
                             val (x, y) = command.substringAfter(':').split(',').map { it.toFloat() }
                             write(realtime = false, at = RectF(x, y, x + 40f, y + 10f))
+                        }
+                        command.startsWith("eraseAt:") -> {
+                            val (x, y) = command.substringAfter(':').split(',').map { it.toFloat() }
+                            val area = RectF(x, y, x + 40f, y + 10f)
+                            val removed = data.strokes.filter { stroke -> stroke.bounds?.let { RectF.intersects(it, area) } == true }
+                            check(removed.isNotEmpty()) { "eraseAt hit nothing at $area" }
+                            data.strokes.removeAllById(removed.mapTo(HashSet()) { it.id })
+                            generation++
+                            pendingScope = HistoryInvalidationScope.strokesRemoved(removed)
+                            drawAndCheck("erase${removed.map { it.id }}", realtime = false)
                         }
                         command == "block" -> { rasterBlocked = true; null }
                         command == "unblock" -> { rasterBlocked = false; null }
