@@ -18,6 +18,10 @@ With --trace <perfetto text config>, every test step runs inside its own perfett
 before the step, stopped with SIGINT right after it) and the trace lands in <Step>/trace.pftrace. The
 config needs `write_into_file: true`; tools/device-test/perfetto-pr8-contention.txtpb is one.
 
+With --apks DIR, the app and test APKs installed are DIR/app-debug.apk and DIR/app-debug-androidTest.apk (an
+A/B arm built from another commit, see tools/device-test/build_pr8_arms.sh) instead of this checkout's build.
+DIR/SHA256SUMS, when present, must match them; the checksums go into results.json either way.
+
 Each test step runs on its own, under a time limit, with the device kept awake in portrait and
 its settings restored afterwards (the plugin is reinstalled if a run removed it). Per test step,
 the artifacts directory gets:
@@ -146,6 +150,10 @@ def default_serial(adb: str) -> str:
     return devices[0]
 
 
+def build_plugin_only() -> None:
+    subprocess.run(["./gradlew", "-q", ":app:assembleDebug"], cwd=PLUGIN_ROOT, check=True)
+
+
 def build(plugin: bool) -> None:
     """Builds without a device, so a missing device never stalls inside Gradle's installer."""
     subprocess.run(["./gradlew", "-q", ":app:assembleDebug", ":app:assembleDebugAndroidTest"], cwd=runner.ROOT, check=True)
@@ -181,8 +189,31 @@ def run_action(adb: str, serial: str, step: str) -> dict:
             "summary": "" if ok else f"{step} failed", "crashLines": [], "files": []}
 
 
-def install(adb: str, serial: str) -> None:
-    for apk in (runner.APP_APK, runner.TEST_APK):
+APK_NAMES = ("app-debug.apk", "app-debug-androidTest.apk")
+
+
+def arm_apks(directory: Path) -> dict[str, str]:
+    """{path: sha256} of an arm's two APKs; refuses an arm whose SHA256SUMS does not match them."""
+    out = {}
+    listed = {}
+    sums = directory / "SHA256SUMS"
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.strip().partition("  ")
+            listed[name] = digest
+    for name in APK_NAMES:
+        path = directory / name
+        if not path.is_file():
+            raise SystemExit(f"{path}: missing")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if listed and listed.get(name) != digest:
+            raise SystemExit(f"{path}: sha256 {digest} is not the one in {sums}")
+        out[str(path)] = digest
+    return out
+
+
+def install(adb: str, serial: str, apks=(runner.APP_APK, runner.TEST_APK)) -> None:
+    for apk in apks:
         result = runner.command(adb, serial, "install", "-r", "-t", str(apk), check=False, timeout=300)
         if result.returncode != 0 or "Success" not in result.stdout:
             raise RuntimeError(f"install {apk.name} failed:\n{result.stdout}{result.stderr}")
@@ -309,6 +340,7 @@ def main() -> int:
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting and send no wake key (some remote device labs drop the device on svc power)")
     parser.add_argument("--trace", type=Path, help="perfetto text config; each test step is traced into <Step>/trace.pftrace")
+    parser.add_argument("--apks", type=Path, help="install DIR/app-debug.apk and DIR/app-debug-androidTest.apk instead of building")
     args = parser.parse_args()
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -324,13 +356,18 @@ def main() -> int:
     if trace_config is not None and "write_into_file: true" not in trace_config:
         raise SystemExit(f"{args.trace}: the config needs write_into_file: true (the session runs in the background)")
     adb, serial = args.adb, args.serial or default_serial(args.adb)
-    if not args.no_build and not args.no_install:
+    apks = arm_apks(args.apks) if args.apks else None
+    if apks is not None and args.no_install:
+        raise SystemExit("--apks installs its APKs; drop --no-install")
+    if not args.no_build and not args.no_install and apks is None:
         build(plugin="@install-plugin" in steps)
+    elif apks is not None and "@install-plugin" in steps and not args.no_build:
+        build_plugin_only()
     if not responsive(adb, serial):
         print(f"device {serial} does not answer adb shell; reconnect it (wireless debugging may need re-pairing)", file=sys.stderr)
         return 2
     if not args.no_install:
-        install(adb, serial)
+        install(adb, serial, [Path(path) for path in apks] if apks is not None else (runner.APP_APK, runner.TEST_APK))
 
     original = None if args.no_device_settings else runner.snapshot_device_settings(adb, serial)
     if original is not None:
@@ -383,7 +420,8 @@ def main() -> int:
         if plugin_present and not plugin_installed(adb, serial):
             install_plugin(adb, serial)
         restored = runner.restore_device_settings(adb, serial, original) if original is not None else None
-        (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored}, indent=2), encoding="utf-8")
+        (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored, "apks": apks},
+                                                      indent=2), encoding="utf-8")
     passed = sum(r["passed"] for r in results if not r["test"].startswith("@"))
     tests = sum(not r["test"].startswith("@") for r in results)
     print(f"{passed}/{tests} test steps passed; artifacts: {root}")

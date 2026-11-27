@@ -110,6 +110,24 @@ class RunE2eTest(unittest.TestCase):
         finally:
             run_e2e.runner.command = original
 
+    def test_arm_apks_are_checked_against_their_sums(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = Path(tmp)
+            for name in run_e2e.APK_NAMES:
+                (arm / name).write_bytes(name.encode())
+            digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in run_e2e.APK_NAMES}
+            self.assertEqual(sorted(digests.values()), sorted(run_e2e.arm_apks(arm).values()))
+            (arm / "SHA256SUMS").write_text("".join(f"{d}  {n}\n" for n, d in digests.items()))
+            self.assertEqual(2, len(run_e2e.arm_apks(arm)))
+            (arm / "app-debug.apk").write_bytes(b"another build")
+            with self.assertRaises(SystemExit):
+                run_e2e.arm_apks(arm)
+            (arm / "app-debug.apk").unlink()
+            with self.assertRaises(SystemExit):
+                run_e2e.arm_apks(arm)
+
 
 if __name__ == "__main__":
     unittest.main()
