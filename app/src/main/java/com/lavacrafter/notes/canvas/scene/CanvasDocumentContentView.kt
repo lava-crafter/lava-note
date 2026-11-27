@@ -82,10 +82,16 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    // The viewport inputs below (scene, visible rect, display scale, presentation transform) arrive from the
+    // surface layer's Compose update, which runs in the frame's animation callback before its traversal.
+    // The background and history layers invalidate there for the same traversal (Phase 7 P7-E, record
+    // §17.10). A posted invalidation would redraw images and math one vsync after the page has moved (#165).
+    // Outside a frame, invalidate() lands on the next vsync just like a post, so this only ever draws earlier.
+
     fun applyScene(snapshot: CanvasSceneSnapshot): Boolean {
         if (this.snapshot === snapshot) return false
         this.snapshot = snapshot
-        postInvalidateOnAnimation()
+        invalidate()
         return true
     }
 
@@ -99,7 +105,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         val normalized = scale.coerceAtLeast(0.001f)
         if (imageDisplayScale == normalized) return
         imageDisplayScale = normalized
-        postInvalidateOnAnimation()
+        invalidate()
     }
 
     fun setImageRenderPlan(
@@ -125,7 +131,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     fun setVisibleDocumentRect(rect: RectF?) {
         if (visibleDocumentRect == rect) return
         visibleDocumentRect = rect?.let(::RectF)
-        postInvalidateOnAnimation()
+        invalidate()
     }
 
     internal fun mathWidgetScreenBounds(widgetId: Long): RectF? {
@@ -147,7 +153,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
         scaleY = 1f
         translationX = 0f
         translationY = 0f
-        postInvalidateOnAnimation()
+        invalidate()
     }
 
     /**

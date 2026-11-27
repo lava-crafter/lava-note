@@ -19,8 +19,12 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import android.app.Activity
+import android.os.Looper
+import org.robolectric.Shadows.shadowOf
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -212,6 +216,45 @@ class CanvasDocumentContentViewTest {
 
         assertTrue(requestedBuckets.single().maxDimensionPx >= 200)
         source.recycle()
+    }
+
+    /**
+     * #165: the surface layer feeds the live viewport to this view from the Compose update, which runs
+     * in the frame's animation callback before its traversal. The background layer invalidates there
+     * for the same traversal (Phase 7 P7-E, record §17.10); a posted invalidation would redraw images
+     * one vsync after the PDF and ink layers have moved, so images visibly lag behind the page.
+     */
+    @Test
+    fun viewportChangesInvalidateForTheCurrentTraversal() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val view = CanvasDocumentContentView(activity)
+        activity.setContentView(view)
+        val coordinator = CanvasSceneCoordinator()
+        view.applyScene(snapshot(coordinator, 91_005L, image(10f, 10f), isInteracting = true))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        fun assertInvalidatedNow(step: String, change: () -> Unit) {
+            shadowOf(view).clearWasInvalidated()
+            change()
+            // No looper idle: a posted invalidation has not reached the view yet.
+            assertTrue("$step must invalidate for the current traversal", shadowOf(view).wasInvalidated())
+        }
+
+        assertInvalidatedNow("presentation transform") {
+            view.setViewportTransformPresentation(CanvasViewportTransform(1f, -40f, -30f))
+        }
+        assertInvalidatedNow("visible document rect") {
+            view.setVisibleDocumentRect(RectF(40f, 30f, 160f, 150f))
+        }
+        assertInvalidatedNow("image display scale") {
+            view.setImageDisplayScale(1.5f)
+        }
+        assertInvalidatedNow("settled scene") {
+            view.applyScene(snapshot(coordinator, 91_005L, image(11f, 10f)))
+        }
+        assertInvalidatedNow("presentation cleared on settle") {
+            view.setViewportTransformPresentation(null)
+        }
     }
 
     private fun snapshot(
