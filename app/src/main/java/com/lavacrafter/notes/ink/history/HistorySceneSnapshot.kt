@@ -117,13 +117,23 @@ internal object HistorySceneSnapshotFactory {
         previous: HistoryInkSceneSnapshot,
     ): HistoryInkSceneSnapshot? {
         val mutation = state.historyInvalidationScope as? HistoryInvalidationScope.StrokeMutation ?: return null
-        if (previous.identity.copy(contentRevision = identity.contentRevision) != identity ||
+        if (previous.identity.copy(
+                contentRevision = identity.contentRevision,
+                hiddenStrokeIds = identity.hiddenStrokeIds,
+            ) != identity ||
             previous.invertYAxis != state.viewportTransform.invertYAxis ||
             !samePageGeometry(previous, pageGeometry)
         ) return null
+        // A hidden-set change has no journal entry; it is accepted only as declared, from exactly the previous
+        // scene's hidden IDs to this identity's (#164).
+        val hiddenChanged = previous.identity.hiddenStrokeIds != identity.hiddenStrokeIds
+        val hiddenChange = mutation.hiddenChange
+        if (if (hiddenChange == null) hiddenChanged
+            else hiddenChange.before != previous.identity.hiddenStrokeIds || hiddenChange.after != identity.hiddenStrokeIds
+        ) return null
 
         val mutationSnapshot = drawingData.strokes.historyMutationsSince(previous.sourceMutationVersion) ?: return null
-        if (mutationSnapshot.mutations.isEmpty() ||
+        if ((mutationSnapshot.mutations.isEmpty() && !hiddenChanged) ||
             mutationSnapshot.mutations.any { it is PageIndexedStrokeMutation.Full }
         ) return null
 
@@ -141,6 +151,7 @@ internal object HistorySceneSnapshotFactory {
         ) return null
 
         val hiddenStrokeIds = state.hiddenStrokeIds
+        val previousHiddenStrokeIds = if (hiddenChanged) previous.identity.hiddenStrokeIds.toHashSet() else hiddenStrokeIds
         val pagePositionById = pageGeometry.indices.associateBy { pageGeometry[it].pageId }
         val pagePositionByIndex = pageGeometry.indices.associateBy { pageGeometry[it].pageIndex }
         val pageChunks = previous.pages.map { page ->
@@ -182,14 +193,42 @@ internal object HistorySceneSnapshotFactory {
             }
         }
         mutation.removedStrokes.zip(journalRemoved).forEach { (stroke, token) ->
-            if (stroke.id in hiddenStrokeIds) return@forEach
             val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex) ?: return@forEach
             val located = previous.pages[pagePosition].chunkedStrokes().findBySourceOrder(token.sourceOrder)
             val transient = additionsByOrder[token.sourceOrder]
+            // A stroke hidden in the previous scene (or added hidden in this step) was never in it. A stroke hidden
+            // only now was, and leaves it as an ordinary removal. A committed lasso move removes strokes that were
+            // hidden while they moved.
+            if ((stroke.id in previousHiddenStrokeIds || stroke.id in hiddenStrokeIds) &&
+                located == null && transient == null
+            ) return@forEach
             val snapshot = (located?.second ?: transient?.snapshot)?.takeIf {
                 it.stroke.id == stroke.id && it.sourceInstanceId == System.identityHashCode(stroke)
             } ?: return null
             pendingRemovals += PendingRemoval(pagePosition, located?.first ?: -1, snapshot)
+        }
+
+        // Hidden-set change (#164): newly hidden strokes leave the scene, newly shown ones re-enter it at their own
+        // history order. Strokes this step's journal already removed or added are handled above.
+        val pendingInsertions = ArrayList<PendingAddition>()
+        if (hiddenChanged) {
+            val journalIds = mutation.addedStrokes.mapTo(hashSetOf()) { it.id }
+                .also { ids -> mutation.removedStrokes.mapTo(ids) { it.id } }
+            val newlyHidden = hiddenStrokeIds.filterTo(hashSetOf()) { it !in previousHiddenStrokeIds && it !in journalIds }
+            val newlyShown = previousHiddenStrokeIds.filterTo(hashSetOf()) { it !in hiddenStrokeIds && it !in journalIds }
+            drawingData.strokes.historyStrokesById(newlyHidden + newlyShown).forEach { stroke ->
+                val pagePosition = resolvePagePosition(stroke, pagePositionById, pagePositionByIndex) ?: return@forEach
+                val sourceOrder = drawingData.strokes.historyOrderFor(stroke) ?: return null
+                val located = previous.pages[pagePosition].chunkedStrokes().findBySourceOrder(sourceOrder)
+                    ?.takeIf { (_, it) -> it.stroke.id == stroke.id && it.sourceInstanceId == System.identityHashCode(stroke) }
+                if (stroke.id in newlyHidden) {
+                    val (chunkIndex, snapshot) = located ?: return null
+                    pendingRemovals += PendingRemoval(pagePosition, chunkIndex, snapshot)
+                } else {
+                    if (located != null) return null
+                    pendingInsertions += PendingAddition(pagePosition, captureStroke(stroke, pageGeometry[pagePosition], sourceOrder))
+                }
+            }
         }
 
         val removedMutations = ArrayList<HistorySceneStrokeMutation>(pendingRemovals.size)
@@ -209,7 +248,13 @@ internal object HistorySceneSnapshotFactory {
             }
         }
 
-        val addedMutations = ArrayList<HistorySceneStrokeMutation>(pendingAdditions.size)
+        val addedMutations = ArrayList<HistorySceneStrokeMutation>(pendingAdditions.size + pendingInsertions.size)
+        pendingInsertions.sortedBy { it.snapshot.sourceOrder }.forEach { insertion ->
+            val pagePosition = insertion.pagePosition
+            addedMutations += HistorySceneStrokeMutation(
+                pageGeometry[pagePosition].pageId, pageGeometry[pagePosition].documentRect, insertion.snapshot)
+            insertInHistoryOrder(pageChunks[pagePosition], insertion.snapshot)
+        }
         pendingAdditions.groupBy { it.pagePosition }.forEach { (pagePosition, additions) ->
             val chunks = pageChunks[pagePosition]
             additions.forEach { addition ->
@@ -296,6 +341,21 @@ internal object HistorySceneSnapshotFactory {
             sourceMutationVersion = drawingData.strokes.historyMutationVersion(),
             sourceStrokeCount = drawingData.strokes.size,
         )
+    }
+
+    /** Chunks stay sorted by source order (`findBySourceOrder` relies on it); an emptied chunk is skipped. */
+    private fun insertInHistoryOrder(chunks: MutableList<List<HistoryStrokeSnapshot>>, snapshot: HistoryStrokeSnapshot) {
+        val order = snapshot.sourceOrder
+        val chunkIndex = chunks.indices.firstOrNull { index -> chunks[index].lastOrNull()?.let { it.sourceOrder > order } == true }
+        if (chunkIndex == null) {
+            val last = chunks.indices.lastOrNull { chunks[it].isNotEmpty() }
+            if (last == null || chunks[last].size >= HistoryChunkedStrokeList.CHUNK_SIZE) chunks.add(listOf(snapshot))
+            else chunks[last] = chunks[last] + snapshot
+            return
+        }
+        val chunk = chunks[chunkIndex]
+        val position = chunk.indexOfFirst { it.sourceOrder > order }
+        chunks[chunkIndex] = chunk.subList(0, position) + snapshot + chunk.subList(position, chunk.size)
     }
 
     private fun reusableSnapshot(

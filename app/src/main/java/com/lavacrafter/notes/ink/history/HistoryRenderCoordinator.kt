@@ -1347,9 +1347,14 @@ internal class HistoryRenderCoordinator(
     private fun HistoryBaseKey.isReusableFor(content: HistoryContentIdentity): Boolean =
         pageIdentity.content.copy(contentRevision = content.contentRevision) == content
 
+    /**
+     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move, #164);
+     * whether an old tile's content still holds is proven by the bounded transition, not here.
+     */
     private fun HistoryPageIdentity.sameStablePage(other: HistoryPageIdentity): Boolean =
         pageId == other.pageId && pageIndex == other.pageIndex && documentRect == other.documentRect &&
-            content.copy(contentRevision = other.content.contentRevision) == other.content
+            content.copy(contentRevision = other.content.contentRevision, hiddenStrokeIds = other.content.hiddenStrokeIds) ==
+            other.content
 
     private fun HistoryHighKey.isSameLogicalTile(other: HistoryHighKey): Boolean =
         scaleBucket == other.scaleBucket && tileX == other.tileX && tileY == other.tileY &&

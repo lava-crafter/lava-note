@@ -483,8 +483,12 @@ class HistoryCanvasView : View {
                 return
             }
             field = value.toSet()
+            val before = sortedHiddenStrokeIds
             sortedHiddenStrokeIds = field.sorted()
             hiddenStrokeIdentityGeneration += 1L
+            // Declare the change so history repairs only the hidden/shown strokes' region instead of treating an
+            // unexplained identity change as destructive (#164).
+            recordHistoryInvalidation(HistoryInvalidationScope.hiddenStrokesChanged(before, sortedHiddenStrokeIds))
             requestLegacyInvalidate("hidden-stroke-ids")
         }
 

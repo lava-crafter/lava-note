@@ -1533,7 +1533,7 @@ internal class BaseHighInkHistoryRenderer(
         val mutation = invalidationScope as? HistoryInvalidationScope.StrokeMutation
             ?: return HistoryMutationKind.DESTRUCTIVE
         if (previous.identity.copy(contentRevision = current.identity.contentRevision) != current.identity) {
-            return HistoryMutationKind.DESTRUCTIVE
+            return hiddenStrokeChangeKind(previous, current, mutation)
         }
         current.mutationFromPrevious?.let { capturedMutation ->
             val actualAdded = capturedMutation.added.mapTo(hashSetOf()) {
@@ -1562,6 +1562,35 @@ internal class BaseHighInkHistoryRenderer(
         }
         // A full snapshot cannot certify a continuous journal, even if IDs look append/remove-only.
         return HistoryMutationKind.DESTRUCTIVE
+    }
+
+    /**
+     * #164: the hidden stroke set changed, possibly together with journaled stroke edits (a committed lasso move).
+     * The factory accepted the declared hidden change against both identities and the edits against the journal,
+     * and turned hiding into scene removals and showing into scene insertions; only a delta capture carries
+     * [HistoryInkSceneSnapshot.mutationFromPrevious]. Re-shown strokes go back to their own history order, never
+     * the tail, so additions are MIXED repair rather than an append.
+     */
+    private fun hiddenStrokeChangeKind(
+        previous: HistoryInkSceneSnapshot,
+        current: HistoryInkSceneSnapshot,
+        mutation: HistoryInvalidationScope.StrokeMutation,
+    ): HistoryMutationKind {
+        val hiddenChange = mutation.hiddenChange ?: return HistoryMutationKind.DESTRUCTIVE
+        val captured = current.mutationFromPrevious ?: return HistoryMutationKind.DESTRUCTIVE
+        if (previous.identity.copy(
+                contentRevision = current.identity.contentRevision,
+                hiddenStrokeIds = current.identity.hiddenStrokeIds,
+            ) != current.identity ||
+            hiddenChange.before != previous.identity.hiddenStrokeIds ||
+            hiddenChange.after != current.identity.hiddenStrokeIds
+        ) return HistoryMutationKind.DESTRUCTIVE
+        return when {
+            captured.added.isNotEmpty() -> HistoryMutationKind.MIXED
+            captured.removed.isNotEmpty() -> HistoryMutationKind.REMOVE
+            // Nothing on any page changed; no region to repair, and no proof to keep the old tiles by.
+            else -> HistoryMutationKind.DESTRUCTIVE
+        }
     }
 
     /** A Full/unknown mutation never enters here. Compare complete page-local ink, not IDs alone. */
@@ -1653,9 +1682,14 @@ internal class BaseHighInkHistoryRenderer(
         return (candidates + dynamicLower + HistoryScaleBucketId(1)).distinct()
     }
 
+    /**
+     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move, #164);
+     * whether an old tile's content still holds is proven by the bounded transition, not here.
+     */
     private fun HistoryPageIdentity.sameStablePage(other: HistoryPageIdentity): Boolean =
         pageId == other.pageId && pageIndex == other.pageIndex && documentRect == other.documentRect &&
-            content.copy(contentRevision = other.content.contentRevision) == other.content
+            content.copy(contentRevision = other.content.contentRevision, hiddenStrokeIds = other.content.hiddenStrokeIds) ==
+            other.content
 
     private fun HistoryRect.expanded(amount: Float): HistoryRect = HistoryRect(
         left = left - amount,
