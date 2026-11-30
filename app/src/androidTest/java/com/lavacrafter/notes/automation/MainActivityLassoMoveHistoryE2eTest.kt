@@ -49,6 +49,12 @@ class MainActivityLassoMoveHistoryE2eTest {
     }
 
     @Test
+    fun denseLassoMoveOnAMultiPageNoteKeepsRestOfHistoryInk() {
+        val r = run("L164-DENSE-PAGES", dense = true, pinches = 1, pages = 3)
+        assertTrue("history ink dropped to low resolution during lasso moves: ${r.summary}", r.blurFrames == 0)
+    }
+
+    @Test
     fun sparseLassoMoveLeavesNoGhostAtTheOriginalPlace() {
         val r = run("L164-SPARSE", dense = false, pinches = 1)
         assertTrue("ink lost outside the selection: ${r.summary}", r.worstLost < LOST_LIMIT)
@@ -57,11 +63,11 @@ class MainActivityLassoMoveHistoryE2eTest {
 
     private data class Result(val worstLost: Int, val ghostDark: Int, val blurFrames: Int, val summary: String)
 
-    private fun run(testId: String, dense: Boolean, pinches: Int): Result {
+    private fun run(testId: String, dense: Boolean, pinches: Int, pages: Int = 1): Result {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         runBlocking { com.lavacrafter.notes.data.AppPreferences(fixture.context).setStylusOnly(true) }
-        val noteId = fixture.seedNote(TestRun.runId, testId, "Lasso move $testId")
+        val noteId = if (pages > 1) fixture.seedMultiPageNote(TestRun.runId, testId, "Lasso move $testId", pages) else fixture.seedNote(TestRun.runId, testId, "Lasso move $testId")
         fixture.seedStrokes(noteId, history(dense))
         runBlocking {
             fixture.database.workspaceDao().upsertNoteLastSession(
