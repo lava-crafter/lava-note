@@ -2297,6 +2297,8 @@ def run_profile_workload(
     memory_closed_settle: bool = False,
     screen_vector_arm: str | None = None,
     memory_closed_policy: str = "immediate",
+    joint_fixture: str = "fine:dense-pages",
+    motion_samples: int = 4,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2347,7 +2349,8 @@ def run_profile_workload(
     if focused:
         if suite != "profile-canvas-performance" or (iterations != 1 and not memory_mode):
             raise ValueError("Focused canvas diagnostics require the canvas suite and exactly one iteration")
-        complete_event, timeout_seconds = "measurement-focused-complete", 3600.0 if memory_mode else 600.0
+        complete_event, timeout_seconds = "measurement-focused-complete", 3600.0 if memory_mode else (
+            1200.0 if focused_kind == "motion-v2" else 600.0)
         if fixture_prep_mode:
             complete_event, timeout_seconds = "memory-fixture-prepared", 150.0
     if memory_mode and (memory_panes not in (1, 2, 3) or memory_density not in (1000, 5000)):
@@ -2423,6 +2426,8 @@ def run_profile_workload(
             start_args += ["--ei", "iteration", str(iteration)]
             if focused:
                 start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
+                if focused_kind == "motion-v2":
+                    start_args += ["--es", "jointFixture", joint_fixture, "--ei", "motionSamples", str(motion_samples)]
                 if screen_vector_arm is not None:
                     start_args += ["--ez", "screenVectorForcePath", "true" if screen_vector_arm == "path" else "false"]
                 if memory_mode:
@@ -2994,6 +2999,12 @@ def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1
     errors = [error] if error else _measurement_contract().validate_measurement(raw)
     if errors:
         reasons.append("invalid_measurement")
+    if focused_kind == "motion-v2":
+        # #141 PR8 page-demand probe: every registered trajectory. Read afterwards by
+        # judge_canvas_motion.py and the page-demand summary; not judged here.
+        return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False,
+                "focusedKind": "motion-v2", "reasons": reasons, "measurementErrors": errors, "events": events,
+                "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
     if phase1:
         workloads = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict)]
         required = phase1_required_groups()
@@ -3651,7 +3662,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
-    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion", "memory"), default="joint")
+    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion", "motion-v2", "memory"), default="joint")
+    # #141 PR8 page-demand probe: the activity's motion-v2 workload (every registered trajectory).
+    parser.add_argument("--joint-fixture", choices=("fine:dense", "fine:dense-pages"), default="fine:dense-pages",
+                        help="motion-v2 only")
+    parser.add_argument("--motion-samples", type=int, default=4, help="motion-v2 only; even, 2..20")
     parser.add_argument("--memory-panes", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--memory-density", type=int, choices=(1000, 5000), default=1000)
     parser.add_argument("--memory-acceptance", choices=("joint", "phase41c-lifecycle"), default="joint",
@@ -3679,6 +3694,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    parser.add_argument("--no-device-settings", action="store_true",
+                        help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
@@ -3716,6 +3733,8 @@ def parse_args() -> argparse.Namespace:
             not args.memory_closed_settle and not args.memory_sdk_native_pointer_observer and
             not args.memory_ink_graphics_retirement and args.screen_vector_arm is None):
         parser.error("--memory-closed-policy stable-v1 requires non-diagnostic full lifecycle memory without interventions")
+    if args.canvas_focused_kind == "motion-v2" and not (2 <= args.motion_samples <= 20 and args.motion_samples % 2 == 0):
+        parser.error("--motion-samples must be even, 2..20")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3792,7 +3811,7 @@ def main() -> int:
             install_apks(args.adb, serial, include_test_apk=False)
         else:
             install_debug_apks(args.adb, serial)
-        prepare_device(
+        if not getattr(args, "no_device_settings", False): prepare_device(
             args.adb,
             serial,
             keep_screen_awake=args.suite in {"pdf-performance", "tasks-phase8", "task-draft-recovery", *PROFILE_SUITES},
@@ -3866,6 +3885,8 @@ def main() -> int:
                 phase1_evidence=getattr(args, "phase1_evidence", False),
                 pinned_identity=pinned_identity,
                 focused_kind=getattr(args, "canvas_focused_kind", "joint"),
+                joint_fixture=getattr(args, "joint_fixture", "fine:dense-pages"),
+                motion_samples=getattr(args, "motion_samples", 4),
                 memory_panes=getattr(args, "memory_panes", 1),
                 memory_density=getattr(args, "memory_density", 1000),
                 memory_acceptance=getattr(args, "memory_acceptance", "joint"),
@@ -4004,7 +4025,11 @@ def main() -> int:
             except Exception as error:
                 note_error("debug log tag artifact", error)
 
-        if settings_snapshot_complete:
+        if settings_snapshot_complete and getattr(args, "no_device_settings", False):
+            # Nothing was changed, so nothing is restored.
+            device_settings_restored = True
+            restored_device_settings.update({name: True for name in DEVICE_SETTING_NAMES})
+        elif settings_snapshot_complete:
             try:
                 device_settings_restored = restore_device_settings(
                     args.adb,

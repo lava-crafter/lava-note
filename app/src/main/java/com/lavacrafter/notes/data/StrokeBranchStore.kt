@@ -69,6 +69,10 @@ class StrokeBranchStore internal constructor(
         return rebuildStrokes(noteId, branchId, readMergedStrokeData(noteId, branchId).values)
     }
 
+    /** Builds native ink for data read earlier; reads nothing, so it needs no lock (#141 PR8). */
+    fun buildStrokes(noteId: Long, branchId: String, strokeData: Collection<StrokeData>): List<Stroke> =
+        rebuildStrokes(noteId, branchId, strokeData)
+
     fun appendAdd(noteId: Long, branchId: String, stroke: Stroke): Boolean {
         val strokeData = strokeManager.toStrokeData(stroke)
         if (strokeData.points.isEmpty()) {

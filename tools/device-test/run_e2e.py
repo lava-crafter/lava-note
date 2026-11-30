@@ -14,6 +14,14 @@ Each argument is one step, run in order:
     @install-plugin=<apk>                 install another build of it (an A/B baseline)
     :group           a named list of steps (see GROUPS)
 
+With --trace <perfetto text config>, every test step runs inside its own perfetto session (started just
+before the step, stopped with SIGINT right after it) and the trace lands in <Step>/trace.pftrace. The
+config needs `write_into_file: true`; tools/device-test/perfetto-pr8-contention.txtpb is one.
+
+With --apks DIR, the app and test APKs installed are DIR/app-debug.apk and DIR/app-debug-androidTest.apk (an
+A/B arm built from another commit, see tools/device-test/build_pr8_arms.sh) instead of this checkout's build.
+DIR/SHA256SUMS, when present, must match them; the checksums go into results.json either way.
+
 Each test step runs on its own, under a time limit, with the device kept awake in portrait and
 its settings restored afterwards (the plugin is reinstalled if a run removed it). Per test step,
 the artifacts directory gets:
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import os
@@ -141,6 +150,10 @@ def default_serial(adb: str) -> str:
     return devices[0]
 
 
+def build_plugin_only() -> None:
+    subprocess.run(["./gradlew", "-q", ":app:assembleDebug"], cwd=PLUGIN_ROOT, check=True)
+
+
 def build(plugin: bool) -> None:
     """Builds without a device, so a missing device never stalls inside Gradle's installer."""
     subprocess.run(["./gradlew", "-q", ":app:assembleDebug", ":app:assembleDebugAndroidTest"], cwd=runner.ROOT, check=True)
@@ -176,11 +189,96 @@ def run_action(adb: str, serial: str, step: str) -> dict:
             "summary": "" if ok else f"{step} failed", "crashLines": [], "files": []}
 
 
-def install(adb: str, serial: str) -> None:
-    for apk in (runner.APP_APK, runner.TEST_APK):
+APK_NAMES = ("app-debug.apk", "app-debug-androidTest.apk")
+
+
+def arm_apks(directory: Path) -> dict[str, str]:
+    """{path: sha256} of an arm's two APKs; refuses an arm whose SHA256SUMS does not match them."""
+    out = {}
+    listed = {}
+    sums = directory / "SHA256SUMS"
+    if sums.is_file():
+        for line in sums.read_text(encoding="utf-8").splitlines():
+            digest, _, name = line.strip().partition("  ")
+            listed[name] = digest
+    for name in APK_NAMES:
+        path = directory / name
+        if not path.is_file():
+            raise SystemExit(f"{path}: missing")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if listed and listed.get(name) != digest:
+            raise SystemExit(f"{path}: sha256 {digest} is not the one in {sums}")
+        out[str(path)] = digest
+    return out
+
+
+def install(adb: str, serial: str, apks=(runner.APP_APK, runner.TEST_APK)) -> None:
+    for apk in apks:
         result = runner.command(adb, serial, "install", "-r", "-t", str(apk), check=False, timeout=300)
         if result.returncode != 0 or "Success" not in result.stdout:
             raise RuntimeError(f"install {apk.name} failed:\n{result.stdout}{result.stderr}")
+
+
+TRACE_DIR = "/data/misc/perfetto-traces"
+
+
+def adb_with_input(adb: str, serial: str, *args: str, text_input: str, timeout: float) -> subprocess.CompletedProcess:
+    """runner.command with stdin (perfetto reads its config there); same Release guard."""
+    runner.require_not_release([adb, "-s", serial, *args])
+    return subprocess.run([adb, "-s", serial, *args], input=text_input, capture_output=True, text=True,
+                          timeout=timeout, check=False, cwd=runner.ROOT)
+
+
+def start_trace(adb: str, serial: str, config: str, name: str) -> tuple[int, str]:
+    """One background perfetto session writing to TRACE_DIR/<name>.pftrace; returns (pid, device path)."""
+    path = f"{TRACE_DIR}/{name}.pftrace"
+    result = adb_with_input(adb, serial, "shell", "perfetto", "--background-wait", "--txt", "-c", "-", "-o", path,
+                            text_input=config, timeout=30)
+    pids = [line.strip() for line in result.stdout.splitlines() if line.strip().isdigit()]
+    if result.returncode == 0 and pids:
+        return int(pids[-1]), path
+    if result.returncode == 0:
+        # Started, but no PID to stop it by: stop it by its output file now, or it keeps tracing (up to the
+        # config's duration) over the next steps. pkill -f matches only a command line naming that file.
+        runner.command(adb, serial, "shell", "pkill", "-2", "-f", path, check=False, timeout=10)
+        runner.command(adb, serial, "shell", "rm", "-f", path, check=False, timeout=10)
+    raise RuntimeError(f"perfetto did not start: {(result.stdout + result.stderr)[-400:]}")
+
+
+def abandon_trace(adb: str, serial: str, path: str) -> None:
+    """Best effort, for a step that raised: stop our session by its output file and remove the file."""
+    for command in (("pkill", "-2", "-f", path), ("rm", "-f", path)):
+        try:
+            runner.command(adb, serial, "shell", *command, check=False, timeout=10)
+        except Exception as error:  # the device may be gone; the step's own error is what gets raised
+            print(f"  trace cleanup failed ({' '.join(command[:1])}: {error})", flush=True)
+
+
+def stop_trace(adb: str, serial: str, pid: int, path: str, local: Path) -> str:
+    """SIGINT our own session (only if its cmdline names our file), wait for it, pull, check, remove."""
+    alive = lambda: runner.command(adb, serial, "shell", "ls", f"/proc/{pid}", check=False, timeout=10).returncode == 0
+    if alive():
+        cmdline = runner.command(adb, serial, "shell", "cat", f"/proc/{pid}/cmdline", check=False, timeout=10).stdout
+        if path not in cmdline.replace("\x00", " "):
+            raise RuntimeError(f"pid {pid} is not our perfetto session; not signalling it")
+        runner.command(adb, serial, "shell", "kill", "-2", str(pid), check=True, timeout=10)
+        deadline = time.monotonic() + 60
+        while alive():
+            if time.monotonic() > deadline:
+                raise TimeoutError("perfetto did not stop within 60 s of SIGINT")
+            time.sleep(0.5)
+    runner.command(adb, serial, "pull", path, str(local), check=True, timeout=600)
+    remote = runner.command(adb, serial, "shell", "sha256sum", path, check=True, timeout=60).stdout.split()
+    if not remote:
+        raise RuntimeError("sha256sum printed nothing for the device trace")
+    try:
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+    except OSError as error:
+        raise RuntimeError(f"cannot read the pulled trace: {error}") from error
+    if digest != remote[0]:
+        raise RuntimeError("pulled trace differs from the device file")
+    runner.command(adb, serial, "shell", "rm", path, check=False, timeout=30)
+    return digest
 
 
 def collect(action, fallback):
@@ -248,6 +346,10 @@ def main() -> int:
     parser.add_argument("--no-install", action="store_true", help="use the APKs already on the device")
     parser.add_argument("--timeout", type=float, default=600, help="seconds per class")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
+    parser.add_argument("--no-device-settings", action="store_true",
+                        help="change no device setting and send no wake key (some remote device labs drop the device on svc power)")
+    parser.add_argument("--trace", type=Path, help="perfetto text config; each test step is traced into <Step>/trace.pftrace")
+    parser.add_argument("--apks", type=Path, help="install DIR/app-debug.apk and DIR/app-debug-androidTest.apk instead of building")
     args = parser.parse_args()
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -259,17 +361,26 @@ def main() -> int:
         latest.symlink_to(root.name)
 
     steps = expand(args.steps)
+    trace_config = args.trace.read_text(encoding="utf-8") if args.trace else None
+    if trace_config is not None and "write_into_file: true" not in trace_config:
+        raise SystemExit(f"{args.trace}: the config needs write_into_file: true (the session runs in the background)")
     adb, serial = args.adb, args.serial or default_serial(args.adb)
-    if not args.no_build and not args.no_install:
+    apks = arm_apks(args.apks) if args.apks else None
+    if apks is not None and args.no_install:
+        raise SystemExit("--apks installs its APKs; drop --no-install")
+    if not args.no_build and not args.no_install and apks is None:
         build(plugin="@install-plugin" in steps)
+    elif apks is not None and "@install-plugin" in steps and not args.no_build:
+        build_plugin_only()
     if not responsive(adb, serial):
         print(f"device {serial} does not answer adb shell; reconnect it (wireless debugging may need re-pairing)", file=sys.stderr)
         return 2
     if not args.no_install:
-        install(adb, serial)
+        install(adb, serial, [Path(path) for path in apks] if apks is not None else (runner.APP_APK, runner.TEST_APK))
 
-    original = runner.snapshot_device_settings(adb, serial)
-    (root / "original-settings.json").write_text(json.dumps(original, indent=2), encoding="utf-8")
+    original = None if args.no_device_settings else runner.snapshot_device_settings(adb, serial)
+    if original is not None:
+        (root / "original-settings.json").write_text(json.dumps(original, indent=2), encoding="utf-8")
     stop = threading.Event()
 
     def awake():
@@ -279,8 +390,9 @@ def main() -> int:
     results = []
     plugin_present = plugin_installed(adb, serial)
     try:
-        runner.prepare_device(adb, serial, keep_screen_awake=True, orientation="portrait", settings=original)
-        threading.Thread(target=awake, daemon=True).start()
+        if original is not None:
+            runner.prepare_device(adb, serial, keep_screen_awake=True, orientation="portrait", settings=original)
+            threading.Thread(target=awake, daemon=True).start()
         for index, step in enumerate(steps, 1):
             if step.startswith("@"):
                 result = run_action(adb, serial, step)
@@ -288,7 +400,28 @@ def main() -> int:
             else:
                 test = step.removeprefix("!")
                 name = f"{index:02d}-" + test.rsplit(".", 1)[-1].replace("#", "-")
-                result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout, expect_death=step.startswith("!"))
+                trace, trace_error = None, None
+                if trace_config is not None:
+                    try:
+                        trace = start_trace(adb, serial, trace_config, f"run-e2e-{stamp}-{index:02d}")
+                    except Exception as error:  # a trace never stops the steps that follow
+                        trace_error = f"start: {error}"
+                try:
+                    result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout,
+                                       expect_death=step.startswith("!"))
+                except BaseException:
+                    if trace is not None:
+                        abandon_trace(adb, serial, trace[1])
+                    raise
+                if trace is not None:
+                    try:
+                        result["traceSha256"] = stop_trace(adb, serial, *trace, root / name / "trace.pftrace")
+                        result["files"].append("trace.pftrace")
+                    except Exception as error:  # a trace never stops the steps that follow
+                        trace_error = f"stop: {error}"
+                if trace_error is not None:
+                    result["traceError"] = trace_error
+                    print(f"  trace not recorded ({trace_error})", flush=True)
             results.append(result)
             print(f"{'PASS' if result['passed'] else 'FAIL'} {name} ({result['seconds']}s)", flush=True)
             if not result["passed"]:
@@ -301,8 +434,9 @@ def main() -> int:
         stop.set()
         if plugin_present and not plugin_installed(adb, serial):
             install_plugin(adb, serial)
-        restored = runner.restore_device_settings(adb, serial, original)
-        (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored}, indent=2), encoding="utf-8")
+        restored = runner.restore_device_settings(adb, serial, original) if original is not None else None
+        (root / "results.json").write_text(json.dumps({"results": results, "settingsRestored": restored, "apks": apks},
+                                                      indent=2), encoding="utf-8")
     passed = sum(r["passed"] for r in results if not r["test"].startswith("@"))
     tests = sum(not r["test"].startswith("@") for r in results)
     print(f"{passed}/{tests} test steps passed; artifacts: {root}")

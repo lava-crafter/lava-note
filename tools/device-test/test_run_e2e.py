@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import subprocess
 import unittest
 
 spec = importlib.util.spec_from_file_location("run_e2e", Path(__file__).with_name("run_e2e.py"))
@@ -43,6 +44,89 @@ class RunE2eTest(unittest.TestCase):
         passed, summary = run_e2e.summarize("INSTRUMENTATION_FAILED: com.x.test/Runner\n")
         self.assertFalse(passed)
         self.assertIn("INSTRUMENTATION_FAILED", summary)
+
+    def test_stop_trace_refuses_a_process_that_is_not_our_session(self):
+        calls = []
+
+        def command(adb, serial, *args, check=True, timeout=None):
+            calls.append(args)
+            out = {"ls": "", "cat": "/system/bin/perfetto\x00-o\x00/data/misc/perfetto-traces/someone-else.pftrace"}
+            return subprocess.CompletedProcess(args, 0, stdout=out.get(args[1], ""), stderr="")
+
+        original = run_e2e.runner.command
+        run_e2e.runner.command = command
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.stop_trace("adb", "s", 42, "/data/misc/perfetto-traces/ours.pftrace", Path("/nonexistent"))
+        finally:
+            run_e2e.runner.command = original
+        self.assertNotIn(("shell", "kill", "-2", "42"), calls)
+
+    def test_start_trace_needs_a_pid_from_perfetto(self):
+        original = run_e2e.adb_with_input
+        run_e2e.adb_with_input = lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr="bad config")
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.start_trace("adb", "s", "duration_ms: 1", "x")
+        finally:
+            run_e2e.adb_with_input = original
+
+
+    def test_start_trace_reads_the_pid_past_other_output(self):
+        original = run_e2e.adb_with_input
+        run_e2e.adb_with_input = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="4242\nwarning: x\n", stderr="")
+        try:
+            self.assertEqual(4242, run_e2e.start_trace("adb", "s", "duration_ms: 1", "x")[0])
+        finally:
+            run_e2e.adb_with_input = original
+
+    def test_a_started_session_without_a_pid_is_stopped_by_its_file(self):
+        calls = []
+
+        def command(adb, serial, *args, check=True, timeout=None):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+        originals = run_e2e.adb_with_input, run_e2e.runner.command
+        run_e2e.adb_with_input = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout="started\n", stderr="")
+        run_e2e.runner.command = command
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.start_trace("adb", "s", "duration_ms: 1", "x")
+        finally:
+            run_e2e.adb_with_input, run_e2e.runner.command = originals
+        path = f"{run_e2e.TRACE_DIR}/x.pftrace"
+        self.assertEqual([("shell", "pkill", "-2", "-f", path), ("shell", "rm", "-f", path)], calls)
+
+    def test_stop_trace_turns_an_empty_checksum_into_a_runtime_error(self):
+        def command(adb, serial, *args, check=True, timeout=None):
+            return subprocess.CompletedProcess(args, 0 if args[0] != "shell" or args[1] != "ls" else 1, stdout="", stderr="")
+
+        original = run_e2e.runner.command
+        run_e2e.runner.command = command
+        try:
+            with self.assertRaises(RuntimeError):
+                run_e2e.stop_trace("adb", "s", 42, "/data/misc/perfetto-traces/ours.pftrace", Path("/nonexistent"))
+        finally:
+            run_e2e.runner.command = original
+
+    def test_arm_apks_are_checked_against_their_sums(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = Path(tmp)
+            for name in run_e2e.APK_NAMES:
+                (arm / name).write_bytes(name.encode())
+            digests = {name: hashlib.sha256(name.encode()).hexdigest() for name in run_e2e.APK_NAMES}
+            self.assertEqual(sorted(digests.values()), sorted(run_e2e.arm_apks(arm).values()))
+            (arm / "SHA256SUMS").write_text("".join(f"{d}  {n}\n" for n, d in digests.items()))
+            self.assertEqual(2, len(run_e2e.arm_apks(arm)))
+            (arm / "app-debug.apk").write_bytes(b"another build")
+            with self.assertRaises(SystemExit):
+                run_e2e.arm_apks(arm)
+            (arm / "app-debug.apk").unlink()
+            with self.assertRaises(SystemExit):
+                run_e2e.arm_apks(arm)
 
 
 if __name__ == "__main__":

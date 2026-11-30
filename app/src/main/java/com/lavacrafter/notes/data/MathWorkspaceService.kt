@@ -17,11 +17,12 @@ internal class MathWorkspaceService(
     private val documentLoader: NoteDocumentLoader,
 ) {
     /**
-     * The returned preview input builds the branch's ink when called. The repository calls it
-     * after the write is mirrored and acknowledged: building ink is not part of the write, and
-     * failing to build it must not fail the write.
+     * The returned preview input reads the branch's strokes when called, and builds their ink when
+     * what it returns is called. The repository reads after the write is mirrored and acknowledged,
+     * still holding the note lock, and builds after releasing it (#141 PR8): building ink is not
+     * part of the write, and failing to build it must not fail the write.
      */
-    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         // With each source page's coordinates and existence: without them the thumbnail drew a polar page's embed
         // on a rectangular grid, and an embed of a page without widgets as "Math source missing".
@@ -29,11 +30,22 @@ internal class MathWorkspaceService(
             sharedContentStore.readMathPageSettings(noteId))
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
         branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
-        return@mathTransaction {
+        return@mathTransaction { legacyPreviewBuild(noteId, branchId, pages, resolvedWidgets) }
+    }
+
+    /** Reads the branch's legacy strokes now; the returned build makes their ink. */
+    fun legacyPreviewBuild(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        mathWidgets: List<MathWidget>,
+    ): NotePreviewBuild {
+        val strokeData = strokeBranchStore.readMergedStrokeData(noteId, branchId).values.toList()
+        return {
             NotePreviewContent(
-                strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
+                strokes = strokeBranchStore.buildStrokes(noteId, branchId, strokeData),
                 pageContents = pages,
-                mathWidgets = resolvedWidgets,
+                mathWidgets = mathWidgets,
             )
         }
     }
@@ -43,7 +55,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIds: Set<Long>,
         widgets: List<MathWidget>,
-    ): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    ): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val validPageIds = pageIds.intersect(pages.mapTo(hashSetOf(), PageContentData::pageId))
         val existing = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -87,9 +99,9 @@ internal class MathWorkspaceService(
         workspacePageId: Long,
         widgets: List<MathWidget>,
         previewBranchId: String,
-    ): () -> NotePreviewContent {
+    ): NotePreviewInputReader {
         saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
-        return { previewContentForBranch(noteId, previewBranchId) }
+        return { previewBuildForBranch(noteId, previewBranchId) }
     }
 
     fun saveMathWorkspaceContent(
@@ -146,7 +158,7 @@ internal class MathWorkspaceService(
         branchId: String,
         pageIndex: Int,
         widgets: List<MathWidget>,
-    ): () -> NotePreviewContent = sharedContentStore.mathTransaction(noteId) {
+    ): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val pageId = pages.getOrNull(pageIndex)?.pageId
         val existingBranchWidgets = branchMathEmbedStore.readWidgets(noteId, branchId)
@@ -155,23 +167,16 @@ internal class MathWorkspaceService(
         } + widgets.map { it.withResolvedNotePageIdentity(pages) }
         branchMathEmbedStore.writeWidgets(noteId, branchId, mergedBranchWidgets)
         val pageSettings = sharedContentStore.readMathPageSettings(noteId)
-        return@mathTransaction {
-            NotePreviewContent(
-                strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-                pageContents = pages,
-                mathWidgets = resolveMathEmbedWidgets(mergedBranchWidgets, pageSettings),
-            )
-        }
+        return@mathTransaction { legacyPreviewBuild(noteId, branchId, pages, resolveMathEmbedWidgets(mergedBranchWidgets, pageSettings)) }
     }
 
-    internal fun previewContentForBranch(noteId: Long, branchId: String): NotePreviewContent {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        return NotePreviewContent(
-            strokes = strokeBranchStore.readMergedStrokes(noteId, branchId),
-            pageContents = pages,
-            mathWidgets = resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId), sharedContentStore.readMathPageSettings(noteId)),
+    internal fun previewBuildForBranch(noteId: Long, branchId: String): NotePreviewBuild =
+        legacyPreviewBuild(
+            noteId,
+            branchId,
+            branchPageContentStore.loadPageContents(noteId, branchId),
+            resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId), sharedContentStore.readMathPageSettings(noteId)),
         )
-    }
 }
 
 private fun MathWidget.withResolvedNotePageIdentity(pages: List<PageContentData>): MathWidget {

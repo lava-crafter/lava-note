@@ -73,6 +73,42 @@ class NotePreviewGeneratorTest {
         assertEquals(0, painter.callCount)
     }
 
+    /** #141 PR8: rendering writes nothing; publishing writes the PNG, or deletes for Empty. */
+    @Test
+    fun renderWritesNothingAndPublishWritesOrDeletesThePreview() = runBlocking {
+        val noteId = 130L
+        val target = fileStore.previewFile(noteId)
+        val rendered = generator.render(noteId, NotePreviewContent(emptyList(), listOf(standardPage()), listOf(mathOnPage(130L))))
+
+        assertTrue(rendered is NotePreviewRender.Pixels)
+        assertFalse("rendering writes nothing", target.exists())
+        assertEquals(NotePreviewGenerationResult.Generated(target.absolutePath), generator.publish(noteId, rendered))
+        assertTrue((rendered as NotePreviewRender.Pixels).png.contentEquals(target.readBytes()))
+
+        assertEquals(NotePreviewGenerationResult.Empty, generator.publish(noteId, NotePreviewRender.Empty))
+        assertFalse(target.exists())
+        val failure = IllegalStateException("draw failed")
+        assertEquals(NotePreviewGenerationResult.Failed(failure), generator.publish(noteId, NotePreviewRender.Failed(failure)))
+    }
+
+    /** #141 PR8: a render told it was overtaken stops before preparing functions or drawing. */
+    @Test
+    fun anOvertakenRenderStopsBeforeDrawing() = runBlocking {
+        var prepared = 0
+        val generator = NotePreviewGenerator(RuntimeEnvironment.getApplication(), fileStore, painter,
+            prepareFunctions = { _, _, _ -> prepared += 1; throw IllegalStateException("not reached") })
+
+        val rendered = generator.render(131L, NotePreviewContent(emptyList(), listOf(standardPage()), listOf(mathOnPage(131L)))) { true }
+
+        assertEquals(NotePreviewRender.Superseded, rendered)
+        assertEquals(0, prepared)
+        assertEquals(0, painter.callCount)
+        assertFalse(fileStore.previewFile(131L).exists())
+    }
+
+    private fun mathOnPage(id: Long) = MathWidget(id = id, bounds = RectF(10f, 10f, 80f, 80f), pageIndex = 1, notePageId = 1L,
+        storageRole = MathWidgetStorageRole.NOTE_PAGE)
+
     @Test
     fun emptyStandardFirstPageDoesNotCreatePreview() {
         val noteId = 101L

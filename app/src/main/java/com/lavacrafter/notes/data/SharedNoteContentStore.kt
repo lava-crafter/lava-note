@@ -21,6 +21,12 @@ class SharedNoteContentStore(
     private val context: Context,
     private val fileStore: NoteContentFileStore,
     private val proto: ProtoBuf,
+    /**
+     * Told that the note's math source was set aside (#141 PR8). That changes what the note reads,
+     * and it can happen in any read, including ones under the note lock's read mode, so the
+     * repository moves the note's write generation here.
+     */
+    private val onMathSourceSetAside: (noteId: Long) -> Unit = {},
 ) {
     private companion object {
         const val TAG = "SharedNoteContentStore"
@@ -34,6 +40,8 @@ class SharedNoteContentStore(
         val noteId = files.first().parentFile?.parentFile?.name?.toLongOrNull() ?: throw IOException(detail)
         val entry = quarantine.newEntry(noteId, "unreadable-math-source", detail)
         files.forEach { quarantine.copyFile(entry, it) }
+        // Before the source is removed: a holder that fails to remove it still counts as a write.
+        onMathSourceSetAside(noteId)
     }
 
     internal fun <T> mathTransaction(noteId: Long, action: () -> T): T =

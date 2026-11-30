@@ -145,6 +145,24 @@ class NoteBranchStore(
         return updatedBranches.first { it.branchId == created.branchId }
     }
 
+    /**
+     * The branches [ensureBranches] would return, read without writing (#141 PR8); null when it
+     * would write: no registry, one that needs normalizing, a missing branch directory, or one it
+     * cannot read (then [ensureBranches] reports it).
+     */
+    fun readBranchesWithoutWrite(noteId: Long): List<NoteBranchMeta>? {
+        if (!fileStore.branchesFile(noteId).exists()) return null
+        val loaded = try {
+            readNoteBranchSnapshot(noteId)
+        } catch (failure: IOException) {
+            null
+        } ?: return null
+        val normalized = normalizeNoteBranches(loaded.branches, System.currentTimeMillis(), loaded.activeBranchId)
+        if (loaded.branches != normalized) return null
+        if (normalized.any { !fileStore.branchDir(noteId, it.branchId).isDirectory }) return null
+        return normalized
+    }
+
     private fun ensureBranchesLocked(noteId: Long): List<NoteBranchMeta> {
         val branchesFile = fileStore.branchesFile(noteId)
         val loadedSnapshot = readNoteBranchSnapshot(noteId)
