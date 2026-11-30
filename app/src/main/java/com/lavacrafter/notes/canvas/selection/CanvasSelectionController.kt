@@ -132,7 +132,9 @@ internal class CanvasSelectionController(
             return
         }
         historyCanvasView.hiddenStrokeIds = hiddenStrokeIds
-        historyRedrawScheduler.requestRedraw("selection-hidden-strokes")
+        // The view already recorded the exact hidden-set change (#164); a default Full scope here would merge with it
+        // and turn every hide/show of a lasso move into a destructive reload.
+        historyRedrawScheduler.requestRedraw("selection-hidden-strokes", HistoryInvalidationScope.None)
     }
 
     fun setRefreshSelectionOverlay(value: (Boolean, Boolean) -> Unit) {
