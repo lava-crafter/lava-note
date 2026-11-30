@@ -141,6 +141,8 @@ internal class BaseHighInkHistoryRenderer(
     private val confirmationPlans = LinkedHashMap<ConfirmationKey, ConfirmationPlan>()
     /** Tests only: the prepared confirmation plans, compared by identity to see what a prepare rebuilt. */
     internal fun confirmationPlansForTest(): List<Any> = confirmationPlans.values.toList()
+    internal fun mutationTransitionForTest(): Pair<HistoryMutationKind, Set<HistoryHighKey>> =
+        coordinator.mutationTransitionKind() to coordinator.highPresentation().fallbackKeys
     private var preparedInkTileCount = 0
     @Volatile private var readyCallback: ((HistoryTileCachedEvent) -> Unit)? = null
     /** Measurement-only content bounds of one page; [chunks] are the stroke blocks they were built from. */
@@ -1105,7 +1107,12 @@ internal class BaseHighInkHistoryRenderer(
         val claimed = mutableListOf<HistoryRect>()
         return (current + fallback).distinctBy { it.key }
             .filter { it.isDrawable || it.isCurrentEmpty(page) }
-            .sortedWith(historyCoverageOrder(targetScale)
+            // Newer content claims its area first (Phase 10 W1, record §4.6 and §4.10). An older but finer
+            // tile, e.g. one kept from before a zoom-out, lacks strokes written since it was
+            // rasterized, and the append tail draws only the current transition's strokes.
+            .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> {
+                it.key.pageIdentity.content.contentRevision
+            }.then(historyCoverageOrder(targetScale))
                 .thenByDescending { it.key.pageIdentity == page })
              .mapNotNull { snapshot ->
                  val invalid = if (snapshot.key.pageIdentity == page) emptyList() else dirty

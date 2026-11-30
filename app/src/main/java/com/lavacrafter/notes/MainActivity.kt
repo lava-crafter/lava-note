@@ -29,6 +29,7 @@ import com.lavacrafter.notes.app.externalPdfOpenRequestOrNull
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.canvas.WorkspaceInputTrace
+import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -40,6 +41,7 @@ open class MainActivity : AppCompatActivity() {
     private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        WindowStylusSignals.dispatch(event)
         WorkspaceInputTrace.beginAtActivity(event)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activity phase=enter ${WorkspaceInputTrace.eventSummary(event)}")
@@ -53,6 +55,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        WindowStylusSignals.dispatch(event)
         WorkspaceInputTrace.beginAtActivity(event)
         if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(event)) {
             Log.d(LONG_NOTE_INK_EXPERIMENT_TAG, "workspaceInput: stage=activityGeneric phase=enter ${WorkspaceInputTrace.eventSummary(event)}")

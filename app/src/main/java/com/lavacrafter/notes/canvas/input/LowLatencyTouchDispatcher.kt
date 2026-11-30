@@ -417,6 +417,7 @@ internal class LowLatencyTouchDispatcher(
                                 sampleY = activeSampleY,
                                 bounds = activeInputBounds,
                             )
+                            if (state.inProgressInkId == null) eraserController.breakSweep()
                             return true
                         }
                         if (state.inProgressInkId == null) {

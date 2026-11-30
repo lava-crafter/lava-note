@@ -212,6 +212,26 @@ class DeviceTestFixture(
         stroke
     }
 
+    /** Writes all [strokes] (page-0 coordinates) in one snapshot; ids start at [firstId]. */
+    fun seedStrokes(noteId: Long, strokes: List<List<Offset>>, firstId: Int = 7_101, width: Float = 6f): Int = runBlocking {
+        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val seeded = strokes.mapIndexed { strokeIndex, points ->
+            require(points.size >= 2)
+            StrokeData(
+                id = firstId + strokeIndex,
+                points = points.mapIndexed { index, point -> PointData(point.x, point.y, 0.7f, index * 12L) },
+                color = Color.BLACK,
+                width = width,
+                toolType = android.view.MotionEvent.TOOL_TYPE_STYLUS,
+                pageIndex = 0,
+                pageId = page.pageId,
+            )
+        }
+        val store = StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
+        store.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, store.readMergedStrokeData(noteId).values + seeded)
+        seeded.size
+    }
+
     fun seedMathEmbed(noteId: Long, bounds: RectF, id: Long = 9_001L): MathWidget = runBlocking {
         val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
         val workspaceWidget = MathWidget(

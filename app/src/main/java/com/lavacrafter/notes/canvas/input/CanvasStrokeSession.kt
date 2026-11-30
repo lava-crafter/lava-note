@@ -132,10 +132,12 @@ internal class CanvasStrokeSession(
 
     val eraserController: CanvasEraserController = CanvasEraserController(
         state = strokeInputState,
-        eraseStrokesAt = { x, y, radius, pageIndex ->
-            com.lavacrafter.notes.canvas.eraseStrokesAt(
-                x = x,
-                y = y,
+        eraseStrokesAlong = { from, to, radius, pageIndex ->
+            com.lavacrafter.notes.canvas.eraseStrokesAlong(
+                fromX = from.x,
+                fromY = from.y,
+                toX = to.x,
+                toY = to.y,
                 radius = radius,
                 pageIndex = pageIndex,
                 drawingData = drawingData,

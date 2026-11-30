@@ -104,6 +104,7 @@ import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
+import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmNavigationIntent
 import com.lavacrafter.notes.canvas.input.PalmInputDiagnostics
@@ -165,7 +166,6 @@ import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
-import com.lavacrafter.notes.canvas.eraseStrokesAt
 import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.model.*
@@ -536,7 +536,10 @@ internal fun CanvasScreen(
         }
     }
     DisposableEffect(stylusPresenceTracker) {
+        val windowStylusListener: (MotionEvent) -> Unit = stylusPresenceTracker::onWindowEvent
+        WindowStylusSignals.addListener(windowStylusListener)
         onDispose {
+            WindowStylusSignals.removeListener(windowStylusListener)
             cancelCanvasLongPress()
             canvasLongPressDetectorRef[0] = null
             stylusPresenceTracker.clear()
@@ -678,7 +681,19 @@ internal fun CanvasScreen(
     fun refreshInProgressOverlayVisibility() {
         lowLatencyHostRef.value?.let { host ->
             host.visibility = android.view.View.VISIBLE
-            host.alpha = if (inputRouteState.inProgressOverlayVisible && !isTransforming) 1f else 0f
+            val shown = inputRouteState.inProgressOverlayVisible && !isTransforming
+            if (shown) {
+                // Same clip the surface layer applies, but now: that composition may not run until the hand-off.
+                val transform = CanvasViewportTransform(
+                    scale = session.viewportController.currentCanvasScale(),
+                    offsetX = routeViewportState.offsetX,
+                    offsetY = routeViewportState.offsetY,
+                    screenOriginDocumentX = routeViewportState.preciseScreenOriginDocumentX,
+                    screenOriginDocumentY = routeViewportState.preciseScreenOriginDocumentY,
+                )
+                host.applyStrokeClip(inputRouteState.inProgressStrokeClipBounds(transform))
+            }
+            host.alpha = if (shown) 1f else 0f
             host.inProgressView.visibility = android.view.View.VISIBLE
         }
     }
@@ -2663,6 +2678,7 @@ internal fun CanvasScreen(
                             )
                         }
                     },
+                    onLowLatencyTouchDeclined = stylusPresenceTracker::onStreamDeclined,
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
                         if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
                                 activeStylusStroke = inputRouteState.activeStylusStroke,

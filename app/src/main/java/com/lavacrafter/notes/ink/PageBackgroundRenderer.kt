@@ -478,6 +478,17 @@ class PageBackgroundRenderer internal constructor(
                     },
                 ).map { key -> PdfRasterRequest.highTile(key, data.sourceFile, pageLocal) }
                 motionPlan.enqueueNewVisibleHigh -> plannedVisibleHigh
+                motionPlan.enqueueUncoveredVisibleHigh -> PdfMotionPolicy.uncoveredVisibleHigh(
+                    planned = planned.visibleTileKeys,
+                    pageRect = pageLocal,
+                    visiblePageRect = visibleLocal,
+                    isResident = { coordinator.getHigh(it) != null },
+                    residentIntersecting = { tile ->
+                        coordinator.highCoverage(identity, sourceRevision, pageLocal, tile).mapNotNull { snapshot ->
+                            PdfTilePlanner.tileRect(pageLocal, snapshot.key)
+                        }
+                    },
+                ).map { key -> PdfRasterRequest.highTile(key, data.sourceFile, pageLocal) }
                 motionPlan.retainPendingVisibleHigh -> PdfMotionPolicy.pendingVisibleHigh(
                     planned = plannedVisibleHigh,
                     stateForKey = coordinator::state,

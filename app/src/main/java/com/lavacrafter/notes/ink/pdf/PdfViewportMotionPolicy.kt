@@ -48,6 +48,12 @@ internal data class PdfMotionPlan(
     val retainPendingVisibleHigh: Boolean,
     val guardPolicy: PdfTileGuardPolicy,
     val holdStableScaleBucket: Boolean,
+    /**
+     * Phase 10 W3: while writing, visible tiles no resident HIGH (any bucket) covers are still requested, so an area
+     * scrolled into view during a stroke does not stay paper (there is no BASE since Phase 9). Tiles already shown cost
+     * nothing, so writing in place adds no raster work.
+     */
+    val enqueueUncoveredVisibleHigh: Boolean = false,
 )
 
 /**
@@ -96,6 +102,7 @@ internal object PdfMotionPolicy {
             retainPendingVisibleHigh = false,
             guardPolicy = PdfTileGuardPolicy.NONE,
             holdStableScaleBucket = false,
+            enqueueUncoveredVisibleHigh = true,
         )
         }
         return if (speculativeWorkAllowed) plan else plan.copy(
@@ -212,6 +219,18 @@ internal object PdfMotionPolicy {
             if (covered) keys += finer else keys += key
         }
         return keys.toList()
+    }
+
+    /** The planned visible tiles whose visible part no resident HIGH tile of the page covers (Phase 10 W3). */
+    fun uncoveredVisibleHigh(
+        planned: List<PdfHighTileKey>,
+        pageRect: PdfPageTileRect,
+        visiblePageRect: PdfPageTileRect,
+        isResident: (PdfHighTileKey) -> Boolean,
+        residentIntersecting: (PdfPageTileRect) -> List<PdfPageTileRect>,
+    ): List<PdfHighTileKey> = planned.filter { key ->
+        val tile = PdfTilePlanner.tileRect(pageRect, key)?.intersection(visiblePageRect) ?: return@filter false
+        !isResident(key) && !rasterRegionsCover(tile.qualityRect(), residentIntersecting(tile).map { it.qualityRect() })
     }
 
     private fun PdfPageTileRect.qualityRect() =

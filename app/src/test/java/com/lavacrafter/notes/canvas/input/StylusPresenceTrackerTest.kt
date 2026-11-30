@@ -123,6 +123,82 @@ class StylusPresenceTrackerTest {
         assertTrue(tracker.stylusPresent)
     }
 
+    /** Phase 10 W2 mechanism 1: a declined DOWN never gets its UP (lasso or eraser off page). */
+    @Test fun declinedStylusDownDoesNotLeaveStylusPresent() {
+        val tracker = tracker()
+        val down = event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(2))
+
+        tracker.onMotionEvent(down)
+        tracker.onStreamDeclined(down)
+
+        assertFalse(tracker.stylusPresent)
+    }
+
+    @Test fun declinedFingerDownKeepsAnotherStylusContact() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(0)))
+
+        tracker.onStreamDeclined(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, pointerIds = intArrayOf(4)))
+
+        assertTrue(tracker.stylusPresent)
+    }
+
+    @Test fun onlyFirstDownOfAStreamCanBeDeclined() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(0)))
+
+        // A later event of an accepted stream returning false does not stop delivery of its UP.
+        tracker.onStreamDeclined(event(MotionEvent.ACTION_MOVE, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(0)))
+
+        assertTrue(tracker.stylusPresent)
+    }
+
+    /** Phase 10 W2 mechanism 2: the window got HOVER_EXIT before a toolbar tap; the ink view did not. */
+    @Test fun windowHoverExitClearsHoverMissedByInkView() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_MOVE, MotionEvent.TOOL_TYPE_STYLUS))
+
+        tracker.onWindowEvent(event(MotionEvent.ACTION_HOVER_EXIT, MotionEvent.TOOL_TYPE_STYLUS))
+
+        assertFalse(tracker.stylusPresent)
+    }
+
+    @Test fun windowStylusDownElsewhereClearsHover() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+
+        tracker.onWindowEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, source = InputDevice.SOURCE_STYLUS))
+
+        assertFalse(tracker.stylusPresent)
+    }
+
+    @Test fun windowEventsNeverClearACanvasStylusContact() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(0)))
+
+        tracker.onWindowEvent(event(MotionEvent.ACTION_HOVER_EXIT, MotionEvent.TOOL_TYPE_STYLUS))
+        tracker.onWindowEvent(
+            event(
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                MotionEvent.TOOL_TYPE_STYLUS,
+                MotionEvent.TOOL_TYPE_FINGER,
+                pointerIds = intArrayOf(0, 1),
+            ),
+        )
+
+        assertTrue(tracker.stylusPresent)
+    }
+
+    @Test fun windowFingerDownDoesNotClearHover() {
+        val tracker = tracker()
+        tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+
+        tracker.onWindowEvent(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER))
+
+        assertTrue(tracker.stylusPresent)
+    }
+
     private fun tracker() = StylusPresenceTracker { false }
 
     private fun event(

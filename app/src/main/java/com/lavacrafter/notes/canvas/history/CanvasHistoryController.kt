@@ -49,20 +49,33 @@ internal class CanvasHistoryController(
     /** The undo entry of the eraser gesture in progress; non-null between [beginEraseGesture] and [endEraseGesture]. */
     private var eraseGesture: EraseGestureUndo? = null
 
-    private class EraseGestureUndo {
-        var action: HistoryAction.RemoveStrokes? = null
-
-        /** The stroke order ([com.lavacrafter.notes.data.PageIndexedStrokeList.historyOrderFor]) of each of [action]'s strokes, ascending. */
-        var orders: LongArray = LongArray(0)
-    }
-
     /** Everything the eraser removes until [endEraseGesture] is one undo step (Phase 8C record §3.6). */
     fun beginEraseGesture() {
+        finishEraseGesture()
         eraseGesture = EraseGestureUndo()
     }
 
     fun endEraseGesture() {
+        finishEraseGesture()
+    }
+
+    /**
+     * Merges the gesture's buffered hits into its entry in the history that entry was pushed to, not the one the
+     * active branch now names: a branch switch during the gesture must not leave its later hits out of undo.
+     */
+    private fun finishEraseGesture() {
+        val gesture = eraseGesture ?: return
         eraseGesture = null
+        detachEraseGesture(gesture)
+    }
+
+    private fun detachEraseGesture(gesture: EraseGestureUndo) {
+        val state = gesture.state ?: return
+        synchronized(state.mutationLock) {
+            gesture.flushInto(state)
+            state.openEraseGestures.remove(gesture)
+        }
+        gesture.state = null
     }
 
     /**
@@ -79,9 +92,13 @@ internal class CanvasHistoryController(
     }
 
     /**
-     * Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes] and later ones replace it with the
-     * union merged by stroke order, as long as it is still the top of the undo stack; anything pushed or undone in
-     * between starts a new entry. Outside a gesture each call is its own step.
+     * Inside a gesture the first removal pushes one [HistoryAction.RemoveStrokes] and later ones join it, as long as it
+     * is still the top of the undo stack; anything pushed or undone in between starts a new entry. Outside a gesture
+     * each call is its own step.
+     *
+     * Later hits are only buffered; the entry is rebuilt with the union merged by stroke order once, when the gesture
+     * ends or before any pane sharing this history next reads or changes its stacks (Phase 10 W5: rebuilding it on
+     * every hit made a gesture O(n²) in the strokes it erased; the buffer is in [CanvasHistoryState] so other panes see it).
      */
     private fun recordErasedStrokes(removed: List<Stroke>, removedOrders: LongArray) {
         val byOrder = removed.indices.sortedBy { removedOrders[it] }
@@ -90,53 +107,39 @@ internal class CanvasHistoryController(
         val gesture = eraseGesture
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
+        // The active branch changed during the gesture: its entry stays, complete, in the earlier history, and the
+        // hits from here on start a new entry in this one.
+        if (gesture != null && gesture.state != null && gesture.state !== state) {
+            detachEraseGesture(gesture)
+            gesture.action = null
+        }
         synchronized(state.mutationLock) {
             val open = gesture?.action
             val undoStack = state.undoStack
             if (gesture != null && open != null && undoStack.lastOrNull() === open) {
-                val (mergedStrokes, mergedOrders) = mergeByOrder(open.strokes, gesture.orders, batch, batchOrders)
-                val merged = HistoryAction.RemoveStrokes(mergedStrokes)
-                undoStack[undoStack.lastIndex] = merged
-                gesture.action = merged
-                gesture.orders = mergedOrders
+                gesture.buffer(batch, batchOrders)
             } else {
+                state.flushPendingErases()
                 val action = HistoryAction.RemoveStrokes(batch)
                 appendUndo(action, state)
-                gesture?.action = action
-                gesture?.orders = batchOrders
+                if (gesture != null) {
+                    gesture.action = action
+                    gesture.orders = batchOrders
+                    gesture.state = state
+                    if (state.openEraseGestures.none { it === gesture }) state.openEraseGestures += gesture
+                }
             }
         }
         coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
     }
 
-    /** Merges two lists already sorted by their orders; on a tie the earlier list's stroke comes first. */
-    private fun mergeByOrder(
-        first: List<Stroke>,
-        firstOrders: LongArray,
-        second: List<Stroke>,
-        secondOrders: LongArray,
-    ): Pair<List<Stroke>, LongArray> {
-        val strokes = ArrayList<Stroke>(first.size + second.size)
-        val orders = LongArray(first.size + second.size)
-        var i = 0
-        var j = 0
-        while (i < first.size || j < second.size) {
-            val takeFirst = j >= second.size || (i < first.size && firstOrders[i] <= secondOrders[j])
-            if (takeFirst) {
-                orders[strokes.size] = firstOrders[i]
-                strokes += first[i++]
-            } else {
-                orders[strokes.size] = secondOrders[j]
-                strokes += second[j++]
-            }
-        }
-        return strokes to orders
-    }
-
     fun addUndoAction(action: HistoryAction) {
         coordinator.clearRedo(currentBranchId())
         val state = historyState()
-        synchronized(state.mutationLock) { appendUndo(action, state) }
+        synchronized(state.mutationLock) {
+            state.flushPendingErases()
+            appendUndo(action, state)
+        }
         coordinator.notifyDocumentChanged(currentBranchId(), sourceRuntimeId)
     }
 
@@ -147,6 +150,7 @@ internal class CanvasHistoryController(
     fun clearHistory() {
         val state = historyState()
         synchronized(state.mutationLock) {
+            state.openEraseGestures.forEach { it.pending.clear() }
             state.undoStack.clear()
             state.redoStack.clear()
         }
@@ -155,6 +159,7 @@ internal class CanvasHistoryController(
     fun referencedPageIds(): Set<Long> {
         val state = historyState()
         return synchronized(state.mutationLock) {
+            state.flushPendingErases()
             buildSet {
                 state.undoStack.forEach { action -> addHistoryPageIds(action) }
                 state.redoStack.forEach { action -> addHistoryPageIds(action) }
@@ -197,6 +202,7 @@ internal class CanvasHistoryController(
         synchronized(drawingData.lock) {
             val state = historyState()
             val result = synchronized(state.mutationLock) {
+                state.flushPendingErases()
                 val action = popLastValid(state.undoStack, ::canUndo) ?: return null
                 val mutation = when (action) {
                 is HistoryAction.AddStroke -> {
@@ -266,6 +272,7 @@ internal class CanvasHistoryController(
         synchronized(drawingData.lock) {
             val state = historyState()
             val result = synchronized(state.mutationLock) {
+                state.flushPendingErases()
                 val action = popLastValid(state.redoStack, ::canRedo) ?: return null
                 val mutation = when (action) {
                 is HistoryAction.AddStroke -> {

@@ -391,6 +391,13 @@ internal class HistoryRenderCoordinator(
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
             val target = coverageTargetScaleLocked(demand)
+            // In every transition the renderer draws newer content first (Phase 10 W1, F1), so an older source is shown
+            // only where newer draws leave room. Such a source finer than the target is replaced by current-content
+            // draws that meet the target, as in a settled frame (P7-D3). Without this the finer tile kept from before a
+            // zoom-out was never replaced, and the transition never ended: append (record §4.11, T1) and, after an
+            // erase, removal (PR #162 review R6, record §13). A removal's dirty bounds stay excluded from what an older
+            // source must have replaced (`safe` below); it never draws there.
+            val olderSourceTarget = target ?: demand.targetHighBucket.rasterScale
             // A committed current HIGH tile cached as empty (no ink reaches it) draws nothing, so it never yields a proven
             // draw, yet it covers its region as exactly as a drawn tile: the tile is current-content and exact, the draw
             // selection already lets it own its pixels (the renderer reads the same committed set), and canFinish below
@@ -417,7 +424,8 @@ internal class HistoryRenderCoordinator(
                 val safe = remainingHistoryRects(listOf(visible), if (key.pageIdentity != token.page) dirty else emptyList())
                 if (!safe.exact) return false
                 // A source finer than the target is replaced by draws that meet the target (P7-D3).
-                val sourceScale = minOf(snapshot.renderScale, target ?: snapshot.renderScale)
+                val sourceTarget = if (key.pageIdentity.content != token.page.content) olderSourceTarget else target
+                val sourceScale = minOf(snapshot.renderScale, sourceTarget ?: snapshot.renderScale)
                 val replacements = validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
                     val replacementSnapshot = when (val replacement = draw.key) {
                         is HistoryHighKey -> highCache.get(replacement)
