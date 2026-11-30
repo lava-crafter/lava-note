@@ -43,9 +43,15 @@ class MainActivityContentScrollAlignmentE2eTest {
         assertTrue("image misaligned with ink while scrolling: ${r.summary}", r.bad == 0)
     }
 
+    @Test
+    fun imageStaysAlignedWithInkAfterAFling() {
+        val r = run("I165-FLING", stepPx = 36f, steps = 10, rounds = 4, fling = true)
+        assertTrue("image misaligned with ink after a fling: ${r.summary}", r.bad == 0)
+    }
+
     private data class Result(val bad: Int, val summary: String)
 
-    private fun run(testId: String, stepPx: Float, steps: Int, rounds: Int): Result {
+    private fun run(testId: String, stepPx: Float, steps: Int, rounds: Int, fling: Boolean = false): Result {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         runBlocking { com.lavacrafter.notes.data.AppPreferences(fixture.context).setStylusOnly(InstrumentationRegistry.getArguments().getString("stylusOnly") != "false") }
@@ -94,12 +100,13 @@ class MainActivityContentScrollAlignmentE2eTest {
                 inj.send(MotionEvent.ACTION_MOVE, Offset(x, startY + dir * (base + stepPx * i)))
             }
             // Finger still down at the end of the pan, then lifted: both states must keep the alignment.
-            SystemClock.sleep(400L)
+            // A fling releases while the finger is still moving, so no hold and no "held" frame.
+            if (!fling) SystemClock.sleep(400L)
             dumpContentViews("$testId r$round held")
             val held = screenshot()
             samples++
-            val mh = measure(held, strip, area)
-            if (mh == null) unmeasured++ else {
+            val mh = if (fling) null else measure(held, strip, area)
+            if (fling) samples-- else if (mh == null) unmeasured++ else {
                 val dev = (mh.second - mh.first) - d0
                 devs += dev; inkYs += mh.first
                 if (kotlin.math.abs(dev) > maxDev) maxDev = kotlin.math.abs(dev)
@@ -107,7 +114,7 @@ class MainActivityContentScrollAlignmentE2eTest {
             }
             held.recycle()
             inj.send(MotionEvent.ACTION_UP, Offset(x, startY + dir * (base + stepPx * steps)))
-            SystemClock.sleep(1_500L)
+            SystemClock.sleep(if (fling) 4_000L else 1_500L)
             dumpContentViews("$testId r$round rest")
             val rest = screenshot()
             samples++
