@@ -30,10 +30,26 @@ internal class PageStoreReadPage(
     fun withMathWidgets(widgets: List<MathWidget>) = PageStoreReadPage(noteId, branchId, page, strokes, widgets, imageObjects)
 }
 
+/**
+ * Every page of a branch as stored (#141 PR8). [BranchPageStore.buildAggregate] takes each page as it
+ * builds it, so a page's raw stroke data is released once its ink exists instead of staying reachable
+ * until the last page is built.
+ */
 internal class PageStoreAggregateData(
     val manifest: PageStoreManifestSnapshot,
-    val pages: List<PageStoreReadPage>,
-)
+    pages: List<PageStoreReadPage>,
+) {
+    private val unbuilt: Array<PageStoreReadPage?> = pages.toTypedArray()
+
+    /** The pages not yet taken by [takePage]; read under the lock, before any page is built. */
+    val pages: List<PageStoreReadPage> get() = unbuilt.filterNotNull()
+
+    val pageCount: Int get() = unbuilt.size
+
+    fun takePage(index: Int): PageStoreReadPage =
+        checkNotNull(unbuilt[index]) { "page $index of branch ${manifest.branchId} already built" }
+            .also { unbuilt[index] = null }
+}
 
 @Serializable
 internal data class PageStoreManifestSnapshot(
@@ -430,7 +446,7 @@ internal class BranchPageStore(
 
     fun buildAggregate(data: PageStoreAggregateData, checkActive: () -> Unit = {}): PageStoreAggregate {
         val manifest = data.manifest
-        val pages = data.pages.map { buildPage(it, checkActive) }
+        val pages = List(data.pageCount) { index -> buildPage(data.takePage(index), checkActive) }
         val strokesById = linkedMapOf<Int, Stroke>()
         pages.flatMap(DocumentPageSnapshot::strokes).forEach { strokesById[it.id] = it }
         return PageStoreAggregate(

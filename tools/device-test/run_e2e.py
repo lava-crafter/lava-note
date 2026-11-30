@@ -245,6 +245,15 @@ def start_trace(adb: str, serial: str, config: str, name: str) -> tuple[int, str
     raise RuntimeError(f"perfetto did not start: {(result.stdout + result.stderr)[-400:]}")
 
 
+def abandon_trace(adb: str, serial: str, path: str) -> None:
+    """Best effort, for a step that raised: stop our session by its output file and remove the file."""
+    for command in (("pkill", "-2", "-f", path), ("rm", "-f", path)):
+        try:
+            runner.command(adb, serial, "shell", *command, check=False, timeout=10)
+        except Exception as error:  # the device may be gone; the step's own error is what gets raised
+            print(f"  trace cleanup failed ({' '.join(command[:1])}: {error})", flush=True)
+
+
 def stop_trace(adb: str, serial: str, pid: int, path: str, local: Path) -> str:
     """SIGINT our own session (only if its cmdline names our file), wait for it, pull, check, remove."""
     alive = lambda: runner.command(adb, serial, "shell", "ls", f"/proc/{pid}", check=False, timeout=10).returncode == 0
@@ -397,7 +406,13 @@ def main() -> int:
                         trace = start_trace(adb, serial, trace_config, f"run-e2e-{stamp}-{index:02d}")
                     except Exception as error:  # a trace never stops the steps that follow
                         trace_error = f"start: {error}"
-                result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout, expect_death=step.startswith("!"))
+                try:
+                    result = run_class(adb, serial, test, root / name, f"e2e-{stamp}", args.timeout,
+                                       expect_death=step.startswith("!"))
+                except BaseException:
+                    if trace is not None:
+                        abandon_trace(adb, serial, trace[1])
+                    raise
                 if trace is not None:
                     try:
                         result["traceSha256"] = stop_trace(adb, serial, *trace, root / name / "trace.pftrace")

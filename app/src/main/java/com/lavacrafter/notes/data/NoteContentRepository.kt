@@ -179,10 +179,13 @@ class NoteContentRepository internal constructor(
 
     /**
      * Every holder of a note's lock may write, so releasing it moves the note's write generation.
-     * Only holders that cannot write use [readLocked]: document-session reads (a session re-reads
-     * its manifest after a move) and capturing the note's files, which decodes nothing and so
-     * never runs a snapshot recovery. One writer uses it too: publishing a preview (#141 PR8),
-     * which writes only derived files no session reads.
+     * Holders that change no content use [readLocked]: document-session reads (a session re-reads
+     * its manifest after a move), the other reads that only decode snapshots (#141 PR8), and
+     * capturing the note's files. A decode may run a snapshot recovery, which renames or deletes
+     * `.new`/`.bak` files: that leaves the generation alone, because a recovery only makes durable
+     * the value every read of that file already returns, so nothing a session read changes.
+     * One writer uses it too: publishing a preview (#141 PR8), which writes only derived files no
+     * session reads.
      */
     private class NoteLock(private val noteId: Long) {
         private val mutex = Mutex()
@@ -228,9 +231,11 @@ class NoteContentRepository internal constructor(
             val exclusiveAtRequest = diagnose && exclusiveHeld
             var waited = 0L
             var onlyReads = false
+            var held = false
             try {
                 return mutex.withLock {
                     val acquired = if (diagnose) System.nanoTime() else 0L
+                    held = true
                     waited = acquired - requested
                     // No exclusive holder at the request and none since: all this read waited behind were reads.
                     onlyReads = diagnose && !exclusiveAtRequest && exclusiveEntries.get() == exclusiveBefore
@@ -241,8 +246,9 @@ class NoteContentRepository internal constructor(
                     }
                 }
             } finally {
-                // After the release, so the log line is not part of the hold.
-                if (diagnose) traceRead(waited, onlyReads)
+                // After the release, so the log line is not part of the hold. A read cancelled while
+                // it waited never held the lock and has no wait to report.
+                if (diagnose && held) traceRead(waited, onlyReads)
             }
         }
 
@@ -1088,7 +1094,13 @@ class NoteContentRepository internal constructor(
                 // for it, as publication does. That holds for a failed older render as well.
                 NotePreviewRender.Superseded -> requireNotNull(overtaken())
                 is NotePreviewRender.Failed -> overtaken() ?: NotePreviewGenerationResult.Failed(rendered.cause)
-                else -> mutexFor(noteId).readLocked { publishPreviewLocked(capture, rendered) }
+                else -> mutexFor(noteId).readLocked {
+                    // An uncontended lock is taken without suspending, so without this a caller
+                    // cancelled during the encode would still publish and clear the stale marker,
+                    // and nobody would tell the library about the new file.
+                    currentCoroutineContext().ensureActive()
+                    publishPreviewLocked(capture, rendered)
+                }
             }
             outcome = if (result is NotePreviewGenerationResult.Failed) "failed" else "completed"
             if (result is NotePreviewGenerationResult.Failed) {

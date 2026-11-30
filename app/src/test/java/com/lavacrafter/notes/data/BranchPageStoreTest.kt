@@ -78,6 +78,23 @@ class BranchPageStoreTest {
         assertFalse(reads.any { it.contains("/pages/${pages[1].pageId}/") })
     }
 
+    /** #141 PR8 review: a whole-note build releases each page's stored data once that page is built. */
+    @Test
+    fun `aggregate build takes each page's data as it builds it`() {
+        // No strokes: a JVM test cannot build native ink. The release is per page either way.
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, pages(), emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
+        val data = store.readAggregateData(noteId, branchId)
+        assertEquals(2, data.pages.size)
+        val unbuiltWhileBuilding = mutableListOf<Int>()
+
+        val aggregate = store.buildAggregate(data, checkActive = { unbuiltWhileBuilding += data.pages.size })
+
+        assertEquals(2, aggregate.manifest.pages.size)
+        assertEquals("page 1 is taken when its build starts, page 2 when its build starts", listOf(1, 0), unbuiltWhileBuilding.distinct())
+        assertTrue(data.pages.isEmpty())
+    }
+
     @Test
     fun `math-only page read matches normal read order and rejects unknown page`() {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
