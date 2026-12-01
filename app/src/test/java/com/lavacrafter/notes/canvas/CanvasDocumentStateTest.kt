@@ -159,6 +159,50 @@ class CanvasDocumentStateTest {
     }
 
     @Test
+    fun reReadAfterALocalEditKeepsTheLiveInstancesOfUnchangedStrokes() {
+        // #164: the page is re-read from storage after a lasso edit was saved; the edited stroke comes back as a new
+        // object with the same stored content. Replacing the live one would evict every HIGH history tile.
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        fun stroke(id: Int, x: Float) = Stroke(
+            id = id,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            points = listOf(com.lavacrafter.notes.manager.StrokePoint(x, 1f, 1f, 0L)),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        fun materialization(revision: Long, vararg strokes: Stroke): DocumentMaterialization {
+            val snapshot = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = page, strokes = strokes.toList())
+            return DocumentMaterialization(
+                NoteManifest(1L, "main", revision, listOf(page), emptyList(), 0),
+                listOf(snapshot),
+                mapOf(1L to DocumentPageState.Ready(snapshot, 0L, 1L)),
+            )
+        }
+        val kept = stroke(1, 10f)
+        state.applyMaterialization(materialization(1L, kept, stroke(2, 20f)))
+        val moved = stroke(2, 80f)
+        synchronized(state.drawingData.lock) {
+            state.drawingData.strokes.removeAt(1)
+            state.drawingData.strokes.add(moved)
+        }
+        val contentRevision = state.drawingData.contentRevision
+
+        state.applyMaterialization(materialization(2L, kept, moved.copy(inkStroke = allocateWithoutConstructor(InkStroke::class.java))))
+
+        assertEquals("unchanged content must not count as a change", contentRevision, state.drawingData.contentRevision)
+        assertSame(kept, state.drawingData.strokes[0])
+        assertSame(moved, state.drawingData.strokes[1])
+
+        // Different stored content still replaces the live stroke.
+        val elsewhere = stroke(2, 120f)
+        state.applyMaterialization(materialization(3L, kept, elsewhere))
+        assertTrue(state.drawingData.contentRevision > contentRevision)
+        assertSame(elsewhere, state.drawingData.strokes[1])
+    }
+
+    @Test
     fun repeatedDemandForSamePagesDoesNotInvalidateContentOrHistory() {
         val state = CanvasDocumentState()
         val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))

@@ -975,6 +975,20 @@ data class Stroke(
     val pageId: Long = 0L,
 )
 
+/**
+ * True when both strokes persist to the same stored row, so either rebuilds the other (compare
+ * [StrokeManager.rebuildsIdentically]). The native [Stroke.inkStroke] is compared by identity in
+ * [equals]; two instances of one unchanged stroke are not equal there.
+ */
+internal fun Stroke.hasSameStoredContentAs(other: Stroke): Boolean =
+    id == other.id &&
+        pageId == other.pageId &&
+        pageIndex == other.pageIndex &&
+        coordinateSpace == other.coordinateSpace &&
+        strokeUnitLengthCm.equals(other.strokeUnitLengthCm) &&
+        brush == other.brush &&
+        points == other.points
+
 data class StrokePoint(
     val x: Float,
     val y: Float,

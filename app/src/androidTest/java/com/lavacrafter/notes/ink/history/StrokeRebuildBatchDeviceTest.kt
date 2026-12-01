@@ -9,6 +9,7 @@ import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.hasSameStoredContentAs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,6 +55,26 @@ class StrokeRebuildBatchDeviceTest {
         val actualPixels = raster(actual)
         assertTrue("comparison must contain actual Ink", expectedPixels.any { it != 0 })
         assertTrue("batch scratch changed current pixels", expectedPixels.contentEquals(actualPixels))
+    }
+
+    /**
+     * #164: a stroke moved or resized by the lasso is saved and later re-read from storage. The re-read copy must
+     * count as the same stored content, or the canvas replaces the live stroke and history evicts the page's tiles.
+     */
+    @Test fun transformedStrokeReadBackFromStorageHasTheSameStoredContent() {
+        val manager = StrokeManager()
+        val source = checkNotNull(manager.buildStrokeFromData(StrokeData(id = 7, points = listOf(
+            PointData(8.3f, 8.7f, .3f, 0), PointData(40.1f, 18.9f, .9f, 8), PointData(65.7f, 28.2f, .6f, 24)),
+            color = 0xff204020.toInt(), width = 2.5f, toolType = 0, pageIndex = 0, pageId = 19L)))
+        val matrix = Matrix().apply { setScale(1.37f, 0.83f, 30f, 20f); postTranslate(61.3f, 40.7f) }
+        val moved = checkNotNull(com.lavacrafter.notes.transformStroke(source, matrix, manager))
+        val stored = manager.toStrokeData(moved)
+        val reRead = manager.rebuildStrokeBatch(mapOf(source.id to source)) { rebuild ->
+            checkNotNull(rebuild(stored.copy(pageId = moved.pageId, pageIndex = moved.pageIndex)))
+        }
+        assertNotSame("the pool only held the old position", source, reRead)
+        assertNotSame(moved, reRead)
+        assertTrue(moved.hasSameStoredContentAs(reRead))
     }
 
     private fun raster(strokes: List<Stroke>): IntArray {
