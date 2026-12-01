@@ -18,7 +18,19 @@ sealed class HistoryInvalidationScope {
         val removedStrokes: List<Stroke> = emptyList(),
         /** True when history may retain old tiles and bridge the append with its vector tail. */
         val appendSafeBaseAllowed: Boolean = false,
+        /**
+         * The owner's hidden stroke set changed (a lasso selection being moved, #164). Hiding changes no
+         * stroke, so it has no journal entry; the factory checks [HiddenStrokeChange] against the hidden IDs
+         * of both scene identities instead, and turns it into scene removals/additions.
+         */
+        val hiddenChange: HiddenStrokeChange? = null,
     ) : HistoryInvalidationScope()
+
+    /** Sorted hidden stroke IDs before and after the declared step(s). */
+    data class HiddenStrokeChange(
+        val before: List<Int>,
+        val after: List<Int>,
+    )
 
     fun merge(other: HistoryInvalidationScope): HistoryInvalidationScope {
         return when {
@@ -30,6 +42,12 @@ sealed class HistoryInvalidationScope {
                 addedStrokes = this.addedStrokes + other.addedStrokes,
                 removedStrokes = this.removedStrokes + other.removedStrokes,
                 appendSafeBaseAllowed = this.appendSafeBaseAllowed && other.appendSafeBaseAllowed,
+                // [this] is the older pending scope: keep where the hidden set started and where it ended.
+                hiddenChange = when {
+                    this.hiddenChange == null -> other.hiddenChange
+                    other.hiddenChange == null -> this.hiddenChange
+                    else -> HiddenStrokeChange(this.hiddenChange.before, other.hiddenChange.after)
+                },
             )
             else -> Full
         }
@@ -50,6 +68,11 @@ sealed class HistoryInvalidationScope {
 
         fun strokesRemoved(strokes: List<Stroke>): HistoryInvalidationScope {
             return if (strokes.isEmpty()) None else StrokeMutation(removedStrokes = strokes)
+        }
+
+        /** Hiding is not append-safe: hidden strokes leave tiles that already contain them. */
+        fun hiddenStrokesChanged(before: List<Int>, after: List<Int>): HistoryInvalidationScope {
+            return if (before == after) None else StrokeMutation(hiddenChange = HiddenStrokeChange(before, after))
         }
 
         fun strokesReplaced(removed: List<Stroke>, added: List<Stroke>): HistoryInvalidationScope {

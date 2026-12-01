@@ -159,6 +159,71 @@ class CanvasDocumentStateTest {
     }
 
     @Test
+    fun reReadAfterALocalEditKeepsTheLiveInstancesOfUnchangedStrokes() {
+        // #164: the page is re-read from storage after a lasso edit was saved; the edited stroke comes back as a new
+        // object with the same stored content. Replacing the live one would evict every HIGH history tile.
+        val state = CanvasDocumentState()
+        val page = PageContentData(pageId = 1L, pageIndex = 0)
+        fun stroke(id: Int, x: Float) = Stroke(
+            id = id,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            points = listOf(com.lavacrafter.notes.manager.StrokePoint(x, 1f, 1f, 0L)),
+            pageIndex = 0,
+            pageId = 1L,
+        )
+        fun materialization(revision: Long, vararg strokes: Stroke): DocumentMaterialization {
+            val snapshot = DocumentPageSnapshot(pageId = 1L, pageIndex = 0, pageContent = page, strokes = strokes.toList())
+            return DocumentMaterialization(
+                NoteManifest(1L, "main", revision, listOf(page), emptyList(), 0),
+                listOf(snapshot),
+                mapOf(1L to DocumentPageState.Ready(snapshot, 0L, 1L)),
+            )
+        }
+        val kept = stroke(1, 10f)
+        state.applyMaterialization(materialization(1L, kept, stroke(2, 20f)))
+        val moved = stroke(2, 80f)
+        synchronized(state.drawingData.lock) {
+            state.drawingData.strokes.removeAt(1)
+            state.drawingData.strokes.add(moved)
+        }
+        val contentRevision = state.drawingData.contentRevision
+
+        state.applyMaterialization(materialization(2L, kept, moved.copy(inkStroke = allocateWithoutConstructor(InkStroke::class.java))))
+
+        assertEquals("unchanged content must not count as a change", contentRevision, state.drawingData.contentRevision)
+        assertSame(kept, state.drawingData.strokes[0])
+        assertSame(moved, state.drawingData.strokes[1])
+
+        // Storage rounds coordinates to 0.01: a live stroke with full precision is still the same saved stroke.
+        val precise = stroke(3, 33.3337f)
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(precise) }
+        val beforeRounded = state.drawingData.contentRevision
+        state.applyMaterialization(materialization(4L, kept, moved, stroke(3, 33.33f)))
+        assertEquals(beforeRounded, state.drawingData.contentRevision)
+        assertSame(precise, state.drawingData.strokes[2])
+
+        // Two live samples that round to one stored sample come back as a single point (the re-read sanitizes
+        // repeats away), so a lasso shrink that packs points closer than 0.01 is still the same saved stroke.
+        fun pt(x: Float, t: Long) = com.lavacrafter.notes.manager.StrokePoint(x, 1f, 1f, t)
+        val packed = stroke(4, 0f).copy(points = listOf(pt(50.001f, 5L), pt(50.003f, 5L), pt(60f, 9L)))
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(packed) }
+        val beforePacked = state.drawingData.contentRevision
+        state.applyMaterialization(
+            materialization(6L, kept, moved, stroke(3, 33.33f), stroke(4, 0f).copy(points = listOf(pt(50f, 5L), pt(60f, 9L)))),
+        )
+        assertEquals(beforePacked, state.drawingData.contentRevision)
+        assertSame(packed, state.drawingData.strokes[3])
+
+        // Different stored content still replaces the live stroke.
+        val beforeChange = state.drawingData.contentRevision
+        val elsewhere = stroke(2, 120f)
+        state.applyMaterialization(materialization(7L, kept, elsewhere, stroke(3, 33.33f), packed))
+        assertTrue(state.drawingData.contentRevision > beforeChange)
+        assertSame(elsewhere, state.drawingData.strokes[1])
+    }
+
+    @Test
     fun repeatedDemandForSamePagesDoesNotInvalidateContentOrHistory() {
         val state = CanvasDocumentState()
         val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))

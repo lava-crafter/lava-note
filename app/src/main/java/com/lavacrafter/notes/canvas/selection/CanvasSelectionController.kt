@@ -132,7 +132,19 @@ internal class CanvasSelectionController(
             return
         }
         historyCanvasView.hiddenStrokeIds = hiddenStrokeIds
-        historyRedrawScheduler.requestRedraw("selection-hidden-strokes")
+        // The view already recorded the exact hidden-set change (#164); a default Full scope here would merge with it
+        // and turn every hide/show of a lasso move into a destructive reload.
+        historyRedrawScheduler.requestRedraw("selection-hidden-strokes", HistoryInvalidationScope.None)
+    }
+
+    /**
+     * Records a stroke edit on the history view now, in the same main-thread step that changed the drawing data. Passing
+     * it only to the coalesced redraw (16 ms later) leaves a window in which a history frame sees the new revision with
+     * an undeclared journal: a full capture, DESTRUCTIVE, every HIGH tile evicted (#164; same contract as
+     * [com.lavacrafter.notes.canvas.stroke.CanvasStrokeController]'s committed strokes).
+     */
+    private fun declareStrokeMutation(invalidationScope: HistoryInvalidationScope) {
+        historyRedrawScheduler.recordInvalidation(invalidationScope)
     }
 
     fun setRefreshSelectionOverlay(value: (Boolean, Boolean) -> Unit) {
@@ -279,11 +291,9 @@ internal class CanvasSelectionController(
         if (pastedSelection.pastedImageObjects.isNotEmpty()) persistImageObjects()
         if (pastedSelection.pastedMathWidgets.isNotEmpty()) persistMathWidgets()
         persistSelectionMutation(emptyList(), pastedSelection.pastedStrokes)
+        declareStrokeMutation(HistoryInvalidationScope.strokesAdded(pastedSelection.pastedStrokes))
         setHistoryHiddenStrokeIds(emptySet())
-        historyRedrawScheduler.requestRedraw(
-            reason = "selection-mutated",
-            invalidationScope = HistoryInvalidationScope.strokesAdded(pastedSelection.pastedStrokes),
-        )
+        historyRedrawScheduler.requestRedraw("selection-mutated", HistoryInvalidationScope.None)
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)
         openSelectionMenu()
         return true
@@ -536,11 +546,9 @@ internal class CanvasSelectionController(
         persistSelectionMutation(deletedSelection.removedStrokes.map { it.id }, emptyList())
         selectionController.clearSelection()
         strokeSelectionState.clearElementSelection()
+        declareStrokeMutation(HistoryInvalidationScope.strokesRemoved(deletedSelection.removedStrokes))
         setHistoryHiddenStrokeIds(emptySet())
-        historyRedrawScheduler.requestRedraw(
-            reason = "selection-mutated",
-            invalidationScope = HistoryInvalidationScope.strokesRemoved(deletedSelection.removedStrokes),
-        )
+        historyRedrawScheduler.requestRedraw("selection-mutated", HistoryInvalidationScope.None)
         selectionMenuVisibleSetter(false)
         selectionMenuAnchorSetter(null)
         selectionOverlayViewProvider()?.clearSelection()
@@ -635,12 +643,13 @@ internal class CanvasSelectionController(
                 edgeResizeEnabled = afterMath.isEmpty(),
             )
         }
+        transformResult?.let {
+            declareStrokeMutation(HistoryInvalidationScope.strokesReplaced(it.removedStrokes, it.transformedStrokes))
+        }
         setHistoryHiddenStrokeIds(emptySet())
         historyRedrawScheduler.requestRedraw(
             reason = "selection-mutated",
-            invalidationScope = transformResult?.let {
-                HistoryInvalidationScope.strokesReplaced(it.removedStrokes, it.transformedStrokes)
-            } ?: HistoryInvalidationScope.Full,
+            invalidationScope = if (transformResult != null) HistoryInvalidationScope.None else HistoryInvalidationScope.Full,
         )
         activeLassoPageIndexSetter(null)
         refreshSelectionOverlay(false, selectedToolTypeProvider() == ToolType.LASSO)

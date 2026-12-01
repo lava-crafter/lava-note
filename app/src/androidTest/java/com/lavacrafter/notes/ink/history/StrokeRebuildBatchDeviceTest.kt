@@ -9,6 +9,7 @@ import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.manager.hasSameStoredContentAs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,6 +55,52 @@ class StrokeRebuildBatchDeviceTest {
         val actualPixels = raster(actual)
         assertTrue("comparison must contain actual Ink", expectedPixels.any { it != 0 })
         assertTrue("batch scratch changed current pixels", expectedPixels.contentEquals(actualPixels))
+    }
+
+    /**
+     * #164: a stroke moved or resized by the lasso is saved and later re-read from storage. The re-read copy must
+     * count as the same stored content, or the canvas replaces the live stroke and history evicts the page's tiles.
+     */
+    @Test fun transformedStrokeReadBackFromStorageHasTheSameStoredContent() {
+        assertReReadMatches(
+            listOf(PointData(8.3f, 8.7f, .3f, 0), PointData(40.1f, 18.9f, .9f, 8), PointData(65.7f, 28.2f, .6f, 24)),
+            Matrix().apply { setScale(1.37f, 0.83f, 30f, 20f); postTranslate(61.3f, 40.7f) },
+            expectFewerStoredPoints = false,
+        )
+    }
+
+    /** A shrink that packs two same-time samples closer than 0.01: the re-read keeps one of them. */
+    @Test fun shrunkStrokeWhosePointsRoundTogetherStillHasTheSameStoredContent() {
+        assertReReadMatches(
+            listOf(PointData(10f, 10f, .5f, 4), PointData(13f, 10f, .5f, 4), PointData(60f, 30f, .6f, 20)),
+            Matrix().apply { setScale(0.001f, 0.001f, 10f, 10f) },
+            expectFewerStoredPoints = true,
+        )
+    }
+
+    private fun assertReReadMatches(points: List<PointData>, matrix: Matrix, expectFewerStoredPoints: Boolean) {
+        val manager = StrokeManager()
+        val source = checkNotNull(manager.buildStrokeFromData(StrokeData(id = 7, points = points,
+            color = 0xff204020.toInt(), width = 2.5f, toolType = 0, pageIndex = 0, pageId = 19L)))
+        val moved = checkNotNull(com.lavacrafter.notes.transformStroke(source, matrix, manager))
+        val stored = manager.toStrokeData(moved)
+        val reRead = manager.rebuildStrokeBatch(mapOf(source.id to source)) { rebuild ->
+            checkNotNull(rebuild(stored.copy(pageId = moved.pageId, pageIndex = moved.pageIndex)))
+        }
+        assertNotSame("the pool only held the old position", source, reRead)
+        assertNotSame(moved, reRead)
+        val diff = buildList {
+            if (moved.pageId != reRead.pageId) add("pageId ${moved.pageId} ${reRead.pageId}")
+            if (moved.pageIndex != reRead.pageIndex) add("pageIndex ${moved.pageIndex} ${reRead.pageIndex}")
+            if (moved.coordinateSpace != reRead.coordinateSpace) add("space ${moved.coordinateSpace} ${reRead.coordinateSpace}")
+            if (!moved.strokeUnitLengthCm.equals(reRead.strokeUnitLengthCm)) add("unit ${moved.strokeUnitLengthCm} ${reRead.strokeUnitLengthCm}")
+            if (moved.brush != reRead.brush) add("brush ${moved.brush} ${reRead.brush}")
+            if (moved.points != reRead.points) add("points ${moved.points} ${reRead.points}")
+        }
+        if (expectFewerStoredPoints) {
+            assertTrue("case did not collapse points: ${moved.points} ${reRead.points}", reRead.points.size < moved.points.size)
+        }
+        assertTrue("stored content differs: $diff", moved.hasSameStoredContentAs(reRead))
     }
 
     private fun raster(strokes: List<Stroke>): IntArray {

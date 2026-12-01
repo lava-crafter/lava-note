@@ -46,6 +46,7 @@ import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.canvas.pdf.CanvasPdfExportSnapshot
 import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.manager.Stroke
+import com.lavacrafter.notes.manager.hasSameStoredContentAs
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import java.util.RandomAccess
 
@@ -262,7 +263,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
                 lastMaterializedSnapshots[index] === materialization.readyPages[index]
             }
         ) return false
-        val nextStrokes = materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id)
+        val nextStrokes = withLiveStrokeInstances(materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id))
         val nextMath = materialization.readyPages.flatMap { it.mathWidgets }.distinctBy(MathWidget::id)
         val nextImages = materialization.readyPages.flatMap { it.imageObjects }.distinctBy(ImageObjectData::id)
         val nextLoadedIds = materialization.readyPages.mapTo(linkedSetOf(), DocumentPageSnapshot::pageId)
@@ -303,6 +304,23 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         lastMaterializedManifest = manifest
         lastMaterializedSnapshots = materialization.readyPages.toList()
         return true
+    }
+
+    /**
+     * A page re-read after a local edit rebuilds the edited strokes from storage as new objects: the session's reuse
+     * pool only holds what the previous load built, not what was moved, resized or written since. Their stored
+     * content equals the live strokes, so keep the live instances. Otherwise replacing them changes the content
+     * revision and the strokes' identities, and history evicts every HIGH tile of those pages for an unchanged
+     * document (#164: a few seconds after a lasso edit).
+     */
+    private fun withLiveStrokeInstances(loaded: List<Stroke>): List<Stroke> {
+        val live = synchronized(drawingData.lock) {
+            if (drawingData.strokes.isEmpty()) return loaded
+            drawingData.strokes.associateBy(Stroke::id)
+        }
+        return loaded.map { stroke ->
+            live[stroke.id]?.takeIf { it !== stroke && it.hasSameStoredContentAs(stroke) } ?: stroke
+        }
     }
 
     /** A page load started before a local edit must never replace that edit with older disk data. */

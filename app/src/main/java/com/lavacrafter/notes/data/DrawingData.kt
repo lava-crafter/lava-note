@@ -382,6 +382,17 @@ class PageIndexedStrokeList(
     internal fun historyMutationVersion(): Long = historyMutationVersion
 
     internal fun historyOrderFor(stroke: Stroke): Long? = strokeOrderById[stroke.id]
+
+    /** Caller holds DrawingData's read lock. The strokes with [ids], in history order; absent IDs are skipped. */
+    internal fun historyStrokesById(ids: Collection<Int>): List<Stroke> {
+        if (ids.isEmpty()) return emptyList()
+        if (ordersArePositional()) {
+            val wanted = ids.mapNotNull { strokeOrderById[it] }.toLongArray().also { it.sort() }
+            positionsOf(backing, wanted)?.let { positions -> return positions.map { backing[it] } }
+        }
+        val wanted = ids.toHashSet()
+        return backing.filter { it.id in wanted }
+    }
     /** Caller holds DrawingData's read lock, as for other index reads. */
     internal fun containsHistoryStrokeId(id: Int): Boolean = id in strokeOrderById
 

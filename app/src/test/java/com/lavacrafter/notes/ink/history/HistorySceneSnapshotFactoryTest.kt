@@ -361,6 +361,41 @@ class HistorySceneSnapshotFactoryTest {
         assertEquals(true, HistoryChunkedStrokeList.from(conservative).intersectsAny(probes[1]))
     }
 
+    @Test
+    fun hidingAndShowingAWholeChunkKeepsChunksWithinChunkSize() {
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val size = HistoryChunkedStrokeList.CHUNK_SIZE
+        val drawingData = DrawingData().apply {
+            repeat(size * 2) { id -> strokes += testStroke(id = id, bounds = RectF(1f, 1f + id * 0.1f, 2f, 2f + id * 0.1f)) }
+        }
+        val visible = state(drawingData, backgroundRenderer)
+        try {
+            val first = checkNotNull(HistorySceneSnapshotFactory.capture(visible))
+            assertEquals(listOf(size, size), first.pages.single().chunkedStrokes().chunks.map { it.size })
+            // A lasso selection that is exactly the first chunk: hiding it empties that chunk, so the scene drops it.
+            val hiddenIds = (0 until size).toList()
+            val hiddenScene = checkNotNull(HistorySceneSnapshotFactory.capture(
+                visible.copy(
+                    hiddenStrokeIds = hiddenIds.toSet(),
+                    historyInvalidationScope = HistoryInvalidationScope.hiddenStrokesChanged(emptyList(), hiddenIds),
+                ),
+                previous = first,
+            ))
+            assertEquals(size, hiddenScene.pages.single().strokes.size)
+            val shown = checkNotNull(HistorySceneSnapshotFactory.capture(
+                visible.copy(historyInvalidationScope = HistoryInvalidationScope.hiddenStrokesChanged(hiddenIds, emptyList())),
+                previous = hiddenScene,
+            ))
+
+            assertTrue("shown again as a delta", shown.mutationFromPrevious != null)
+            val chunks = shown.pages.single().chunkedStrokes().chunks
+            assertTrue("chunk sizes ${chunks.map { it.size }}", chunks.all { it.size <= size })
+            assertEquals((0 until size * 2).toList(), shown.pages.single().strokes.map { it.stroke.id })
+        } finally {
+            backgroundRenderer.close()
+        }
+    }
+
     private fun state(drawingData: DrawingData, backgroundRenderer: PageBackgroundRenderer) = InkHistoryRenderState(
         drawingData = drawingData,
         hiddenStrokeIds = emptySet(),

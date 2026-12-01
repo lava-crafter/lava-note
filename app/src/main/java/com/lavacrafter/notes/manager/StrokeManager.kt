@@ -975,6 +975,42 @@ data class Stroke(
     val pageId: Long = 0L,
 )
 
+/**
+ * True when both strokes persist to the same stored row (compare [StrokeManager.rebuildsIdentically]).
+ * The native [Stroke.inkStroke] is compared by identity in [equals], so two instances of one unchanged
+ * stroke are not equal there. Points are compared as stored ([pointDataFromStrokePoint] rounds
+ * coordinates to 0.01): a live edited stroke keeps full precision, its copy read back from storage
+ * does not, and both are the same saved stroke (device 2026-12-01).
+ */
+internal fun Stroke.hasSameStoredContentAs(other: Stroke): Boolean =
+    id == other.id &&
+        pageId == other.pageId &&
+        pageIndex == other.pageIndex &&
+        coordinateSpace == other.coordinateSpace &&
+        strokeUnitLengthCm.equals(other.strokeUnitLengthCm) &&
+        brush == other.brush &&
+        storedPointForm(points) == storedPointForm(other.points)
+
+/**
+ * [points] as a re-read gives them back: rounded by [pointDataFromStrokePoint], then sanitized like
+ * [StrokeManager.sanitizedStrokePoints] (times made non-decreasing, repeated (x, y, t) samples dropped).
+ * Two live points that round to one stored sample come back as a single point, so the sizes alone differ.
+ */
+private fun storedPointForm(points: List<StrokePoint>): List<PointData> {
+    val result = ArrayList<PointData>(points.size)
+    var lastTime = -1L
+    points.forEach { point ->
+        val rounded = pointDataFromStrokePoint(point)
+        val time = if (lastTime < 0L) rounded.t.coerceAtLeast(0L) else rounded.t.coerceAtLeast(lastTime)
+        val sample = if (time == rounded.t) rounded else rounded.copy(t = time)
+        val last = result.lastOrNull()
+        if (last != null && last.x == sample.x && last.y == sample.y && last.t == sample.t) return@forEach
+        result.add(sample)
+        lastTime = sample.t
+    }
+    return result
+}
+
 data class StrokePoint(
     val x: Float,
     val y: Float,

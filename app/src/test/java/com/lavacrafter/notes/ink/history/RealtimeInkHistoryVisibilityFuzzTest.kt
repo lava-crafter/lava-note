@@ -123,6 +123,45 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
+    /**
+     * #164: lasso-selecting strokes and starting to move them hides them from history
+     * (`hiddenStrokeIds`). The rest of the page was already on screen in HIGH tiles and must stay
+     * there on the very next frame, while rasters are still busy; the hidden strokes must not be
+     * drawn from those older tiles.
+     */
+    @Test
+    fun startingToMoveALassoSelectionKeepsTheRestOfThePageHigh() {
+        val variants = listOf(
+            listOf("block", "hideAt:230,100", "expectNoDrop"),
+            listOf("zoom:2", "settle", "block", "hideAt:130,60", "expectNoDrop"),
+        )
+        val failures = variants.mapNotNull { script -> runScript(script)?.let { "$script -> $it" } }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    /** #164, pen-up: the moved strokes are committed and shown again in the same step. */
+    @Test
+    fun committingALassoMoveKeepsTheRestOfThePageHigh() {
+        val failure = runScript(listOf("hideAt:230,100", "settle", "block", "moveHidden:0,60", "expectNoDrop"))
+        assertTrue(failure.orEmpty(), failure == null)
+    }
+
+    /**
+     * #164: a hidden-set change is a bounded repair like an erase, so it must end once the view settles, and
+     * strokes moved away must not stay visible at their old place from older tiles (the frame check covers
+     * this through `gone`). The second script commits while the hide transition is still open.
+     */
+    @Test
+    fun aLassoMoveTransitionEndsAndLeavesNothingAtTheOldPlace() {
+        val variants = listOf(
+            listOf("hideAt:230,100", "settle", "expectTransitionEnded"),
+            listOf("block", "hideAt:230,100", "moveHidden:0,60", "frame", "unblock", "settle", "expectTransitionEnded"),
+            listOf("hideAt:230,100", "settle", "block", "moveHidden:0,60", "frame", "unblock", "settle", "expectTransitionEnded"),
+        )
+        val failures = variants.mapNotNull { script -> runScript(script)?.let { "$script -> $it" } }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     @Test
     fun controlNoZoomAndZoomInKeepTheEarlierStroke() {
         val noZoom = runScript(listOf("frame", "writeRealtime", "settle", "frame", "writeRealtime"))
@@ -150,9 +189,9 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         val rects = HashMap<InkStroke, RectF>()
         val black = Paint().apply { color = Color.BLACK }
         var nextId = 100
-        fun addStroke(rect: RectF): Stroke {
+        fun addStroke(rect: RectF, id: Int = nextId++): Stroke {
             val stroke = Stroke(
-                id = nextId++,
+                id = id,
                 brush = Brush(type = ToolType.PEN, color = Color.BLACK, size = 4f),
                 inkStroke = allocateWithoutConstructor(InkStroke::class.java),
                 bounds = rect,
@@ -188,6 +227,10 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         var docY = 0f
         var generation = 1L
         var pendingScope: HistoryInvalidationScope? = null
+        // Lasso selection being moved (#164): history must not draw these.
+        var hidden = emptySet<Int>()
+        // Where erased or moved strokes used to be: old tiles still contain them there.
+        val gone = ArrayList<RectF>()
         val log = ArrayDeque<String>()
         val shown = HashSet<Int>()
 
@@ -204,7 +247,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             val viewport = RectF(docX, docY, docX + SCREEN_W / scale, docY + SCREEN_H / scale)
             return InkHistoryRenderState(
                 drawingData = data,
-                hiddenStrokeIds = emptySet(),
+                hiddenStrokeIds = hidden,
                 canvasConfig = CanvasConfig(),
                 canvasDimensions = Size(DOC_W, DOC_H),
                 pageLayout = null,
@@ -249,10 +292,29 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                 if (samples.isEmpty()) return@forEach
                 // Paper, not merely "not black": a resampled tile edge may leave a grey pixel, which is no loss.
                 val missing = samples.filter { Color.red(frame.getPixel(it, sy)) > 200 }
+                if (stroke.id in hidden) {
+                    // Old tiles still contain the selection; drawing it there would duplicate the moving overlay.
+                    if (missing.size != samples.size && failure == null) {
+                        failure = "seed=$seed $label: hidden stroke ${stroke.id} rect=$r drawn at screen y=$sy " +
+                            "x=${samples - missing.toSet()} recent=$log" + traceTail()
+                    }
+                    return@forEach
+                }
                 if (missing.isEmpty()) shown += stroke.id
                 else if (stroke.id in shown && failure == null && (checkMotionFrames || "unsettled" !in label)) {
                     failure = "seed=$seed $label: previously shown stroke ${stroke.id} rect=$r missing at screen " +
                         "x=$missing y=$sy scale=$scale doc=($docX,$docY) recent=$log" + traceTail()
+                }
+            }
+            if (failure == null) gone.forEach { r ->
+                // Only where no current stroke overlaps, so any dark pixel is stale content.
+                if (data.strokes.any { s -> s.bounds?.let { RectF.intersects(it, RectF(r).apply { inset(-4f, -4f) }) } == true }) return@forEach
+                val sy = ((r.centerY() - docY) * scale).toInt()
+                if (sy !in 2 until SCREEN_H - 2) return@forEach
+                val stale = (((r.left - docX) * scale).toInt() + 2..((r.right - docX) * scale).toInt() - 2 step 3)
+                    .filter { it in 2 until SCREEN_W - 2 && Color.red(frame.getPixel(it, sy)) < 100 }
+                if (stale.isNotEmpty()) {
+                    failure = "seed=$seed $label: removed stroke at $r still drawn at screen y=$sy x=$stale recent=$log" + traceTail()
                 }
             }
             return failure
@@ -305,9 +367,51 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                             val removed = data.strokes.filter { stroke -> stroke.bounds?.let { RectF.intersects(it, area) } == true }
                             check(removed.isNotEmpty()) { "eraseAt hit nothing at $area" }
                             data.strokes.removeAllById(removed.mapTo(HashSet()) { it.id })
+                            removed.mapNotNullTo(gone) { it.bounds?.let(::RectF) }
                             generation++
                             pendingScope = HistoryInvalidationScope.strokesRemoved(removed)
                             drawAndCheck("erase${removed.map { it.id }}", realtime = false)
+                        }
+                        command.startsWith("hideAt:") -> {
+                            val (x, y) = command.substringAfter(':').split(',').map { it.toFloat() }
+                            val area = RectF(x, y, x + 40f, y + 10f)
+                            val before = hidden
+                            hidden = data.strokes.filter { it.bounds?.let { b -> RectF.intersects(b, area) } == true }
+                                .mapTo(linkedSetOf()) { it.id }
+                            check(hidden.isNotEmpty()) { "hideAt hit nothing at $area" }
+                            // As HistoryCanvasView.hiddenStrokeIds does: hiding changes no stroke, so the hidden-set
+                            // change itself is declared.
+                            pendingScope = HistoryInvalidationScope.hiddenStrokesChanged(before.sorted(), hidden.sorted())
+                            drawAndCheck("hide$hidden", realtime = false)
+                        }
+                        command.startsWith("moveHidden:") -> {
+                            // Pen-up of a lasso move: replace the hidden strokes by moved copies (same ids, as
+                            // `commitStrokeTransform` does) and stop hiding them, in one step.
+                            val (dx, dy) = command.substringAfter(':').split(',').map { it.toFloat() }
+                            val removed = data.strokes.filter { it.id in hidden }
+                            data.strokes.removeAllById(hidden.toHashSet())
+                            removed.mapNotNullTo(gone) { it.bounds?.let(::RectF) }
+                            val added = removed.map { old ->
+                                val b = requireNotNull(old.bounds)
+                                addStroke(RectF(b.left + dx, b.top + dy, b.right + dx, b.bottom + dy), id = old.id)
+                            }
+                            shown.removeAll(hidden)
+                            val before = hidden
+                            hidden = emptySet()
+                            generation++
+                            pendingScope = HistoryInvalidationScope.strokesReplaced(removed, added)
+                                .merge(HistoryInvalidationScope.hiddenStrokesChanged(before.sorted(), emptyList()))
+                            drawAndCheck("move${removed.map { it.id }}", realtime = false)
+                        }
+                        command == "expectNoDrop" -> {
+                            // Every visible tile must still come from a HIGH raster, not BASE or vector.
+                            val event = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics
+                                .shortTraceForNote(1L).lastOrNull()
+                            val dropped = event?.tiles?.filter { it.drawnSource !in HIGH_SOURCES }
+                            if (event == null || dropped == null) "expectNoDrop: no traced frame to check"
+                            else if (dropped.isEmpty()) null else "visible tiles left HIGH: " + dropped.joinToString {
+                                "(${it.tileX},${it.tileY} b${it.bucketPermille} ${it.drawnSource})"
+                            } + " of ${event.tiles.size}"
                         }
                         command == "block" -> { rasterBlocked = true; null }
                         command == "unblock" -> { rasterBlocked = false; null }
@@ -375,5 +479,6 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         const val DOC_W = 820
         const val DOC_H = 1_240
         val SCALES = floatArrayOf(0.75f, 1f, 1.25f, 1.6f, 2f, 2.5f)
+        val HIGH_SOURCES = setOf("CURRENT_HIGH", "FALLBACK_HIGH", "CACHE_HIGH")
     }
 }
