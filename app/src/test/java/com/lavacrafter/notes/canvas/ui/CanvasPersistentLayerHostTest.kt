@@ -17,6 +17,7 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,11 +87,24 @@ class CanvasPersistentLayerHostTest {
         host.dispatchNavigationContactEnded()
         val transform = CanvasViewportTransform(2f, 30f, -400f)
         host.dispatchFinalStoppedMotion("touch_stop", transform)
-        fun field(name: String) = CanvasDocumentContentView::class.java.getDeclaredField(name)
-            .apply { isAccessible = true }.get(host.contentView)
-        assertEquals(transform, field("presentedViewportTransform"))
-        assertEquals(2f, field("imageDisplayScale"))
-        assertNotNull(field("visibleDocumentRect"))
+        assertEquals(transform, host.contentView.presentedViewportTransform)
+        assertEquals(2f, host.contentView.imageDisplayScale)
+        assertNotNull(host.contentView.visibleDocumentRect)
+    }
+
+    @Test
+    fun finalStoppedMotionLeavesTheContentViewOfASuspendedHostAlone() {
+        // A hidden tab must not redraw images and math on a stop; the surface update re-applies the viewport later.
+        val host = preparedHost()
+        val transform = CanvasViewportTransform(1f, 0f, 0f)
+        val rect = RectF(0f, 0f, 100f, 100f)
+        host.dispatchRenderState(testScene(transform, rect), CanvasLiveViewport(transform, rect), false, false, CanvasRuntimeState.Suspended)
+        val rectBefore = host.contentView.visibleDocumentRect
+        val scaleBefore = host.contentView.imageDisplayScale
+        host.dispatchFinalStoppedMotion("history_prefetch_settled", CanvasViewportTransform(2f, 30f, -400f))
+        assertNull(host.contentView.presentedViewportTransform)
+        assertEquals(rectBefore, host.contentView.visibleDocumentRect)
+        assertEquals(scaleBefore, host.contentView.imageDisplayScale)
     }
 
     @Test

@@ -13,7 +13,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.data.AppPreferences
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +33,13 @@ import java.io.FileOutputStream
 class MainActivityContentScrollAlignmentE2eTest {
     @get:Rule
     val composeRule = createFreshMainActivityComposeRule()
+
+    private var originalStylusOnly: Boolean? = null
+
+    @After
+    fun restoreStylusOnlyPreference() {
+        originalStylusOnly?.let { original -> runBlocking { AppPreferences(composeRule.activity).setStylusOnly(original) } }
+    }
 
     @Test
     fun imageStaysAlignedWithInkWhileScrollingSlowly() {
@@ -54,7 +64,9 @@ class MainActivityContentScrollAlignmentE2eTest {
     private fun run(testId: String, stepPx: Float, steps: Int, rounds: Int, fling: Boolean = false): Result {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
-        runBlocking { com.lavacrafter.notes.data.AppPreferences(fixture.context).setStylusOnly(InstrumentationRegistry.getArguments().getString("stylusOnly") != "false") }
+        val preferences = AppPreferences(fixture.context)
+        originalStylusOnly = runBlocking { preferences.isStylusOnly.first() }
+        runBlocking { preferences.setStylusOnly(InstrumentationRegistry.getArguments().getString("stylusOnly") != "false") }
         val noteId = fixture.seedNote(TestRun.runId, testId, "Image scroll $testId")
         fixture.seedCheckerboardImages(noteId, listOf(0), imageSizePx = 2_048, checkerSizePx = 16, xOnPage = 150f, yOnPage = 620f, width = 700f, height = 700f)
         fixture.seedStrokes(noteId, listOf((0..40).map { Offset(120f + it * 22f, 540f) }), width = 14f)
@@ -179,17 +191,9 @@ class MainActivityContentScrollAlignmentE2eTest {
     private fun luma(color: Int): Int = (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114) / 1000
     private fun screenshot(): Bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
 
+    /** App-private only (pull with adb); no shared-storage copy, which also needs API 29+ RELATIVE_PATH. */
     private fun save(bitmap: Bitmap, file: File) {
         FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        val resolver = InstrumentationRegistry.getInstrumentation().targetContext.contentResolver
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, file.parentFile!!.name + "_" + file.name)
-            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/i165")
-        }
-        resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-            resolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        }
     }
 
     /** Reflection dump of every CanvasDocumentContentView: what transform it holds vs what the ink layer shows. */

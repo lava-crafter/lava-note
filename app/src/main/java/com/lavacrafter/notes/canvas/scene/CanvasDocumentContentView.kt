@@ -59,9 +59,12 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     }
     private var imageRenderer: ImageObjectRenderer? = null
     private var snapshot: CanvasSceneSnapshot? = null
-    private var visibleDocumentRect: RectF? = null
-    private var presentedViewportTransform: CanvasViewportTransform? = null
-    private var imageDisplayScale: Float? = null
+    internal var visibleDocumentRect: RectF? = null
+        private set
+    internal var presentedViewportTransform: CanvasViewportTransform? = null
+        private set
+    internal var imageDisplayScale: Float? = null
+        private set
     private var imageMotionState: String = "Settled"
     private var imageAnchorGeneration: Long = 0L
     private var imageDemandRevision: Long = 0L

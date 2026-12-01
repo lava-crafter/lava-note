@@ -583,9 +583,12 @@ internal class CanvasPersistentLayerHost(
                 backgroundView.applyStoppedViewport(transform, rect)
                 historyView.applyStoppedViewport(transform, rect)
                 // #165: images/math otherwise wait for the next Compose update to see the final viewport.
-                contentView.setVisibleDocumentRect(rect)
-                contentView.setImageDisplayScale(transform.safeScale)
-                contentView.setViewportTransformPresentation(transform)
+                // An inactive host (hidden tab) draws nothing; the surface update re-applies all three on reactivation.
+                if (runtimeState.renderingActive) {
+                    contentView.setVisibleDocumentRect(rect)
+                    contentView.setImageDisplayScale(transform.safeScale)
+                    contentView.setViewportTransformPresentation(transform)
+                }
             }
         }
         backgroundView.markViewportMotionStopped()
