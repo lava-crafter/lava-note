@@ -195,10 +195,18 @@ class CanvasDocumentStateTest {
         assertSame(kept, state.drawingData.strokes[0])
         assertSame(moved, state.drawingData.strokes[1])
 
+        // Storage rounds coordinates to 0.01: a live stroke with full precision is still the same saved stroke.
+        val precise = stroke(3, 33.3337f)
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(precise) }
+        val beforeRounded = state.drawingData.contentRevision
+        state.applyMaterialization(materialization(4L, kept, moved, stroke(3, 33.33f)))
+        assertEquals(beforeRounded, state.drawingData.contentRevision)
+        assertSame(precise, state.drawingData.strokes[2])
+
         // Different stored content still replaces the live stroke.
         val elsewhere = stroke(2, 120f)
-        state.applyMaterialization(materialization(3L, kept, elsewhere))
-        assertTrue(state.drawingData.contentRevision > contentRevision)
+        state.applyMaterialization(materialization(5L, kept, elsewhere, stroke(3, 33.33f)))
+        assertTrue(state.drawingData.contentRevision > beforeRounded)
         assertSame(elsewhere, state.drawingData.strokes[1])
     }
 

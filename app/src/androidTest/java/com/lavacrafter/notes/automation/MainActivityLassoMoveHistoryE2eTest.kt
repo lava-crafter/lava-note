@@ -151,10 +151,11 @@ class MainActivityLassoMoveHistoryE2eTest {
         var cur = if (resize) c else frameCentre
         var downAt = 0L; var upAt = 0L
         repeat(cycles) { k ->
-            // The trace holds at most 20 s: cover the last cycle and the time after it.
-            if (k == cycles - 1) com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
+            // The trace holds at most 20 s: it covers the first cycles, where a commit first pins pages and the
+            // saved page is re-read.
+            if (k == 0) com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
             val target = cur + shift * (if (k % 2 == 0) 1f else -1f)
-            if (k == cycles - 1) downAt = SystemClock.uptimeMillis()
+            if (k == 0) downAt = SystemClock.uptimeMillis()
             stylus.send(MotionEvent.ACTION_DOWN, cur)
             SystemClock.sleep(60L)
             stylus.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * 0.1f)
@@ -167,7 +168,7 @@ class MainActivityLassoMoveHistoryE2eTest {
             }
             for (i in 3..10) { stylus.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * (i / 10f)); SystemClock.sleep(16L) }
             SystemClock.sleep(100L)
-            if (k == cycles - 1) upAt = SystemClock.uptimeMillis()
+            if (k == 0) upAt = SystemClock.uptimeMillis()
             Log.i(TAG, "$testId marks cycle=$k up=${SystemClock.uptimeMillis() - downAt}")
             stylus.send(MotionEvent.ACTION_UP, target)
             // Let Compose run what the commit started (the page demand re-reads the saved page) as the app would;
@@ -205,12 +206,19 @@ class MainActivityLassoMoveHistoryE2eTest {
             g
         }
         dumpTrace(testId, noteId, downAt)
+        // A frame that kept no current HIGH tile at all is a whole-page eviction, however fast it healed
+        // (screenshots can miss it; a re-read page that swapped every stroke did this, 2026-12-01).
+        val evictions = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId).count { e ->
+            e.kind == "FRAME_CHANGE" && e.tiles.isNotEmpty() &&
+                e.tiles.none { it.inCurrent || it.drawnSource.toString().contains("HIGH") }
+        }
+        if (dense) blurSettled += evictions
         save(after, File(outDir, "99-after-lost$afterLost.png"))
         val lostSteps = listOf(afterLost)
         // Ghost: the original place must be paper once the selection has left (sparse page only).
         val ghost = if (dense) 0 else darkIn(after, AndroidRect(selRect.left + 40, selRect.top + 40, selRect.right - 40, selRect.bottom - 40),
             AndroidRect(moved.left - 90, moved.top - 90, moved.right + 90, moved.bottom + 90))
-        val summary = "frame=${frame.toShortString()} pinches=$pinches blurStart=$blurStart blurUp=$blurUp blurSettled=$blurSettled g0=$g0 afterLost=$afterLost greyBefore=$greyBefore greyAfter=$greyAfter greyLater=$greyLater ghostDark=$ghost cycles=$cycles"
+        val summary = "frame=${frame.toShortString()} pinches=$pinches blurStart=$blurStart blurUp=$blurUp blurSettled=$blurSettled g0=$g0 afterLost=$afterLost greyBefore=$greyBefore greyAfter=$greyAfter greyLater=$greyLater evictions=$evictions ghostDark=$ghost cycles=$cycles"
         Log.i(TAG, "$testId $summary")
         return Result(lostSteps.maxOrNull() ?: 0, ghost, blurStart + blurUp + blurSettled, summary)
     }

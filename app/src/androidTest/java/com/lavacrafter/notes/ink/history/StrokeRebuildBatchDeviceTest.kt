@@ -74,7 +74,15 @@ class StrokeRebuildBatchDeviceTest {
         }
         assertNotSame("the pool only held the old position", source, reRead)
         assertNotSame(moved, reRead)
-        assertTrue(moved.hasSameStoredContentAs(reRead))
+        val diff = buildList {
+            if (moved.pageId != reRead.pageId) add("pageId ${moved.pageId} ${reRead.pageId}")
+            if (moved.pageIndex != reRead.pageIndex) add("pageIndex ${moved.pageIndex} ${reRead.pageIndex}")
+            if (moved.coordinateSpace != reRead.coordinateSpace) add("space ${moved.coordinateSpace} ${reRead.coordinateSpace}")
+            if (!moved.strokeUnitLengthCm.equals(reRead.strokeUnitLengthCm)) add("unit ${moved.strokeUnitLengthCm} ${reRead.strokeUnitLengthCm}")
+            if (moved.brush != reRead.brush) add("brush ${moved.brush} ${reRead.brush}")
+            if (moved.points != reRead.points) add("points ${moved.points} ${reRead.points}")
+        }
+        assertTrue("stored content differs: $diff", moved.hasSameStoredContentAs(reRead))
     }
 
     private fun raster(strokes: List<Stroke>): IntArray {

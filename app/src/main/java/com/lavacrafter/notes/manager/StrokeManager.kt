@@ -976,9 +976,11 @@ data class Stroke(
 )
 
 /**
- * True when both strokes persist to the same stored row, so either rebuilds the other (compare
- * [StrokeManager.rebuildsIdentically]). The native [Stroke.inkStroke] is compared by identity in
- * [equals]; two instances of one unchanged stroke are not equal there.
+ * True when both strokes persist to the same stored row (compare [StrokeManager.rebuildsIdentically]).
+ * The native [Stroke.inkStroke] is compared by identity in [equals], so two instances of one unchanged
+ * stroke are not equal there. Points are compared as stored ([pointDataFromStrokePoint] rounds
+ * coordinates to 0.01): a live edited stroke keeps full precision, its copy read back from storage
+ * does not, and both are the same saved stroke (device 2026-12-01).
  */
 internal fun Stroke.hasSameStoredContentAs(other: Stroke): Boolean =
     id == other.id &&
@@ -987,7 +989,8 @@ internal fun Stroke.hasSameStoredContentAs(other: Stroke): Boolean =
         coordinateSpace == other.coordinateSpace &&
         strokeUnitLengthCm.equals(other.strokeUnitLengthCm) &&
         brush == other.brush &&
-        points == other.points
+        points.size == other.points.size &&
+        points.indices.all { index -> pointDataFromStrokePoint(points[index]) == pointDataFromStrokePoint(other.points[index]) }
 
 data class StrokePoint(
     val x: Float,
