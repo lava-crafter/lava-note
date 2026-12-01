@@ -40,18 +40,21 @@ class MainActivityLassoMoveHistoryE2eTest {
     fun denseLassoMoveKeepsRestOfHistoryInk() {
         val r = run("L164-DENSE", dense = true, pinches = 1)
         assertTrue("history ink dropped to low resolution during lasso moves: ${r.summary}", r.blurFrames == 0)
+        assertTrue("ink lost outside the selection: ${r.summary}", r.worstLost < LOST_LIMIT)
     }
 
     @Test
     fun denseLassoMoveAtHighZoomKeepsRestOfHistoryInk() {
         val r = run("L164-DENSE-2P", dense = true, pinches = 2)
         assertTrue("history ink dropped to low resolution during lasso moves: ${r.summary}", r.blurFrames == 0)
+        assertTrue("ink lost outside the selection: ${r.summary}", r.worstLost < LOST_LIMIT)
     }
 
     @Test
     fun denseLassoMoveOnAMultiPageNoteKeepsRestOfHistoryInk() {
         val r = run("L164-DENSE-PAGES", dense = true, pinches = 1, pages = 3)
         assertTrue("history ink dropped to low resolution during lasso moves: ${r.summary}", r.blurFrames == 0)
+        assertTrue("ink lost outside the selection: ${r.summary}", r.worstLost < LOST_LIMIT)
     }
 
     @Test
@@ -120,27 +123,27 @@ class MainActivityLassoMoveHistoryE2eTest {
         fun blurry(b: Bitmap) = grey(b, region) > g0 * 2 + 500
         val cycles = if (dense) 5 else 1
         var blurStart = 0; var blurUp = 0; var blurSettled = 0; var saved = 0
-        val finger = FingerInjector()
+        val stylus = StylusInjector()
         var cur = c
         var downAt = 0L; var upAt = 0L
         repeat(cycles) { k ->
             if (k == 0) com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
             val target = cur + shift * (if (k % 2 == 0) 1f else -1f)
             if (k == 0) downAt = SystemClock.uptimeMillis()
-            finger.send(MotionEvent.ACTION_DOWN, cur)
+            stylus.send(MotionEvent.ACTION_DOWN, cur)
             SystemClock.sleep(60L)
-            finger.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * 0.1f)
-            finger.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * 0.2f)
+            stylus.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * 0.1f)
+            stylus.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * 0.2f)
             repeat(6) { i ->
                 SystemClock.sleep(30L)
                 val s = screenshot()
                 if (dense && blurry(s)) { blurStart++; if (saved++ < 6) save(s, File(outDir, "10-c$k-start$i-blur.png")) }
                 s.recycle()
             }
-            for (i in 3..10) { finger.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * (i / 10f)); SystemClock.sleep(16L) }
+            for (i in 3..10) { stylus.send(MotionEvent.ACTION_MOVE, cur + (target - cur) * (i / 10f)); SystemClock.sleep(16L) }
             SystemClock.sleep(100L)
             if (k == 0) upAt = SystemClock.uptimeMillis()
-            finger.send(MotionEvent.ACTION_UP, target)
+            stylus.send(MotionEvent.ACTION_UP, target)
             repeat(8) { i ->
                 SystemClock.sleep(60L)
                 val s = screenshot()
@@ -263,9 +266,11 @@ class MainActivityLassoMoveHistoryE2eTest {
         }
     }
 
-    private class FingerInjector {
-        private val downTime = SystemClock.uptimeMillis()
+    /** One stylus pointer; each ACTION_DOWN starts a new gesture with its own down time. */
+    private class StylusInjector {
+        private var downTime = 0L
         fun send(action: Int, p: Offset) {
+            if (action == MotionEvent.ACTION_DOWN) downTime = SystemClock.uptimeMillis()
             val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_STYLUS }
             val coords = MotionEvent.PointerCoords().apply { x = p.x; y = p.y; pressure = if (action == MotionEvent.ACTION_UP) 0f else 0.7f; size = 0.1f }
             val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, arrayOf(props), arrayOf(coords), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_STYLUS, 0)

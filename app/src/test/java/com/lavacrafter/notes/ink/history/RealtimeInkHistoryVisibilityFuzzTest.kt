@@ -406,9 +406,10 @@ class RealtimeInkHistoryVisibilityFuzzTest {
                         command == "expectNoDrop" -> {
                             // Every visible tile must still come from a HIGH raster, not BASE or vector.
                             val event = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics
-                                .shortTraceForNote(1L).last()
-                            val dropped = event.tiles.filter { it.drawnSource !in HIGH_SOURCES }
-                            if (dropped.isEmpty()) null else "visible tiles left HIGH: " + dropped.joinToString {
+                                .shortTraceForNote(1L).lastOrNull()
+                            val dropped = event?.tiles?.filter { it.drawnSource !in HIGH_SOURCES }
+                            if (event == null || dropped == null) "expectNoDrop: no traced frame to check"
+                            else if (dropped.isEmpty()) null else "visible tiles left HIGH: " + dropped.joinToString {
                                 "(${it.tileX},${it.tileY} b${it.bucketPermille} ${it.drawnSource})"
                             } + " of ${event.tiles.size}"
                         }

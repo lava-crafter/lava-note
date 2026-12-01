@@ -355,7 +355,16 @@ internal object HistorySceneSnapshotFactory {
         }
         val chunk = chunks[chunkIndex]
         val position = chunk.indexOfFirst { it.sourceOrder > order }
-        chunks[chunkIndex] = chunk.subList(0, position) + snapshot + chunk.subList(position, chunk.size)
+        val merged = chunk.subList(0, position) + snapshot + chunk.subList(position, chunk.size)
+        // A chunk emptied by hiding is dropped from the scene, so its strokes come back into a neighbour. Split rather
+        // than let repeated hide/show cycles merge chunks into ever coarser query regions.
+        if (merged.size <= HistoryChunkedStrokeList.CHUNK_SIZE) {
+            chunks[chunkIndex] = merged
+        } else {
+            val half = merged.size / 2
+            chunks[chunkIndex] = merged.subList(0, half)
+            chunks.add(chunkIndex + 1, merged.subList(half, merged.size))
+        }
     }
 
     private fun reusableSnapshot(
