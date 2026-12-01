@@ -60,6 +60,7 @@ class MainActivityLassoMoveHistoryE2eTest {
     @Test
     fun denseLassoResizeAtHighZoomKeepsRestOfHistoryInk() {
         val r = run("L164-DENSE-2P-RESIZE", dense = true, pinches = 2, resize = true)
+        assertTrue("the drag did not resize the selection: ${r.summary}", r.resized)
         assertTrue("history ink dropped to low resolution during lasso resizes: ${r.summary}", r.blurFrames == 0)
         assertTrue("ink lost outside the selection: ${r.summary}", r.worstLost < LOST_LIMIT)
     }
@@ -71,7 +72,7 @@ class MainActivityLassoMoveHistoryE2eTest {
         assertTrue("ghost ink left at the original place: ${r.summary}", r.ghostDark < GHOST_LIMIT)
     }
 
-    private data class Result(val worstLost: Int, val ghostDark: Int, val blurFrames: Int, val summary: String)
+    private data class Result(val worstLost: Int, val ghostDark: Int, val blurFrames: Int, val resized: Boolean, val summary: String)
 
     private fun run(testId: String, dense: Boolean, pinches: Int, pages: Int = 1, resize: Boolean = false): Result {
         val fixture = DeviceTestFixture()
@@ -144,16 +145,22 @@ class MainActivityLassoMoveHistoryE2eTest {
         val cycles = if (dense) 5 else 1
         var blurStart = 0; var blurUp = 0; var blurSettled = 0; var saved = 0
         val stylus = StylusInjector()
-        // Press the frame's centre: at high zoom the frame is a thin strip, and the lasso centre can sit on an edge
-        // handle, which resizes instead of moving.
-        // Resize: press at the lasso centre, which at 2x zoom lands on the thin frame's edge handle region and drags it
-        // (found by accident in the 2026-12-01 window: it left a blurry history row at the screen bottom).
-        var cur = if (resize) c else frameCentre
+        // Move: press the frame's centre: at high zoom the frame is a thin strip, and the lasso centre can sit on an
+        // edge handle, which resizes instead of moving.
+        // Resize: drag the BOTTOM_RIGHT handle (a resize at 2x zoom left a blurry history row at the screen bottom in the
+        // 2026-12-01 window); the frame size is checked after the first cycle.
+        var cur = if (resize) handleOnScreen(com.lavacrafter.notes.SelectionHandle.BOTTOM_RIGHT) else frameCentre
+        var resized = false
         var downAt = 0L; var upAt = 0L
+        // The trace holds at most 20 s and 128 events, so it restarts for each cycle and for the final settle;
+        // a frame that kept no current HIGH tile at all is a whole-page eviction.
+        var evictions = 0
+        fun traceSegment(label: String) {
+            dumpTrace("$testId/$label", noteId, downAt)
+            evictions += wholePageEvictions(noteId)
+        }
         repeat(cycles) { k ->
-            // The trace holds at most 20 s: it covers the first cycles, where a commit first pins pages and the
-            // saved page is re-read.
-            if (k == 0) com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
+            com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
             val target = cur + shift * (if (k % 2 == 0) 1f else -1f)
             if (k == 0) downAt = SystemClock.uptimeMillis()
             stylus.send(MotionEvent.ACTION_DOWN, cur)
@@ -185,8 +192,15 @@ class MainActivityLassoMoveHistoryE2eTest {
             if (dense && blurry(st)) { blurSettled++; if (saved++ < 6) save(st, File(outDir, "40-c$k-settled-blur.png")) }
             else if (resize) save(st, File(outDir, "40-c$k-settled-grey${grey(st, area, skip)}.png"))
             st.recycle()
+            if (resize && k == 0) {
+                val now = selectionFrameOnScreen()
+                resized = kotlin.math.abs(now.width() - frame.width()) > 20 || kotlin.math.abs(now.height() - frame.height()) > 20
+                Log.i(TAG, "$testId resize frame ${frame.toShortString()} -> ${now.toShortString()}")
+            }
+            traceSegment("c$k")
             cur = target
         }
+        com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
         composeRule.waitForIdle()
         val after = screenshot()
         val afterLost = lost(before, after, area, skip)
@@ -201,26 +215,23 @@ class MainActivityLassoMoveHistoryE2eTest {
             val later = screenshot()
             val g = grey(later, area, skip)
             Log.i(TAG, "$testId marks later=${SystemClock.uptimeMillis() - downAt} grey=$g")
-            if (g > greyBefore * 2 + 500) save(later, File(outDir, "98-later-${SystemClock.uptimeMillis() - downAt}-grey$g.png"))
+            if (g > greyBefore * 2 + 500) {
+                if (dense) blurSettled++
+                save(later, File(outDir, "98-later-${SystemClock.uptimeMillis() - downAt}-grey$g.png"))
+            }
             later.recycle()
             g
         }
-        dumpTrace(testId, noteId, downAt)
-        // A frame that kept no current HIGH tile at all is a whole-page eviction, however fast it healed
-        // (screenshots can miss it; a re-read page that swapped every stroke did this, 2026-12-01).
-        val evictions = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId).count { e ->
-            e.kind == "FRAME_CHANGE" && e.tiles.isNotEmpty() &&
-                e.tiles.none { it.inCurrent || it.drawnSource.toString().contains("HIGH") }
-        }
+        traceSegment("final")
         if (dense) blurSettled += evictions
         save(after, File(outDir, "99-after-lost$afterLost.png"))
         val lostSteps = listOf(afterLost)
         // Ghost: the original place must be paper once the selection has left (sparse page only).
         val ghost = if (dense) 0 else darkIn(after, AndroidRect(selRect.left + 40, selRect.top + 40, selRect.right - 40, selRect.bottom - 40),
             AndroidRect(moved.left - 90, moved.top - 90, moved.right + 90, moved.bottom + 90))
-        val summary = "frame=${frame.toShortString()} pinches=$pinches blurStart=$blurStart blurUp=$blurUp blurSettled=$blurSettled g0=$g0 afterLost=$afterLost greyBefore=$greyBefore greyAfter=$greyAfter greyLater=$greyLater evictions=$evictions ghostDark=$ghost cycles=$cycles"
+        val summary = "frame=${frame.toShortString()} resized=$resized pinches=$pinches blurStart=$blurStart blurUp=$blurUp blurSettled=$blurSettled g0=$g0 afterLost=$afterLost greyBefore=$greyBefore greyAfter=$greyAfter greyLater=$greyLater evictions=$evictions ghostDark=$ghost cycles=$cycles"
         Log.i(TAG, "$testId $summary")
-        return Result(lostSteps.maxOrNull() ?: 0, ghost, blurStart + blurUp + blurSettled, summary)
+        return Result(lostSteps.maxOrNull() ?: 0, ghost, blurStart + blurUp + blurSettled, resized, summary)
     }
 
     private fun dumpTrace(testId: String, noteId: Long, t0: Long) {
@@ -230,6 +241,28 @@ class MainActivityLassoMoveHistoryE2eTest {
                 "cur=${e.tiles.count { it.inCurrent }} fb=${e.tiles.count { it.inFallback }} cache=${e.tiles.count { it.cachePresent }} src=$src " +
                 "rev=${e.tiles.map { it.contentIdentity.contentRevision }.distinct()}")
         }
+    }
+
+    /**
+     * Frames in the current trace that kept no current HIGH tile at all: a whole-page eviction, however fast it
+     * healed (screenshots can miss it; a re-read page that swapped every stroke did this, 2026-12-01).
+     */
+    private fun wholePageEvictions(noteId: Long): Int =
+        com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId).count { e ->
+            e.kind == "FRAME_CHANGE" && e.tiles.isNotEmpty() &&
+                e.tiles.none { it.inCurrent || it.drawnSource.toString().contains("HIGH") }
+        }
+
+    /** A selection handle's screen point. */
+    private fun handleOnScreen(handle: com.lavacrafter.notes.SelectionHandle): Offset {
+        var point: Offset? = null
+        composeRule.runOnUiThread {
+            val view = findSelectionOverlay(composeRule.activity.window.decorView) ?: return@runOnUiThread
+            val p = view.selectionHandleScreenPoint(handle) ?: return@runOnUiThread
+            val at = IntArray(2).also(view::getLocationOnScreen)
+            point = Offset(at[0] + p.x, at[1] + p.y)
+        }
+        return requireNotNull(point) { "no $handle handle on the selection frame" }
     }
 
     /** The selection frame's screen rectangle, from the overlay view's TOP_LEFT and BOTTOM_RIGHT handles. */

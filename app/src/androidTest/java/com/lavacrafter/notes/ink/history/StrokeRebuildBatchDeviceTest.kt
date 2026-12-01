@@ -62,11 +62,26 @@ class StrokeRebuildBatchDeviceTest {
      * count as the same stored content, or the canvas replaces the live stroke and history evicts the page's tiles.
      */
     @Test fun transformedStrokeReadBackFromStorageHasTheSameStoredContent() {
+        assertReReadMatches(
+            listOf(PointData(8.3f, 8.7f, .3f, 0), PointData(40.1f, 18.9f, .9f, 8), PointData(65.7f, 28.2f, .6f, 24)),
+            Matrix().apply { setScale(1.37f, 0.83f, 30f, 20f); postTranslate(61.3f, 40.7f) },
+            expectFewerStoredPoints = false,
+        )
+    }
+
+    /** A shrink that packs two same-time samples closer than 0.01: the re-read keeps one of them. */
+    @Test fun shrunkStrokeWhosePointsRoundTogetherStillHasTheSameStoredContent() {
+        assertReReadMatches(
+            listOf(PointData(10f, 10f, .5f, 4), PointData(13f, 10f, .5f, 4), PointData(60f, 30f, .6f, 20)),
+            Matrix().apply { setScale(0.001f, 0.001f, 10f, 10f) },
+            expectFewerStoredPoints = true,
+        )
+    }
+
+    private fun assertReReadMatches(points: List<PointData>, matrix: Matrix, expectFewerStoredPoints: Boolean) {
         val manager = StrokeManager()
-        val source = checkNotNull(manager.buildStrokeFromData(StrokeData(id = 7, points = listOf(
-            PointData(8.3f, 8.7f, .3f, 0), PointData(40.1f, 18.9f, .9f, 8), PointData(65.7f, 28.2f, .6f, 24)),
+        val source = checkNotNull(manager.buildStrokeFromData(StrokeData(id = 7, points = points,
             color = 0xff204020.toInt(), width = 2.5f, toolType = 0, pageIndex = 0, pageId = 19L)))
-        val matrix = Matrix().apply { setScale(1.37f, 0.83f, 30f, 20f); postTranslate(61.3f, 40.7f) }
         val moved = checkNotNull(com.lavacrafter.notes.transformStroke(source, matrix, manager))
         val stored = manager.toStrokeData(moved)
         val reRead = manager.rebuildStrokeBatch(mapOf(source.id to source)) { rebuild ->
@@ -81,6 +96,9 @@ class StrokeRebuildBatchDeviceTest {
             if (!moved.strokeUnitLengthCm.equals(reRead.strokeUnitLengthCm)) add("unit ${moved.strokeUnitLengthCm} ${reRead.strokeUnitLengthCm}")
             if (moved.brush != reRead.brush) add("brush ${moved.brush} ${reRead.brush}")
             if (moved.points != reRead.points) add("points ${moved.points} ${reRead.points}")
+        }
+        if (expectFewerStoredPoints) {
+            assertTrue("case did not collapse points: ${moved.points} ${reRead.points}", reRead.points.size < moved.points.size)
         }
         assertTrue("stored content differs: $diff", moved.hasSameStoredContentAs(reRead))
     }

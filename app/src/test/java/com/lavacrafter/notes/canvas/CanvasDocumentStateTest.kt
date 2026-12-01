@@ -203,10 +203,23 @@ class CanvasDocumentStateTest {
         assertEquals(beforeRounded, state.drawingData.contentRevision)
         assertSame(precise, state.drawingData.strokes[2])
 
+        // Two live samples that round to one stored sample come back as a single point (the re-read sanitizes
+        // repeats away), so a lasso shrink that packs points closer than 0.01 is still the same saved stroke.
+        fun pt(x: Float, t: Long) = com.lavacrafter.notes.manager.StrokePoint(x, 1f, 1f, t)
+        val packed = stroke(4, 0f).copy(points = listOf(pt(50.001f, 5L), pt(50.003f, 5L), pt(60f, 9L)))
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(packed) }
+        val beforePacked = state.drawingData.contentRevision
+        state.applyMaterialization(
+            materialization(6L, kept, moved, stroke(3, 33.33f), stroke(4, 0f).copy(points = listOf(pt(50f, 5L), pt(60f, 9L)))),
+        )
+        assertEquals(beforePacked, state.drawingData.contentRevision)
+        assertSame(packed, state.drawingData.strokes[3])
+
         // Different stored content still replaces the live stroke.
+        val beforeChange = state.drawingData.contentRevision
         val elsewhere = stroke(2, 120f)
-        state.applyMaterialization(materialization(5L, kept, elsewhere, stroke(3, 33.33f)))
-        assertTrue(state.drawingData.contentRevision > beforeRounded)
+        state.applyMaterialization(materialization(7L, kept, elsewhere, stroke(3, 33.33f), packed))
+        assertTrue(state.drawingData.contentRevision > beforeChange)
         assertSame(elsewhere, state.drawingData.strokes[1])
     }
 

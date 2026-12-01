@@ -989,8 +989,27 @@ internal fun Stroke.hasSameStoredContentAs(other: Stroke): Boolean =
         coordinateSpace == other.coordinateSpace &&
         strokeUnitLengthCm.equals(other.strokeUnitLengthCm) &&
         brush == other.brush &&
-        points.size == other.points.size &&
-        points.indices.all { index -> pointDataFromStrokePoint(points[index]) == pointDataFromStrokePoint(other.points[index]) }
+        storedPointForm(points) == storedPointForm(other.points)
+
+/**
+ * [points] as a re-read gives them back: rounded by [pointDataFromStrokePoint], then sanitized like
+ * [StrokeManager.sanitizedStrokePoints] (times made non-decreasing, repeated (x, y, t) samples dropped).
+ * Two live points that round to one stored sample come back as a single point, so the sizes alone differ.
+ */
+private fun storedPointForm(points: List<StrokePoint>): List<PointData> {
+    val result = ArrayList<PointData>(points.size)
+    var lastTime = -1L
+    points.forEach { point ->
+        val rounded = pointDataFromStrokePoint(point)
+        val time = if (lastTime < 0L) rounded.t.coerceAtLeast(0L) else rounded.t.coerceAtLeast(lastTime)
+        val sample = if (time == rounded.t) rounded else rounded.copy(t = time)
+        val last = result.lastOrNull()
+        if (last != null && last.x == sample.x && last.y == sample.y && last.t == sample.t) return@forEach
+        result.add(sample)
+        lastTime = sample.t
+    }
+    return result
+}
 
 data class StrokePoint(
     val x: Float,
