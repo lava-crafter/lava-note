@@ -137,31 +137,55 @@ class MainActivityLassoMoveHistoryE2eTest {
         // rectangle; skip the real frame at its start and end place (plus the menu above), not the lasso rectangle.
         val frameMoved = AndroidRect(frame).apply { offset(shift.x.toInt(), shift.y.toInt()) }
         val frameCentre = Offset(frame.exactCenterX(), frame.exactCenterY())
-        val skip = listOf(selRect, moved, frame, frameMoved).map { AndroidRect(it.left - 90, it.top - 330, it.right + 90, it.bottom + 90) }
+        fun skipAround(r: AndroidRect) = AndroidRect(r.left - 90, r.top - 330, r.right + 90, r.bottom + 90)
+        val skip = listOf(selRect, moved, frame, frameMoved).map(::skipAround).toMutableList()
         // Blur probe: grey (anti-aliased) samples over the whole area outside the selection and its menu.
         // Crisp HIGH tiles have few; a low-resolution fallback tile has many more.
-        val g0 = grey(before, area, skip)
+        var g0 = grey(before, area, skip)
         fun blurry(b: Bitmap) = grey(b, area, skip) > g0 * 2 + 500
+        // A resize scales the selection's ink past the move-shaped skip areas, so each real frame it leaves joins
+        // them, and the baseline is re-measured over the same areas so before and now stay comparable.
+        fun skipFrame(r: AndroidRect) { skip += skipAround(r); g0 = grey(before, area, skip) }
         val cycles = if (dense) 5 else 1
         var blurStart = 0; var blurUp = 0; var blurSettled = 0; var saved = 0
         val stylus = StylusInjector()
         // Move: press the frame's centre: at high zoom the frame is a thin strip, and the lasso centre can sit on an
         // edge handle, which resizes instead of moving.
         // Resize: drag the BOTTOM_RIGHT handle (a resize at 2x zoom left a blurry history row at the screen bottom in the
-        // 2026-12-01 window); the frame size is checked after the first cycle.
-        var cur = if (resize) handleOnScreen(com.lavacrafter.notes.SelectionHandle.BOTTOM_RIGHT) else frameCentre
-        var resized = false
+        // 2026-12-01 window). A corner resize scales uniformly, so the handle lands away from the drag's end point:
+        // each cycle reads the handle again, even cycles grow by [shift], odd cycles drag it back to where it started
+        // (both axes then return to the first size; dragging back by -[shift] would barely shrink the wider axis, and
+        // the frame would grow off screen), and every cycle must change the frame's size.
+        val bottomRight = com.lavacrafter.notes.SelectionHandle.BOTTOM_RIGHT
+        val handle0 = if (resize) handleOnScreen(bottomRight) else null
+        var cur = handle0 ?: frameCentre
+        var resized = resize
+        var lastFrame = frame
         var downAt = 0L; var upAt = 0L
         // The trace holds at most 20 s and 128 events, so it restarts for each cycle and for the final settle;
         // a frame that kept no current HIGH tile at all is a whole-page eviction.
         var evictions = 0
         fun traceSegment(label: String) {
-            dumpTrace("$testId/$label", noteId, downAt)
-            evictions += wholePageEvictions(noteId)
+            val events = com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId)
+            // A full trace has dropped its oldest events (MAX_TRACE_EVENTS), and an eviction frame with them.
+            assertTrue("$testId/$label: the trace is full (${events.size} events) and may have dropped frames", events.size < 128)
+            dumpTrace("$testId/$label", events, downAt)
+            evictions += wholePageEvictions(events)
         }
         repeat(cycles) { k ->
             com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.startShortTraceForNote(noteId, 20_000L)
-            val target = cur + shift * (if (k % 2 == 0) 1f else -1f)
+            val target = if (handle0 != null) {
+                cur = handleOnScreen(bottomRight)
+                if (k % 2 == 0) cur + shift else handle0
+            } else {
+                cur + shift * (if (k % 2 == 0) 1f else -1f)
+            }
+            if (resize) {
+                assertTrue(
+                    "$testId cycle $k: the handle $cur or its drag target $target is outside the test area ${area.toShortString()}",
+                    area.contains(cur.x.toInt(), cur.y.toInt()) && area.contains(target.x.toInt(), target.y.toInt()),
+                )
+            }
             if (k == 0) downAt = SystemClock.uptimeMillis()
             stylus.send(MotionEvent.ACTION_DOWN, cur)
             SystemClock.sleep(60L)
@@ -181,6 +205,7 @@ class MainActivityLassoMoveHistoryE2eTest {
             // Let Compose run what the commit started (the page demand re-reads the saved page) as the app would;
             // without this the test clock holds those effects until the final waitForIdle (#164, 2026-12-01).
             composeRule.waitForIdle()
+            if (resize) skipFrame(selectionFrameOnScreen())
             repeat(8) { i ->
                 SystemClock.sleep(60L)
                 val s = screenshot()
@@ -188,15 +213,18 @@ class MainActivityLassoMoveHistoryE2eTest {
                 s.recycle()
             }
             SystemClock.sleep(2_500L)
+            if (resize) {
+                val now = selectionFrameOnScreen()
+                skipFrame(now)
+                val changed = kotlin.math.abs(now.width() - lastFrame.width()) > 20 || kotlin.math.abs(now.height() - lastFrame.height()) > 20
+                resized = resized && changed
+                Log.i(TAG, "$testId resize c$k changed=$changed frame ${lastFrame.toShortString()} -> ${now.toShortString()}")
+                lastFrame = now
+            }
             val st = screenshot()
             if (dense && blurry(st)) { blurSettled++; if (saved++ < 6) save(st, File(outDir, "40-c$k-settled-blur.png")) }
             else if (resize) save(st, File(outDir, "40-c$k-settled-grey${grey(st, area, skip)}.png"))
             st.recycle()
-            if (resize && k == 0) {
-                val now = selectionFrameOnScreen()
-                resized = kotlin.math.abs(now.width() - frame.width()) > 20 || kotlin.math.abs(now.height() - frame.height()) > 20
-                Log.i(TAG, "$testId resize frame ${frame.toShortString()} -> ${now.toShortString()}")
-            }
             traceSegment("c$k")
             cur = target
         }
@@ -234,8 +262,8 @@ class MainActivityLassoMoveHistoryE2eTest {
         return Result(lostSteps.maxOrNull() ?: 0, ghost, blurStart + blurUp + blurSettled, resized, summary)
     }
 
-    private fun dumpTrace(testId: String, noteId: Long, t0: Long) {
-        com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId).forEach { e ->
+    private fun dumpTrace(testId: String, events: List<com.lavacrafter.notes.ink.history.HistoryRenderTraceEvent>, t0: Long) {
+        events.forEach { e ->
             val src = e.tiles.groupingBy { it.drawnSource }.eachCount()
             Log.i(TAG, "$testId trace t=${e.observedUptimeMs - t0} kind=${e.kind} motion=${e.motion} scene=${e.sceneGeneration} tiles=${e.tiles.size} " +
                 "cur=${e.tiles.count { it.inCurrent }} fb=${e.tiles.count { it.inFallback }} cache=${e.tiles.count { it.cachePresent }} src=$src " +
@@ -247,8 +275,8 @@ class MainActivityLassoMoveHistoryE2eTest {
      * Frames in the current trace that kept no current HIGH tile at all: a whole-page eviction, however fast it
      * healed (screenshots can miss it; a re-read page that swapped every stroke did this, 2026-12-01).
      */
-    private fun wholePageEvictions(noteId: Long): Int =
-        com.lavacrafter.notes.ink.history.HistoryRenderDebugDiagnostics.shortTraceForNote(noteId).count { e ->
+    private fun wholePageEvictions(events: List<com.lavacrafter.notes.ink.history.HistoryRenderTraceEvent>): Int =
+        events.count { e ->
             e.kind == "FRAME_CHANGE" && e.tiles.isNotEmpty() &&
                 e.tiles.none { it.inCurrent || it.drawnSource.toString().contains("HIGH") }
         }
