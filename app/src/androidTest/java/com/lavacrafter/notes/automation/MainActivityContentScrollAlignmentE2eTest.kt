@@ -70,10 +70,22 @@ class MainActivityContentScrollAlignmentE2eTest {
         assertTrue("image misaligned with ink after returning to the note: ${r.summary}", r.bad == 0)
     }
 
+    /**
+     * Home right after a fling release: the activity stops, the canvas stays attached but turns
+     * CanvasRuntimeState.Suspended, so the stop can reach a suspended host. Back in front, images must
+     * line up with the ink.
+     */
+    @Test
+    fun imageStaysAlignedWithInkAfterBackgroundingDuringAFling() {
+        val r = run("I165-HOME", stepPx = 36f, steps = 10, rounds = 2, fling = true, backgroundAfterRelease = true)
+        assertTrue("image misaligned with ink after returning to the app: ${r.summary}", r.bad == 0)
+    }
+
     private data class Result(val bad: Int, val summary: String)
 
     private fun run(
         testId: String, stepPx: Float, steps: Int, rounds: Int, fling: Boolean = false, leaveAfterRelease: Boolean = false,
+        backgroundAfterRelease: Boolean = false,
     ): Result {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
@@ -146,6 +158,20 @@ class MainActivityContentScrollAlignmentE2eTest {
                 dumpContentViews("$testId r$round away")
                 SystemClock.sleep(4_000L)
                 composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+                composeRule.waitUntil(30_000L) { composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() }
+                composeRule.waitForIdle()
+            }
+            if (backgroundAfterRelease) {
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                SystemClock.sleep(50L)
+                androidx.test.uiautomator.UiDevice.getInstance(instrumentation).pressHome()
+                SystemClock.sleep(4_000L)
+                dumpContentViews("$testId r$round away")
+                val activity = composeRule.activity
+                instrumentation.targetContext.startActivity(
+                    android.content.Intent(activity, activity.javaClass)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                )
                 composeRule.waitUntil(30_000L) { composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() }
                 composeRule.waitForIdle()
             }
