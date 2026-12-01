@@ -59,9 +59,22 @@ class MainActivityContentScrollAlignmentE2eTest {
         assertTrue("image misaligned with ink after a fling: ${r.summary}", r.bad == 0)
     }
 
+    /**
+     * Leave the note right after a fling release, so the stop can arrive while the canvas is not shown
+     * (CanvasRuntimeState.Suspended skips the content-view stop update), then come back: images and
+     * math must line up with the ink again.
+     */
+    @Test
+    fun imageStaysAlignedWithInkAfterLeavingDuringAFling() {
+        val r = run("I165-SUSPEND", stepPx = 36f, steps = 10, rounds = 2, fling = true, leaveAfterRelease = true)
+        assertTrue("image misaligned with ink after returning to the note: ${r.summary}", r.bad == 0)
+    }
+
     private data class Result(val bad: Int, val summary: String)
 
-    private fun run(testId: String, stepPx: Float, steps: Int, rounds: Int, fling: Boolean = false): Result {
+    private fun run(
+        testId: String, stepPx: Float, steps: Int, rounds: Int, fling: Boolean = false, leaveAfterRelease: Boolean = false,
+    ): Result {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         val preferences = AppPreferences(fixture.context)
@@ -126,6 +139,16 @@ class MainActivityContentScrollAlignmentE2eTest {
             }
             held.recycle()
             inj.send(MotionEvent.ACTION_UP, Offset(x, startY + dir * (base + stepPx * steps)))
+            if (leaveAfterRelease) {
+                SystemClock.sleep(50L)
+                composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+                composeRule.waitUntil(15_000L) { composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty() }
+                dumpContentViews("$testId r$round away")
+                SystemClock.sleep(4_000L)
+                composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
+                composeRule.waitUntil(30_000L) { composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() }
+                composeRule.waitForIdle()
+            }
             SystemClock.sleep(if (fling) 4_000L else 1_500L)
             dumpContentViews("$testId r$round rest")
             val rest = screenshot()
