@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
@@ -77,12 +78,13 @@ internal class ImageImportService(
     }
 
     /**
-     * Publishes [staged] and adds its placement to [branchId]. The caller holds the note lock.
-     * Every suspension point comes before the asset is published, so once published the placement
-     * is written whatever happens to the caller. Null, with the asset discarded by the caller's
-     * [StagedImage.close], when the target page is gone: [pageId] when given, else [pageIndex].
+     * Publishes [staged] and adds its placement to [branchId]. The caller holds the note lock and
+     * has ensured the branch registry. Nothing here suspends: the caller runs it after writing the
+     * pending-sync marker, and a cancellation in between would leave that marker set. Null, with
+     * the asset discarded by the caller's [StagedImage.close], when the target page is gone:
+     * [pageId] when given, else [pageIndex].
      */
-    suspend fun commitLocked(
+    fun commitLocked(
         staged: StagedImage,
         branchId: String,
         pageIndex: Int,
@@ -94,9 +96,6 @@ internal class ImageImportService(
         placement: ImageObjectData? = null,
     ): ImageImportResult? {
         val noteId = staged.noteId
-        branchStore.ensureBranches(noteId)
-        // Last suspension point: nothing after it suspends.
-        coroutineContext.ensureActive()
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val page = if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)
         if (page == null) {
@@ -165,7 +164,11 @@ internal class ImageImportService(
         return ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath)
     }
 
-    /** [stage] and [commitLocked] in one go, for callers that serialize writers themselves (tests). */
+    /**
+     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
+     * page-store mirror. Tests only; production imports go through [NoteContentRepository.importImage].
+     */
+    @VisibleForTesting
     suspend fun import(
         noteId: Long,
         branchId: String,
@@ -181,6 +184,7 @@ internal class ImageImportService(
     ): ImageImportResult? {
         if (!isValidPageSize(pageWidthPx, pageHeightPx)) return null
         return stage(noteId, sourceUri, assetPolicy)?.use { staged ->
+            branchStore.ensureBranches(noteId)
             commitLocked(staged, branchId, pageIndex, pageWidthPx, pageHeightPx, pageId, centerXOnPage, centerYOnPage, placement)
         }
     }

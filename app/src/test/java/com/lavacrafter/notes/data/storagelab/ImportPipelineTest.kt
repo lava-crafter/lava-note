@@ -429,10 +429,15 @@ class ImportPipelineTest {
         val inLock = Gate()
         val before = lab.observe().pages
         runBlocking {
-            // Hold the note lock while the import stages and then waits for it.
+            // Hold the note lock while the import stages and then waits for it. The import starts
+            // only once the lock is held: a small PDF can stage before the blocker is scheduled.
             val blocker = async(Dispatchers.IO) {
-                repository.withNoteLockForTest(lab.noteId) { check(inLock.release.await(20, TimeUnit.SECONDS)) }
+                repository.withNoteLockForTest(lab.noteId) {
+                    inLock.entered.countDown()
+                    check(inLock.release.await(20, TimeUnit.SECONDS))
+                }
             }
+            assertTrue("blocker never took the lock", withContext(Dispatchers.IO) { inLock.entered.await(10, TimeUnit.SECONDS) })
             val import = async(Dispatchers.IO) { repository.importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null) }
             // The import stages without the lock, then waits for it.
             withContext(Dispatchers.IO) {
@@ -446,6 +451,41 @@ class ImportPipelineTest {
         }
         assertEquals(before, lab.observe().pages)
         assertEquals(emptyList<String>(), assetFiles("pdf"))
+    }
+
+    /**
+     * Cancelled once the pending-sync marker is written: the image commit does not suspend after
+     * it, so the commit finishes and clears the marker; a stale one would make the next open
+     * rebuild the page store from the legacy files.
+     */
+    @Test
+    fun aCancelAfterTheSyncMarkerStillClearsIt() {
+        val repository = lab.newRepository()
+        val marker = lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId)
+        var importJob: Job? = null
+        val previous = StorageWriteProbe.observer
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.MARKER_WRITE && event.phase == StorageWritePhase.AFTER && event.file == marker) {
+                importJob?.cancel()
+            }
+        }
+        try {
+            runBlocking {
+                val import = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    repository.importImage(
+                        lab.noteId, lab.branchId, lab.imageSource(), 1, 200f, 300f, state.pageAt(1), null, null,
+                        ImageImportAssetPolicy.PRESERVE_SOURCE, null,
+                    )
+                }
+                importJob = import
+                runCatching { import.await() }
+            }
+        } finally {
+            StorageWriteProbe.observer = previous
+        }
+        assertFalse("pending-sync marker left behind", marker.exists())
+        assertEquals(1, assetFiles("images").size)
+        lab.assertPageStoreMatchesLegacy()
     }
 
     /**
