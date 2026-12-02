@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.automation
 
 /** Gate for a separately registered causal diagnostic; never a normal Profile acceptance mode. */

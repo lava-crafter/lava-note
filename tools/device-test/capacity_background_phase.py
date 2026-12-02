@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Host side of the post-trajectory capacity background phase (Phase 6 §84).
 
 The app (contract phase6-capacity-background-phase-v1) runs two rounds after the final 2+30 raw:

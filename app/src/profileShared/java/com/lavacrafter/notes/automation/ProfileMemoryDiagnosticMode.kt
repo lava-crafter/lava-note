@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.automation
 
 /** Profile-only diagnostic selection; NONE must not invoke any diagnostic reader. */

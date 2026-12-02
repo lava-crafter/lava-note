@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.ink
 
 /** Keep the SDK's software Path and default hardware strategies separate per drawing owner. */

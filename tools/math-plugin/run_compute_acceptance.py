@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Run the focused paired-APK compute suite on API24 and restore device settings."""
 import argparse
 import importlib.util

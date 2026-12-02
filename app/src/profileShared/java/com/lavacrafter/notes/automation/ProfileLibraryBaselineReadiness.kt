@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.automation
 
 /** Main-thread lifecycle gate. First focus may arrive after HOME commit; losing it is sticky. */

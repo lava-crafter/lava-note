@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Issue #141 PR1: run the storage baseline / #129 reproduction on the connected device and keep
 # the STORAGE_BASELINE logcat lines. Debug package only; never touches a Release install.
 #

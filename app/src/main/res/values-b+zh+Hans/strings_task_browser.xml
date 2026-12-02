@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 <resources>
     <string name="task_browser_manage">管理</string><string name="task_browser_new">新建任务</string>
     <string name="task_browser_search">搜索标题和描述</string><string name="task_browser_all">全部</string>

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 @file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 
 package com.lavacrafter.notes.data.backup

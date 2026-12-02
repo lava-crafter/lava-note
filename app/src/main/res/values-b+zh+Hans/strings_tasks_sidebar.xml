@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 <resources>
     <string name="canvas_sidebar_tasks">任务</string>
     <string name="task_sidebar_related">关联任务</string>

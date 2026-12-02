@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 <resources>
     <string name="task_management_title">Task management</string><string name="task_management_boards">Boards</string><string name="task_management_groups">Tag groups</string><string name="task_management_roles">Status roles</string>
     <string name="task_management_rename">Rename</string><string name="task_management_delete">Delete</string><string name="task_management_dates">Dates</string><string name="task_management_apply">Apply</string>

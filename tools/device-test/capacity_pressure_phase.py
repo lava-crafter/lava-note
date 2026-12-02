@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Host side of the post-trajectory pressure ladder (Phase 6 §109), in its own process (never with the background phase).
 
 The app (contract phase6-capacity-pressure-phase-v1) reopens its panes with caches of every class in place and asks,

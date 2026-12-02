@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.math.input
 
 /** A slot inside a row: the [node] at that index of the row, and which of its slots. */

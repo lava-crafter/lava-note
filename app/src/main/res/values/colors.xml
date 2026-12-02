@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 <resources>
     <color name="neutral_50">#F7F7F8</color>
     <color name="neutral_100">#E8E8EA</color>
