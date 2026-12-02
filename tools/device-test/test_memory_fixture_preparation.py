@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 import json
 from pathlib import Path
 import subprocess

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.performance
 
 /** Opt-in Profile evidence. Draw time is CPU recording, not GPU time or presentation. */

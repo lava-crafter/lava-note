@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Real-device acceptance and release-like profile workload runner.
 
 It installs debug APKs, runs AndroidJUnitRunner, captures structured artifacts,

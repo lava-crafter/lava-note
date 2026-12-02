@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Collect the debug-only #74 MotionEvent trace into a replay fixture.
 
 Usage after the 12 physical gestures on SM-X730:

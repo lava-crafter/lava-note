@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Fail-closed attribution of profile edit history work to exact frame metrics.
 
 Diagnostic only: this module deliberately defines no performance budgets or pass gate.

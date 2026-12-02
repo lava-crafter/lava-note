@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Side-file evidence for the phase6-capacity-v1 GPU and background gates (never read from the app raw).
 
 Contract phase6-capacity-evidence-v1. The raw memory batch has no GPU counter and no system trim callbacks,

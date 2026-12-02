@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.automation
 
 /** Reads counters only, after raw memory reads. No GC/finalization or waiting. */

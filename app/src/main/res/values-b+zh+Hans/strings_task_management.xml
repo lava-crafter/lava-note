@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 <resources>
     <string name="task_management_title">任务管理</string><string name="task_management_boards">看板</string><string name="task_management_groups">标签组</string><string name="task_management_roles">状态角色</string>
     <string name="task_management_rename">重命名</string><string name="task_management_delete">删除</string><string name="task_management_dates">日期</string><string name="task_management_apply">应用</string>

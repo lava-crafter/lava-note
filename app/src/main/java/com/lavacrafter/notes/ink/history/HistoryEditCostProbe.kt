@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.ink.history
 
 /** Explicitly injected diagnostics only. No clocks, retained samples or callbacks when absent. */

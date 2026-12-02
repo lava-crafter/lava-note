@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Registered, bounded real-pressure experiment. Never synthesizes a trim callback.
 
 The native helper is independently limited to 60s/30 steps. Host loss cannot

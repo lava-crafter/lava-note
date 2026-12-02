@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Check paired package visibility and signature permissions in actual APK manifests."""
 import argparse
 import json

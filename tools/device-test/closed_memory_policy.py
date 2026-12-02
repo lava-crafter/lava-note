@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Versioned, future-only closed measurement. No smoothing or budget deductions."""
 
 POLICY = "stable-v1"

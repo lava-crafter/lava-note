@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Verify compute-only contracts and host-owned persistence in built sibling artifacts."""
 import argparse
 import hashlib

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package com.lavacrafter.notes.tasks.domain
 
 /** Fixed bootstrap IDs. This is only called on database creation / migration, never to fill empty tables. */

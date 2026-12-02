@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Fail-closed legacy joint result plus revised 4.1C lifecycle / 4.1D budget results.
 
 The lifecycle result does not prove the separate pixel/fairness mechanism suite.

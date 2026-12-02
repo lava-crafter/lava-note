@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Verify host-local saving with the plugin uninstalled, restoring it in finally.
 
 Use only the disposable API24 emulator; install matching host/test APKs first.

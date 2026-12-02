@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Run deliberate host-process death followed by independent recovery assertions.
 
 Install the matching Debug/AndroidTest APKs first. Uses synthetic plugin-p4 roots only.

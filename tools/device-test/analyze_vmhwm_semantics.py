@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
 """Offline VmHWM semantics audit. Never an acceptance analyzer or device runner.
 
 android15-6.6 task_mem() reports VmHWM = max(mm->hiwater_rss, VmRSS) from one
