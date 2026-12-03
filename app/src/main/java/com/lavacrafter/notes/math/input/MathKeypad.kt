@@ -75,7 +75,7 @@ interface MathKeypadTarget { fun key(key: MathKey) }
 enum class MathKeypadPage { NUMBERS, FUNCTIONS, LETTERS, TEMPLATES }
 
 /**
- * P7-D2: which field the keypad serves. Math fields register while focused; without a controller in
+ * Which field the keypad serves. Math fields register while focused; without a controller in
  * scope a math field falls back to a text field with the system keyboard.
  */
 @Stable

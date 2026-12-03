@@ -6,7 +6,7 @@ package com.lavacrafter.notes.math.input
 import org.junit.Assert.*
 import org.junit.Test
 
-/** P7-D1: editing, reading back and laying out the native field's formula. */
+/** Editing, reading back and laying out the native field's formula. */
 class MathFormulaEditorTest {
     private fun type(text: String, from: MathEditState = MathEditState.Empty) = text.fold(from) { s, c -> s.type(c.toString()) }
 
@@ -70,7 +70,7 @@ class MathFormulaEditorTest {
 
     @Test fun closingKeysLeaveTheirGroupOrWrapWhatIsBefore() {
         assertEquals("(x)+1", type("(x)+1").text)
-        // P8-4: outside any bracket, `)` brackets what was typed before it.
+        // Outside any bracket, `)` brackets what was typed before it.
         assertEquals("(x+1)", type("x+1)").text)
         assertEquals("\\abs{x}2", type("|x|2").text)
     }

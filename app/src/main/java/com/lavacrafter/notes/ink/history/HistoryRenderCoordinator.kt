@@ -52,7 +52,7 @@ internal class HistoryRenderCoordinator(
                 "renderingKey" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) }))
     }
 
-    /** Measurement only (Phase 7 §17.51): where each key stands now, and its last admission/removal. */
+    /** Measurement only: where each key stands now, and its last admission/removal. */
     fun measurementKeyStates(keys: Collection<HistoryRasterKey>): List<Map<String, Any?>> = synchronized(lock) {
         val demand = currentDemand
         keys.take(com.lavacrafter.notes.performance.RenderResidencyProbe.MAX_DESCRIBED_KEYS).map { key ->
@@ -394,21 +394,20 @@ internal class HistoryRenderCoordinator(
             val dirty = if (mutationTransitionKind.isRemovalRepair)
                 demand.mutationDirtyBoundsByPageId[token.page.pageId].orEmpty() else emptyList()
             val target = coverageTargetScaleLocked(demand)
-            // In every transition the renderer draws newer content first (Phase 10 W1, F1), so an older source is shown
-            // only where newer draws leave room. Such a source finer than the target is replaced by current-content
-            // draws that meet the target, as in a settled frame (P7-D3). Without this the finer tile kept from before a
-            // zoom-out was never replaced, and the transition never ended: append (record §4.11, T1) and, after an
-            // erase, removal (PR #162 review R6, record §13). A removal's dirty bounds stay excluded from what an older
+            // In every transition the renderer draws newer content first, so an older source is shown only where newer
+            // draws leave room. Such a source finer than the target is replaced by current-content draws that meet the
+            // target, as in a settled frame. Without this the finer tile kept from before a zoom-out was never replaced,
+            // and the transition never ended, both after an append and after an erase. A removal's dirty bounds stay excluded from what an older
             // source must have replaced (`safe` below); it never draws there.
             val olderSourceTarget = target ?: demand.targetHighBucket.rasterScale
             // A committed current HIGH tile cached as empty (no ink reaches it) draws nothing, so it never yields a proven
             // draw, yet it covers its region as exactly as a drawn tile: the tile is current-content and exact, the draw
             // selection already lets it own its pixels (the renderer reads the same committed set), and canFinish below
             // already accepts it as done. Without this a coarser source whose footprint overlaps an empty tile is never
-            // replaced and the repair transition never ends (Phase 8B C4).
+            // replaced and the repair transition never ends.
             // Read once per acknowledgement, on first use: replaced() runs for every protected, fallback and continuity
             // source, and reading every committed tile again for each of them was sources x committed cache lookups
-            // under this lock on every drawn frame of a transition (PR-8B review R3).
+            // under this lock on every drawn frame of a transition.
             val emptyCurrentTiles by lazy(LazyThreadSafetyMode.NONE) {
                 committedHighKeys.mapNotNull { key ->
                     if (key.pageIdentity != token.page) return@mapNotNull null
@@ -426,7 +425,7 @@ internal class HistoryRenderCoordinator(
                 val visible = snapshot.coreDocumentRect.intersection(token.viewport) ?: return true
                 val safe = remainingHistoryRects(listOf(visible), if (key.pageIdentity != token.page) dirty else emptyList())
                 if (!safe.exact) return false
-                // A source finer than the target is replaced by draws that meet the target (P7-D3).
+                // A source finer than the target is replaced by draws that meet the target.
                 val sourceTarget = if (key.pageIdentity.content != token.page.content) olderSourceTarget else target
                 val sourceScale = minOf(snapshot.renderScale, sourceTarget ?: snapshot.renderScale)
                 val replacements = validDraws.filter { it.key.pageIdentity == token.page }.flatMap { draw ->
@@ -459,9 +458,9 @@ internal class HistoryRenderCoordinator(
                 demand.visibleHighKeys.isNotEmpty() && demand.visibleHighKeys.all {
                     it in displayedCurrentHighKeys || (highCache.contains(it) && highCache.get(it)?.bitmap == null) }
             if (!canFinish && mutationTransitionKind.isBoundedTransition && probe.isRecording) {
-                // Phase 8B §15 diagnostic only (Profile builds). Only references are captured here: the evidence is
+                // Transition diagnostic only (Profile builds). Only references are captured here: the evidence is
                 // built in flushTransitionDiagnostics after the frame's draw stamp, so it is not part of a measured
-                // response (Phase 8B §12). The latest acknowledgement of each page wins.
+                // response. The latest acknowledgement of each page wins.
                 pendingTransitionDiagnostics[token.page.pageId] = PendingTransitionDiagnostic(
                     demand.revision, mutationTransitionKind.name, demand, token, validDraws, successful, retired.size,
                     dirty, target, displayedCurrentHighKeys, fallbackHighKeys, continuityBaseKeys, committedHighKeys)
@@ -505,7 +504,7 @@ internal class HistoryRenderCoordinator(
     )
 
     /**
-     * Phase 8B §15 diagnostic (Profile builds): records, per page, why the last acknowledgement did not end the
+     * Transition diagnostic (Profile builds): records, per page, why the last acknowledgement did not end the
      * bounded transition. The host calls this after the frame's draw stamp, so building the evidence is not part of
      * what a response measures. Reads use [HistoryBitmapCache.inspect] so LRU order and hit counts stay as release.
      * Captures from a demand revision that moved on, or a transition that has since finished, are dropped.
@@ -720,7 +719,7 @@ internal class HistoryRenderCoordinator(
                     memoryConsumer?.clearWorkingSet()
                 }
 
-                // Still in the foreground (Phase 6 §110.5): LOW releases other buckets and, for a pane
+                // Still in the foreground: LOW releases other buckets and, for a pane
                 // without demand (hidden or inactive), everything; CRITICAL also releases guard tiles
                 // and adjacent-page bases, so only what is or may be presented stays.
                 ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
@@ -825,7 +824,7 @@ internal class HistoryRenderCoordinator(
         val demand = currentDemand ?: return
         // REPAIR_PEAK_* suspends every HistoryHighKey, not just mutationDirtyTargetKeys: a peak over the
         // limit means not even one new tile fits, so any new HIGH raster could evict the fallback HIGH
-        // that is still being held. Intentional conservative rejection (canvas-joint-phase4.md decision A).
+        // that is still being held. Intentionally conservative.
         demand.requiredRequests.forEach { request ->
             if (request.key is HistoryHighKey &&
                 (demand.budgetBlockedVisibleHighCount > 0 ||
@@ -1351,7 +1350,7 @@ internal class HistoryRenderCoordinator(
         pageIdentity.content.copy(contentRevision = content.contentRevision) == content
 
     /**
-     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move, #164);
+     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move);
      * whether an old tile's content still holds is proven by the bounded transition, not here.
      */
     private fun HistoryPageIdentity.sameStablePage(other: HistoryPageIdentity): Boolean =

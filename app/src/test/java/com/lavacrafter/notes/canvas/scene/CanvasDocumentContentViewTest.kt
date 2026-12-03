@@ -222,9 +222,9 @@ class CanvasDocumentContentViewTest {
     }
 
     /**
-     * #165: the surface layer feeds the live viewport to this view from the Compose update, which runs
+     * The surface layer feeds the live viewport to this view from the Compose update, which runs
      * in the frame's animation callback before its traversal. The background layer invalidates there
-     * for the same traversal (Phase 7 P7-E, record §17.10); a posted invalidation would redraw images
+     * for the same traversal; a posted invalidation would redraw images
      * one vsync after the PDF and ink layers have moved, so images visibly lag behind the page.
      */
     @Test

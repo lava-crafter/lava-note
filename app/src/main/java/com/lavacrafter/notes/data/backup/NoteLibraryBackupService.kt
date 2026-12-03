@@ -46,7 +46,7 @@ class NoteLibraryBackupService(
     private val fileStore: NoteContentFileStore = NoteContentFileStore(context),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so notes are captured under their lock (A7). */
+    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so notes are captured under their lock. */
     private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(fileStore),
 ) {
     private val noteDao = database.noteDao()
@@ -123,7 +123,7 @@ class NoteLibraryBackupService(
             zipOutputStream.write(ProtoBuf.encodeToByteArray(NoteLibraryBackupManifest.serializer(), manifest))
             zipOutputStream.closeEntry()
 
-            // A7: each note is captured under its lock, then packed without holding it. Notes are
+            // Each note is captured under its lock, then packed without holding it. Notes are
             // independent, so one at a time keeps the scratch space to a single note.
             manifest.notes.forEach { note ->
                 noteFiles.readFrozenNoteFiles(note.id) { frozen ->

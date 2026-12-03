@@ -217,7 +217,7 @@ internal fun PageContentData.withLegacyCornellAsBlank(): PageContentData =
 data class PageIdAllocatorState(
     val nextPageId: Long = 1L,
     /**
-     * The note's next image object ID (#141 I4, I7); zero until the first allocation after this
+     * The note's next image object ID; zero until the first allocation after this
      * field was added, which recovers it from every branch. Never reused, so undo cannot restore an
      * image whose ID a newer image took.
      */

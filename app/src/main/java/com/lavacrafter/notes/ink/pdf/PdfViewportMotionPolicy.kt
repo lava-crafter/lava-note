@@ -28,7 +28,7 @@ data class PdfViewportMotionSnapshot(
     val pagesPerSecond: Float,
     /**
      * The shared tracker's quality class still requires visible HIGH (High or NearHigh) while far, fast or
-     * zooming; only the far-fast scrollbar viewport is exempt (Phase 7 P7-D, §17.15). The standalone tracker
+     * zooming; only the far-fast scrollbar viewport is exempt. The standalone tracker
      * leaves it false.
      */
     val highRequiredWhileMoving: Boolean = false,
@@ -52,8 +52,8 @@ internal data class PdfMotionPlan(
     val guardPolicy: PdfTileGuardPolicy,
     val holdStableScaleBucket: Boolean,
     /**
-     * Phase 10 W3: while writing, visible tiles no resident HIGH (any bucket) covers are still requested, so an area
-     * scrolled into view during a stroke does not stay paper (there is no BASE since Phase 9). Tiles already shown cost
+     * While writing, visible tiles no resident HIGH (any bucket) covers are still requested, so an area scrolled
+     * into view during a stroke does not stay paper (there is no whole-page BASE). Tiles already shown cost
      * nothing, so writing in place adds no raster work.
      */
     val enqueueUncoveredVisibleHigh: Boolean = false,
@@ -130,16 +130,16 @@ internal object PdfMotionPolicy {
 
     /**
      * While moving with HIGH required, the band of this height (a fraction of the viewport) just ahead
-     * of the motion is planned as guard HIGH, across page boundaries (P7-G, Phase 7 §17.36). It is a
+     * of the motion is planned as guard HIGH, across page boundaries. It is a
      * fixed, bounded guard, not a velocity prediction.
      */
     const val LOOKAHEAD_VIEWPORT_FRACTION: Float = 0.25f
 
     /**
      * The document band just past the viewport edge the motion is heading to, or null when no band is
-     * owed: the moving states P7-D opened to visible HIGH (P7-G, §17.36), and a small move, which always
-     * plans visible HIGH but whose one-ring guard stops at the visible pages, so the next page's first
-     * row used to be requested only once it was already on screen (P7-H, §17.53).
+     * owed: the moving states that still require visible HIGH, and a small move, which always plans
+     * visible HIGH but whose one-ring guard stops at the visible pages, so without the band the next
+     * page's first row would be requested only once it was already on screen.
      */
     fun lookaheadBand(
         viewport: RectF,
@@ -167,8 +167,8 @@ internal object PdfMotionPolicy {
     /**
      * Settled, the bands of one HIGH tile edge ([tileEdgeDocument], document units) just above and below the
      * viewport, planned as guard HIGH across page boundaries. The one-ring guard stops at the visible pages, so this
-     * is what prepares the facing edge of each adjacent page now that it has no BASE ("相邻也用有界瓦片", master
-     * plan Phase 9; record §12.36). Bounded by one tile row per side; none when speculative work is not allowed.
+     * is what prepares the facing edge of each adjacent page now that it has no BASE.
+     * Bounded by one tile row per side; none when speculative work is not allowed.
      */
     fun settledAdjacentBands(
         viewport: RectF,
@@ -191,11 +191,11 @@ internal object PdfMotionPolicy {
     const val MAX_REUSE_LINEAR_OVERSAMPLING: Float = 2f
 
     /**
-     * While moving with HIGH required (P7-D), a planned tile that resident HIGH of the same source,
+     * While moving with HIGH required, a planned tile that resident HIGH of the same source,
      * at least as fine as [selectedBucket], already covers is served by those tiles instead of a new
      * raster at an intermediate bucket. The covering keys replace it in demand, so admission, trim and
-     * reclaim keep them; requesting the intermediate bucket over budget used to reclaim exactly these
-     * (Phase 7 §17.28, P7-D2 §17.33). Only the tile's part inside [visiblePageRect] must be covered;
+     * reclaim keep them; requesting the intermediate bucket over budget would reclaim exactly these.
+     * Only the tile's part inside [visiblePageRect] must be covered;
      * the rest is not demanded. A planned tile that is itself resident, or not fully covered, stays as
      * planned. Order follows [planned]; no key appears twice.
      */
@@ -224,7 +224,7 @@ internal object PdfMotionPolicy {
         return keys.toList()
     }
 
-    /** The planned visible tiles whose visible part no resident HIGH tile of the page covers (Phase 10 W3). */
+    /** The planned visible tiles whose visible part no resident HIGH tile of the page covers. */
     fun uncoveredVisibleHigh(
         planned: List<PdfHighTileKey>,
         pageRect: PdfPageTileRect,

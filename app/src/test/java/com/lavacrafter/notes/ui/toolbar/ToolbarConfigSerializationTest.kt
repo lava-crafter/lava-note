@@ -11,7 +11,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalSerializationApi::class)
 class ToolbarConfigSerializationTest {
-    /** P7-B1: the note page has no math editor; saved layouts keep decoding to the same actions. */
+    /** The note page has no math editor; saved layouts keep decoding to the same actions. */
     @Test
     fun retiredMathEditorIsDroppedAndLaterActionsKeepTheirMeaning() {
         // ProtoBuf stores enum ordinals: the order of actions must never change.

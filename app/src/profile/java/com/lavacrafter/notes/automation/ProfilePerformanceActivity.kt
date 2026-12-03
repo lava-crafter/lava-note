@@ -29,7 +29,7 @@ import org.json.JSONObject
 import kotlin.math.max
 
 /**
- * Release-like, profileable Phase 4 workload.  It intentionally has no dependency on debug
+ * Release-like, profileable micro workload.  It intentionally has no dependency on debug
  * instrumentation or debug diagnostics; the host runner reads only these structured log events.
  *
  * This is a stable micro-workload suite.  Correctness gates that require debug snapshot history

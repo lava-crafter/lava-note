@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Deterministic model of the Phase 7 3-pane capacity cycle's tail: every pane holds the previous
+ * Deterministic model of the tail of a 3-pane capacity cycle: every pane holds the previous
  * (old-bucket) tiles plus its current visible tiles near the process cap, all panes are hidden,
  * then restored with a shifted visible set that needs new rasters. Every owner's scheduled work
  * is run to quiescence; a restored visible key that is still missing then is a liveness stall.

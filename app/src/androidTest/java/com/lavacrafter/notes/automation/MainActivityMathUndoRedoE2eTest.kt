@@ -25,8 +25,8 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 /**
- * C3-2: canvas Undo/Redo with the toolbar buttons for math placed on a note page. Placing an embed
- * (math page Embed selection) is undoable (P7-B1: the note page has no math editor, so page
+ * Canvas Undo/Redo with the toolbar buttons for math placed on a note page. Placing an embed
+ * (math page Embed selection) is undoable (the note page has no math editor, so page
  * functions are no longer added there); an embed's move, rotation, resize and deletion (lasso) undo and redo exactly, and the embed keeps
  * following its source's exact values. History belongs to the focused pane's note.
  */

@@ -160,7 +160,7 @@ class MathComputedGeometry(points: List<MathCurvePoint>) {
     }
 
     /**
-     * Where a label anchors: the point of the drawn curve inside [viewport] nearest its centre. P8-4: on
+     * Where a label anchors: the point of the drawn curve inside [viewport] nearest its centre: on
      * the drawn segments rather than at the nearest sample, so the label slides along the curve as the
      * view moves instead of jumping from sample to sample (and with them when the curve is re-sampled).
      */

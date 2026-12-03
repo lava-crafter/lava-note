@@ -1,4 +1,4 @@
-# #74 SM-X730 hardware trace fixture
+# SM-X730 palm-rejection hardware trace fixture
 
 `sm-x730.json` is the checked-in physical-device gate. Do not replace it with synthetic contact
 data. Replay uses the calibrated 48 ms admission window: Pending contacts may roll back, while

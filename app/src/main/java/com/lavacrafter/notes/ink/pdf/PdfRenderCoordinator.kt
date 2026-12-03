@@ -45,7 +45,7 @@ private data class PdfTerminalPage(
 
 /**
  * Event-driven HIGH tile scheduler. It deliberately has one queue, one native worker, and no UI
- * dependency; Phase 6 owns publishing viewport demand and translating ResourceReady events.
+ * dependency; its callers publish viewport demand and translate ResourceReady events.
  */
 internal class PdfRenderCoordinator(
     private val rasterizer: PdfRasterizer,
@@ -79,7 +79,7 @@ internal class PdfRenderCoordinator(
                 "renderingKey" to renderingKey?.let { com.lavacrafter.notes.performance.rasterKeyLabel(it) }))
     }
 
-    /** Measurement only (Phase 7 §17.51): where each key stands now, and its last admission/removal. */
+    /** Measurement only: where each key stands now, and its last admission/removal. */
     fun measurementKeyStates(keys: Collection<PdfHighTileKey>): List<Map<String, Any?>> = synchronized(lock) {
         keys.take(com.lavacrafter.notes.performance.RenderResidencyProbe.MAX_DESCRIBED_KEYS).map { key ->
             val state = when {
@@ -225,7 +225,7 @@ internal class PdfRenderCoordinator(
                 memoryConsumer?.cancelWaitingReservation()
                 presentationGeneration += 1L
             }
-            // Profile-only slice (Phase 9B stage B): the per-demand cost of this scan, before deciding on an early return.
+            // Profile-only slice: the per-demand cost of this scan, before deciding on an early return.
             com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:pdf-invalidate-geometry") {
                 demand.requestsByKey.values.distinctBy { it.key.identity }.forEach { request ->
                     request.pageRect?.let { rect ->
@@ -308,7 +308,7 @@ internal class PdfRenderCoordinator(
                            pageRect: PdfPageTileRect, region: PdfPageTileRect,
                            owner: Any? = null): PresentationToken? = synchronized(lock) {
         if (closed || revision != currentDemand.revision || latestRevisionByPath[source.canonicalPath] != source) return@synchronized null
-        // Any resident bucket of the page may stand in for missing target tiles (Phase 9: no BASE floor).
+        // Any resident bucket of the page may stand in for missing target tiles (there is no whole-page BASE floor).
         val high = selectHighLocked(identity, source, pageRect, region)
         val newlySelected = high.mapTo(linkedSetOf()) { it.key } - displayProtectedKeys
         displayProtectedKeys = displayProtectedKeys + newlySelected
@@ -397,7 +397,7 @@ internal class PdfRenderCoordinator(
     private fun refreshDisplayProtectionLocked() {
         val demand = currentDemand
         // A visible page with no visible HIGH request (writing, far scrollbar, unsettled zoom) asks for no new
-        // raster, but what it shows stays protected: nothing may clear still valid content (MP §0.3.2). Draws
+        // raster, but what it shows stays protected: nothing may clear still valid content. Draws
         // retire such tiles once they leave the presented region (acknowledgePresentationRegions).
         val requestedPages = demand.visibleHigh.mapTo(hashSetOf()) { PdfVisiblePage(it.key.identity, it.key.sourceRevision) }
         val heldPages = demand.visiblePages - requestedPages
@@ -504,7 +504,7 @@ internal class PdfRenderCoordinator(
                 closeSources(sources)
             }
 
-            // Still in the foreground (Phase 6 §110.5): only the visible set stays; guard tiles, other
+            // Still in the foreground: only the visible set stays; guard tiles, other
             // buckets and, for a pane without demand (hidden or inactive), everything else go.
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
@@ -641,14 +641,14 @@ internal class PdfRenderCoordinator(
                     continue
                 }
                 // A visible tile refused by the allocator has left the queue until its recovery trigger; guard
-                // tiles still wait for it, or they would take the memory it is waiting for (Phase 9 §12.4).
+                // tiles still wait for it, or they would take the memory it is waiting for.
                 if (allocatorBlockedKeys.any { currentDemand.priorityByKey[it] == PdfRasterPriority.VISIBLE_HIGH }) {
                     queue.offer(job.request, currentPriority, currentDemand.revision)
                     return
                 }
             }
             // A blocked key leaves the queue; its recovery triggers (budget generation, new demand) enqueue it
-            // again. Re-offering it would put it back at the head and hold every later tile (#139 review).
+            // again. Re-offering it would put it back at the head and hold every later tile.
             if (job.key in allocatorBlockedKeys) continue
             val lease = when (val reservation = reserveForRasterLocked(job.request, currentPriority)) {
                 null -> null
@@ -665,7 +665,7 @@ internal class PdfRenderCoordinator(
                             allocatorGeneration = reservation.generation,
                         )
                     }
-                    // Feasible progress without BASE (Phase 9, #139 review): a head refused for its size must
+                    // Feasible progress without BASE: a head refused for its size must
                     // not hold back a smaller tile of the same priority that fits what is free now. Lower
                     // priorities still wait, so the allocator keeps this priority as this owner's waiter.
                     // A grant drops this owner's allocator waiter, so the refused keys are retried when that
@@ -1094,7 +1094,7 @@ internal class PdfRenderCoordinator(
             if (key.sourceRevision in terminalSources || isTerminalPageLocked(key)) return@mapNotNull null
             if (isCachedLocked(key) || queue.contains(key) || renderingKey == key) return@mapNotNull null
             // Budget, local and pressure blocks have their own recovery triggers; a wakeup could not enqueue
-            // these keys, so counting them would re-arm a 1 ms wakeup until the block clears (Phase 7 §17.25).
+            // these keys, so counting them would re-arm a 1 ms wakeup until the block clears.
             if (key in allocatorBlockedKeys || key in locallyBlockedKeys) return@mapNotNull null
             if (currentDemand.revision in pressureReplansByRevision) return@mapNotNull null
             if (latestRevisionByPath[key.sourceRevision.canonicalPath] != key.sourceRevision) {

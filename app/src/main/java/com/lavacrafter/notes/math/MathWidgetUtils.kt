@@ -6,7 +6,7 @@ package com.lavacrafter.notes.math
 import com.lavacrafter.notes.math.MathWidget
 
 /** What a dependency rebuild changed, and which function solving it is still waiting for. */
-/** [optional]: answers (P7-C3 exact solution sets) the rebuild went without; fetching them and rebuilding again refines it. */
+/** [optional]: answers (exact solution sets) the rebuild went without; fetching them and rebuilding again refines it. */
 data class MathDependencyRebuild(val rebuilt: Boolean, val pending: Set<MathSolveProblem> = emptySet(),
     val optional: Set<MathSolveProblem> = emptySet())
 
@@ -18,7 +18,7 @@ data class MathDependencyRebuild(val rebuilt: Boolean, val pending: Set<MathSolv
  * rebuild the same ids again. One that only timed out or could not reach the plugin keeps its
  * previous widgets, marked [MathWidget.outdated] (shown faded).
  *
- * P7-C1: a construction without a result is kept, marked undefined ([MathUndefinedReason]): not
+ * A construction without a result is kept, marked undefined ([MathUndefinedReason]): not
  * drawn, not hit, not a source for others. Its dependents become undefined too, and a later rebuild
  * that has a result (the source moved back) restores the same widgets. Dependency groups that form a
  * cycle are marked [MathUndefinedReason.CYCLE] and never rebuilt (the editor cannot make a cycle; it
@@ -137,7 +137,7 @@ fun rebuildDependentMathWidgets(
 }
 
 /**
- * P7-C1: marks every widget of a dependency group whose sources lead back to the group (a cycle) as
+ * Marks every widget of a dependency group whose sources lead back to the group (a cycle) as
  * [MathUndefinedReason.CYCLE]; returns whether anything was marked.
  */
 fun markMathDependencyCycles(widgets: MutableList<MathWidget>): Boolean {

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Lava Note Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Phase 6 §83: refuse any device command that names the Release package before it is sent.
+"""Refuse any device command that names the Release package before it is sent.
 
 The user's own device keeps important data in Release `com.lavacrafter.notes`; Profile
 (`.profile`) and Debug (`.debug`, `.debug.test`) packages are the only allowed targets.

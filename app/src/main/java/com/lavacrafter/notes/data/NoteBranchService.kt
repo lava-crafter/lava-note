@@ -22,7 +22,7 @@ internal class NoteBranchService(
     suspend fun loadContent(noteId: Long, requestedBranchId: String): NoteBranchContent =
         loadContentData(noteId, requestedBranchId).invoke()
 
-    /** Reads the branch now; the returned function builds its ink and needs no lock (#141 PR8). */
+    /** Reads the branch now; the returned function builds its ink and needs no lock. */
     suspend fun loadContentData(noteId: Long, requestedBranchId: String): () -> NoteBranchContent {
         val branches = branchStore.ensureBranches(noteId)
         val branchId = branches.firstOrNull { it.branchId == requestedBranchId }?.branchId

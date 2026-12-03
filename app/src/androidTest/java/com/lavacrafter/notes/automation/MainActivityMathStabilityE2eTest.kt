@@ -41,7 +41,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * P8-4 (user feedback): functions zoomed out must not jitter, still or while panning. Measured with real frames (no Compose test rule). Each test writes its
+ * Functions zoomed out must not jitter, still or while panning. Measured with real frames (no Compose test rule). Each test writes its
  * numbers to files/e2e/math-stability/<test>.json before asserting.
  */
 class MainActivityMathStabilityE2eTest {

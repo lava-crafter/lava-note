@@ -5,7 +5,7 @@ package com.lavacrafter.notes.library
 
 /**
  * Case-insensitive "natural" name order: runs of digits compare by numeric value, so
- * `2` sorts before `10` and `第2章` before `第10章` (#163). ASCII and full-width digits
+ * `2` sorts before `10` and `第2章` before `第10章`. ASCII and full-width digits
  * (`０`–`９`, common with CJK input) both count and may be mixed within one run.
  *
  * Digit runs are compared by length after stripping leading zeros, then digit by digit, so

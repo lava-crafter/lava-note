@@ -396,8 +396,8 @@ internal data class HistoryBitmapSnapshot<K : HistoryRasterKey>(
 }
 
 /**
- * Which resident HIGH tile owns a pixel. Without a target the highest density wins. With one
- * (P7-D3), any tile at or above it meets the contract, so the closest bucket wins and finer
+ * Which resident HIGH tile owns a pixel. Without a target the highest density wins. With one,
+ * any tile at or above it meets the contract, so the closest bucket wins and finer
  * leftovers of a zoom-out stop being drawn and pinned; below the target the highest density wins.
  */
 internal fun historyCoverageOrder(targetScale: Float?): Comparator<HistoryBitmapSnapshot<HistoryHighKey>> {

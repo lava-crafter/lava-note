@@ -29,14 +29,14 @@ internal data class NotePreviewContent(
     val mathWidgets: List<MathWidget> = emptyList(),
 )
 
-/** Builds a preview's native ink from data read earlier; runs without the note lock (#141 PR8). */
+/** Builds a preview's native ink from data read earlier; runs without the note lock. */
 internal typealias NotePreviewBuild = () -> NotePreviewContent
 
 /** Reads a preview's input under the note lock and returns how to build it. */
 internal typealias NotePreviewInputReader = () -> NotePreviewBuild
 
 /**
- * A preview drawn and encoded without writing anything (#141 PR8): the repository renders outside
+ * A preview drawn and encoded without writing anything: the repository renders outside
  * the note lock and [NotePreviewGenerator.publish]es under it.
  */
 internal sealed interface NotePreviewRender {
@@ -58,14 +58,14 @@ internal class NotePreviewGenerator(
     context: Context,
     private val fileStore: NoteContentFileStore,
     /**
-     * Null draws each preview with a painter of its own (#141 PR8). Previews are drawn without the
+     * Null draws each preview with a painter of its own. Previews are drawn without the
      * note lock, so two of the same note can draw at once, and a painter is not safe to share: it
      * restyles its paper paint per page and caches ink renderers. Tests pass one painter.
      */
     private val pagePainter: NotePreviewPagePainter? = null,
     private val prepareFunctions: suspend (List<MathWidget>, android.graphics.RectF, Float) -> com.lavacrafter.notes.math.MathPreparedFunctions =
         // A missing plugin or a timeout keeps the previous thumbnail (never one without the curve); a function
-        // the plugin answers it cannot draw is drawn as unsupported, so the thumbnail still updates (review H1).
+        // the plugin answers it cannot draw is drawn as unsupported, so the thumbnail still updates.
         com.lavacrafter.notes.math.compute.MathFunctionPreparer(context)::prepareViewport,
     private val renderConfigProvider: suspend () -> MathRenderConfig = {
         MathRenderConfig.fromDecimalPlaces(AppPreferences(context.applicationContext).mathDecimalPlaces.first())

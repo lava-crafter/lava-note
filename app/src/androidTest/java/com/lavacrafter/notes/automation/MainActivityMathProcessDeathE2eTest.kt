@@ -20,7 +20,7 @@ import java.io.File
 private const val TITLE = "Math process death"
 
 /**
- * C3-3: the host process dies while the math page is saving an edit, and a new process recovers.
+ * The host process dies while the math page is saving an edit, and a new process recovers.
  * Run as `!…#killWhileSaving`, then `…#reopenAfterProcessDeath` (tools/device-test/run_e2e.py
  * group :recovery): the first saves A = 1/5, confirms A = 1/9 and kills its own process without
  * waiting for that save; the second, in a new process, finds A as one complete state (1/5 or 1/9,

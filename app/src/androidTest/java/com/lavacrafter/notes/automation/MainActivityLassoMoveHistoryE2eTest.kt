@@ -30,7 +30,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * #164: moving a lasso selection must not make the rest of the page's history ink drop to a
+ * Moving a lasso selection must not make the rest of the page's history ink drop to a
  * lower resolution or vanish, neither when the move starts nor when the finger lifts.
  * Screenshots compare ink outside the (original + moved) selection area before and after.
  */
@@ -206,7 +206,7 @@ class MainActivityLassoMoveHistoryE2eTest {
             Log.i(TAG, "$testId marks cycle=$k up=${SystemClock.uptimeMillis() - downAt}")
             stylus.send(MotionEvent.ACTION_UP, target)
             // Let Compose run what the commit started (the page demand re-reads the saved page) as the app would;
-            // without this the test clock holds those effects until the final waitForIdle (#164, 2026-12-01).
+            // without this the test clock holds those effects until the final waitForIdle.
             composeRule.waitForIdle()
             if (resize) skipFrame(selectionFrameOnScreen())
             repeat(8) { i ->

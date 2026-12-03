@@ -45,7 +45,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * #141 storage smoke (plan §3) through the real app. Run without the orchestrator, because its
+ * Storage smoke test through the real app. Run without the orchestrator, because its
  * clearPackageData would wipe the note between the two halves:
  *
  *   adb shell am instrument -w -e class ...StorageSmokeRestartTest#prepare <test runner>
@@ -141,7 +141,7 @@ class StorageSmokeRestartTest {
         waitPages(noteId, "move ${beforeMove[0]} below ${beforeMove[1]}") { it[0] == beforeMove[1] && it[1] == beforeMove[0] }
         composeRule.waitForIdle()
 
-        // The app's repository, as AppContainer wires it: each note is captured under its lock (#141 PR4).
+        // The app's repository, as AppContainer wires it: each note is captured under its lock.
         val appRepository = (fixture.context.applicationContext as com.lavacrafter.notes.LavaNoteApplication)
             .appContainer.noteContentRepository
         val bytes = runBlocking {

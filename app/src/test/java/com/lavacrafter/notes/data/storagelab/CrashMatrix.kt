@@ -15,7 +15,7 @@ internal class Script(
     val ops: List<Op>,
 )
 
-/** One divergence the matrix found, already attributed to a #141 issue ID or "UNCLASSIFIED". */
+/** One divergence the matrix found, already attributed to a [KnownStorageIssues] ID or "UNCLASSIFIED". */
 internal data class Divergence(
     val issue: String,
     val script: String,

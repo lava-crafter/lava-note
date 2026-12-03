@@ -20,7 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * #141 PR8: reads that write nothing hold the note lock as readers, so an open session keeps the
+ * Reads that write nothing hold the note lock as readers, so an open session keeps the
  * manifest it read; a read that has to write first still takes the lock as a writer.
  */
 @RunWith(RobolectricTestRunner::class)

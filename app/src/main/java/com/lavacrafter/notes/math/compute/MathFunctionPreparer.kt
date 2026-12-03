@@ -19,9 +19,9 @@ import kotlin.math.min
 
 /** Prepares one immutable render snapshot before any Canvas/PDF drawing starts. */
 internal class MathFunctionPreparer(
-    /** P6-3 analysis by (input, default variable); null when unavailable, which never blocks drawing. */
+    /** Function analysis by (input, default variable); null when unavailable, which never blocks drawing. */
     private val analyze: suspend (String, String) -> MathFunctionAnalysis? = { _, _ -> null },
-    /** P7-B4 curves (math2/7); throws [MathCapabilityUnsupportedException] when the plugin has no curves. */
+    /** Curves (math2/7); throws [MathCapabilityUnsupportedException] when the plugin has no curves. */
     private val evaluateCurve: suspend (MathCurveQuery) -> MathCurveResult = { throw MathCapabilityUnsupportedException() },
     private val evaluate: suspend (MathGraphQuery) -> MathFunctionResult,
 ) {
@@ -70,7 +70,7 @@ internal class MathFunctionPreparer(
             val byQuery = mutableMapOf<MathGraphQuery, MathFunctionResult>()
             val geometryByQuery = mutableMapOf<MathGraphQuery, MathComputedGeometry>()
             // Analyses use the exact lane and sampling the graph lane: started beside the sampling, a cold
-            // page waits for the slower of the two rather than for both in turn (P6-4).
+            // page waits for the slower of the two rather than for both in turn.
             val analysisKeys = linkedMapOf<MathFunctionGeometryKey, Pair<String, String>>()
             val analysisByInput = mutableMapOf<Pair<String, String>, Deferred<MathFunctionAnalysis?>>()
             val unsupportedCurves = linkedSetOf<MathFunctionGeometryKey>()
@@ -105,7 +105,7 @@ internal class MathFunctionPreparer(
                 val query = requireNotNull(demand.query).copy(revision = revision)
                 val result = byQuery[query] ?: evaluate(query).also { byQuery[query] = it }
                 currentCoroutineContext().ensureActive()
-                // Review H1: the plugin answered that it cannot draw this function. That will not change by
+                // The plugin answered that it cannot draw this function. That will not change by
                 // waiting, so it is not an error: it is drawn as unsupported, and the rest of the page is drawn
                 // (otherwise the note's thumbnail would never update again).
                 if (result.query == query && result.status == MathFunctionStatus.UNSUPPORTED) { unsupportedFunctions += key; continue }
@@ -145,7 +145,7 @@ internal class MathFunctionPreparer(
 }
 
 /**
- * P7-B4: a curve over [viewport] (content units). One screen pixel in content units on each axis follows
+ * A curve over [viewport] (content units). One screen pixel in content units on each axis follows
  * from the widget's per-axis content-to-document scale and the document [zoom].
  */
 internal fun MathWidget.curveQuery(curve: GeoObject.Curve, revision: Long,
@@ -185,7 +185,7 @@ internal fun MathWidget.sampleSpacing(graph: GeoObject.FunctionGraph, zoom: Floa
 }
 
 /**
- * P8-4: samples on a grid fixed in content coordinates. The step is the power of two nearest [spacing]
+ * Samples on a grid fixed in content coordinates. The step is the power of two nearest [spacing]
  * (between spacing/√2 and spacing·√2, so as many samples on average as an exact spacing) and the range is widened to whole multiples of twice the step, so the plugin's uniform base
  * grid (every other sample) and its bisection points all fall on that grid: a pan keeps every sample's
  * position, and a zoom changes the grid only when the step halves or doubles. Before, the grid started

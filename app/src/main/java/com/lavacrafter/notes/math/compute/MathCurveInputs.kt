@@ -8,7 +8,7 @@ import com.lavacrafter.notes.math.MathCurvePoint
 import com.lavacrafter.plugin.math.CurveResult
 
 /**
- * P7-B3: one curve request (math2/7). The plugin decides the kind from [input]; the parameter range
+ * One curve request (math2/7). The plugin decides the kind from [input]; the parameter range
  * applies to parametric (t) and polar (θ) curves, the view and the size of one screen pixel on each axis
  * (math units) to all.
  */

@@ -42,10 +42,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #141 PR7 smoke on a real device (real Pdfium, real filesystem), the three extra items of
- * docs/storage-pr7-import-pipeline.md section 8: a large PDF import while ink keeps landing on
- * another page (judged with the import held mid-copy since section 19; the free-running version
- * only reports), an import cancelled mid-copy (what leaving the canvas does to the import's scope),
+ * Import pipeline smoke test on a real device (real Pdfium, real filesystem): a large PDF import
+ * while ink keeps landing on another page (judged with the import held mid-copy; the free-running
+ * version only reports), an import cancelled mid-copy (what leaving the canvas does to the import's scope),
  * and a library batch of three PDFs. Results also go out as `IMPORT_PIPELINE {json}` logcat lines.
  */
 @LargeTest
@@ -106,13 +105,13 @@ class ImportPipelineDeviceTest {
         assertEquals(strokeMs.size, after.strokes.count { it.pageId == pages[3].pageId && it.id >= 700_000 })
         assertEquals(1, pdfFiles.size)
         assertTrue("staging file left: $pdfFiles", pdfFiles.none { it.endsWith(".tmp") })
-        // No timing gate since doc section 19: how many strokes fit, and how long each takes,
+        // No timing gate: how many strokes fit, and how long each takes,
         // depends on how long the import runs and on the I/O it shares with the 69 MiB copy and
-        // fsync. Reported only; inkLandsWhileAPdfImportIsHeldInStaging is the judged D1.
+        // fsync. Reported only; inkLandsWhileAPdfImportIsHeldInStaging is the judged version.
     }
 
     /**
-     * D1 from doc section 19 on. The import's source is a FIFO the test feeds, so the import is
+     * Ink lands while a PDF import is staging. The import's source is a FIFO the test feeds, so the import is
      * held mid-copy for as long as the test wants, and a fixed number of strokes is written while
      * it is provably staging, whatever the device's I/O speed. A stroke waiting for the note lock
      * never finishes while the import is held, so the timeout catches it; the control first shows
@@ -447,7 +446,7 @@ class ImportPipelineDeviceTest {
         const val TAG = "IMPORT_PIPELINE"
         const val LARGE_PDF_BYTES = 64L * 1024 * 1024
 
-        // inkLandsWhileAPdfImportIsHeldInStaging (doc section 19).
+        // inkLandsWhileAPdfImportIsHeldInStaging.
         const val HELD_SOURCE_NAME = "pr7-held-large.pdf"
         const val HOLD_BYTES = 8L * 1024 * 1024
         const val HOLD_WAIT_MS = 10_000L

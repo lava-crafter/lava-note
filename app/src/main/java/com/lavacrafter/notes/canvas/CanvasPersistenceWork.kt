@@ -8,13 +8,16 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Observe the entire production operation, including suspension before a journal Job exists. */
+/**
+ * Launches one persistence operation as a single Job, covering any suspension before a journal Job exists.
+ * [observeJob] is a test seam: it sees the Job before it starts; the app passes nothing.
+ */
 internal fun CoroutineScope.launchCanvasPersistenceWork(
     observeJob: (Job) -> Unit = {},
     block: suspend CoroutineScope.() -> Unit,
 ): Job {
-    // Register before dispatch, even with an immediate/unconfined scope. The observer only
-    // counts actual Jobs; it neither retains them nor changes their cancellation/lifetime.
+    // Register before dispatch, even with an immediate/unconfined scope. The observer must
+    // neither retain the Job nor change its cancellation/lifetime.
     val job = launch(start = CoroutineStart.LAZY, block = block)
     observeJob(job)
     job.start()

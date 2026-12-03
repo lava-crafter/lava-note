@@ -27,7 +27,7 @@ internal class NoteDocumentLoader(
 
     /**
      * Reads and reconciles [branchId] and moves the stroke ID allocator past it, without building
-     * native ink (#141 PR8): the caller holds the note lock for this and calls
+     * native ink: the caller holds the note lock for this and calls
      * [PendingNoteLoad.build] after releasing it.
      */
     fun loadData(

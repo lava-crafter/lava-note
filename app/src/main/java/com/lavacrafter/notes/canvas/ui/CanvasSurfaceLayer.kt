@@ -276,7 +276,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 )
             ) {
                 // This update runs while Compose applies the frame, before its traversal. A posted
-                // invalidation would draw the new viewport one vsync late (Phase 7 §17.10).
+                // invalidation would draw the new viewport one vsync late.
                 backgroundView.invalidate()
             }
             CanvasSceneDiagnostics.record("background", renderState.sceneSnapshot)
@@ -359,7 +359,7 @@ internal fun BoxScope.CanvasSurfaceLayer(
                 mathWidgets = mathState.currentMathPageWidgets
                 renderConfig = mathState.renderConfig
                 selectedWidgetIndex = mathState.selectedMathWidgetIndex
-                // P7-B1: the note page has no math editor, so no anchors or editor previews here.
+                // The note page has no math editor, so no anchors or editor previews here.
                 previewWidgetIndex = null
                 showAnchors = false
                 visibility = if (mathState.currentMathPageWidgets.isNotEmpty()) {

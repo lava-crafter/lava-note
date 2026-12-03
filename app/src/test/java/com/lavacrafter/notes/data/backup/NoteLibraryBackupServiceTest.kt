@@ -98,7 +98,7 @@ class NoteLibraryBackupServiceTest {
         targetNotesRoot.deleteRecursively()
     }
 
-    /** P7-B4: a curve source (v10) is restored and copied with its raw text, kind and typed range. */
+    /** A curve source (v10) is restored and copied with its raw text, kind and typed range. */
     @Test
     fun curveSourceSurvivesLibraryBackupRestoreAndNoteCopy() = runBlocking {
         val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
@@ -123,7 +123,7 @@ class NoteLibraryBackupServiceTest {
         assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
     }
 
-    /** Review H7: a math source left only as its recovery copy (a process death mid-write) is still backed up. */
+    /** A math source left only as its recovery copy (a process death mid-write) is still backed up. */
     @Test
     fun aMathSourceLeftOnlyAsItsRecoveryCopyIsBackedUp() = runBlocking {
         val sourceFiles = NoteContentFileStore(context, sourceNotesRoot)
@@ -187,7 +187,7 @@ class NoteLibraryBackupServiceTest {
         assertEquals(saved, store.read(restoredFile))
         assertArrayEquals(original, File(restoredFile.path + ".v7-original").readBytes())
         assertArrayEquals(v8Bytes, File(restoredFile.path + ".v8-original").readBytes())
-        // The capture is crash-consistent, so recovery leftovers are kept as they were (storage PR4).
+        // The capture is crash-consistent, so recovery leftovers are kept as they were.
         assertArrayEquals(byteArrayOf(1, 2), File(restoredFile.path + ".v8-original.new").readBytes())
         assertArrayEquals(byteArrayOf(3, 4), File(restoredFile.path + ".v7-original.bak").readBytes())
         assertEquals("1/2", store.read(restoredFile)!!.widgets.single().toMathWidget().geoObjects.single().metadata!!

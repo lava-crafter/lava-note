@@ -64,7 +64,7 @@ internal object HistoryMotionPolicy {
         // Small, reliably slow pans may prefetch one bounded ring; medium and far-slow pans
         // promote only visible tiles without waiting for UP.
         HistoryMotionState.PAN -> HistoryMotionPlan(true, smallPan, false, true)
-        // Fast and zooming motion still owe NearHigh unless the far-fast scrollbar exemption applies (P7-D).
+        // Fast and zooming motion still owe NearHigh unless the far-fast scrollbar exemption applies.
         HistoryMotionState.FAST_MOVE,
         HistoryMotionState.ZOOM_UNSETTLED,
         -> HistoryMotionPlan(highRequiredWhileMoving, false, false, true)
@@ -75,8 +75,8 @@ internal object HistoryMotionPolicy {
     const val LOOKAHEAD_VIEWPORT_FRACTION: Float = 0.25f
 
     /**
-     * The band just past the viewport edge the motion is heading to (P7-G, Phase 7 §17.36), or null.
-     * Only the moving states P7-D opened to visible HIGH plan one; a small pan keeps its own ring.
+     * The band just past the viewport edge the motion is heading to, or null.
+     * Only the moving states that still require visible HIGH plan one; a small pan keeps its own ring.
      */
     fun lookaheadBand(
         viewport: HistoryRect,

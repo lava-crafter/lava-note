@@ -49,7 +49,7 @@ class BranchMathEmbedStore(
     /**
      * Branch math this app cannot decode (e.g. written by an incompatible build) is quarantined and replaced
      * by an empty list: the note opens without it rather than not at all. The page store's math, when it is
-     * readable, is unaffected; when it is not, it is rebuilt from this (now empty) copy (storage PR3).
+     * readable, is unaffected; when it is not, it is rebuilt from this (now empty) copy.
      * Math from a newer app is refused instead (see [newerMathSnapshot]).
      */
     private fun setAside(noteId: Long, branchId: String, file: File, detail: String): List<MathWidget> =

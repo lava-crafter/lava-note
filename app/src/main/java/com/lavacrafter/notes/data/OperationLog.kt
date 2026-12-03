@@ -23,7 +23,7 @@ import java.nio.file.StandardOpenOption
 
 /**
  * Append-only log of length-prefixed records: `[int32 big-endian size][size bytes]...`, no checksum.
- * Shared by the legacy `operation.bin` and the page-store `strokes.ops` shards (#141 PR2: A1, A6).
+ * Shared by the legacy `operation.bin` and the page-store `strokes.ops` shards.
  *
  * **Where the valid prefix ends.** Every append is fsynced before it is acknowledged, so a power
  * cut can only damage the last, unacknowledged append. What that damage looks like: a prefix of
@@ -32,14 +32,14 @@ import java.nio.file.StandardOpenOption
  * zeros. Walking
  * the records from the start, the first record that is not usable ends the valid prefix:
  *  - fewer than 4 bytes left, or a size of 1..[MAX_RECORD_BYTES] whose payload runs past EOF: torn tail;
- *  - a size > [MAX_RECORD_BYTES]: a complete record is still read, because writers before PR2 had no
+ *  - a size > [MAX_RECORD_BYTES]: a complete record is still read, because older writers had no
  *    limit; one running past EOF is corruption, since the current writer never produces it;
  *  - a size <= 0, or a complete record that does not decode: torn tail when the bytes from there to
  *    EOF contain an unwritten-looking sector piece (see [looksUnwritten]), corruption otherwise. A record
  *    that fails to decode with no zeroed sector after it was written whole and is damaged or from a
- *    newer format; dropping it would destroy data, so it is reported, as before PR2.
+ *    newer format; dropping it would destroy data, so it is reported.
  * Without a checksum a torn tail and damage that happens to look like one cannot be told apart;
- * PR9 adds a CRC. Until then the bytes an append drops are first copied aside, durably, and the log
+ * Until records carry a checksum, the bytes an append drops are first copied aside, durably, and the log
  * is not touched unless that copy succeeded (see [append]).
  *
  * **Reading** never changes the file and throws [IOException] on corruption.
@@ -49,7 +49,7 @@ import java.nio.file.StandardOpenOption
  * record is checked against [MAX_RECORD_BYTES] (the reader's limit) and must not be empty (a zero
  * size marks an unwritten header) before it is written. A failure before the torn tail is cut leaves
  * the file as it was; a failure after it truncates back to where the batch started. A corrupt log
- * is refused with [CorruptOperationLogException] before anything is written (PR3): a record placed
+ * is refused with [CorruptOperationLogException] before anything is written: a record placed
  * after the corrupt one could never be read back, so accepting it would acknowledge a write that is
  * already lost. The caller repairs the shard from its other copy instead.
  *
@@ -253,7 +253,7 @@ internal class OperationLog<T>(
      * Copies [start, length) to `<log>.dropped-<start>` (in the quarantine entry the caller names)
      * before the append truncates it, unless it is
      * all zeros. A torn tail is never acknowledged data, but without a checksum damage can look like
-     * one (PR9); the copy keeps that case recoverable. The copy is streamed, fsynced, and its
+     * one; the copy keeps that case recoverable. The copy is streamed, fsynced, and its
      * directory entry fsynced before this returns, so a power cut after the truncation cannot leave
      * the cut bytes nowhere. On failure the partial copy is deleted and the exception propagates;
      * [append] then leaves the log untouched. Returns the fsyncs it made.

@@ -37,7 +37,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * One test per #141 defect that the crash matrix cannot reach on its own, plus the byte-level
+ * One test per known storage defect that the crash matrix cannot reach on its own, plus the byte-level
  * log truncation sweep. Each states the invariant that should hold; see [KnownStorageIssues].
  */
 @RunWith(RobolectricTestRunner::class)
@@ -284,7 +284,7 @@ class StorageKnownIssuesTest {
         } finally {
             session.close()
         }
-        // Since PR3 the damaged shard is rebuilt from the legacy files, so page 2 is usually Ready;
+        // The damaged shard is rebuilt from the legacy files, so page 2 is usually Ready;
         // when nothing can rebuild it, it is Failed alone (StorageCorruptionIsolationTest).
         val isolated = outcome is Map<*, *> && outcome[first] is DocumentPageState.Ready &&
             (outcome[second] is DocumentPageState.Ready || outcome[second] is DocumentPageState.Failed)

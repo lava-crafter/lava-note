@@ -21,11 +21,11 @@ internal class CanvasEraserController(
     private val currentBranchIdProvider: () -> String,
     private val persistRemovedStrokeIds: (String, List<Int>) -> Unit,
     private val discardErasedStrokeHandoffs: (Set<Int>) -> Unit = {},
-    /** A gesture (DOWN to UP or CANCEL) is one undo step, Phase 8C record §3.6. */
+    /** A gesture (DOWN to UP or CANCEL) is one undo step. */
     private val onEraseGestureStarted: () -> Unit = {},
     private val onEraseGestureEnded: () -> Unit = {},
 ) {
-    /** The last point hit-tested in this gesture; the next MOVE sweeps from it (Phase 10 W4). */
+    /** The last point hit-tested in this gesture; the next MOVE sweeps from it. */
     private var lastSweepPoint: Offset? = null
 
     fun handleDown(
@@ -82,7 +82,7 @@ internal class CanvasEraserController(
 
     /**
      * A MOVE outside the page's input area was dropped. The next accepted MOVE hit-tests only its own point: sweeping
-     * from the last point before the pen left would erase along a line it never crossed (PR #162 review).
+     * from the last point before the pen left would erase along a line it never crossed.
      */
     fun breakSweep() {
         lastSweepPoint = null

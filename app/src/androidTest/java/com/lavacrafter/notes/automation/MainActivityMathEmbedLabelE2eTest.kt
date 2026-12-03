@@ -26,7 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P8-4 (user feedback): a function embedded in a note through the math page's Embed selection keeps
+ * A function embedded in a note through the math page's Embed selection keeps
  * its equation label inside the embed; the label used to be placed against the whole canvas and
  * spilled over the note.
  */

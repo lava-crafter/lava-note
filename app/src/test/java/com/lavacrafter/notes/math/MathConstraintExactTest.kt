@@ -15,7 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * R2-4: exact values follow constraints and dependency chains through settings edits, drags and
+ * Exact values follow constraints and dependency chains through settings edits, drags and
  * rebuilds, and an edited or dragged value never keeps an exact value it no longer has.
  */
 @RunWith(RobolectricTestRunner::class)

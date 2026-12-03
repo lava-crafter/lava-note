@@ -11,7 +11,7 @@ import com.lavacrafter.notes.data.math.MathCalculation
  * expressions themselves. Ranges, line representations and nearest-candidate choice stay here.
  */
 enum class MathSolveKind { ZEROS, MINIMA, MAXIMA, LINE, CIRCLE, FUNCTION, VALUES,
-    /** P7-C2 (math2/8): the derivative's text, and value and slope at each of [MathSolveProblem.params]. */
+    /** From math2/8: the derivative's text, and value and slope at each of [MathSolveProblem.params]. */
     DERIVATIVE }
 
 enum class MathSolveStatus { READY, UNSUPPORTED, TIMEOUT, UNAVAILABLE }
@@ -25,10 +25,10 @@ data class MathSolveProblem(
     val params: List<Double> = emptyList(),
     val secondInput: String = "",
     val secondVariable: String = "",
-    /** P7-C2: the typed text of each position in [params] ("" for a plain Double), so the plugin can be exact. */
+    /** The typed text of each position in [params] ("" for a plain Double), so the plugin can be exact. */
     val positionInputs: List<String> = emptyList(),
     /**
-     * P7-C3 (math2/9): the exact solution set of this zero, extremum or crossing on the same range.
+     * From math2/9: the exact solution set of this zero, extremum or crossing on the same range.
      * [operands] are then the line's two points (x0, y0, x1, y1) or the circle (cx, cy, r).
      */
     val exact: Boolean = false,
@@ -46,12 +46,12 @@ data class MathSolveOutcome(
     val points: List<MathPoint> = emptyList(),
     val derivative: String = "",
     val values: List<MathDerivativeValues> = emptyList(),
-    /** P7-C3: the exact solution set of an [MathSolveProblem.exact] problem. */
+    /** The exact solution set of an [MathSolveProblem.exact] problem. */
     val solutionSet: MathSolutionSet? = null,
 )
 
 /**
- * P7-C3: every solution on the range ([complete]) or those the plugin found; each coordinate is exact
+ * Every solution on the range ([complete]) or those the plugin found; each coordinate is exact
  * or approximate. [excluded] are axis values where the reduced equation holds but the function is
  * undefined (its domain conditions).
  */
@@ -61,7 +61,7 @@ data class MathExactSolution(val x: MathCalculation, val y: MathCalculation, val
     val point: MathPoint? get() = x.approximation?.toDoubleOrNull()?.let { a -> y.approximation?.toDoubleOrNull()?.let { b -> MathPoint(a, b) } }
 }
 
-/** P7-C2: one position of a derivative problem; each value is exact, approximate, undefined or unsupported. */
+/** One position of a derivative problem; each value is exact, approximate, undefined or unsupported. */
 data class MathDerivativeValues(val position: MathCalculation, val value: MathCalculation, val slope: MathCalculation)
 
 /** Returns a finished outcome, or null while the problem has not been computed yet. */
@@ -69,7 +69,7 @@ fun interface MathGraphSolver {
     fun solve(problem: MathSolveProblem): MathSolveOutcome?
 
     /**
-     * P7-C3: an answer that improves a result but is not needed for it (the exact solution set of a
+     * An answer that improves a result but is not needed for it (the exact solution set of a
      * numerical candidate): a construction is built without it, and it is fetched for a later pass.
      */
     fun solveOptional(problem: MathSolveProblem): MathSolveOutcome? = solve(problem)

@@ -9,7 +9,7 @@ import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.max
 
-/** P7-C3: how a zero, extremum or crossing point relates to the exact solution set of its construction. */
+/** How a zero, extremum or crossing point relates to the exact solution set of its construction. */
 @Serializable
 enum class MathSolutionStatus {
     /** Every solution on the searched range is known; this point is one of them. */
@@ -21,7 +21,7 @@ enum class MathSolutionStatus {
 }
 
 /**
- * P7-C3 cache on a constructed point, recomputed with its construction: the set's status, how many
+ * Exact solution set cache on a constructed point, recomputed with its construction: the set's status, how many
  * solutions the range holds, this point's residual, and the excluded axis values (domain conditions)
  * as MathCalculation JSON, named by the function's [variable].
  */

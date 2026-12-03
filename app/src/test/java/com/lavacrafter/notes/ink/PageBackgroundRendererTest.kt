@@ -220,7 +220,7 @@ class PageBackgroundRendererTest {
         }
     }
 
-    /** P7-D2 (Phase 7 §17.33): a pinch through an intermediate bucket keeps demanding resident finer HIGH. */
+    /** A pinch through an intermediate bucket keeps demanding resident finer HIGH. */
     @Test
     fun zoomingWithHighRequiredDemandsResidentFinerTilesInsteadOfAnIntermediateBucket() {
         val context = RuntimeEnvironment.getApplication()
@@ -295,8 +295,8 @@ class PageBackgroundRendererTest {
     }
 
     /**
-     * Phase 10 W3: while the pen writes (REALTIME_INK) the PDF layer asks for no new visible HIGH, and since Phase 9
-     * there is no BASE under it, so an area the viewport passively scrolls into while writing stays paper until the
+     * While the pen writes (REALTIME_INK) the PDF layer asks for no new visible HIGH, and there is no whole-page
+     * BASE under it, so an area the viewport passively scrolls into while writing stays paper until the
      * pen has been up for the realtime window. Already shown tiles must not cost new raster work while writing.
      */
     @Test
@@ -378,7 +378,7 @@ class PageBackgroundRendererTest {
 
         assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.FAR_OR_FAST_MOVE))
         assertEquals(listOf(0f, 300f, 1_000f, 400f), band(PdfViewportMotionState.MEDIUM_MOVE, direction = com.lavacrafter.notes.ink.pdf.PdfTileGuardDirection.TOP))
-        // P7-H (§17.53): a small move always plans visible HIGH, so it owes the band whatever the quality class.
+        // A small move always plans visible HIGH, so it owes the band whatever the quality class.
         assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE))
         assertEquals(listOf(0f, 800f, 1_000f, 900f), band(PdfViewportMotionState.SMALL_MOVE, required = false))
         listOf(
@@ -404,13 +404,13 @@ class PageBackgroundRendererTest {
         }
     }
 
-    /** P7-G (Phase 7 §17.36): a fling toward the next page plans its entering band before it is visible. */
+    /** A fling toward the next page plans its entering band before it is visible. */
     @Test
     fun movingTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
         com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(
             state = PdfViewportMotionState.FAR_OR_FAST_MOVE, highRequiredWhileMoving = true))
 
-    /** P7-H (Phase 7 §17.53): a slow pan reaches the next page with its first row already requested. */
+    /** A slow pan reaches the next page with its first row already requested. */
     @Test
     fun aSmallMoveTowardTheNextPagePlansItsEnteringBandAsGuardHigh() = assertEnteringBandIsGuardHigh(
         com.lavacrafter.notes.ink.pdf.PdfViewportMotionSnapshot.Settled.copy(state = PdfViewportMotionState.SMALL_MOVE))
@@ -472,8 +472,8 @@ class PageBackgroundRendererTest {
     }
 
     /**
-     * Phase 9 stage C: a settled view rasters fixed HIGH tiles only; no whole-page raster for it or its neighbours.
-     * Record §12.36: the neighbours get one bounded row of guard tiles at their facing edge, and only when
+     * A settled view rasters fixed HIGH tiles only; no whole-page raster for it or its neighbours.
+     * The neighbours get one bounded row of guard tiles at their facing edge, and only when
      * speculative work is allowed.
      */
     @Test
@@ -501,7 +501,7 @@ class PageBackgroundRendererTest {
             }
             val layout = com.lavacrafter.notes.model.PageLayout.build(pageContents = pages,
                 defaultPageWidthPx = 612f, defaultPageHeightPx = 792f, pageGapPx = 0f)
-            // Settled on page 1; before Phase 9 the settled plan also owed adjacent-page BASE for pages 0 and 2.
+            // Settled on page 1; the settled plan owes no whole-page BASE for adjacent pages 0 and 2.
             val settled = InkHistoryRenderState(
                 drawingData = null, hiddenStrokeIds = emptySet(),
                 canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), canvasDimensions = Size(612, 400),
@@ -675,7 +675,7 @@ class PageBackgroundRendererTest {
         try {
             val before = outcomes().single()
             assertEquals("no-plan", before["outcome"])
-            assertFalse("no BASE field after Phase 9", before.containsKey("baseDrawn"))
+            assertFalse("no BASE field", before.containsKey("baseDrawn"))
             assertNull(before["planMatchesViewport"])
 
             renderer.scheduleViewport(state)
@@ -686,7 +686,7 @@ class PageBackgroundRendererTest {
     }
 
     /**
-     * Issue #129: "duplicate page" gives two document pages the same PDF source page. Both are
+     * "duplicate page" gives two document pages the same PDF source page. Both are
      * visible together, so the scheduler sees the same raster key twice. That must be one
      * request (the pages share the raster), not a crash on the main thread.
      */

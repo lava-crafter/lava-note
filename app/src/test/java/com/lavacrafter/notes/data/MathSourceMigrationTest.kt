@@ -314,7 +314,7 @@ class MathSourceMigrationTest {
     }
 
     /**
-     * Review H5: a branch embed snapshot (like a page's math.bin) is labelled with the version its content
+     * A branch embed snapshot (like a page's math.bin) is labelled with the version its content
      * needs, so an older host refuses it instead of misreading it; plain content stays v7, which they read.
      */
     @Test fun branchEmbedSnapshotsAreLabelledWithTheVersionTheirContentNeeds() {

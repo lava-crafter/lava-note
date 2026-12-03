@@ -101,7 +101,7 @@ class NotePdfExporter(
                 val renderWidgets = resolveRenderableMathWidgetsForPage(pageMathWidgets, pageSpec.pageId, pageSpec.index, pageLayout.pageRect(pageSpec))
                 val preparedWidgets = renderWidgets.filterNot { it.id in computedMathContent }
                 val preparedFunctions = functionPreparer.prepareViewport(preparedWidgets, pageLayout.pageRect(pageSpec), 1f, isolateFailures = true)
-                // Review H1: the PDF is still all or nothing (never silently without a function), but it says which.
+                // The PDF is still all or nothing (never silently without a function), but it says which.
                 val missing = preparedWidgets.filter(preparedFunctions::notPrepared)
                 if (missing.isNotEmpty()) throw IllegalStateException(applicationContext.getString(R.string.math_pdf_export_function_not_prepared,
                     missing.joinToString(", ") { it.functionDisplayName() }))

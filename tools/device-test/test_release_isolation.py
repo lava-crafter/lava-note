@@ -9,7 +9,7 @@ from pathlib import Path
 import zipfile
 
 
-class BaselineIsolationTest(unittest.TestCase):
+class ReleaseIsolationTest(unittest.TestCase):
     def run_check(self, payload, release=False):
         with tempfile.TemporaryDirectory() as directory:
             apk = Path(directory) / "fixture.apk"
@@ -18,12 +18,15 @@ class BaselineIsolationTest(unittest.TestCase):
             return subprocess.run([sys.executable, str(Path(__file__).with_name("verify_release_isolation.py")),
                 str(apk)] + (["--release"] if release else []), capture_output=True, text=True)
 
-    def test_profile_can_include_baseline_collector(self):
-        self.assertEqual(self.run_check(b"ProfileLibraryMemoryBaselineActivity").returncode, 0)
+    PROFILE_ONLY = (b"ProfileBaselineActivity", b"ProfileCanvasPerformanceActivity", b"ProfilePerformanceActivity")
 
-    def test_release_rejects_every_profile_baseline_marker(self):
-        for marker in (b"ProfileLibraryMemoryBaselineActivity", b"ProfileLibraryBaselinePreparationActivity", b"ProfileLibraryBaselineState",
-                       b"ProfileLibraryBaselineWindow", b"ProfileLibraryBaselineReadiness", b"phase6-library-baseline-v1"):
+    def test_profile_may_include_profile_activities(self):
+        for marker in self.PROFILE_ONLY:
+            with self.subTest(marker=marker):
+                self.assertEqual(self.run_check(marker).returncode, 0)
+
+    def test_release_rejects_every_profile_activity(self):
+        for marker in self.PROFILE_ONLY:
             with self.subTest(marker=marker):
                 self.assertNotEqual(self.run_check(marker, release=True).returncode, 0)
 
@@ -33,11 +36,6 @@ class BaselineIsolationTest(unittest.TestCase):
 
     def test_release_without_automation_allowed(self):
         self.assertEqual(self.run_check(b"production-only", release=True).returncode, 0)
-
-    def test_stable_closed_collectors_are_profile_only(self):
-        for marker in (b"ProfileClosedStability", b"phase6-closed-stability-v1", b"phase41c-lifecycle-stable-closed-v1"):
-            self.assertEqual(self.run_check(marker).returncode, 0)
-            self.assertNotEqual(self.run_check(marker, release=True).returncode, 0)
 
 
 if __name__ == "__main__":

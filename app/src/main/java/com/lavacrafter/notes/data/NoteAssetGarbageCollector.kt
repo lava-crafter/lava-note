@@ -20,7 +20,7 @@ internal sealed interface AssetReferenceScanResult {
 /**
  * Counts the asset references of every branch. A branch the page store holds (it has a
  * `manifest.bin`) is read from both stores and the references are united: until the legacy files
- * are retired (PR11) either side can lag the other, and a deletion cannot be undone (#141 A8).
+ * are retired either side can lag the other, and a deletion cannot be undone.
  * Anything unreadable makes the scan [AssetReferenceScanResult.Incomplete], so nothing is deleted.
  */
 internal class NoteAssetReferenceScanner(

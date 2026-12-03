@@ -11,7 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * P8-4: function samples sit on a grid fixed in content coordinates, so panning keeps them in place;
+ * Function samples sit on a grid fixed in content coordinates, so panning keeps them in place;
  * a label anchors on the drawn curve, not at the nearest sample.
  */
 @RunWith(RobolectricTestRunner::class)

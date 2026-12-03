@@ -39,7 +39,7 @@ internal class PdfiumSourceInspector(context: Context) : PdfSourceInspector {
     }
 }
 
-/** A PDF copied and inspected outside the note lock (#141 PR7), waiting for [PdfImportService.commitLocked]. */
+/** A PDF copied and inspected outside the note lock, waiting for [PdfImportService.commitLocked]. */
 internal class StagedPdf(
     val noteId: Long,
     val asset: StagedAsset,
@@ -50,7 +50,7 @@ internal class StagedPdf(
 
 /**
  * Where an import's pages go, held as the pages on either side of the index the user chose. The
- * PDF stages without the note lock (#141 PR7), so a page edit from another pane on the same note
+ * PDF stages without the note lock, so a page edit from another pane on the same note
  * can commit first; resolving the neighbours under the lock keeps the pages where the user put
  * them. Falls back to [index] when both neighbours are gone.
  */
@@ -78,7 +78,7 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
 }
 
 /**
- * Imports a PDF in two steps (#141 PR7): [stage] copies and inspects it without the note lock;
+ * Imports a PDF in two steps: [stage] copies and inspects it without the note lock;
  * [commitLocked] publishes the copy and commits the page list while the caller holds the lock.
  */
 internal class PdfImportService(
@@ -106,7 +106,7 @@ internal class PdfImportService(
             coroutineContext.ensureActive()
             // PdfiumBackend.getPageDimensions reads every page size in one native call whatever
             // indices it is given, so there is nothing to split; cancellation is checked around it.
-            // Throwable, as before PR7: Pdfium fails with Errors too (UnsatisfiedLinkError, OOM on a
+            // Throwable: Pdfium fails with Errors too (UnsatisfiedLinkError, OOM on a
             // huge page count), and those mean "not importable", not a crash.
             val sizes = try {
                 sourceInspector.inspect(asset.file)
@@ -134,7 +134,7 @@ internal class PdfImportService(
      * [insertAtPageIndex]: where the pages go (null: the end); [insertionAnchor], when given, takes
      * its place. [replacePageId]: a page the PDF's pages replace, taking its position (the caller
      * checked it holds nothing; null when it is gone). [sourcePageIndexes]: the source pages to
-     * commit, in order (null: all; #142 passes a selection).
+     * commit, in order (null: all).
      */
     fun commitLocked(
         staged: StagedPdf,

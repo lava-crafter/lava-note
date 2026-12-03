@@ -153,7 +153,7 @@ fun HomeRoute(
     var searchQuery by remember { mutableStateOf("") }
     val searchTextFieldState = rememberTextFieldState()
     val searchBarState = rememberSearchBarWithGapState()
-    // Recent keeps its own sort so it always opens in open order without changing the folders' choice (#163).
+    // Recent keeps its own sort so it always opens in open order without changing the folders' choice.
     var librarySort by rememberSaveable { mutableStateOf(LibrarySort.NAME) }
     var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
     val inRecent = selectedFolderId == RECENT_FOLDER_ID

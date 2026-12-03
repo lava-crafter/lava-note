@@ -44,7 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Phase 7.1 real-device convergence coverage for fling and scrollbar stop paths. */
+/** Real-device convergence coverage for fling and scrollbar stop paths. */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 @OptIn(ExperimentalSerializationApi::class)
@@ -97,7 +97,7 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
         // before the stop demand was published; completion evidence is only recorded under the
         // then-current revision, so none exists for the stop revision although the stopped view is
         // exact HIGH. The requirement here is the stopped view catching up, so evidence is optional
-        // (record 9B §21.7); the thumb-release case keeps it to prove a cold raster.
+        // here; the thumb-release case keeps it to prove a cold raster.
         val complete = awaitHighComplete(
             opened.noteId,
             settled,

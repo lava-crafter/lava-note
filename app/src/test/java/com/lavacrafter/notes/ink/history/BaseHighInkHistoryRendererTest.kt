@@ -298,7 +298,7 @@ class BaseHighInkHistoryRendererTest {
             })
         val first = state(data, background).copy(canvasDimensions = Size(640, 100),
             viewportRect = RectF(0f, 0f, 640f, 100f), stableRenderScale = 1.25f, rasterTargetScale = 1.25f)
-        // P7-D3: below 1.25x the target bucket meets the contract and owns the pixels; this
+        // Below 1.25x the target bucket meets the contract and owns the pixels; this
         // rasterizer paints those tiles flat gray, so any finer 1.25x pixel would show.
         fun assertTargetBucketDrawn(current: InkHistoryRenderState) {
             val scale = current.viewportTransform.safeScale
@@ -414,7 +414,7 @@ class BaseHighInkHistoryRendererTest {
 
     @Test
     fun measuredContentBoundsRebuildOnlyReplacedChunksAndKeepTheExactUnion() {
-        // PR-8B review R1: an edit must not rebuild every stroke's measurement bounds, and the
+        // An edit must not rebuild every stroke's measurement bounds, and the
         // per-chunk union must equal the page's union.
         val renderer = BaseHighInkHistoryRenderer(4_000_000, 4_000_000, rasterizer = ColorRasterizer(blockCall = null))
         val background = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
@@ -466,7 +466,7 @@ class BaseHighInkHistoryRendererTest {
 
     @Test
     fun drawPathConfirmationPlanMissesAreCountedOnlyWhenPrepareDidNotBuildThePlan() {
-        // Phase 9B baseline for PR-8B review R2: the probe must tell a prepared draw from one that
+        // The probe must tell a prepared draw from one that
         // rebuilds confirmation plans while drawing.
         val probe = HistoryEditCostProbe()
         val renderer = BaseHighInkHistoryRenderer(1_000_000, 1_000_000,
@@ -487,7 +487,7 @@ class BaseHighInkHistoryRendererTest {
             assertEquals("a repeated prepared frame reuses every plan", 0, probe.latest()!!.confirmationPlanDrawMissCount)
 
             val rendered = linkedSetOf<Int>()
-            // PR-8B review R2 (Phase 9B stage C): a pan over the same tiles draws ahead of the event-driven plan on
+            // A pan over the same tiles draws ahead of the event-driven plan on
             // most frames. The plans are not scoped to a viewport, so those frames reuse them.
             val panned = settled.copy(viewportRect = RectF(620f, 0f, 720f, 100f),
                 viewportTransform = CanvasViewportTransform(1f, -620f, 0f),
@@ -524,8 +524,8 @@ class BaseHighInkHistoryRendererTest {
 
     @Test
     fun vectorCandidatePlansCoverOnlyVisiblePagesAcrossEditAndTransitionMoves() {
-        // Phase 8B (#137/#138 handoff): a plan rebuild per page in the document made each edit and
-        // each transition-time viewport change scale with document length.
+        // A plan rebuild per page in the document would make each edit and each transition-time viewport change
+        // scale with document length.
         val probe = HistoryEditCostProbe()
         val renderer = BaseHighInkHistoryRenderer(1_000_000, 1_000_000, rasterizer = ColorRasterizer(blockCall = null),
             costProbe = probe)
@@ -1851,7 +1851,7 @@ class BaseHighInkHistoryRendererTest {
     }
 
     /**
-     * Phase 10 W1 (record §4.6): a stroke written after a zoom-out must stay visible while the next
+     * A stroke written after a zoom-out must stay visible while the next
      * stroke is written. On device, strokes written since a finer, older HIGH tile was rasterized
      * vanished in that tile's area during every later stroke.
      */

@@ -12,7 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** C4-1: the words drawn on math content and the default names of constructions follow the app language. */
+/** The words drawn on math content and the default names of constructions follow the app language. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class MathLocalizedTextTest {

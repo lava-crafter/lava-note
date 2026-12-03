@@ -46,7 +46,7 @@ internal data class CanvasRouteMetrics(
             )
         }
 
-        // The parts below are also read one by one by the route content (Phase 9B record §19): the ones that do not
+        // The parts below are also read one by one by the route content: the ones that do not
         // depend on the viewport position are computed while composing, the others as derived states.
         fun minCanvasScale(
             pageLayout: PageLayout?,

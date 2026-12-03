@@ -27,7 +27,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * #165: while the canvas scrolls, an image must stay glued to the ink. A thick ink line sits above a
+ * While the canvas scrolls, an image must stay glued to the ink. A thick ink line sits above a
  * checkerboard image; every screenshot taken right after a MOVE measures image-top minus ink-line
  * (px). The static value is the reference; any frame that differs means the image moved a frame
  * before/after the ink.

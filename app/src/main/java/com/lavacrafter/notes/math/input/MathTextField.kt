@@ -77,7 +77,7 @@ private class MathFieldSession(initial: String) {
 }
 
 /**
- * P7-D2: the native math input. Shows the value as a typeset formula with a caret, edited with the
+ * The native math input. Shows the value as a typeset formula with a caret, edited with the
  * math keypad of the nearest [LocalMathKeypad] (the system keyboard does not open); the value is the
  * plugin's raw dialect text, written only when the user edits, so an unchanged field keeps its stored
  * text. Text the formula model cannot show, the LaTeX key, or no keypad in scope give a plain text
@@ -174,7 +174,7 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                 apply(if (placed != null) moved.copy(cursor = placed) else moved)
             }
             MathKey.Backspace -> apply(state.backspace())
-            // P8-4: outside a piecewise function, on to the next field; the keypad closes only after the last.
+            // Outside a piecewise function, on to the next field; the keypad closes only after the last.
             MathKey.Enter -> state.newCasesRow()?.let(::apply)
                 ?: run { if (!focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)) focusManager.clearFocus() }
             MathKey.Raw -> { session.raw = true; session.focusOnShow = true }
@@ -231,7 +231,7 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                         if (x - margin < scroll.value) scroll.animateScrollTo((x - margin).toInt().coerceAtLeast(0))
                         else if (x + margin > scroll.value + viewport) scroll.animateScrollTo((x + margin - viewport).toInt())
                     }
-                    // P8-4: the caret itself is kept in view (a tall formula can grow under the keypad).
+                    // The caret itself is kept in view (a tall formula can grow under the keypad).
                     val caretBring = remember { BringIntoViewRequester() }
                     LaunchedEffect(caret, focused) {
                         if (!focused || caret == null) return@LaunchedEffect
@@ -252,7 +252,7 @@ private fun FormulaField(session: MathFieldSession, keypad: MathKeypadController
                                     session.edit?.let { apply(it.copy(cursor = layout.hitTest(tap.x - padX, tap.y - baseline))) }
                                 }
                             }) {
-                            // P8-4: the slot holding the caret is lightly shaded, so the part being edited is visible.
+                            // The slot holding the caret is lightly shaded, so the part being edited is visible.
                             val active = if (focused) layout.rows[edit.cursor.path]?.takeIf { edit.cursor.path.isNotEmpty() } else null
                             if (active != null) {
                                 val pad = 2.dp.toPx()

@@ -216,7 +216,7 @@ interface MathWorkspaceStore : NoteDocumentReader {
 
     suspend fun ensureDefaultMathWorkspacePage(noteId: Long): MathWorkspacePageData? = null
 
-    /** P7-B2: saves a math page's coordinate system (null restores the default). */
+    /** Saves a math page's coordinate system (null restores the default). */
     suspend fun saveMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
         coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData? = null
 
@@ -264,7 +264,7 @@ interface AssetImportService {
         importPdf(noteId, sourceUri, insertAtPageIndex)
 
     /**
-     * Imports a PDF in place of [replacePageId] in one commit (#141 PR7, F2): the PDF's pages take
+     * Imports a PDF in place of [replacePageId] in one commit: the PDF's pages take
      * that page's position and the page goes. Null, changing nothing, when the page is gone, is
      * not a standard page, references an asset, or holds strokes, images or math.
      */
@@ -304,14 +304,14 @@ interface NoteFileOperations {
     fun deleteNoteFiles(noteId: Long)
 
     /**
-     * The note's next image object ID, at least past every stored image (#141 PR6); a canvas starts
+     * The note's next image object ID, at least past every stored image; a canvas starts
      * its own IDs there. Zero when the source keeps no counter.
      */
     suspend fun imageObjectIdFloor(noteId: Long): Long = 0L
 
     /**
      * Deletes the assets nothing references any more, if a change since the last run may have
-     * freed one and no document session of the note is open (#141 PR6). Callers run it when a note
+     * freed one and no document session of the note is open. Callers run it when a note
      * unloads, after its undo history is gone.
      */
     suspend fun collectPendingAssetGarbage(noteId: Long) = Unit

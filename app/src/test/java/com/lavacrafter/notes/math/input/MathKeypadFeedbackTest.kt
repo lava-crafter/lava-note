@@ -7,7 +7,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import kotlin.random.Random
 
-/** P8-4 (user feedback): the keys that did the wrong thing, and the caret after any editing. */
+/** The keys that did the wrong thing, and the caret after any editing. */
 class MathKeypadFeedbackTest {
     private fun type(text: String, from: MathEditState = MathEditState.Empty) = text.fold(from) { s, c -> s.type(c.toString()) }
     private val metrics = object : MathTextMetrics {

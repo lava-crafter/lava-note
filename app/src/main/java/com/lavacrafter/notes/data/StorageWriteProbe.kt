@@ -6,7 +6,7 @@ package com.lavacrafter.notes.data
 import java.io.File
 
 /**
- * Seam for measuring and fault-injecting the note storage write path (issue #141, PR1).
+ * Seam for measuring and fault-injecting the note storage write path.
  *
  * Every durable write the storage layer performs — snapshot installs, log appends, log
  * truncations, marker files, file and tree deletions, and read-time snapshot recovery —
@@ -21,8 +21,8 @@ import java.io.File
  *  - count files, bytes and fsyncs per operation, and
  *  - capture the disk image at an event and abort, to emulate a crash at that exact point.
  *
- * fsyncs are counted the way the plan counts them: explicit `fd.sync()` calls issued by our
- * code, one per snapshot install, log append (from PR2), truncation of a legacy log and marker
+ * fsyncs counted: explicit `fd.sync()` calls issued by our
+ * code, one per snapshot install, log append, truncation of a legacy log and marker
  * write. The framework's own `AtomicFile.finishWrite` sync is not included. Removing a marker or
  * a tree that does not exist reports nothing.
  */
@@ -52,7 +52,7 @@ internal enum class StorageWriteKind {
     RESTORE,
 
     /**
-     * An imported asset written to its staging file outside the note lock and fsynced (#141 PR7).
+     * An imported asset written to its staging file outside the note lock and fsynced.
      * [StorageWriteEvent.file] is the staging file.
      */
     ASSET_STAGE,

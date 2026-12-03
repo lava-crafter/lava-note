@@ -109,7 +109,7 @@ class PageMetadataStore(
     }
 
     /**
-     * [count] new image object IDs (#141 I4, I7), each at least [floor]: the caller passes its
+     * [count] new image object IDs, each at least [floor]: the caller passes its
      * branch's largest ID plus one, so a lagging counter (a branch unreadable when it was recovered,
      * an ID the canvas chose) cannot collide within that branch. The counter is written before the
      * caller writes any image, so a crash leaves only a gap. [recover] returns the largest image ID

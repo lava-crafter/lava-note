@@ -28,7 +28,7 @@ import kotlinx.serialization.Serializable
 enum class MathStepKind { RATIONAL, PI, DECIMAL }
 
 /**
- * P7-B2: a grid step as typed (raw text, kept for editing) and as the math plugin read it. Only the
+ * A grid step as typed (raw text, kept for editing) and as the math plugin read it. Only the
  * plugin interprets the text; [kind]/[numerator]/[denominator] let labels be written exactly
  * (`π/2, π, 3π/2`, `1/3, 2/3`) without the host evaluating anything.
  */
@@ -111,7 +111,7 @@ data class MathStep(
 }
 
 /**
- * P7-B2: a math page's coordinate system, saved with the page (host-owned). A null step is automatic
+ * A math page's coordinate system, saved with the page (host-owned). A null step is automatic
  * (1, 2 or 5 × 10ⁿ for the zoom). Rectangular pages use [xStep]/[yStep]; polar pages use [xStep] as
  * the radius step and [angleStep] (radians; automatic π/12) for the radial lines. Zoom stays one scale
  * for both axes: steps only place grid lines and labels.

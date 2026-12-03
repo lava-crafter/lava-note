@@ -39,8 +39,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * #141 PR3: damage stays local (A3), missing page files are damage (A4), reconciliation keeps what
- * it removes (A5), and logs that are corrupt refuse appends instead of hiding them.
+ * Damage stays local, missing page files are damage, reconciliation keeps what
+ * it removes, and logs that are corrupt refuse appends instead of hiding them.
  *
  * Host tests cannot build native ink, so pages read through a session carry no strokes; strokes
  * are checked at the data level with [StorageLab.observe].
@@ -288,7 +288,7 @@ class StorageCorruptionIsolationTest {
         val (first, second) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, second))) }
         shardFile(first.pageId, "strokes.snapshot").writeText("not a snapshot")
-        // The legacy strokes still compact, but a damaged legacy page list fails the rebuild (§4).
+        // The legacy strokes still compact, but a damaged legacy page list fails the rebuild.
         lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
 
         val result = runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
@@ -427,7 +427,7 @@ class StorageCorruptionIsolationTest {
         assertTrue(quarantineRoot.mkdirs() || quarantineRoot.isDirectory)
         assertTrue(quarantineRoot.setWritable(false))
         // Saving the page list rebuilds the page store: a new generation, and the old one cleaned up.
-        // (Page operations no longer rebuild since PR5.)
+        // (Page operations no longer rebuild.)
         fun republish() = runBlocking {
             val repository = lab.newRepository()
             repository.savePageContents(noteId, branchId, repository.loadPageContents(noteId, branchId))

@@ -39,7 +39,7 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 /**
- * C3-1: an embed made through the production path. The math page's Embed selection places it on
+ * An embed made through the production path. The math page's Embed selection places it on
  * the canvas; it is lassoed, moved and rotated with the stylus; its source is opened from the
  * selection menu and edited there; the embed keeps its frame, follows the edited source and
  * survives an activity recreation.

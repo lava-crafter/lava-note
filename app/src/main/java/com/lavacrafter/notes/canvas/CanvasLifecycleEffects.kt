@@ -212,7 +212,7 @@ internal fun CanvasMathRefreshEffect(
             ?.id
         val refreshedMathWidgets = try {
             if (documentSession != null) {
-                // Pages with unsaved math changes (a drag in progress) are not reloaded (review H4).
+                // Pages with unsaved math changes (a drag in progress) are not reloaded.
                 val pageIds = documentState.materializedPageIds() - documentState.changedMathPageIds()
                 if (pageIds.isEmpty()) return@LaunchedEffect
                 val refreshedPages = documentSession.refreshMathWidgets(pageIds)

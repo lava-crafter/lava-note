@@ -21,7 +21,7 @@ import com.lavacrafter.notes.performance.MeasurementTrace
  * Remove strokes the eraser swept on the given page, recording history actions: everything within [radius] of the
  * segment from ([fromX], [fromY]) to ([toX], [toY]), in document coordinates. A DOWN passes the same point twice.
  *
- * Phase 10 W4: a MOVE sweeps from the previous point, so a fast eraser no longer skips strokes that lie between two
+ * A MOVE sweeps from the previous point, so a fast eraser no longer skips strokes that lie between two
  * samples further apart than its diameter.
  */
 internal fun eraseStrokesAlong(
@@ -37,12 +37,12 @@ internal fun eraseStrokesAlong(
 ): List<Stroke> {
     synchronized(drawingData.lock) {
         // The loop below mutates the page bucket, so it iterates a copy; the copy is only the strokes that can reach
-        // the eraser, not the whole page (Phase 8B C3).
+        // the eraser, not the whole page.
         val pageStrokes = MeasurementTrace.section("p8c:eraser-candidates") {
             eraserCandidateStrokes(drawingData, pageIndex, fromX, fromY, toX, toY, radius, pageRectResolver(pageIndex))
         }
         val removedStrokes = mutableListOf<Stroke>()
-        // Phase 8C slices (Profile only): candidates / per-stroke test / removal split the 8B hit-test slice.
+        // Profile-only trace slices: candidates, per-stroke test and removal.
         MeasurementTrace.section("p8c:eraser-shape-test") {
             pageStrokes.forEach { stroke ->
                 val strokePageRect = pageRectResolver(stroke.pageIndex)
@@ -61,7 +61,7 @@ internal fun eraseStrokesAlong(
             }
         }
         if (removedStrokes.isNotEmpty()) {
-            // One pass per index for all hits instead of one linear removal per stroke (Phase 8B C3b).
+            // One pass per index for all hits instead of one linear removal per stroke.
             historyController.eraseStrokes(removedStrokes)
         }
         return removedStrokes

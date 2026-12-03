@@ -25,7 +25,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Opt-in native benchmark for the Phase 3 fixed HIGH edge and BASE policy decision. */
+/** Opt-in native benchmark for choosing the fixed HIGH tile edge. */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 class PdfTileRasterBenchmarkDeviceTest {

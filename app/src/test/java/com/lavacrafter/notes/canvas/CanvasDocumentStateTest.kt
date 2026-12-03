@@ -163,7 +163,7 @@ class CanvasDocumentStateTest {
 
     @Test
     fun reReadAfterALocalEditKeepsTheLiveInstancesOfUnchangedStrokes() {
-        // #164: the page is re-read from storage after a lasso edit was saved; the edited stroke comes back as a new
+        // The page is re-read from storage after a lasso edit was saved; the edited stroke comes back as a new
         // object with the same stored content. Replacing the live one would evict every HIGH history tile.
         val state = CanvasDocumentState()
         val page = PageContentData(pageId = 1L, pageIndex = 0)

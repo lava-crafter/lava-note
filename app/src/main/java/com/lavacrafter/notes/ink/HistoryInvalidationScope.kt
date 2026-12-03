@@ -22,7 +22,7 @@ sealed class HistoryInvalidationScope {
         /** True when history may retain old tiles and bridge the append with its vector tail. */
         val appendSafeBaseAllowed: Boolean = false,
         /**
-         * The owner's hidden stroke set changed (a lasso selection being moved, #164). Hiding changes no
+         * The owner's hidden stroke set changed (a lasso selection being moved). Hiding changes no
          * stroke, so it has no journal entry; the factory checks [HiddenStrokeChange] against the hidden IDs
          * of both scene identities instead, and turns it into scene removals/additions.
          */

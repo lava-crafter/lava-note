@@ -13,7 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** P6-3: the production client negotiates math2/6 and gets exact conditions and holes over Binder. */
+/** The production client negotiates math2/6 and gets exact conditions and holes over Binder. */
 @RunWith(AndroidJUnit4::class)
 class MathFunctionAnalysisDeviceTest {
     private val client = MathInputClient(InstrumentationRegistry.getInstrumentation().targetContext)

@@ -41,7 +41,7 @@ import org.junit.runner.Description
 import java.io.File
 
 /**
- * Real input for the C3 production-entry tests on MainActivity: stylus and finger events injected
+ * Real input for the math production-entry tests on MainActivity: stylus and finger events injected
  * through the system, taps at a node's on-screen position, and text committed through the focused
  * view's input connection the way a soft keyboard commits it.
  *
@@ -153,7 +153,7 @@ class MathE2eDriver(
 
     /**
      * Taps a button while the keyboard stays shown, as a user would; fails when the keyboard covers
-     * the button even after its panel is scrolled (C4-3).
+     * the button even after its panel is scrolled.
      */
     fun clickTextWithKeyboardShown(id: Int) {
         check(imeVisible() || keypadVisible()) { "the keyboard is not shown" }
@@ -179,12 +179,12 @@ class MathE2eDriver(
     /** Focuses a field with a real tap, then replaces its text through the input connection. */
     fun type(field: Int, text: String) = type(label(field), text)
 
-    /** [type] for a field whose label is formatted text (e.g. P7-B4's "t to"). */
+    /** [type] for a field whose label is formatted text (e.g. a curve range's "t to"). */
     fun type(fieldLabel: String, text: String) {
         tapNode(compose.onNodeWithText(fieldLabel).scrolledIntoView())
         compose.waitForIdle()
         // A field in a dialog has its own window: the activity's decor view holds no focus then.
-        // P7-D2: a math field on the math page has no input connection (it is typed with the math keypad);
+        // A math field on the math page has no input connection (it is typed with the math keypad);
         // like a field in a dialog's window, its whole text is set through its semantics.
         var textInput = false
         instrumentation.runOnMainSync {
@@ -230,7 +230,7 @@ class MathE2eDriver(
         return visible
     }
 
-    /** P7-D2: the math keypad of a focused math field (it replaces the system keyboard on the math page). */
+    /** The math keypad of a focused math field (it replaces the system keyboard on the math page). */
     fun keypadVisible() = compose.onAllNodesWithTag("math_keypad").fetchSemanticsNodes().isNotEmpty()
 
     fun waitKeyboardClosed() = compose.waitUntil(5_000) { !imeVisible() && !keypadVisible() }
@@ -341,7 +341,7 @@ class MathE2eDriver(
             ?: shown.maxByOrNull { it.width.toLong() * it.height }) ?: error("no math overlay shown")
     }
 
-    /** P6-3: the plugin's conditions and holes for [widget]'s function on the shown math page. */
+    /** The plugin's conditions and holes for [widget]'s function on the shown math page. */
     internal fun functionAnalysis(widget: MathWidget): com.lavacrafter.notes.math.compute.MathFunctionAnalysis? {
         var result: com.lavacrafter.notes.math.compute.MathFunctionAnalysis? = null
         instrumentation.runOnMainSync {
@@ -378,7 +378,7 @@ class MathE2eDriver(
     }
 
     /** The hole coordinates the math page previews under a hovering pen, if any. */
-    /** P7-D3: the equation labels the shown math overlay drew last, and whether each was typeset. */
+    /** The equation labels the shown math overlay drew last, and whether each was typeset. */
     fun equationLabels(): List<Pair<String, Boolean>> {
         var result: List<Pair<String, Boolean>> = emptyList()
         instrumentation.runOnMainSync { result = mathOverlay().drawnEquationLabels }
@@ -475,7 +475,7 @@ class MathE2eDriver(
         } finally { screen.recycle() }
     }
 
-    /** P8-4: the labels every shown math overlay drew in its last frame, with their boxes on screen. */
+    /** The labels every shown math overlay drew in its last frame, with their boxes on screen. */
     fun drawnLabelBoxesOnScreen(): List<Pair<String, RectF>> {
         var result = emptyList<Pair<String, RectF>>()
         instrumentation.runOnMainSync {

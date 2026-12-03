@@ -22,7 +22,7 @@ internal data class MathFunctionCondition(val relation: MathConditionRelation, v
 internal data class MathFunctionHole(val axis: MathValueNode, val value: MathValueNode, val axisApproximate: Double, val valueApproximate: Double)
 
 /**
- * P6-3: the plugin's real-domain analysis of one function input (math2/6). Derived from the raw
+ * The plugin's real-domain analysis of one function input (math2/6). Derived from the raw
  * input only, kept in memory, never saved; [complete] is false when some restriction was not found.
  */
 internal data class MathFunctionAnalysis(

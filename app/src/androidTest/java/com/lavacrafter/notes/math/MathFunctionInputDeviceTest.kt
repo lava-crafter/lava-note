@@ -77,7 +77,7 @@ class MathFunctionInputDeviceTest {
             MathFunctionSettingsDialog(true, widget, onPreviewChange = { preview = it }, onDismiss = {}, onDelete = {}, onConfirm = { committed = it })
         } }
         compose.onNodeWithText(label(R.string.math_latex_equation)).performTextReplacement("x+y+z")
-        // The reason, not just "unsupported" (user feedback).
+        // The reason, not just "unsupported".
         val reason = context.getString(R.string.math_reason_unknown_letters, "z")
         compose.waitUntil(20_000) { runCatching { compose.onNodeWithText(reason).assertExists(); true }.getOrDefault(false) }
         compose.onNodeWithText(label(R.string.math_confirm_changes)).assertIsNotEnabled()

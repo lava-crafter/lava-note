@@ -14,7 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * C3-5: high-frequency editing on the production entry. Twenty inputs are committed into the point
+ * High-frequency editing on the production entry. Twenty inputs are committed into the point
  * form and into the workspace function form one after another without waiting for results; what is
  * confirmed and saved is the last input with its own exact value, never an earlier (late) result.
  */
@@ -46,7 +46,7 @@ class MainActivityMathHighFrequencyE2eTest {
     }
 
     @Test fun aBurstOfFunctionInputsPlacesOnlyTheLastFunction() = with(driver) {
-        // P7-B1: functions are entered in the math workspace (the note page has no math editor).
+        // Functions are entered in the math workspace (the note page has no math editor).
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, "MATH-C3-BURST-02")
         val noteId = fixture.seedNote(TestRun.runId, "MATH-C3-BURST-02", "Math burst function")

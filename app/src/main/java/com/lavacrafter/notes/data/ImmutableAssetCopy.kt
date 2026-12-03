@@ -77,7 +77,7 @@ internal object AssetDiagnostics {
 
     /**
      * Per file, debug builds only: a large copy would flood the log. Every build records the
-     * fallbacks of a whole operation through [linkSummary] (D6).
+     * fallbacks of a whole operation through [linkSummary].
      */
     fun copy(mode: AssetCopyMode, target: File, fallback: Throwable?) {
         if (!BuildConfig.DEBUG) return
@@ -96,7 +96,7 @@ internal object AssetDiagnostics {
     /**
      * One line per note copy or capture. A hard link that fell back to a copy (another file
      * system, a link limit) costs space and time without failing, so it is logged in release
-     * builds too (D6); [firstFallback] is the first such path below the note directory.
+     * builds too; [firstFallback] is the first such path below the note directory.
      */
     fun linkSummary(
         operation: String,
@@ -138,7 +138,7 @@ internal object AssetDiagnostics {
 
     /**
      * One line per branch whose two stores disagree on which assets they reference, in every
-     * build: until PR11 this is evidence about the page store, and the GC keeps both sides' assets.
+     * build: while the legacy files are still kept this is evidence about the page store, and the GC keeps both sides' assets.
      */
     fun gcSourceDivergence(noteId: Long, branchId: String, legacy: BranchReferences, pageStore: BranchReferences) {
         val legacyPaths = legacy.pdf.keys.map { "pdf/$it" } + legacy.images.keys.map { "images/$it" }

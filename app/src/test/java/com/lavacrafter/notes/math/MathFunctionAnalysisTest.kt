@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** P6-3: function conditions and removable holes from the plugin, as the host keeps and draws them. */
+/** Function conditions and removable holes from the plugin, as the host keeps and draws them. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,7 +55,7 @@ class MathFunctionAnalysisTest {
         assertNotNull(without.geometryFor(first, first.geoObjects.single() as GeoObject.FunctionGraph))
     }
 
-    /** P6-4: analyses (exact lane) run beside the sampling (graph lane), so a cold page does not wait for them in turn. */
+    /** Analyses (exact lane) run beside the sampling (graph lane), so a cold page does not wait for them in turn. */
     @Test fun analysesDoNotHoldBackTheNextFunctionsGeometry() = runBlocking {
         val evaluated = mutableListOf<String>()
         val allSampled = kotlinx.coroutines.CompletableDeferred<Unit>()

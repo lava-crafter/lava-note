@@ -7,7 +7,7 @@ import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.manager.Stroke
 
 /**
- * The undo entry of one eraser gesture (Phase 8C record §3.6) and the hits not yet merged into it (Phase 10 W5).
+ * The undo entry of one eraser gesture and the hits not yet merged into it.
  * Once the first hit has pushed [action], the fields are read and written under [state]'s mutation lock.
  */
 internal class EraseGestureUndo {

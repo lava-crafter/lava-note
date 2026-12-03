@@ -29,7 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * #141 PR8: a page's native ink is built after the note lock is released. The build is held at
+ * A page's native ink is built after the note lock is released. The build is held at
  * its start ([NativeConstructionDiagnosticSink.pageStarted]); a write to the same note must still
  * get the lock.
  */
@@ -146,7 +146,5 @@ class NativeBuildLockTest {
             lastCancelled = cancelled
         }
 
-        override fun rendererCreated(kind: String): Long = 0L
-        override fun rendererClosed(ticket: Long) = Unit
     }
 }

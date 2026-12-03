@@ -6,7 +6,7 @@ package com.lavacrafter.notes.data
 import android.net.Uri
 import kotlinx.coroutines.runBlocking
 
-/** Device tests seed notes from plain test methods; [PdfImportService.import] is suspend since #141 PR7. */
+/** Device tests seed notes from plain test methods; [PdfImportService.import] is suspend. */
 internal fun PdfImportService.importBlocking(
     noteId: Long,
     branchId: String,

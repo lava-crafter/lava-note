@@ -48,7 +48,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     val imageObjects: MutableList<ImageObjectData> = sceneRevisionStateListOf(::bumpSceneContentRevision)
     /**
      * The note's image ID counter when this document loaded, then moved past every ID handed out
-     * here (#141 PR6). [imageObjects] holds only ready pages, so its maximum alone can repeat an
+     * here. [imageObjects] holds only ready pages, so its maximum alone can repeat an
      * image ID on a page that is not loaded, or one an undo can still restore.
      */
     var imageObjectIdFloor: Long = 0L
@@ -82,7 +82,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     private val loadedPageIds = linkedSetOf<Long>()
 
     /**
-     * Pages the document session could not load (#141 A3). Panes draw a placeholder over them and
+     * Pages the document session could not load. Panes draw a placeholder over them and
      * refuse input on them, so nothing is written to a page whose stored content is not shown.
      */
     var failedPageIds by mutableStateOf<Set<Long>>(emptySet())
@@ -102,7 +102,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         lastMaterializedSnapshots = emptyList()
     }
 
-    /** [source]/[detail] are measurement evidence only (Phase 6 §90), recorded while a trace is armed. */
+    /** [source]/[detail] are measurement evidence only, recorded while a trace is armed. */
     fun bumpLayoutRevision(source: String = "external", detail: Map<String, Any?>? = null) {
         layoutRevision += 1
         bumpSceneContentRevision()
@@ -151,7 +151,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     /**
-     * P5: a page operation's result, applied without reloading the note. [pages] is the new page
+     * A page operation's result, applied without reloading the note. [pages] is the new page
      * list; [removedPageId] is a page that left it, whose content goes too. Content that stays is
      * moved to its page's new index, as the page store's reads would deliver it, because the scene
      * places ink, images and math by index. Pages that are new or not loaded come through the
@@ -298,7 +298,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
      * pool only holds what the previous load built, not what was moved, resized or written since. Their stored
      * content equals the live strokes, so keep the live instances. Otherwise replacing them changes the content
      * revision and the strokes' identities, and history evicts every HIGH tile of those pages for an unchanged
-     * document (#164: a few seconds after a lasso edit).
+     * document (a few seconds after a lasso edit).
      */
     private fun withLiveStrokeInstances(loaded: List<Stroke>): List<Stroke> {
         val live = synchronized(drawingData.lock) {
@@ -322,7 +322,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
     /**
-     * The session could not read its manifest (#141 A3). None of the visible [pageIds] that is not
+     * The session could not read its manifest. None of the visible [pageIds] that is not
      * loaded yet can be read: they get the placeholder like Failed pages. No page can be saved
      * either, so loaded ones keep their content but refuse input too. Both last until a demand
      * succeeds again and [applyMaterialization] replaces them.
@@ -465,7 +465,7 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     /**
-     * Review H4: the stored math of [refreshedPages] (a math page saved in another pane changed their embeds),
+     * The stored math of [refreshedPages] (a math page saved in another pane changed their embeds),
      * except pages whose math this pane has changed and not saved yet: those keep their widgets, so an edit in
      * progress is neither reverted on screen nor saved back reverted.
      */

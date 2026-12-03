@@ -128,7 +128,7 @@ internal object HistorySceneSnapshotFactory {
             !samePageGeometry(previous, pageGeometry)
         ) return null
         // A hidden-set change has no journal entry; it is accepted only as declared, from exactly the previous
-        // scene's hidden IDs to this identity's (#164).
+        // scene's hidden IDs to this identity's.
         val hiddenChanged = previous.identity.hiddenStrokeIds != identity.hiddenStrokeIds
         val hiddenChange = mutation.hiddenChange
         if (if (hiddenChange == null) hiddenChanged
@@ -211,7 +211,7 @@ internal object HistorySceneSnapshotFactory {
             pendingRemovals += PendingRemoval(pagePosition, located?.first ?: -1, snapshot)
         }
 
-        // Hidden-set change (#164): newly hidden strokes leave the scene, newly shown ones re-enter it at their own
+        // Hidden-set change: newly hidden strokes leave the scene, newly shown ones re-enter it at their own
         // history order. Strokes this step's journal already removed or added are handled above.
         val pendingInsertions = ArrayList<PendingAddition>()
         if (hiddenChanged) {

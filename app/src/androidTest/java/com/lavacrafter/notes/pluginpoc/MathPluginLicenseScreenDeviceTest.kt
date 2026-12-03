@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P8-2: the installed math plugin's own screen states its license (GPL-3.0, Symja LGPL-3.0), the
+ * The installed math plugin's own screen states its license (GPL-3.0, Symja LGPL-3.0), the
  * source repositories and the exact commits the build came from, and opens the third-party notices
  * it ships.
  */

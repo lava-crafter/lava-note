@@ -27,7 +27,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Issue #129 at the UI level: import a multi-page PDF, duplicate one of its pages (data layer, as
+ * Duplicating a PDF page, at the UI level: import a multi-page PDF, duplicate one of its pages (data layer, as
  * the page menu does), then open the note in the real canvas. A crash on open kills the
  * instrumentation process, which fails the run. The crash needs the duplicated pages in the
  * viewport together (PdfTileDemand rejected the shared raster key twice), so every case keeps

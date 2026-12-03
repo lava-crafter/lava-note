@@ -37,7 +37,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * R2-3: the six exact examples from the real creation form, through the real math page (which
+ * The six exact examples from the real creation form, through the real math page (which
  * computes exact values in the plugin and saves them), a fresh reopen, and an embed exported as
  * cold preview PNG and PDF with always-on labels. Approximate and rejected inputs are checked too.
  */

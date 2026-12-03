@@ -29,7 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Phase 10 item 2 (#113): after hover, lasso, eraser or two-finger-only use, fingers must
+ * After hover, lasso, eraser or two-finger-only use, fingers must
  * still navigate. Each case ends with a finger gesture that must move the viewport.
  */
 @LargeTest

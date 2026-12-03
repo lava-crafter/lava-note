@@ -123,7 +123,7 @@ internal class NotePageService(
         previous: List<ImageObjectData>? = null,
     ) {
         val before = previous ?: runCatching { imageBranchStore.readImageObjects(noteId, branchId) }.getOrNull()
-        // Moving, resizing or cropping keeps every source path (I6); only a path that disappears can free an asset.
+        // Moving, resizing or cropping keeps every source path; only a path that disappears can free an asset.
         if (before == null || assetPathsDropped(before.map { it.sourcePath }, imageObjects.map { it.sourcePath })) {
             markAssetGcPending(noteId)
         }

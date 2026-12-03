@@ -83,7 +83,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONObject
 
 /**
- * Phase 5.0 profile driver. Unlike the retained Phase 4 micro workload, every scenario below is
+ * Canvas profile driver. Unlike the micro workload in ProfilePerformanceActivity, every scenario below is
  * hosted by WorkspaceRoute -> CanvasScreen -> CanvasPersistentLayerHost and uses production data,
  * document sessions, input routing, render coordinators, and lifecycle callbacks.
  */
@@ -217,8 +217,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             }
         }
 
-        // Phase 9 isolated tiles-only arm (record §7 stage A): set once, before any note opens.
-        // Phase 9 deleted the canvas PDF BASE; the old measurement switch has nothing left to turn off.
+        // The canvas has no whole-page PDF BASE any more, so a run that asks to switch it off is refused.
         require(!intent.hasExtra("pdfBaseDisabled")) { "pdfBaseDisabled: the canvas PDF BASE no longer exists" }
         event("pdf-base-mode", mapOf("pdfBaseMode" to PDF_BASE_MODE))
 
@@ -647,7 +646,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 requestedScale = if (trajectory == "pinch-6.75-to10") 10.0 else 1.0)
             workload["sampleIndex"] = sampleIndex
             if (coldRaster) {
-                // Phase 9 record §10.5 option A (user decision 2026-11-09): press only after the cleared current
+                // Press only after the cleared current
                 // view has been redrawn complete, as a touch after returning to the foreground does. The refill
                 // itself is not navigation; what stays cold is everything outside the current view.
                 val (cleared, clearedAt) = withContext(Dispatchers.Main) {
@@ -718,11 +717,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) { session.inputStateSnapshot()["selectedToolType"] == ToolType.ERASER.name }
         }
         val target = withContext(Dispatchers.Main) { session.eraseTargetInWindow() }
-        val beforeRevision = withContext(Dispatchers.Main) { session.contentRevision() }
-        val editStarted = System.nanoTime()
-        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.let {
-            it.targetNoteId = session.noteId; it.targetStrokeId = target?.strokeId
-        } }
         val edit = when {
             !toolReady -> mapOf("inputAccepted" to false, "failureReason" to "eraser-tool-not-ready")
             target == null -> mapOf("inputAccepted" to false, "failureReason" to "no-visible-erase-target")
@@ -730,9 +724,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         val afterCount = session.strokeCountOnMain()
         val removed = target != null && withContext(Dispatchers.Main) { !session.hasStroke(target.strokeId) }
-        withContext(Dispatchers.Main) { CanvasPerformanceMetrics.editFrames?.edit(
-            com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Edit(session.noteId, session.branchId(),
-                beforeRevision, session.contentRevision(), editStarted, System.nanoTime(), removed, target?.strokeId)) }
         withContext(Dispatchers.Main) { session.selectTool(ToolType.PEN) }
         return profileEditThenNavigation(edit + mapOf("targetStrokeId" to target?.strokeId,
             "targetPageId" to target?.pageId, "targetRemoved" to removed),
@@ -1038,7 +1029,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     eraser = erase,
                 )
                 try {
-                    // Phase 8B first-edit response starts at the dispatch of the event that removed ink
+                    // The first-edit response starts at the dispatch of the event that removed ink
                     // (recorder clock, like first input's deliveredAtElapsedNanos).
                     val dispatchedAt = SystemClock.elapsedRealtimeNanos()
                     val handled = dispatchHarnessTouchEvent(event)
@@ -1311,7 +1302,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 val count = when (inkKind) {
                     "dense" -> 10_000
                     "distributed" -> 12_000
-                    "dense-pages" -> DENSE_PAGES_STROKES_PER_PAGE * pages.size
                     else -> 1_001
                 }
                 val strokes = ProfileJointFixtureContent.strokes(count, pages, inkKind)
@@ -1326,7 +1316,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         }
         val jointNotes = listOf("fine" to "dense", "vector" to "long", "scan" to "distributed", "mixed" to "overlap", "fine" to "large-delete")
             .map { (pdfKind, inkKind) -> createJointNote(pdfKind, inkKind) }
-        // Created after the others and only when asked, so every other fixture keeps its note ID.
         return Fixtures(
             strokeNotes = strokeNotes,
             pdfNotes = pdfNotes,
@@ -1526,7 +1515,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     }
 
     private companion object {
-        /** Workload field kept so judges can tell builds apart; "enabled"/"disabled-for-measurement" were Phase 9 stage B. */
+        /** Workload field kept so judges can tell builds apart; older builds reported "enabled"/"disabled-for-measurement". */
         const val PDF_BASE_MODE = "deleted"
         const val EXTRA_RUN_ID = "runId"
         const val EXTRA_ITERATION = "iteration"
@@ -1537,9 +1526,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val PDF_PAGE_COUNTS = intArrayOf(100, 300, 1_000)
         const val APPEND_STROKE_COUNT = 12
         const val STROKES_PER_PAGE = 500
-        // Phase 7 §17.2 R2: dense ink on every page of the 24-page joint PDF.
-        const val DENSE_PAGES_STROKES_PER_PAGE = 2_500
-        /** Phase 9 §10.5 option A: bound on waiting for the cleared current view before a cold input; recorded, not forced. */
+        /** Bound on waiting for the cleared current view before a cold input; recorded, not forced. */
         const val COLD_INPUT_REFILL_TIMEOUT_MS = 5_000L
         const val CANVAS_READY_TIMEOUT_MS = 45_000L
         const val STROKE_COMMIT_TIMEOUT_MS = 15_000L

@@ -52,6 +52,7 @@ internal class CanvasPersistenceController(
     private val completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    // Test seam: tests count failures here. The app only logs them.
     private val onPersistenceFailure: () -> Unit = {},
 ) {
     val pendingOperationCount = AtomicInteger(0)
@@ -449,7 +450,7 @@ internal class CanvasPersistenceController(
         const val AUTO_COMPACT_THRESHOLD = 200
         // Safety net only; idle compaction stays primary. A bound crossed by an edit burst tends to
         // compact near the session's end, so it sits far above normal per-session volume while
-        // keeping one replay well below the 64K-operation journal that took 2.3s (Phase 6 §121).
+        // keeping one replay well below the 64K-operation journal that took 2.3s.
         const val HARD_COMPACT_THRESHOLD = 10_000
         const val NO_PENDING_ACTIVITY_UPTIME_MS = -1L
     }

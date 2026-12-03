@@ -76,7 +76,7 @@ class NotePreviewGeneratorTest {
         assertEquals(0, painter.callCount)
     }
 
-    /** #141 PR8: rendering writes nothing; publishing writes the PNG, or deletes for Empty. */
+    /** Rendering writes nothing; publishing writes the PNG, or deletes for Empty. */
     @Test
     fun renderWritesNothingAndPublishWritesOrDeletesThePreview() = runBlocking {
         val noteId = 130L
@@ -94,7 +94,7 @@ class NotePreviewGeneratorTest {
         assertEquals(NotePreviewGenerationResult.Failed(failure), generator.publish(noteId, NotePreviewRender.Failed(failure)))
     }
 
-    /** #141 PR8: a render told it was overtaken stops before preparing functions or drawing. */
+    /** A render told it was overtaken stops before preparing functions or drawing. */
     @Test
     fun anOvertakenRenderStopsBeforeDrawing() = runBlocking {
         var prepared = 0

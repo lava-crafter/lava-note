@@ -43,7 +43,7 @@ class BranchPageContentStore(
     }
 
     /**
-     * [loadPageContents] when it writes nothing (#141 PR8); null when it would write: the page
+     * [loadPageContents] when it writes nothing; null when it would write: the page
      * counter is missing or behind the stored pages, or a page needs a new ID. Unreadable page
      * contents also give null, so the caller's [loadPageContents] reports them.
      */

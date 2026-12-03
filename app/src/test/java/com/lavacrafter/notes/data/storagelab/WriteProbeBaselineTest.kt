@@ -18,8 +18,7 @@ import org.robolectric.annotation.Config
 
 /**
  * Deterministic write accounting per operation (files, bytes, fsyncs, and whether pages the
- * operation does not touch get rewritten). Numbers go to stdout as `BASELINE ...` lines, which
- * docs/storage-pr1-baseline.md copies.
+ * operation does not touch get rewritten). Numbers go to stdout as `BASELINE ...` lines.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -71,7 +70,7 @@ class WriteProbeBaselineTest {
         println("BASELINE stroke-batch pages=8: $stats")
         val others = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         assertEquals("a stroke batch must not touch other pages' shards", 0, others)
-        // Plan section 6 after PR2: sync marker, legacy log, staged tx, page log, committed tx, manifest.
+        // Sync marker, legacy log, staged tx, page log, committed tx, manifest.
         assertEquals(6, stats.fsyncs)
     }
 

@@ -121,9 +121,9 @@ class PageIndexedStrokeList(
      * journal entry carrying all tokens, one version step and one [onChanged]. Returns the removed strokes in list
      * order.
      *
-     * Phase 8C: the list and every bucket are sorted by stroke order (see [ordersArePositional]), so each removed
-     * stroke is found by binary search on its order and each list is compacted once, instead of testing every
-     * element of the document against [ids] (Phase 8B C3b did one such pass per index).
+     * The list and every bucket are sorted by stroke order (see [ordersArePositional]), so each removed stroke is
+     * found by binary search on its order and each list is compacted once, instead of testing every element of the
+     * document against [ids].
      */
     fun removeAllById(ids: Set<Int>): List<Stroke> {
         if (ids.isEmpty()) return emptyList()
@@ -429,8 +429,8 @@ class PageIndexedStrokeList(
      *
      * A cell holds every stroke that touches it, thousands on a dense page, while the eraser square touches a few.
      * Indexed strokes whose own bounds miss [queryRect] (compared in the bucket's space, inclusive edges) are skipped
-     * before de-duplication and sorting, so the result stays the same superset at a fraction of the cost (Phase 8C
-     * record §7.4, direction ③b). Strokes without finite [Stroke.bounds] are kept as before.
+     * before de-duplication and sorting, so the result stays the same superset at a fraction of the cost.
+     * Strokes without finite [Stroke.bounds] are kept as before.
      */
     fun strokesNear(pageIndex: Int, queryRect: RectF, pageRect: RectF?): List<Stroke> {
         val pageStrokes = strokesByPage[pageIndex] ?: return emptyList()

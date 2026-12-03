@@ -93,7 +93,7 @@ internal fun MathNumericSupportingText(text: String, numbers: MathNumericInputs,
     }
 }
 
-/** P6-3: "Domain: x ≠ 1" and "Holes: (1, 2)" for the saved function. */
+/** "Domain: x ≠ 1" and "Holes: (1, 2)" for the saved function. */
 @Composable
 internal fun MathFunctionAnalysisText(analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis, xOfY: Boolean) {
     val conditions = analysis.conditionsText()
@@ -110,7 +110,7 @@ internal fun MathFunctionAnalysisText(analysis: com.lavacrafter.notes.math.compu
     }
 }
 
-/** P7-B4: a parametric (t) or polar (θ) curve's range: two number fields read by the plugin. */
+/** A parametric (t) or polar (θ) curve's range: two number fields read by the plugin. */
 @Composable
 internal fun MathCurveRangeFields(kind: MathCurveKind, start: String, end: String, numbers: MathNumericInputs,
     onStart: (String) -> Unit, onEnd: (String) -> Unit) {
@@ -154,12 +154,12 @@ internal fun MathFunctionSupportingText(input: MathFunctionInput) {
 }
 
 /**
- * A new function's variable: not typed by the user (user feedback). The plugin reads y = f(x) and, from
+ * A new function's variable: not typed by the user. The plugin reads y = f(x) and, from
  * the text, x = f(y); an existing function keeps the variable it was saved with.
  */
 internal const val FUNCTION_VARIABLE = "x"
 
-/** Why the function text cannot be drawn (user feedback: a reason, not just "unsupported"). */
+/** Why the function text cannot be drawn (a reason, not just "unsupported"). */
 @Composable
 internal fun mathFunctionProblemText(text: String): String = when (val problem = com.lavacrafter.notes.math.input.MathFunctionProblem.of(text)) {
     com.lavacrafter.notes.math.input.MathFunctionProblem.Missing -> stringResource(R.string.math_reason_missing)
@@ -219,7 +219,7 @@ data class MathEditorDraft(
     val gridVisible: Boolean,
     val axisVisible: Boolean,
     val colorArgb: Int = android.graphics.Color.BLACK,
-    /** P7-B4: a parametric or polar curve's parameter range as typed. */
+    /** A parametric or polar curve's parameter range as typed. */
     val curveStart: String = DefaultCurveStart.raw,
     val curveEnd: String = DefaultCurveEnd.raw,
 ) {
@@ -498,7 +498,7 @@ fun MathEditorDialog(
         CURVE_END_FIELD to curveEnd,
     ).filterKeys { it in numericFieldNames(operation, pointMode, lineMode, circleMode, curveRanged) }
     val numbers = rememberMathNumericInputs(activeTexts().values, nativeNumericProjections(activeTexts(), request.scalarProjections()))
-    // P7-B4: the curve's range, read by the plugin like any other number field.
+    // The curve's range, read by the plugin like any other number field.
     val curveRange = if (!curveRanged) null else numbers.scalar(curveStart)?.doubleValue?.let { start ->
         numbers.scalar(curveEnd)?.doubleValue?.takeIf { validCurveRange(start, it) }?.let { start to it } }
 
@@ -1324,7 +1324,7 @@ data class MathFunctionSettingsDraft(
     val variableText: String,
     val displayMode: MathMeasurementDisplayMode,
     val colorArgb: Int = android.graphics.Color.BLACK,
-    /** P7-B4: a parametric or polar curve's range as typed. */
+    /** A parametric or polar curve's range as typed. */
     val curveStart: String = DefaultCurveStart.raw,
     val curveEnd: String = DefaultCurveEnd.raw,
 ) {
@@ -1348,7 +1348,7 @@ data class MathFunctionSettingsDraft(
 internal fun MathFunctionSettingsDialog(
     visible: Boolean,
     widget: MathWidget?,
-    /** P6-3: conditions and holes of the saved function, when the plugin offers them. */
+    /** Conditions and holes of the saved function, when the plugin offers them. */
     analysis: com.lavacrafter.notes.math.compute.MathFunctionAnalysis? = null,
     onPreviewChange: (MathWidget?) -> Unit,
     onDraftChange: (MathWidget?) -> Unit = {},
@@ -1359,13 +1359,13 @@ internal fun MathFunctionSettingsDialog(
     retainedDraft: MathFunctionSettingsDraft? = null,
     onDraftStateChange: (MathFunctionSettingsDraft?) -> Unit = {},
     colorPresets: List<Int> = QuickColorSettingsSnapshot.DefaultPenColors,
-    /** P7-C2: creates the derivative of the saved function (null hides the action). */
+    /** Creates the derivative of the saved function (null hides the action). */
     onDerivative: (() -> Unit)? = null,
     /** Why the last derivative could not be created, if it could not. */
     derivativeMessage: String? = null,
-    /** P7-C2: for a derivative, the name of the function it follows (its text is not edited). */
+    /** For a derivative, the name of the function it follows (its text is not edited). */
     derivativeOf: String? = null,
-    /** P7-C2: draws the tangent to the saved function at the typed position (null hides the action). */
+    /** Draws the tangent to the saved function at the typed position (null hides the action). */
     onTangent: ((MathScalarInput) -> Unit)? = null,
     /** Why the last tangent could not be drawn, if it could not. */
     tangentMessage: String? = null,
@@ -1404,7 +1404,7 @@ internal fun MathFunctionSettingsDialog(
         }
     }
 
-    // P7-C2: where to draw a tangent, read by the plugin like any typed number (1/3 stays exact).
+    // Where to draw a tangent, read by the plugin like any typed number (1/3 stays exact).
     var tangentAt by remember(widget.id) { mutableStateOf("") }
     val tangentNumbers = rememberMathNumericInputs(if (graph != null && onTangent != null) listOf(tangentAt) else emptyList())
     val tangentInput = tangentAt.takeIf { it.isNotBlank() }?.let { tangentNumbers.source(it) }?.takeIf { it.projection.isFinite() }
@@ -1414,7 +1414,7 @@ internal fun MathFunctionSettingsDialog(
         ParsedGraphInput(graph.expression, graph.variableName, graph.orientation) else null
     val knownCurve = savedCurve?.kind?.takeIf { expressionText == sourceDraft.expressionText }
     val functionInput = rememberMathFunctionInput(expressionText, variableText.ifBlank { "x" }, knownGraph, knownCurve)
-    // P7-B4: a parametric or polar curve's range, read by the plugin (the saved values are known).
+    // A parametric or polar curve's range, read by the plugin (the saved values are known).
     val curveKind = functionInput.curveFor(expressionText)
     val curveRanged = curveKind == MathCurveKind.PARAMETRIC || curveKind == MathCurveKind.POLAR
     val savedRange = listOfNotNull(savedCurve?.parameterStart, savedCurve?.parameterEnd, DefaultCurveStart, DefaultCurveEnd)

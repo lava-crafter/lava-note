@@ -43,7 +43,7 @@ internal fun GeoObject.LineSegment.labelLength(): Double {
 
 internal fun GeoObject.Circle.labelRadius(): Double = radius
 
-/** A line's label value: its length, or for a tangent to a function (P7-C2) its slope "k=…". */
+/** A line's label value: its length, or for a tangent to a function its slope "k=…". */
 internal fun GeoObject.LineSegment.lineLabelValue(decimalPlaces: Int): String {
     val slope = if (isFunctionTangent) functionTangentSlope() else null
     return if (slope != null) "k=${fieldLabelText(FUNCTION_TANGENT_SLOPE_KEY, slope, decimalPlaces)}"
@@ -118,7 +118,7 @@ internal fun visibleCircleLabelAnchor(circle: GeoObject.Circle, visibleContentRe
 
 /** The content-space part of [visibleDocumentRect] where this widget's labels may be anchored. */
 internal fun MathWidget.visibleLabelContentRect(visibleDocumentRect: RectF): RectF? {
-    // P8-4: an embed's labels belong inside the embed, even when its curves may be drawn beyond it.
+    // An embed's labels belong inside the embed, even when its curves may be drawn beyond it.
     val renderOutsideBounds = rendersFunctionOutsideBounds() && !isEmbedWidget()
     val labelDocumentRect = if (renderOutsideBounds) {
         visibleDocumentRect
@@ -206,9 +206,9 @@ class MathOverlayView @JvmOverloads constructor(
     private data class ScreenPointCoordinateLabel(
         val screenPoint: Offset,
         val text: String,
-        /** P7-D3: an equation, drawn typeset when the formula model can show it. */
+        /** An equation, drawn typeset when the formula model can show it. */
         val equation: Boolean = false,
-        /** P8-4: the screen area the label stays in (an embed's frame); null: the whole view. */
+        /** The screen area the label stays in (an embed's frame); null: the whole view. */
         val area: RectF? = null,
     )
 
@@ -385,7 +385,7 @@ class MathOverlayView @JvmOverloads constructor(
         return false
     }
 
-    /** P6-3: a removable hole under a hovering pen: its document position and exact coordinates. */
+    /** A removable hole under a hovering pen: its document position and exact coordinates. */
     var hoveredHole: Pair<Offset, String>? = null
         set(value) { if (field != value) { field = value; postInvalidate() } }
 
@@ -475,7 +475,7 @@ class MathOverlayView @JvmOverloads constructor(
             collectScreenCircleRadiusLabels(widget, visibleDocumentRect, outLabels)
             collectScreenFunctionEquationLabels(widget, visibleDocumentRect, outLabels)
         }
-        // P8-4: an embed's labels stay inside its frame on screen (they were kept only inside the view and
+        // An embed's labels stay inside its frame on screen (they were kept only inside the view and
         // spilled over the note around the embed).
         if (widget.isEmbedWidget() && outLabels.size > first) {
             val area = embedScreenArea(widget)
@@ -663,7 +663,7 @@ class MathOverlayView @JvmOverloads constructor(
     }
 
     /**
-     * P7-D3: an equation label typeset with the math field's layout, scaled down (to 60%) to fit the
+     * An equation label typeset with the math field's layout, scaled down (to 60%) to fit the
      * view; false when it cannot be shown that way and is drawn as text instead.
      */
     private fun drawFormulaLabel(canvas: Canvas, label: ScreenPointCoordinateLabel, area: RectF, density: Float, offsetX: Float, offsetY: Float, minMargin: Float): Boolean {

@@ -32,7 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * P7-C2: tangents to functions at a typed position (exact slope from the plugin, else a checked
+ * Tangents to functions at a typed position (exact slope from the plugin, else a checked
  * numeric slope) and derivative functions that follow their source.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -221,7 +221,7 @@ class MathFunctionTangentTest {
         assertTrue(old.derivativesUnavailable)
     }
 
-    /** Review H3: after the plugin is bound again (e.g. updated), what an older one lacked is asked again. */
+    /** After the plugin is bound again (e.g. updated), what an older one lacked is asked again. */
     @Test fun anUpdatedPluginIsAskedAgainForWhatTheOldOneLacked() = runBlocking<Unit> {
         val derivative = MathSolveProblem(MathSolveKind.DERIVATIVE, "y=x^2", "x", Double.NaN, Double.NaN, listOf(1.0), positionInputs = listOf("1"))
         var epoch = 1L

@@ -43,7 +43,7 @@ fun MathFormulaLayout.draw(canvas: Canvas, x: Float, baseline: Float, metrics: P
             canvas.drawPath(path, paint)
         }
         is MathDrawOp.Placeholder -> {
-            // P8-4: an empty slot is a translucent shade (not an outline); its alpha comes with the colour.
+            // An empty slot is a translucent shade (not an outline); its alpha comes with the colour.
             paint.style = Paint.Style.FILL
             paint.color = placeholderColor
             val corner = (op.bottom - op.top) * .14f

@@ -46,7 +46,7 @@ internal fun newestPasteCandidate(candidates: Iterable<PasteCandidate>): PasteCa
     candidates.maxByOrNull(PasteCandidate::copiedAtMillis)
 
 /**
- * #157: a system clipboard image that is our own published snapshot is pasted as the app image
+ * A system clipboard image that is our own published snapshot is pasted as the app image
  * behind it (crop and source asset kept), with the publication time instead of the clip time.
  */
 internal fun choosePasteCandidate(
@@ -96,7 +96,7 @@ internal class CanvasClipboardReader(
 
     /**
      * The first readable image on the system clipboard. A URI for which [isOwnSnapshot] holds is
-     * taken without opening it: it is a file this app just wrote (#157).
+     * taken without opening it: it is a file this app just wrote.
      */
     fun currentSystemImage(isOwnSnapshot: (Uri) -> Boolean = { false }): PasteCandidate.SystemImage? {
         val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return null

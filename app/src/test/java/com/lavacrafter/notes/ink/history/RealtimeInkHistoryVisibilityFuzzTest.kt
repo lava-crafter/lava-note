@@ -32,7 +32,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.Random
 
 /**
- * Phase 10 W1 (record §4.5, §4.11): seeded random zoom / pan / write sequences against the real
+ * Seeded random zoom / pan / write sequences against the real
  * renderer. Invariant: once a stroke has been shown, every later frame that has it on screen
  * draws it, including frames rendered while the pen writes (deferCacheMisses). A stroke's first
  * frames are exempt: until history confirms it, the in-progress ink layer keeps showing it.
@@ -44,7 +44,7 @@ import java.util.Random
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RealtimeInkHistoryVisibilityFuzzTest {
-    /** W1: frames drawn while writing and settled frames never lose a stroke already shown. */
+    /** Frames drawn while writing and settled frames never lose a stroke already shown. */
     @Test
     fun everyOnScreenStrokeStaysVisibleAcrossRandomZoomPanAndWriting() {
         val failures = (1L..40L).mapNotNull { seed -> runSeed(seed, steps = 60, checkMotionFrames = false) }
@@ -52,8 +52,8 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * W1b (record §4.9): the first frame after a viewport jump that follows an unsettled burst can
-     * lose a recent stroke. Present on 1c0b7c6e as well; not part of the W1 fix. The jump is drawn
+     * The first frame after a viewport jump that follows an unsettled burst can
+     * lose a recent stroke. A known, separate case. The jump is drawn
      * as Settled with no raster ready, which the app does not do, so the harness may overstate it.
      */
     @Test
@@ -63,7 +63,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * W1 (record §4.11), fails on the renderer before 17b86bb7: after a zoom-out the finer tile from before it stays
+     * After a zoom-out the finer tile from before it stays
      * a fallback of the append transition. When the pen goes down, the current coarser tile also becomes a fallback,
      * and the older finer tile claimed its area first. The current tile still drew the rest of the viewport, so its
      * whole core was cut out of the append tail: strokes written after the old tile vanished inside it.
@@ -77,9 +77,9 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * W1 follow-up (record §4.11, T1): the finer tile from before a zoom-out is replaced once newer tiles at the
-     * target scale cover it, so the append transition ends when the view settles. Before T1 it stayed a fallback and
-     * every later stroke stayed in the append tail.
+     * The finer tile from before a zoom-out is replaced once newer tiles at the target scale cover it, so the append
+     * transition ends when the view settles. Otherwise it stays a fallback and every later stroke stays in the
+     * append tail.
      */
     @Test
     fun theAppendTransitionEndsAfterAZoomOutOnceTheViewSettles() {
@@ -93,7 +93,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * PR #162 review: W1 draws newer content first in removal transitions too, and T1 relaxed the replacement scale only
+     * Newer content is drawn first in removal transitions too, while the relaxed replacement scale is only
      * for append. An erase right after a zoom-out must still end its transition once the view settles.
      */
     @Test
@@ -114,7 +114,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         assertTrue(failure.orEmpty(), failure == null)
     }
 
-    /** Seed 40 under load (record §4.10): strokes not yet in any tile, then a pan, then the next stroke. */
+    /** Seed 40 under load: strokes not yet in any tile, then a pan, then the next stroke. */
     @Test
     fun strokesNotYetRasteredSurviveAPanAndTheNextStroke() {
         val variants = listOf(
@@ -127,7 +127,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * #164: lasso-selecting strokes and starting to move them hides them from history
+     * Lasso-selecting strokes and starting to move them hides them from history
      * (`hiddenStrokeIds`). The rest of the page was already on screen in HIGH tiles and must stay
      * there on the very next frame, while rasters are still busy; the hidden strokes must not be
      * drawn from those older tiles.
@@ -142,7 +142,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
-    /** #164, pen-up: the moved strokes are committed and shown again in the same step. */
+    /** Pen-up: the moved strokes are committed and shown again in the same step. */
     @Test
     fun committingALassoMoveKeepsTheRestOfThePageHigh() {
         val failure = runScript(listOf("hideAt:230,100", "settle", "block", "moveHidden:0,60", "expectNoDrop"))
@@ -150,7 +150,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
     }
 
     /**
-     * #164: a hidden-set change is a bounded repair like an erase, so it must end once the view settles, and
+     * A hidden-set change is a bounded repair like an erase, so it must end once the view settles, and
      * strokes moved away must not stay visible at their old place from older tiles (the frame check covers
      * this through `gone`). The second script commits while the hide transition is still open.
      */
@@ -230,7 +230,7 @@ class RealtimeInkHistoryVisibilityFuzzTest {
         var docY = 0f
         var generation = 1L
         var pendingScope: HistoryInvalidationScope? = null
-        // Lasso selection being moved (#164): history must not draw these.
+        // Lasso selection being moved: history must not draw these.
         var hidden = emptySet<Int>()
         // Where erased or moved strokes used to be: old tiles still contain them there.
         val gone = ArrayList<RectF>()
@@ -279,14 +279,14 @@ class RealtimeInkHistoryVisibilityFuzzTest {
             pendingScope = null
             frame.eraseColor(Color.WHITE)
             val canvas = Canvas(frame)
-            // The renderer calls the drawer with the canvas already in document space (record §4.10: the first
-            // version applied the viewport transform a second time, misplacing vector strokes after any pan or zoom).
+            // The renderer calls the drawer with the canvas already in document space (applying the
+            // viewport transform here a second time would misplace vector strokes after any pan or zoom).
             renderer.render(canvas, current) { ink -> rects[ink]?.let { r -> canvas.drawRect(r, black) } }
             var failure: String? = null
             data.strokes.toList().forEach { stroke ->
                 val r = stroke.bounds ?: return@forEach
                 // Sample along the whole stroke, not only its centre: on the device a stroke lost its part on one
-                // side of a tile edge (record §4.5 run 3).
+                // side of a tile edge.
                 val sy = ((r.centerY() - docY) * scale).toInt()
                 if (sy !in 2 until SCREEN_H - 2) return@forEach
                 val left = ((r.left - docX) * scale).toInt() + 2

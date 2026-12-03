@@ -24,7 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #157: our own clipboard snapshot pastes as the app image; a publish deletes every other top-level file in canvas_clipboard (subdirectories are kept). */
+/** Our own clipboard snapshot pastes as the app image; a publish deletes every other top-level file in canvas_clipboard (subdirectories are kept). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], shadows = [ClipboardFileProvider::class], instrumentedPackages = ["androidx.core.content"])
 class OwnSnapshotPasteTest {

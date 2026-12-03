@@ -31,7 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P7-C1 on the math page: E(-3, 0) and F(3, 0) define line L, C is the circle of radius 2 at the
+ * Undefined constructions on the math page: E(-3, 0) and F(3, 0) define line L, C is the circle of radius 2 at the
  * origin, X = L ∩ C at (2, 0) and M the midpoint of X and E. Moving F up makes L miss C: X and M are
  * kept as undefined (not drawn; the top bar lists them) and come back when F moves back. The state is
  * saved; deleting X from the list leaves M undefined (its source is gone).

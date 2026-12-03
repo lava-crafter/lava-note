@@ -45,7 +45,7 @@ internal sealed interface MathStepInput {
 }
 
 /**
- * P7-B2: the math page's coordinate system (workspace top bar → Coordinates). Rectangular pages take
+ * The math page's coordinate system (workspace top bar → Coordinates). Rectangular pages take
  * x and y steps, polar pages a radius and an angle step; an empty step is automatic. Steps are math
  * input read by the plugin ([evaluate]); the zoom presets that the Axes menu offered are here too.
  */

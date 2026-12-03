@@ -151,7 +151,7 @@ class MathGraphSolvingTest {
         assertEquals(MathPoint(3.0, 0.0), widgets[1].firstPointDocumentMathPointOrNull())
         assertFalse(widgets[1].outdated)
 
-        // A computed "no zero here" keeps the dependent as undefined (P7-C1; it was deleted before).
+        // A computed "no zero here" keeps the dependent as undefined (it used to be deleted).
         val none = MathSolveCache().apply { put(problem, ready()) }
         assertTrue(rebuildDependentMathWidgets(widgets, setOf(1L), none).rebuilt)
         assertEquals(listOf(1L, 2L), widgets.map { it.id })

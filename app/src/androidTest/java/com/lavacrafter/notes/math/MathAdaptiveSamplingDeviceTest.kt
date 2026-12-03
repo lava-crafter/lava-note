@@ -16,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** P7-A: adaptive samples through the production client, same count as requested (any host accepts them). */
+/** Adaptive samples through the production client, same count as requested (any host accepts them). */
 @RunWith(AndroidJUnit4::class)
 class MathAdaptiveSamplingDeviceTest {
     private val client = MathInputClient(InstrumentationRegistry.getInstrumentation().targetContext)

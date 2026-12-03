@@ -127,12 +127,12 @@ class MathTouchRouter(
     }
 
     /**
-     * P7-B4: curves and function graphs overlap and the touch radius is generous; when the widget hit
+     * Curves and function graphs overlap and the touch radius is generous; when the widget hit
      * first holds only plotted objects, the nearest plotted curve under the radius is taken instead of
      * the topmost one (a tap on a circle must not open the rose petal next to it).
      */
     /**
-     * P7-C1: the widget whose point is nearest to [point] within [radius] (topmost on a tie). The touch
+     * The widget whose point is nearest to [point] within [radius] (topmost on a tie). The touch
      * radius is generous (about one unit on the math page): the topmost point under it was often not
      * the one under the pen (a tap on F at (3, 0) edited the crossing at (2, 0)).
      */

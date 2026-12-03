@@ -48,7 +48,7 @@ class MathWorkspaceRepositoryTest {
         fileStore.deleteNoteFiles(noteId)
     }
 
-    /** P7-B2: a page's coordinate system is saved with the page and reaches its embeds when they load. */
+    /** A page's coordinate system is saved with the page and reaches its embeds when they load. */
     @Test
     fun pageCoordinatesAreSavedAndResolvedOntoTheirEmbeds() = runBlocking {
         val notePage = repository.loadPageContents(noteId).single()
@@ -76,7 +76,7 @@ class MathWorkspaceRepositoryTest {
         assertEquals(null, embed().embedCoordinates)
     }
 
-    /** P7-B2: an embed of an existing page with nothing on it (only its coordinate system) is not a missing source. */
+    /** An embed of an existing page with nothing on it (only its coordinate system) is not a missing source. */
     @Test
     fun anEmbedOfAnExistingEmptyPageIsNotMissing() = runBlocking {
         val notePage = repository.loadPageContents(noteId).single()

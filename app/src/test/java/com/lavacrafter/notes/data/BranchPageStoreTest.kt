@@ -81,7 +81,7 @@ class BranchPageStoreTest {
         assertFalse(reads.any { it.contains("/pages/${pages[1].pageId}/") })
     }
 
-    /** #141 PR8 review: a whole-note build releases each page's stored data once that page is built. */
+    /** A whole-note build releases each page's stored data once that page is built. */
     @Test
     fun `aggregate build takes each page's data as it builds it`() {
         // No strokes: a JVM test cannot build native ink. The release is per page either way.

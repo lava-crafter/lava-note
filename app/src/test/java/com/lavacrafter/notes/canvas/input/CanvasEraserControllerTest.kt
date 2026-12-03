@@ -99,7 +99,7 @@ class CanvasEraserControllerTest {
         assertEquals(false, inputState.isEraserActive)
     }
 
-    /** Phase 8C §3.6: the history groups a gesture's erasures between these two calls. */
+    /** The history groups a gesture's erasures between these two calls. */
     @Test
     fun aGestureStartsBeforeTheFirstHitTestAndEndsOnUpOrCancel() {
         val calls = mutableListOf<String>()
@@ -153,7 +153,7 @@ class CanvasEraserControllerTest {
         assertEquals(listOf(40f, 20f, 10f, 5f), requestedRadii)
     }
 
-    /** Phase 10 W4: each MOVE hit-tests the segment from the previous point, not just its own point. */
+    /** Each MOVE hit-tests the segment from the previous point, not just its own point. */
     @Test
     fun eachMoveSweepsFromThePreviousPointOfTheGesture() {
         val sweeps = mutableListOf<Pair<Offset, Offset>>()

@@ -27,7 +27,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * #141 PR3 (A3) in the real canvas: a note whose first page cannot be read opens without a crash
+ * In the real canvas: a note whose first page cannot be read opens without a crash
  * (a crash kills the instrumentation process and fails the run). When the legacy files can rebuild
  * the page it simply shows; when they cannot, the page shows the "cannot be read" placeholder.
  */

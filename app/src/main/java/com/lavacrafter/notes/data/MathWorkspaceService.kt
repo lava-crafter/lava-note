@@ -22,7 +22,7 @@ internal class MathWorkspaceService(
     /**
      * The returned preview input reads the branch's strokes when called, and builds their ink when
      * what it returns is called. The repository reads after the write is mirrored and acknowledged,
-     * still holding the note lock, and builds after releasing it (#141 PR8): building ink is not
+     * still holding the note lock, and builds after releasing it: building ink is not
      * part of the write, and failing to build it must not fail the write.
      */
     fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {

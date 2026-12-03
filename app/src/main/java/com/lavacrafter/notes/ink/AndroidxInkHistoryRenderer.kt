@@ -78,7 +78,7 @@ data class InkHistoryRenderState(
     val viewportScaleUnsettled: Boolean = false,
     val pdfViewportId: Long = 0L,
     val pdfMotion: PdfViewportMotionSnapshot = PdfViewportMotionSnapshot.Settled,
-    /** The shared motion's quality class still requires visible HIGH while fast or zooming (Phase 7 P7-D, §17.15). */
+    /** The shared motion's quality class still requires visible HIGH while fast or zooming. */
     val highRequiredWhileMoving: Boolean = false,
     val preferLowQualityPdf: Boolean = false,
     val renderPageBackgrounds: Boolean = true,

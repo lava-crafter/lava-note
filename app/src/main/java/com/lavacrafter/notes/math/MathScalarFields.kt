@@ -84,7 +84,7 @@ internal fun numericFieldNames(operation: MathEditorOperation, pointMode: MathPo
     val search = setOf("guessX", "guessY", "searchStartValue", "searchEndValue", "searchRadius")
     return when (operation) {
         MathEditorOperation.NEW_PAGE -> setOf("frameWidth", "frameHeight")
-        // P7-B4: a parametric or polar curve's parameter range.
+        // A parametric or polar curve's parameter range.
         MathEditorOperation.FUNCTION -> if (curveRange) setOf(CURVE_START_FIELD, CURVE_END_FIELD) else emptySet()
         MathEditorOperation.POINT -> setOf("pointX", "pointY") + if (pointMode == MathPointDefinitionMode.INTERSECTION) search else emptySet()
         MathEditorOperation.LINE -> setOf("lineStartX", "lineStartY", "lineEndX", "lineEndY") +

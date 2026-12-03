@@ -37,7 +37,7 @@ internal object StorageScripts {
         ),
     )
 
-    /** The sequence from issue #129 as far as the host can run it. */
+    /** The duplicated-PDF-page crash sequence, as far as the host can run it. */
     val duplicateThenDelete = Script(
         name = "issue-129-duplicate-then-delete",
         setup = seeded(AddStrokes(0, listOf(1, 2, 3, 4, 5, 6))),

@@ -4,7 +4,7 @@
 package com.lavacrafter.notes.performance
 
 /**
- * Binds a frame-commit callback to the traversal that actually draws it (Phase 9 record §12.12).
+ * Binds a frame-commit callback to the traversal that actually draws it.
  *
  * `ViewRootImpl.performDraw` captures the registered frame-commit callbacks *before* `draw()` dispatches
  * `OnDrawListener`, so a callback registered from `OnDrawListener` belongs to the NEXT draw: the frame of a

@@ -7,7 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Phase 9 record §12.12: a commit callback armed before a draw belongs to that draw's traversal, not the next one. */
+/** A commit callback armed before a draw belongs to that draw's traversal, not the next one. */
 class CanvasFrameCommitBindingTest {
     @Test fun theDrawBindsItsOwnTokenToTheSlotArmedBeforeIt() {
         val binding = CanvasFrameCommitBinding()

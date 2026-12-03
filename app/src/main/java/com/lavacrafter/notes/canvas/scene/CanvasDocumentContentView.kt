@@ -90,8 +90,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
 
     // The viewport inputs below (scene, visible rect, display scale, presentation transform) arrive from the
     // surface layer's Compose update, which runs in the frame's animation callback before its traversal.
-    // The background and history layers invalidate there for the same traversal (Phase 7 P7-E, record
-    // §17.10). A posted invalidation would redraw images and math one vsync after the page has moved (#165).
+    // The background and history layers invalidate there for the same traversal. A posted invalidation would
+    // redraw images and math one vsync after the page has moved.
     // Outside a frame, invalidate() lands on the next vsync just like a post, so this only ever draws earlier.
 
     fun applyScene(snapshot: CanvasSceneSnapshot): Boolean {
@@ -165,7 +165,7 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
     /**
      * Profile only: (traversal token, end of this view's recording). The layer host's draw stamp is the last
      * child's end of recording; without this, a traversal that redrew PDF and images but not ink stamped at the
-     * PDF's end and left this view's recording out (PR-8B review R5).
+     * PDF's end and left this view's recording out.
      */
     internal var onMeasurementDrawn: ((Long, Long) -> Unit)? = null
 

@@ -360,7 +360,7 @@ class PageBackgroundRenderer internal constructor(
     }
 
     /**
-     * Phase 6 event-only PDF Tile producer. The canvas draw path performs cache reads only;
+     * Event-only PDF tile producer. The canvas draw path performs cache reads only;
      * every HIGH raster request starts from this viewport event.
      */
     private fun schedulePdfViewport(state: InkHistoryRenderState) {
@@ -402,7 +402,7 @@ class PageBackgroundRenderer internal constructor(
             highRequiredWhileMoving = state.pdfMotion.highRequiredWhileMoving,
         )
         // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
-        // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
+        // hold-stable only applies to standalone use without one.
         val normalBucket = pdfStableScaleBucket.selectForScheduling(
             requiredPhysicalScale = requiredScale,
             holdStableBucket = state.rasterTargetScale == null && motionPlan.holdStableScaleBucket,
@@ -419,7 +419,7 @@ class PageBackgroundRenderer internal constructor(
             pdfPressureReason = null
         }
         val selectedBucket = retainedPressureBucket ?: normalBucket
-        // Only the motion states P7-D opened to visible HIGH reuse finer resident tiles (§17.33);
+        // Only the moving states that still require visible HIGH reuse finer resident tiles;
         // settled and near motion still request the exact bucket.
         val reuseResidentHigh = state.pdfMotion.highRequiredWhileMoving && state.pdfMotion.state in setOf(
             PdfViewportMotionState.FAR_OR_FAST_MOVE, PdfViewportMotionState.ZOOM_UNSETTLED)
@@ -508,8 +508,8 @@ class PageBackgroundRenderer internal constructor(
             ))
         }
 
-        // The band the motion enters next, including pages not yet visible (P7-G, §17.36), and settled, one tile
-        // row of each adjacent page (record §12.36): planned at the selected bucket as guard HIGH, after every
+        // The band the motion enters next, including pages not yet visible, and settled, one tile
+        // row of each adjacent page: planned at the selected bucket as guard HIGH, after every
         // visible request. No draw plan for them.
         val guardBands = listOfNotNull(PdfMotionPolicy.lookaheadBand(viewport, state.pdfMotion.state,
             state.pdfMotion.highRequiredWhileMoving, speculativeWorkAllowed, guardDirection)) +
@@ -542,7 +542,7 @@ class PageBackgroundRenderer internal constructor(
         }
 
         // Pages sharing a PDF source page (duplicates) share raster keys; the demand holds each
-        // once while every page keeps its own draw plan below (issue #129).
+        // once while every page keeps its own draw plan below.
         val dedupedDemand = PdfTileDemand.of(
             revision = 0L,
             visibleHigh = visibleHigh,
@@ -860,7 +860,7 @@ class PageBackgroundRenderer internal constructor(
             }
 
             val claimed = mutableListOf<PdfPageTileRect>()
-            // Debug diagnostics only (9B record §23): why a settled draw presents fewer exact tiles than its plan.
+            // Debug diagnostics only: why a settled draw presents fewer exact tiles than its plan.
             val drawTrace = if (pdfDiagnosticsEnabled && exactPlan && plan.motionState == PdfViewportMotionState.SETTLED) {
                 ArrayList<String>(coverage.size)
             } else null
@@ -925,7 +925,7 @@ class PageBackgroundRenderer internal constructor(
                         it + 1e-6 >= state.viewportTransform.safeScale
                     } == true
                 }.flatMap { it.regions })
-                // Attribution for a page short of HIGH (Phase 7 §17.51): planned targets not drawn
+                // Attribution for a page short of HIGH: planned targets not drawn
                 // at target density, and where each one stands.
                 if (!measuredHighPageComplete) {
                     val drawnAtTarget = successfulDraws.mapNotNullTo(hashSetOf()) { draw ->
@@ -966,7 +966,7 @@ class PageBackgroundRenderer internal constructor(
         )
     }
 
-    /** Debug diagnostics only: outcome of the last [drawPdfBitmap] call on the UI thread (9B record §23). */
+    /** Debug diagnostics only: outcome of the last [drawPdfBitmap] call on the UI thread. */
     private var lastPdfBitmapDrawReason: String? = null
 
     private fun pdfDiagnosticKey(key: PdfHighTileKey): String =

@@ -47,11 +47,11 @@ class MathWidgetRenderer(
     var text: MathRenderText = MathRenderText.Fallback
     var functionStatusText: String? = null
     /**
-     * P6-3: size of each function's conditions text ("x ≠ 1", drawn below its label point): screen px
+     * Size of each function's conditions text ("x ≠ 1", drawn below its label point): screen px
      * when set (the math page), else 12 document px like the other document labels (canvas, PDF).
      */
     var conditionScreenTextPx: Float? = null
-    /** P6-3: open-circle radius in screen px when set (the math page), else 5 document px. */
+    /** Open-circle radius in screen px when set (the math page), else 5 document px. */
     var holeScreenRadiusPx: Float? = null
     private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val conditionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
@@ -98,7 +98,7 @@ class MathWidgetRenderer(
         zoom: Float,
         visibleDocumentRect: RectF? = null
     ) {
-        // P7-C1: an undefined construction is not drawn anywhere (page, canvas, preview, PDF).
+        // An undefined construction is not drawn anywhere (page, canvas, preview, PDF).
         if (!widget.isDefined) return
         CanvasPerformanceMetrics.recordMathRendererEntry()
         // A timed-out rebuild shows the last result faded.
@@ -124,7 +124,7 @@ class MathWidgetRenderer(
             canvas.clipRect(renderViewport)
             drawBackground(canvas, widget)
             if (widget.isEmbedWidget() && widget.gridVisible) {
-                // P7-B2: an embed draws its source page's coordinate system, with number labels.
+                // An embed draws its source page's coordinate system, with number labels.
                 drawEmbedCoordinates(canvas, widget, zoom, renderViewport, contentToDocument, documentToContent)
             } else {
                 if (widget.gridVisible) {
@@ -527,7 +527,7 @@ class MathWidgetRenderer(
         }
     }
 
-    /** P7-B4: a curve from the geometry the plugin prepared for this view; nothing when the plugin has no curves. */
+    /** A curve from the geometry the plugin prepared for this view; nothing when the plugin has no curves. */
     private fun drawCurve(canvas: Canvas, curve: GeoObject.Curve, zoom: Float, viewport: RectF, widget: MathWidget) {
         val functions = preparedFunctions
         val geometry = functions?.geometryFor(widget, curve)

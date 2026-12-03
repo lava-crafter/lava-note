@@ -84,7 +84,7 @@ class CanvasPersistentLayerHostTest {
 
     @Test
     fun finalStoppedMotionAlsoHandsTheFinalViewportToTheContentView() {
-        // #165: images and math otherwise kept the pre-stop viewport until a later Compose update.
+        // Images and math otherwise kept the pre-stop viewport until a later Compose update.
         val host = preparedHost()
         host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
         host.dispatchNavigationContactEnded()

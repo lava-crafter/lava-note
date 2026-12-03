@@ -4,7 +4,7 @@
 package com.lavacrafter.notes.math.input
 
 /**
- * P7-D1: reads raw dialect text back into a [MathRow] for structured editing. Returns null when the text
+ * Reads raw dialect text back into a [MathRow] for structured editing. Returns null when the text
  * uses anything the model cannot show faithfully (an unknown command, `|x|`, `x!`, unbalanced brackets);
  * the field then edits it as raw text. The model written back with [MathRow.toDialect] means the same
  * to the plugin, but need not be the same characters (`x^2` comes back as `x^{2}`), so callers keep the

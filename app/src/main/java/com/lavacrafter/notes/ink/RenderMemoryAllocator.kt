@@ -323,7 +323,7 @@ internal class RenderMemoryAllocator(
     }
 
     /**
-     * Per-consumer usage for the pressure-ladder evidence (Phase 6 §109): which priority classes hold the
+     * Per-consumer usage for the pressure-ladder evidence: which priority classes hold the
      * granted bytes, and whether the owner still publishes a working set (an inactive or hidden pane does not).
      */
     fun ownerUsage(): List<OwnerUsage> = synchronized(lock) {

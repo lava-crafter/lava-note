@@ -11,7 +11,7 @@ import java.io.IOException
 
 /**
  * A stored file that cannot be read as what it should be: undecodable, an unsupported version,
- * missing although its generation was published, or a log with a corrupt record (#141 PR3).
+ * missing although its generation was published, or a log with a corrupt record.
  * [file] lets the repository decide which copy is damaged and what can rebuild it. Other I/O
  * failures (no space, permissions, a failed fsync) stay plain [IOException]s: retrying or
  * rebuilding would not help with those.

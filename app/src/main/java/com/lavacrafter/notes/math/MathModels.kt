@@ -262,7 +262,7 @@ sealed class GeoObject {
                 LineRepresentation.LINE -> "Line"
                 LineRepresentation.RAY -> "Ray"
             }
-            // P7-C2: a tangent to a function also measures its slope (exact when the plugin gave it).
+            // A tangent to a function also measures its slope (exact when the plugin gave it).
             val slope = if (isFunctionTangent) functionTangentSlope() else null
             return listOfNotNull(
                 MathMeasurement("$name.length", length),
@@ -384,7 +384,7 @@ sealed class GeoObject {
     }
 
     /**
-     * P7-B4: a parametric `(x(t), y(t))`, polar `r = f(θ)` or implicit `F(x, y) = G(x, y)` curve. The raw
+     * A parametric `(x(t), y(t))`, polar `r = f(θ)` or implicit `F(x, y) = G(x, y)` curve. The raw
      * text is the only mathematical source; [kind] is the math plugin's reading of it (math2/7), kept so
      * the editor shows the right range fields without asking the plugin. The parameter range applies to
      * parametric and polar curves; its typed text is kept for editing. Geometry is prepared per view by
@@ -408,7 +408,7 @@ sealed class GeoObject {
     }
 }
 
-/** P7-C1: why a construction is undefined. */
+/** Why a construction is undefined. */
 @kotlinx.serialization.Serializable
 enum class MathUndefinedReason {
     /** The construction exists but has no result (e.g. the line no longer meets the circle). */
@@ -421,7 +421,7 @@ enum class MathUndefinedReason {
     CYCLE,
 }
 
-/** P7-B4: the curve kinds the math plugin recognizes (math2/7), with the parameter each one takes. */
+/** The curve kinds the math plugin recognizes (math2/7), with the parameter each one takes. */
 enum class MathCurveKind(val parameter: String) { PARAMETRIC("t"), POLAR("θ"), IMPLICIT("") }
 
 val DefaultCurveStart = MathScalarInput("0", 0.0)
@@ -487,16 +487,16 @@ data class MathWidget(
     val embedSourceMissing: Boolean = false,
     val rotationDegrees: Float = 0f,
     val embedDisplaySources: List<MathEmbedDisplaySource> = emptyList(),
-    /** P7-B2: an embed's source page coordinate system, resolved at load like its content; never saved with the embed. */
+    /** An embed's source page coordinate system, resolved at load like its content; never saved with the embed. */
     val embedCoordinates: MathCoordinateSettings? = null,
-    /** P7-B2: the embed's source page exists (resolved at load); an existing empty page is not a missing source. */
+    /** The embed's source page exists (resolved at load); an existing empty page is not a missing source. */
     val embedSourcePageExists: Boolean = false,
     /**
-     * P7-C1: the construction has no result now (saved with the source). The widget keeps its last
+     * The construction has no result now (saved with the source). The widget keeps its last
      * geometry but is not drawn, hit or used as a source; a later rebuild that succeeds restores it.
      */
     val undefinedReason: MathUndefinedReason? = null,
-    /** P7-C1: the last rebuild timed out or the plugin was unreachable; the last result is shown faded (not saved). */
+    /** The last rebuild timed out or the plugin was unreachable; the last result is shown faded (not saved). */
     val outdated: Boolean = false,
 ) {
     val isDefined: Boolean get() = undefinedReason == null

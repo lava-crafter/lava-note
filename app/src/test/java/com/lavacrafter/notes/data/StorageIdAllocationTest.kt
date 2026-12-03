@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #141 PR6: note-level counters for image object IDs and math workspace IDs (I4, I7). */
+/** Note-level counters for image object IDs and math workspace IDs. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)
@@ -161,7 +161,7 @@ class StorageIdAllocationTest {
         shared.ensureDefaultMathWorkspace(noteId)
         val newest = shared.createMathWorkspace(noteId, "A")
         val extra = shared.createMathWorkspacePage(noteId, newest.workspaceId)
-        // Written before #141 PR6: the snapshot has no counters.
+        // Written by an older version: the snapshot has no counters.
         val snapshots = RecoverableCompressedSnapshotStore(ProtoBuf)
         val file = fileStore.mathSnapshotFile(noteId)
         val current = (snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, setOf(7, 8, 9, 10, 11, 12)) as SnapshotReadResult.Present).value

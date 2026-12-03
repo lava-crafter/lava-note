@@ -28,7 +28,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * P7-B4: the host curve object. Its source (raw text, kind, typed range) is saved as source v10 and
+ * The host curve object. Its source (raw text, kind, typed range) is saved as source v10 and
  * reopened unchanged; its geometry is prepared per view by the plugin (math2/7), drawn, hit and
  * labelled like a function's; without curves in the plugin it keeps its text and is not drawn.
  */

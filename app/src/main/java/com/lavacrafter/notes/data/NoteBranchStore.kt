@@ -149,7 +149,7 @@ class NoteBranchStore(
     }
 
     /**
-     * The branches [ensureBranches] would return, read without writing (#141 PR8); null when it
+     * The branches [ensureBranches] would return, read without writing; null when it
      * would write: no registry, one that needs normalizing, a missing branch directory, or one it
      * cannot read (then [ensureBranches] reports it).
      */

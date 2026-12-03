@@ -35,7 +35,7 @@ data class MathRowGeometry(val path: List<MathSlotRef>, val gaps: List<Float>, v
 data class MathCaret(val x: Float, val top: Float, val bottom: Float)
 
 /**
- * P7-D1: a laid-out formula. Variables are italic, digits, names and operators upright; binary
+ * A laid-out formula. Variables are italic, digits, names and operators upright; binary
  * operators get space around them; fractions, roots, bars, brackets and braces grow with their contents;
  * an empty slot is a placeholder box. [rows] give the caret positions and tap targets of every slot.
  */
@@ -101,7 +101,7 @@ class MathFormulaLayout private constructor(
             if (row.isEmpty) {
                 val w = if (placeholder) size * .62f else size * .08f
                 val a = metrics.ascent(size) * .82f; val d = metrics.descent(size) * .4f
-                // P8-4: the box is as tall as the caret it holds (a line); it was the placeholder's height,
+                // The box is as tall as the caret it holds (a line); it was the placeholder's height,
                 // so a caret in an empty slot at a formula's top or bottom stuck out and was clipped.
                 return Box(w, metrics.ascent(size), metrics.descent(size)) { x, baseline, ops, rows ->
                     if (placeholder) ops += MathDrawOp.Placeholder(x + size * .06f, baseline - a, x + w - size * .06f, baseline + d)

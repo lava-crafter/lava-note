@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 import java.util.Random
 import kotlin.math.sqrt
 
-/** Phase 10 W4: the geometry of the eraser sweep (segment ⊕ radius). The ink-mesh part runs on device. */
+/** The geometry of the eraser sweep (segment ⊕ radius). The ink-mesh part runs on device. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class EraserSweepGeometryTest {

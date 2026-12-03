@@ -30,7 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * #164: a selection edit changes the drawing data at once, so its stroke scope must reach the history view in the
+ * A selection edit changes the drawing data at once, so its stroke scope must reach the history view in the
  * same step (`recordInvalidation`), not with the coalesced redraw 16 ms later. In between, a history frame would see
  * the new revision with an undeclared journal, fall back to a full capture and evict every HIGH tile.
  */

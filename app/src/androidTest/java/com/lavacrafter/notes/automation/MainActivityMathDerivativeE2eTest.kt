@@ -36,7 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P7-C2 on the math page: from f(x) = x² the function settings make f′ (drawn, following f) and the
+ * Derivatives on the math page: from f(x) = x² the function settings make f′ (drawn, following f) and the
  * tangent at x = 1/3 (exact slope 2/3). Editing f to x³ updates both (3x², slope 1/3); the state is
  * saved; deleting f leaves them undefined and listed.
  */

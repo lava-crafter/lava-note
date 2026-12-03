@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 import java.util.Random
 
 /**
- * Phase 8B C3: the eraser tests only the strokes `eraserCandidateStrokes` returns instead of the whole page. The
+ * The eraser tests only the strokes `eraserCandidateStrokes` returns instead of the whole page. The
  * per-stroke test (bounds against the circle, then the ink shape) is unchanged, so what matters is that every stroke
  * that test can still select stays in the candidate list, in the old (page) order.
  */
@@ -121,13 +121,13 @@ class EraserCandidateStrokesTest {
             }
         }
         val candidates = eraserCandidateStrokes(data, 0, 300f, 300f, 12f, pageRects[0])
-        // Phase 8C ③b: only the strokes whose bounds touch the 26-unit query square, not the whole cell.
+        // Only the strokes whose bounds touch the 26-unit query square, not the whole cell.
         assertTrue("candidates ${candidates.size} of ${data.strokes.size}", candidates.size < 100)
         assertTrue(candidates.any { reachesShapeTest(it, 300f, 300f, 12f) })
     }
 
     /**
-     * Phase 8C §7.4 (③b): a stroke with finite bounds is a candidate exactly when those bounds touch the query square
+     * A stroke with finite bounds is a candidate exactly when those bounds touch the query square
      * (the circle's square widened by one unit, edges inclusive). Strokes without bounds stay candidates as before:
      * with no points they are in every result; with points they come from the cells their points reach.
      */

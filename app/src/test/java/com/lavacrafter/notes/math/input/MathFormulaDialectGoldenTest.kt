@@ -8,7 +8,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * P7-D1: the native field's output is the plugin's dialect. Each row of editor-dialect.tsv is produced
+ * The native field's output is the plugin's dialect. Each row of editor-dialect.tsv is produced
  * here from keys (or read back from existing text), and lava_math_plugin's MathEditorDialectTest checks
  * that the plugin reads every row the same as its reference.
  */
@@ -37,7 +37,7 @@ class MathFormulaDialectGoldenTest {
         "abs_nested" to "{abs}x-{abs}x-2",
         "abs_bars" to "|x|+1",
         "log_base" to "{log_}2{>}x+1",
-        // P8-4: the log key (and typed log( ) is the common logarithm.
+        // The log key (and typed log( ) is the common logarithm.
         "log10" to "log(x",
         "ln" to "ln(x",
         "sum" to "{sum}5{>}nx",

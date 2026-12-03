@@ -34,7 +34,7 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * R2-4 on the real math page with the real plugin, through real taps and settings dialogs: a point
+ * Exact constraints on the real math page with the real plugin, through real taps and settings dialogs: a point
  * on a line is projected exactly from its typed guess, follows its line when the line's defining
  * point is edited, a midpoint chain follows exactly, and a cancelled edit changes nothing.
  */

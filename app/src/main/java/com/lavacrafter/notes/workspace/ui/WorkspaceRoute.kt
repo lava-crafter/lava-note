@@ -278,7 +278,7 @@ internal fun WorkspaceRoute(
             .fillMaxSize()
             .automationTag(AutomationTags.workspaceRoot)
             // Immersive mode hides the bars; padding by their animated insets would resize every
-            // pane frame by frame while they hide on each return to the foreground (Phase 6 §92).
+            // pane frame by frame while they hide on each return to the foreground.
             .then(if (activity == null) Modifier.windowInsetsPadding(WindowInsets.systemBars) else Modifier)
             .onGloballyPositioned {
                 val bounds = it.boundsInRoot()

@@ -25,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #141 PR8: the note-lock timer the storage baseline reads. */
+/** The note-lock timer the storage baseline reads. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)

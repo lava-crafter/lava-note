@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** Phase 9B record §16: layer quality computed on the measurement worker equals the one computed in place. */
+/** Layer quality computed on the measurement worker equals the one computed in place. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DeferredLayerQualityTest {
@@ -46,7 +46,7 @@ class DeferredLayerQualityTest {
     }
 
     @Test fun theDeferredQualityEqualsTheSynchronousFinishBeforeTheChange() {
-        // The body finish() had before §16, written out from the same inputs the ink collector records.
+        // The synchronous finish() body, written out from the same inputs the ink collector records.
         val required = listOf(QualityRect(-50.0, 10.0, 120.0, 90.0), QualityRect(200.0, 100.0, 520.0, 260.0))
             .mapNotNull { it.intersect(viewport) }
         val draws = listOf(QualityRect(0.0, 0.0, 256.0, 256.0) to 2.0) +
@@ -74,7 +74,7 @@ class DeferredLayerQualityTest {
     }
 
     /**
-     * 9B record §17: the recorder reads layers inside its own monitor and waits for the worker there. A worker that
+     * The recorder reads layers inside its own monitor and waits for the worker there. A worker that
      * reported its cost through the recorder waited for that monitor: a deadlock on the UI thread. Here the sink
      * needs the monitor the reader holds; the worker must finish anyway, and every cost comes from the reader.
      */

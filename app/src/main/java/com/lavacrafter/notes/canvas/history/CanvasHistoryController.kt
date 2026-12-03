@@ -36,7 +36,7 @@ internal class CanvasHistoryController(
     /** The undo entry of the eraser gesture in progress; non-null between [beginEraseGesture] and [endEraseGesture]. */
     private var eraseGesture: EraseGestureUndo? = null
 
-    /** Everything the eraser removes until [endEraseGesture] is one undo step (Phase 8C record §3.6). */
+    /** Everything the eraser removes until [endEraseGesture] is one undo step. */
     fun beginEraseGesture() {
         finishEraseGesture()
         eraseGesture = EraseGestureUndo()
@@ -84,7 +84,7 @@ internal class CanvasHistoryController(
      * each call is its own step.
      *
      * Later hits are only buffered; the entry is rebuilt with the union merged by stroke order once, when the gesture
-     * ends or before any pane sharing this history next reads or changes its stacks (Phase 10 W5: rebuilding it on
+     * ends or before any pane sharing this history next reads or changes its stacks (rebuilding it on
      * every hit made a gesture O(n²) in the strokes it erased; the buffer is in [CanvasHistoryState] so other panes see it).
      */
     private fun recordErasedStrokes(removed: List<Stroke>, removedOrders: LongArray) {
@@ -174,7 +174,7 @@ internal class CanvasHistoryController(
     }
 
     fun removeStrokeById(id: Int) {
-        // Positional removal (Phase 8C), not a scan of the whole document for the index.
+        // Positional removal, not a scan of the whole document for the index.
         drawingData.strokes.removeAllById(setOf(id))
     }
 

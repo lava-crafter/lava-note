@@ -214,7 +214,7 @@ internal class ImageRenderCoordinator(
             -> {
                 synchronized(lock) {
                     if (closed) return
-                    // Phase 6 §110.5: LOW keeps the images of the current demand (visible and nearby);
+                    // LOW keeps the images of the current demand (visible and nearby);
                     // CRITICAL only the visible ones. A pane without demand releases all of them.
                     // As in the History and PDF layers the visible demand survives: the pane is still
                     // on screen, and nothing republishes it until the viewport or content changes.

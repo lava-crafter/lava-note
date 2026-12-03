@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import java.util.Random
 
 /**
- * Phase 8B C3b: `removeAllById` must leave exactly the state that `removeAt` for each stroke in list order leaves,
+ * `removeAllById` must leave exactly the state that `removeAt` for each stroke in list order leaves,
  * across every index (page buckets by index and id, counts, spatial index, unindexed strokes, order map), and only
  * coarsen the bookkeeping (one journal entry, one version step, one revision step).
  */
@@ -102,7 +102,7 @@ class DrawingDataBatchRemovalTest {
     }
 
     /**
-     * Phase 8C: removal finds strokes by binary search on their order, which needs the list and every bucket sorted
+     * Removal finds strokes by binary search on their order, which needs the list and every bucket sorted
      * by order. Any edit sequence, including the non-append insertions that renumber orders and undo's re-append of
      * removed strokes, must leave the same answers as a list built fresh from the same strokes.
      */

@@ -17,7 +17,7 @@ internal data class CanvasInputEnvironment(
     val selectedToolType: () -> ToolType,
     val palmRejectionEnabled: () -> Boolean,
     val twoFingerScrollOnlyEnabled: () -> Boolean = { false },
-    /** False for a page whose stored content could not be loaded (#141 A3): no ink or erasing starts there. */
+    /** False for a page whose stored content could not be loaded: no ink or erasing starts there. */
     val isPageWritable: (pageId: Long) -> Boolean = { true },
 ) {
     fun resolvePageSpecForDocumentPoint(point: Offset): PageSpec? {

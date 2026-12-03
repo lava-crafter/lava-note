@@ -26,7 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #141 PR8 (8g): previews are drawn without the note lock, so two previews of the same note can
+ * Previews are drawn without the note lock, so two previews of the same note can
  * draw at once. Rendered concurrently, every preview must be byte-identical to one rendered alone.
  * The page is a dense grid with ink, so the paper paint is restyled many times per render.
  */

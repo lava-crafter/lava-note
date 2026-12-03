@@ -13,7 +13,7 @@ import java.io.InputStream
 import java.util.UUID
 
 /**
- * A note's files as they stood at one moment (#141 PR4, A7).
+ * A note's files as they stood at one moment.
  *
  * In the app [NoteContentRepository] implements this: it captures the files while it holds the
  * note's lock, so no write of that note is half done in the capture, and does everything slow
@@ -121,7 +121,7 @@ private class UnguardedNoteFileSnapshots(private val fileStore: NoteContentFileS
  *   place), markers, `.new`/`.bak`/`.tmp` leftovers (AtomicFile truncates a leftover `.new` when it
  *   next writes), quarantine entries and any file this list does not know. Copying is always
  *   correct; holding is only an optimization, so an unknown file is copied.
- * - Import staging files (`pdf/import-*.tmp`, `images/import-*.tmp`, #141 PR7) are left out: they
+ * - Import staging files (`pdf/import-*.tmp`, `images/import-*.tmp`) are left out: they
  *   change outside the lock and nothing references them.
  *
  * The lock is therefore held for opening files and copying the small logs, not for reading the
@@ -185,7 +185,7 @@ internal class NoteFileFreezer(
                 children.forEach { capture(it, relative + it.name) }
                 return
             }
-            // An import's staging file (#141 PR7) is written and deleted outside the note lock and
+            // An import's staging file is written and deleted outside the note lock and
             // nothing references it; capturing it could copy half a file or see it vanish.
             if (relative.size == 2 && relative.first() in NoteContentFileStore.IMMUTABLE_ASSET_DIRECTORY_NAMES &&
                 ImportStaging.isStagingFileName(relative.last())

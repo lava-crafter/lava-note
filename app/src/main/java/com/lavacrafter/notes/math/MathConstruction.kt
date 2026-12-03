@@ -59,7 +59,7 @@ enum class MathEditorOperation {
     ROTATE,
     MIRROR_CENTER,
     MIRROR_AXIS,
-    // P7-C2; stored by ordinal: new operations only at the end.
+    // Derivative operations; stored by ordinal: new operations only at the end.
     DERIVATIVE,
 }
 
@@ -114,7 +114,7 @@ data class MathEditorRequest(
     val scalarInputs: Map<String, MathScalarInput> = emptyMap(),
     val numericInputsReady: Boolean = true,
     val preparedGraph: PreparedGraphInput? = null,
-    /** P7-B4: set when the plugin read [expression] as a curve; the range is in [scalarInputs]. */
+    /** Set when the plugin read [expression] as a curve; the range is in [scalarInputs]. */
     val preparedCurve: PreparedCurveInput? = null,
 )
 
@@ -235,7 +235,7 @@ fun buildMathWidgetsFromRequest(
     labels: MathConstructionLabels = MathConstructionLabels.Fallback,
 ): List<MathWidget> {
     if (!request.numericInputsReady) return emptyList()
-    // P7-C1: undefined constructions keep their list positions (selection indices) but offer nothing to build from.
+    // Undefined constructions keep their list positions (selection indices) but offer nothing to build from.
     @Suppress("NAME_SHADOWING")
     val widgets = widgets.map { if (it.isDefined) it else it.copy(geoObjects = emptyList()) }
     val guess = request.guess ?: request.center
@@ -641,7 +641,7 @@ fun buildMathWidgetsFromRequest(
         MathEditorOperation.TANGENT -> {
             val circle = selectedCircle
             if (circle == null) {
-                // P7-C2: a tangent to a selected function at the typed (or tapped) x; for x = f(y), at y.
+                // A tangent to a selected function at the typed (or tapped) x; for x = f(y), at y.
                 val graphWidget = selectedWidgets.firstOrNull { it.firstFunctionGraphOrNull() != null } ?: return emptyList()
                 val graph = graphWidget.firstFunctionGraphOrNull()!!
                 val at = request.guess ?: return emptyList()
@@ -661,7 +661,7 @@ fun buildMathWidgetsFromRequest(
         }
 
         MathEditorOperation.DERIVATIVE -> {
-            // P7-C2: the derivative of the selected function, a function that follows its source.
+            // The derivative of the selected function, a function that follows its source.
             val sourceWidget = selectedWidgets.firstOrNull { it.firstFunctionGraphOrNull() != null } ?: return emptyList()
             val graph = sourceWidget.firstFunctionGraphOrNull()!!
             val derivative = derivativeFunctionWidget(graph, request.label ?: derivativeLabel(graph.label ?: sourceWidget.label),

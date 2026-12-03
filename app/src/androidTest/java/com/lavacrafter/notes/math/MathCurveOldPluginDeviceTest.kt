@@ -16,7 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-B4, run with a plugin that has no curves (math2/6, installed by the runner): a saved curve keeps
+ * Curves, run with a plugin that has no curves (math2/6, installed by the runner): a saved curve keeps
  * its text and is not drawn, functions beside it still are, and the function field says a newer
  * plugin is needed instead of rejecting the text.
  */

@@ -21,7 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
 /**
- * Staging files of the imports running in this process (#141 PR7). An import writes its asset to
+ * Staging files of the imports running in this process. An import writes its asset to
  * `<asset dir>/import-<uuid>.tmp` outside the note lock and renames it under the lock. Only this
  * process writes them, so a staging file nobody here owns is a leftover of a process that died.
  * GC skips every `.tmp` ([isImmutableNoteAssetFile]) and [NoteFileFreezer] skips staging names,
@@ -45,7 +45,7 @@ internal object ImportStaging {
 
     /**
      * Deletes staging files in [directories] that no import of this process owns, and the
-     * `<name>.webp.tmp` files the clipboard encoder left before PR7. Call under the note lock.
+     * `<name>.webp.tmp` files older versions of the clipboard encoder left. Call under the note lock.
      */
     fun removeLeftovers(directories: List<File>): List<File> = directories.flatMap { directory ->
         directory.listFiles().orEmpty().filter { file ->
@@ -149,7 +149,7 @@ internal suspend fun stageCopy(context: Context, sourceUri: Uri, directory: File
             }
         }
     } catch (failure: Throwable) {
-        // Throwable, as before PR7; stageAsset has already removed the staging file.
+        // Throwable; stageAsset has already removed the staging file.
         if (failure is CancellationException) throw failure
         Log.e(tag, "failed to copy source uri=$sourceUri", failure)
         null

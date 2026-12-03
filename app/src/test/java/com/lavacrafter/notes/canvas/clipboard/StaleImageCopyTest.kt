@@ -52,7 +52,7 @@ class StaleImageCopyTest {
             }
             assertEquals(strokes, state.clipboardStrokeData)
             org.junit.Assert.assertNull(state.clipboardImageObject)
-            // #157: its snapshot is still the system clip, so the original stays until the clip moves on.
+            // Its snapshot is still the system clip, so the original stays until the clip moves on.
             assertTrue(File(copied.sourcePath).isFile)
             copied
         }

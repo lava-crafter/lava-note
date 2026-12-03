@@ -18,7 +18,7 @@ import org.junit.Test
 private val RED = android.graphics.Color.parseColor("#C62828")
 
 /**
- * C3-3: with the math plugin uninstalled (run in group :absent), the production entry still opens
+ * With the math plugin uninstalled (run in group :absent), the production entry still opens
  * the note and its math page, a point's colour (style) is edited and saved, ink is drawn and saved on the
  * canvas, and both survive an activity recreation. Nothing is computed; nothing waits for the plugin.
  */

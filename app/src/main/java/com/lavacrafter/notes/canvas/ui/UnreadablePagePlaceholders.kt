@@ -29,7 +29,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Covers each page the document session could not load (#141 A3) with an opaque placeholder that
+ * Covers each page the document session could not load with an opaque placeholder that
  * says so. Input on these pages is refused separately (CanvasInputEnvironment.isPageWritable); this
  * layer takes no pointer input itself, so scrolling over it works as anywhere else.
  */

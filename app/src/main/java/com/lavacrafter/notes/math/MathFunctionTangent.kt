@@ -12,7 +12,7 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * P7-C2: tangents to functions and derivative functions. The math plugin (math2/8) gives the exact
+ * Tangents to functions and derivative functions. The math plugin (math2/8) gives the exact
  * derivative and, at a typed position, the exact value and slope; without it (an older plugin, or a
  * function Core cannot differentiate such as max) the slope is a central difference of plugin values
  * that is only accepted when both one-sided slopes agree, so a corner gets no tangent.

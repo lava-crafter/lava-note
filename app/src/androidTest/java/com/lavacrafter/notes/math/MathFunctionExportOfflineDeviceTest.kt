@@ -45,7 +45,7 @@ class MathFunctionExportOfflineDeviceTest {
                     NotePdfExportOptions(listOf(0), dpi = 96))
                 fail("Missing computation must fail before opening the destination")
             } catch (expected: IllegalStateException) {
-                // Review H1: the message the export screen shows names the function the plugin could not calculate.
+                // The message the export screen shows names the function the plugin could not calculate.
                 assertTrue(expected.message, expected.message!!.contains("372"))
             }
             assertEquals("retained-pdf", pdf.readText())

@@ -206,7 +206,7 @@ class HistoryCanvasView : View {
     private var lastLoggedPdfRenderStateSignature: String? = null
     private var historyFrameId: Long = 0L
     private var latestHistoryTileDiagnostics: HistoryTileFrameDiagnostics? = null
-    /** Profile only: computed off the UI thread (9B record §16); read through [measuredDisplayQuality]. */
+    /** Profile only: computed off the UI thread; read through [measuredDisplayQuality]. */
     private var measuredLayerQuality: com.lavacrafter.notes.performance.DeferredLayerQuality? = null
     private var measuredLayerStamp: List<Any?>? = null
     private var measuredLayerFrameToken = 0L
@@ -275,7 +275,7 @@ class HistoryCanvasView : View {
         measuredLayerStamp = null
         // A production cold start is a return to the foreground (ON_START -> setRenderingActive(true)),
         // which replans PDF demand and redraws at once. Do the same, so the refill does not wait for
-        // the first MOVE (Phase 7 §17.57).
+        // the first MOVE.
         val replanned = renderingActive
         if (replanned) {
             schedulePdfViewportPlan()
@@ -474,7 +474,7 @@ class HistoryCanvasView : View {
             sortedHiddenStrokeIds = field.sorted()
             hiddenStrokeIdentityGeneration += 1L
             // Declare the change so history repairs only the hidden/shown strokes' region instead of treating an
-            // unexplained identity change as destructive (#164).
+            // unexplained identity change as destructive.
             recordHistoryInvalidation(HistoryInvalidationScope.hiddenStrokesChanged(before, sortedHiddenStrokeIds))
             requestLegacyInvalidate("hidden-stroke-ids")
         }
@@ -1448,7 +1448,7 @@ class HistoryCanvasView : View {
             settledIdleDurationMs = settledIdleDurationMs(),
             prefetchEnvironment = resolveHistoryPrefetchEnvironment(),
         )
-        // Profile only (Phase 9B record §14): splits draw-measurement into setup, in-draw and finish in the trace.
+        // Profile only: splits draw-measurement into setup, in-draw and finish in the trace.
         val measurementTraced = CanvasPerformanceMetrics.measurement != null
         if (measurementTraced) com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:m-setup")
         val measurementStarted = if (CanvasPerformanceMetrics.measurement != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
@@ -1470,12 +1470,6 @@ class HistoryCanvasView : View {
         logHistoryFrame(
             "historyFrameStart: frame=$historyFrameId revision=$currentRevision interacting=$effectiveInteracting interaction=$viewportInteraction cacheOnly=$effectiveCacheOnlyComposition fastScroll=$isFastScrolling zoomOut=$pdfZoomingOutActive scaleUnsettled=$viewportScaleUnsettled renderScaleBucket=$renderScaleBucket historyRenderScaleBucket=$effectiveHistoryRenderScaleBucket viewportRect=$viewportRect"
         )
-        val editFrames = CanvasPerformanceMetrics.editFrames?.takeIf {
-            !renderPageBackgrounds && noteId != null && it.targetNoteId == noteId && it.targetStrokeId != null
-        }
-        val editDrawStarted = if (editFrames != null) System.nanoTime() else 0L
-        val editCapturesBefore = if (editFrames != null) CanvasPerformanceMetrics.historyCaptureCounts() else null
-        var editPrepareNanos = 0L
         if (historyRenderer.usesEventDrivenDemand() &&
             (onCoordinatedPdfViewportTrigger == null ||
                 historyRenderer.needsSynchronousContentPreparation(historyRenderState))
@@ -1484,32 +1478,12 @@ class HistoryCanvasView : View {
             // plan runs. Do not present a frame against an older scene: non-append changes have no
             // safe retained-scene fallback and would otherwise make the entire ink layer vanish.
             historyRenderer.prepare(historyRenderState)
-            if (editFrames != null) editPrepareNanos = System.nanoTime() - editDrawStarted
             notifyMeasuredInkDemandPublished()
         }
-        val editRenderStarted = if (editFrames != null) System.nanoTime() else 0L
         historyRenderer.render(canvas, historyRenderState)
         // The frame's draw stamp is the end of recording; the quality bookkeeping below is Profile-only and
-        // must not be part of what a response measures (Phase 8B §12).
+        // must not be part of what a response measures.
         val renderEndedAtNanos = if (collector != null) android.os.SystemClock.elapsedRealtimeNanos() else 0L
-        if (editFrames != null) {
-            val ended = System.nanoTime()
-            val capturesAfter = CanvasPerformanceMetrics.historyCaptureCounts()
-            val target = editFrames.targetStrokeId?.takeIf { editFrames.targetNoteId == noteId }
-            val targetPresent = target?.let { id -> currentDrawingData?.let { data ->
-                val lock = data.lock.readLock(); lock.lock()
-                try { if (data.contentRevision == currentRevision) data.strokes.containsHistoryStrokeId(id) else null }
-                finally { lock.unlock() }
-            } }
-            editFrames.draw(com.lavacrafter.notes.performance.HistoryEditFrameRecorder.Draw(
-                checkNotNull(noteId), activeBranchId, currentRevision,
-                com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView),
-                editFrames.callbackFrameTimeNanos, editFrames.preferredTimelineId,
-                editDrawStarted, ended, editPrepareNanos, ended - editRenderStarted, canvas.isHardwareAccelerated,
-                target, targetPresent,
-                capturesAfter.first - checkNotNull(editCapturesBefore).first,
-                capturesAfter.second - editCapturesBefore.second, hiddenStrokeIds.size))
-        }
         if (collector != null) com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:m-finish") {
             measuredLayerFrameToken = com.lavacrafter.notes.performance.CanvasMeasurementTraversal.current(rootView)
             measuredLayerQuality = collector.finishDeferred()
@@ -1517,7 +1491,7 @@ class HistoryCanvasView : View {
             CanvasPerformanceMetrics.measurement?.cost(measurementSetupNanos + collector.measurementNanos, measuredLayerFrameToken, "draw-measurement")
             onMeasurementDrawn?.invoke(measuredLayerFrameToken, renderEndedAtNanos)
         }
-        // After the draw stamp and the edit-frame end: Profile-only transition diagnostics deferred from render().
+        // After the draw stamp: Profile-only transition diagnostics deferred from render().
         historyRenderer.flushMeasurementDiagnostics()
         val diagnostics = latestHistoryTileDiagnostics
         val movingCoverageIncomplete =

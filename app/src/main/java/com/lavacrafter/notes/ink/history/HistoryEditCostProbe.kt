@@ -69,7 +69,7 @@ internal class HistoryEditCostProbe(private val capacity: Int = 256) {
     var sampledIterationNanos = 0L
     var sampledCandidateCount = 0
     var sdkFailedStrokeCount = 0
-    /** Confirmation plans rebuilt while drawing instead of during prepare (PR-8B review R2). */
+    /** Confirmation plans rebuilt while drawing instead of during prepare. */
     var confirmationPlanDrawMissCount = 0
     private var pendingPrepareCallCount = 0
     private var prepareCallCount = 0

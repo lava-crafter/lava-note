@@ -36,7 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P7-C3 on the math page: the crossing of y = x² − 6 and y = x − 7/2 picked with the point tool is
+ * Exact solutions on the math page: the crossing of y = x² − 6 and y = x − 7/2 picked with the point tool is
  * exact ((1 − √11)/2) and its settings say the set is complete; a zero of f follows f exactly (√6,
  * then √7 after f changes); a zero of sin(x) is a marked numerical candidate; all of it is saved.
  */

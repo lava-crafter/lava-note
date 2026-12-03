@@ -90,7 +90,7 @@ class WorkspaceViewModel(
     /**
      * Open history (home Recent, note browser) records only notes the user opened or switched to:
      * opening a note, splitting one into a pane, or picking a tab. Restoring or switching
-     * workspaces, focusing a pane and closing a tab do not count (#163).
+     * workspaces, focusing a pane and closing a tab do not count.
      */
     private fun recordOpened(noteId: Long) {
         viewModelScope.launch { appPreferences.recordNoteOpened(noteId) }

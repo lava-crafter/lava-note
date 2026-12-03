@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Phase 10 W4: the eraser hit test on real ink meshes (native, so device only). Two eraser samples further apart
+ * The eraser hit test on real ink meshes (native, so device only). Two eraser samples further apart
  * than the eraser's diameter used to be tested as two circles, skipping a thin stroke between them; a MOVE now
  * sweeps the segment between them.
  */

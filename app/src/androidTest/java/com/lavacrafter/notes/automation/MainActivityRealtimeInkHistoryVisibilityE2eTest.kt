@@ -30,7 +30,7 @@ import java.io.FileOutputStream
 import kotlin.math.hypot
 
 /**
- * Phase 10 W1 (#113): while the pen writes at high zoom, history ink already on screen must
+ * While the pen writes at high zoom, history ink already on screen must
  * stay visible. Compares screenshots taken mid-stroke with one taken before the burst, and
  * counts pixels that were ink before and are paper now, away from the new strokes.
  */
@@ -74,7 +74,7 @@ class MainActivityRealtimeInkHistoryVisibilityE2eTest {
     }
 
     /**
-     * Exploration for the W1 trigger (record §4.3): once triggered, every stroke hides blocks until
+     * Exploration for what triggers lost history ink while writing: once triggered, every stroke hides blocks until
      * a zoom. After each random viewport/writing action a probe stroke checks for lost ink.
      * Seeded so a found sequence can be replayed. Not a regression test; run explicitly.
      */

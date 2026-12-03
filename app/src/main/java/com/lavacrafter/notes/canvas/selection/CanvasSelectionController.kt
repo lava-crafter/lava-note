@@ -119,7 +119,7 @@ internal class CanvasSelectionController(
             return
         }
         historyCanvasView.hiddenStrokeIds = hiddenStrokeIds
-        // The view already recorded the exact hidden-set change (#164); a default Full scope here would merge with it
+        // The view already recorded the exact hidden-set change; a default Full scope here would merge with it
         // and turn every hide/show of a lasso move into a destructive reload.
         historyRedrawScheduler.requestRedraw("selection-hidden-strokes", HistoryInvalidationScope.None)
     }
@@ -127,7 +127,7 @@ internal class CanvasSelectionController(
     /**
      * Records a stroke edit on the history view now, in the same main-thread step that changed the drawing data. Passing
      * it only to the coalesced redraw (16 ms later) leaves a window in which a history frame sees the new revision with
-     * an undeclared journal: a full capture, DESTRUCTIVE, every HIGH tile evicted (#164; same contract as
+     * an undeclared journal: a full capture, DESTRUCTIVE, every HIGH tile evicted (same contract as
      * [com.lavacrafter.notes.canvas.stroke.CanvasStrokeController]'s committed strokes).
      */
     private fun declareStrokeMutation(invalidationScope: HistoryInvalidationScope) {

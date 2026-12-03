@@ -36,10 +36,10 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Phase 10 W3 (record §5.3): writing starts as soon as a PDF note opens. Writing plans no new visible HIGH, so if the
- * first PDF tiles were not ready the page could stay paper-coloured until pen-up; G1 rasters visible tiles nothing
- * covers. On the test device the tiles were ready before the first screenshot with and without G1, even with a dense page,
- * so this does not reproduce W3; it stays as regression cover. PDF pixels (coloured; the ink is black) are counted
+ * Writing starts as soon as a PDF note opens. Writing plans no new visible HIGH, so if the
+ * first PDF tiles were not ready the page could stay paper-coloured until pen-up, so visible tiles
+ * nothing covers are still rastered while writing. On the test device the tiles were ready before the first screenshot
+ * with and without that, even with a dense page, so this test does not reproduce the problem; it stays as regression cover. PDF pixels (coloured; the ink is black) are counted
  * mid-stroke and after the view settles.
  */
 @LargeTest

@@ -50,7 +50,7 @@ internal class BaseHighInkHistoryRenderer(
     memoryOwnerId: String = "history-test-${OWNER_SEQUENCE.incrementAndGet()}",
     private val costProbe: HistoryEditCostProbe? = null,
     /**
-     * P7-D4 (Phase 7 record §17.43–§17.47), off in production. The mechanism is correct and
+     * Reuse of resident finer HIGH while zooming, off in production. The mechanism is correct and
      * tested (HistoryTilePlannerTest, HistoryPinchResidencyTest), but the device A/B found no
      * benefit: warm pinch ink gaps are tiles evicted under the shared process budget, and the
      * intermediate tiles it replaces were usually still resident. Disabled as useless, not broken.
@@ -88,14 +88,10 @@ internal class BaseHighInkHistoryRenderer(
     private val stableScaleBucket = HistoryStableScaleBucket()
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var vectorRendererCache: CanvasStrokeRenderer? = null
-    private var constructionDiagnostic: com.lavacrafter.notes.performance.NativeConstructionDiagnosticSink? = null
-    private var constructionTicket: Long? = null
     private val vectorRenderer: CanvasStrokeRenderer
         get() = vectorRendererCache ?: run {
             CanvasStrokeRenderer.create().also {
                 vectorRendererCache = it
-                constructionDiagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
-                constructionTicket = constructionDiagnostic?.rendererCreated("screen-vector-default")
             }
         }
     private var closed = false
@@ -126,7 +122,7 @@ internal class BaseHighInkHistoryRenderer(
     /**
      * The strokes a bitmap shows in its core outside [excluded] (inside [included], when given). Deliberately not
      * scoped to a viewport: the draw confirms a candidate only if the canvas clip (core minus exclusions, inside the
-     * view) does not reject it, so the same plan serves every frame of a pan over the same tiles (PR-8B review R2).
+     * view) does not reject it, so the same plan serves every frame of a pan over the same tiles.
      */
     private data class ConfirmationPlan(
         val snapshot: HistoryBitmapSnapshot<*>, val pageIdentity: HistoryPageIdentity,
@@ -289,7 +285,7 @@ internal class BaseHighInkHistoryRenderer(
         val motionState = HistoryMotionPolicy.stateFor(state.viewportInteraction, state.deferCacheMisses)
         val motionPlan = HistoryMotionPolicy.planFor(motionState, state.historySmallPan, state.highRequiredWhileMoving)
         // An explicit shared raster target (canvas path) is never frozen by the old stable bucket;
-        // hold-stable only applies to standalone use without one (canvas-joint-phase3.md).
+        // hold-stable only applies to standalone use without one.
         val requestedHighBucket = stableScaleBucket.select(
             requiredScale = if (mutationKind.isRemovalRepair) maxOf(state.rasterTargetScale ?: state.stableRenderScale, state.viewportTransform.safeScale)
                 else state.rasterTargetScale ?: state.stableRenderScale,
@@ -389,8 +385,7 @@ internal class BaseHighInkHistoryRenderer(
         val previous = preparedVectors
         val displayedKeys = coordinator.displayedHighKeys()
         preparedVectors = buildMap {
-            // Draws only ever look up plans for pages visible in this viewport (Phase 8B handoff
-            // from #137/#138): planning every page made each edit and each transition-time viewport
+            // Draws only ever look up plans for pages visible in this viewport: planning every page made each edit and each transition-time viewport
             // change scale with document length instead of the screen.
             val sourcePages = if (mutationKind == HistoryMutationKind.APPEND) {
                 mutationSourceScene?.let { HistoryTilePlanner.visiblePages(it, viewport) }.orEmpty()
@@ -769,7 +764,7 @@ internal class BaseHighInkHistoryRenderer(
                             ) belowVisibleDensityFloorCount += 1
                         }
                     }
-                    // Every draw of this page proves replacement together (P7-D3); acknowledging
+                    // Every draw of this page proves replacement together; acknowledging
                     // inside the loop cleared the record after the first tile.
                     coordinator.acknowledgePresentationRegions(token, successfulPresentationDraws.orEmpty())
                     successfulPresentationDraws = null
@@ -835,7 +830,7 @@ internal class BaseHighInkHistoryRenderer(
             (visibleHighKeys.size - committedCurrentCount).coerceAtLeast(0)
         activeQualityCollector?.let { collector ->
             collector.allHighTilesComplete = measuredHighCoverageComplete
-            // Attribution for a frame short of HIGH (Phase 7 §17.51); a superset of its holes, since
+            // Attribution for a frame short of HIGH; a superset of its holes, since
             // finer or fallback tiles may still cover an uncommitted target.
             if (!measuredHighCoverageComplete) {
                 val keys = uncommittedTargetKeys.orEmpty()
@@ -978,9 +973,6 @@ internal class BaseHighInkHistoryRenderer(
         activeDrawViewport = null
         measuredBoundsByPage.clear()
         vectorRendererCache = null
-        constructionTicket?.let { constructionDiagnostic?.rendererClosed(it) }
-        constructionTicket = null
-        constructionDiagnostic = null
         readyCallback = null
         coordinator.close()
         RenderMemoryCoordinator.unregisterHistoryRenderer(this)
@@ -1016,9 +1008,9 @@ internal class BaseHighInkHistoryRenderer(
     /**
      * Content bounds of the visible pages for the quality denominator. Called when the frame's quality is
      * finished, after the draw stamp: computing them while preparing put several milliseconds of
-     * measurement-only work into every edit's response (Phase 8B §9.2).
+     * measurement-only work into every edit's response.
      *
-     * Cached per page and, inside a page, per immutable stroke chunk (PR-8B review R1): a content change
+     * Cached per page and, inside a page, per immutable stroke chunk: a content change
      * rebuilds only the chunks it replaced on the pages now visible, instead of every stroke in the scene.
      */
     private fun measuredRequired(scene: HistoryInkSceneSnapshot, visiblePages: List<HistoryPageSnapshot>): List<QualityRect>? {
@@ -1075,7 +1067,7 @@ internal class BaseHighInkHistoryRenderer(
         val clip = android.graphics.Rect()
         if (!canvas.getClipBounds(clip)) return
         // getClipBounds rounds to whole local (document) units, which shaves fractional tile edges
-        // and left every proof short of exact (P7-D3). The clips that matter are passed in; the
+        // and left every proof short of exact. The clips that matter are passed in; the
         // integer bound, outset by one unit, only guards against an unexpected outer clip.
         val clipRect = HistoryRect(clip.left - 1f, clip.top - 1f, clip.right + 1f, clip.bottom + 1f)
         val visible = snapshot.coreDocumentRect.intersection(viewport)?.intersection(clipRect) ?: return
@@ -1093,7 +1085,7 @@ internal class BaseHighInkHistoryRenderer(
      *
      * A current-content tile cached as empty (no bitmap: no ink reaches it) owns its pixels too, but draws
      * nothing and is never returned. Without that, a coarser source whose footprint overlaps an empty tile
-     * keeps a "contribution" there, is drawn every frame and can never be proven replaced (Phase 8B C4).
+     * keeps a "contribution" there, is drawn every frame and can never be proven replaced.
      */
     private fun highDraws(current: List<HistoryBitmapSnapshot<HistoryHighKey>>,
                           fallback: List<HistoryBitmapSnapshot<HistoryHighKey>>,
@@ -1103,7 +1095,7 @@ internal class BaseHighInkHistoryRenderer(
         val claimed = mutableListOf<HistoryRect>()
         return (current + fallback).distinctBy { it.key }
             .filter { it.isDrawable || it.isCurrentEmpty(page) }
-            // Newer content claims its area first (Phase 10 W1, record §4.6 and §4.10). An older but finer
+            // Newer content claims its area first. An older but finer
             // tile, e.g. one kept from before a zoom-out, lacks strokes written since it was
             // rasterized, and the append tail draws only the current transition's strokes.
             .sortedWith(compareByDescending<HistoryBitmapSnapshot<HistoryHighKey>> {
@@ -1561,7 +1553,7 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     /**
-     * #164: the hidden stroke set changed, possibly together with journaled stroke edits (a committed lasso move).
+     * The hidden stroke set changed, possibly together with journaled stroke edits (a committed lasso move).
      * The factory accepted the declared hidden change against both identities and the edits against the journal,
      * and turned hiding into scene removals and showing into scene insertions; only a delta capture carries
      * [HistoryInkSceneSnapshot.mutationFromPrevious]. Re-shown strokes go back to their own history order, never
@@ -1679,7 +1671,7 @@ internal class BaseHighInkHistoryRenderer(
     }
 
     /**
-     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move, #164);
+     * Same page across a content change. Strokes may differ by revision or by the hidden set (a lasso move);
      * whether an old tile's content still holds is proven by the bounded transition, not here.
      */
     private fun HistoryPageIdentity.sameStablePage(other: HistoryPageIdentity): Boolean =
@@ -1713,7 +1705,7 @@ internal class BaseHighInkHistoryRenderer(
 
     /**
      * [drawPath]: called while drawing. A rebuild there is work [prepareConfirmationPlans] should have done
-     * ahead of the draw; it is counted and traced so the draw path's misses can be read (PR-8B review R2).
+     * ahead of the draw; it is counted and traced so the draw path's misses can be read.
      */
     private fun confirmationPlan(snapshot: HistoryBitmapSnapshot<*>, page: HistoryPageSnapshot,
                                  excluded: List<HistoryRect>, included: List<HistoryRect>?,

@@ -160,7 +160,7 @@ class PdfImportServiceTest {
         assertEquals(0, pages.single().background.pdfSourcePageIndex)
     }
 
-    /** #142: a selection of source pages is committed in the given order, keeping source page numbers. */
+    /** A selection of source pages is committed in the given order, keeping source page numbers. */
     @Test
     fun aSelectionOfSourcePagesKeepsItsSourceNumbers() = runBlocking {
         val source = File(sourceRoot, "select.pdf").apply { writeBytes(byteArrayOf(4, 4, 4)) }

@@ -17,7 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-C3 with a plugin from before math2/9 installed (run by hand, see the P7-C3 record): a zero is the
+ * Exact solutions with a plugin from before math2/9 installed (run by hand): a zero is the
  * numerical candidate, marked as such, and exact solving is remembered as unavailable.
  */
 @RunWith(AndroidJUnit4::class)

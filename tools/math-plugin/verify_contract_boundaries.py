@@ -44,7 +44,7 @@ for module, exported in {
     report[module] = {"publicAidl": exported, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest()}
 
 def release_apk(project):
-    """P8: a release APK is signed when the local release signing files exist, unsigned otherwise."""
+    """A release APK is signed when the local release signing files exist, unsigned otherwise."""
     signed = project / "app/build/outputs/apk/release/app-release.apk"
     return signed if signed.exists() else project / "app/build/outputs/apk/release/app-release-unsigned.apk"
 
@@ -76,7 +76,7 @@ for label, artifact in {
     if label.startswith("host") and label != "hostDebug":
         assert b"MathPluginPocActivity" not in dex, label
         assert b"Lcom/lavacrafter/notes/data/plugins/PluginDocumentStore;" in dex, label
-    # R2 removed the host's legacy evaluator: no APK may carry exp4j.
+    # The host has no legacy evaluator any more: no APK may carry exp4j.
     assert b"net/objecthunter/exp4j" not in dex, label
     report[label] = {"bytes": artifact.stat().st_size, "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
                      "genericApi": has_base, "mathCapability": has_math, "core": has_core,
@@ -111,7 +111,7 @@ report["sourceOwnership"] = {"pluginFileCreation": False, "pluginSaveProtocol": 
 for name in ("MathRendering.kt", "MathOverlayView.kt", "MathModels.kt", "MathTouchRouter.kt"):
     source = (host / "app/src/main/java/com/lavacrafter/notes/math" / name).read_text(encoding="utf-8")
     assert not any(token in source for token in ("buildExpression(", "evaluateExpression(", "normalizeMathExpression(", "sampleFunctionGraph(", "sampleFunctionGraphPolyline(", "IMathPlugin")), "Draw/hit/labels must consume prepared geometry: " + name
-# P7-D/P8-3: the native formula model, field, keypad and preview only edit and typeset raw text; they never compute.
+# The native formula model, field, keypad and preview only edit and typeset raw text; they never compute.
 for source in [*(host / "app/src/main/java/com/lavacrafter/notes/math/input").glob("*.kt"), host / "app/src/main/java/com/lavacrafter/notes/math/MathLatexPreview.kt"]:
     text = source.read_text(encoding="utf-8")
     assert not any(token in text for token in ("com.lavacrafter.plugin", "IMathPlugin", "MathInputClient", "suspend fun", "runBlocking")), "Formula input/typesetting must not compute: " + source.name

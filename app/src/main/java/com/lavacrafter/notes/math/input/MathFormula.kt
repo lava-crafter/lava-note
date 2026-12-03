@@ -4,7 +4,7 @@
 package com.lavacrafter.notes.math.input
 
 /**
- * P7-D1: the structured formula behind the native math field. A [MathRow] is one editable slot (the
+ * The structured formula behind the native math field. A [MathRow] is one editable slot (the
  * whole input, a numerator, an exponent, …); structures hold their slots in cursor order. The model is
  * immutable: editing returns a new tree. [toDialect] writes the plugin's raw input dialect, which stays
  * the only stored form (the model is rebuilt from it with [MathFormulaParser]).

@@ -24,7 +24,7 @@ import kotlin.math.PI
 import kotlin.math.sqrt
 
 /**
- * P7-B2: the math workspace's Coordinates button sets the current page's x/y steps and rectangular or
+ * The math workspace's Coordinates button sets the current page's x/y steps and rectangular or
  * polar grid. Steps are math input read by the plugin; the setting is saved with the page, survives a
  * recreation and reaches the page's embeds on the note.
  */

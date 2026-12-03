@@ -38,9 +38,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * C3-1: two panes of one note. The top pane shows the canvas with an embed (made through the math
+ * Two panes of one note. The top pane shows the canvas with an embed (made through the math
  * page's Embed selection); the bottom pane opens the same note's math page and edits the embed's
- * source with the keyboard shown (C4-3: the editor panel stays above it). The top pane's embed redraws
+ * source with the keyboard shown (the editor panel stays above it). The top pane's embed redraws
  * with the edited source and keeps its frame.
  */
 @LargeTest

@@ -126,7 +126,7 @@ class StylusPresenceTrackerTest {
         assertTrue(tracker.stylusPresent)
     }
 
-    /** Phase 10 W2 mechanism 1: a declined DOWN never gets its UP (lasso or eraser off page). */
+    /** A declined DOWN never gets its UP (lasso or eraser off page). */
     @Test fun declinedStylusDownDoesNotLeaveStylusPresent() {
         val tracker = tracker()
         val down = event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS, pointerIds = intArrayOf(2))
@@ -156,7 +156,7 @@ class StylusPresenceTrackerTest {
         assertTrue(tracker.stylusPresent)
     }
 
-    /** Phase 10 W2 mechanism 2: the window got HOVER_EXIT before a toolbar tap; the ink view did not. */
+    /** The window got HOVER_EXIT before a toolbar tap; the ink view did not. */
     @Test fun windowHoverExitClearsHoverMissedByInkView() {
         val tracker = tracker()
         tracker.onMotionEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))

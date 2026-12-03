@@ -47,7 +47,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
- * #141 PR7 (I3, F1): an import copies, decodes and inspects its source outside the note lock and
+ * An import copies, decodes and inspects its source outside the note lock and
  * holds the lock only to publish the asset and commit the page list or image placement.
  */
 @RunWith(RobolectricTestRunner::class)

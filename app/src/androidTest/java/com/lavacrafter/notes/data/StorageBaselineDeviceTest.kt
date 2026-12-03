@@ -29,7 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Issue #141 PR1 on a real device (real Ink, real Pdfium, real filesystem):
+ * Storage baseline on a real device (real Ink, real Pdfium, real filesystem):
  *  - [reproduceIssue129] replays the reported sequence and logs what happens.
  *  - [measureBaseline] times each page/import operation and counts what it writes.
  *
@@ -114,7 +114,7 @@ class StorageBaselineDeviceTest {
         }
     }
 
-    /** #141 PR8: a math widget shown on [page] of the canvas. */
+    /** A math widget shown on [page] of the canvas. */
     private fun mathWidgetOn(page: PageContentData, id: Long) = com.lavacrafter.notes.math.MathWidget(
         id = id,
         bounds = android.graphics.RectF(100f, 100f, 300f, 200f),
@@ -140,7 +140,7 @@ class StorageBaselineDeviceTest {
     }
 
     /**
-     * #141 PR7: a [pages]-page PDF whose first pages carry incompressible noise, so the file is about
+     * A [pages]-page PDF whose first pages carry incompressible noise, so the file is about
      * [targetBytes] and copying it costs what a large scanned PDF costs. Built once per run.
      */
     private fun largePdf(pages: Int, targetBytes: Long): File {
@@ -186,7 +186,7 @@ class StorageBaselineDeviceTest {
         }
     }
 
-    /** Issue #129: a page with a PDF background and ink is duplicated, then part of its ink lasso-deleted. */
+    /** A page with a PDF background and ink is duplicated, then part of its ink lasso-deleted. */
     @Test
     fun reproduceIssue129() = runBlocking {
         val noteId = newNote()
@@ -218,7 +218,7 @@ class StorageBaselineDeviceTest {
     }
 
     /**
-     * Variations on #129 that the plain sequence does not cover: the canvas keeps one session open
+     * Variations on [reproduceIssue129] that the plain sequence does not cover: the canvas keeps one session open
      * throughout, a lasso "move" is remove + add with fresh ids, and the process can die before
      * compaction. Each variant logs where, if anywhere, the note stops loading.
      */
@@ -272,7 +272,7 @@ class StorageBaselineDeviceTest {
 
     /**
      * Threads the probe stroke ran on (`tid:name`), so a trace can show what they were doing while
-     * it wrote. #141 PR8 test handoff, test 1.
+     * it wrote.
      */
     private class ProbeThreads {
         val seen: MutableSet<String> = Collections.synchronizedSet(linkedSetOf())
@@ -296,7 +296,7 @@ class StorageBaselineDeviceTest {
     }
 
     /**
-     * #141 PR8: every note-lock hold while an operation runs. The probe stroke's own holds are kept
+     * Every note-lock hold while an operation runs. The probe stroke's own holds are kept
      * apart and reported in their own columns, so they never change the operation's.
      */
     private class LockRecorder(private val probeWriting: ThreadLocal<Boolean>, private val probeThreads: ProbeThreads) : NoteLockObserver {
@@ -316,7 +316,7 @@ class StorageBaselineDeviceTest {
 
     /**
      * An async trace section (not tied to a thread, so it survives the coroutine changing threads)
-     * around [block]. Nothing is recorded unless a trace is running. #141 PR8 test handoff, test 1.
+     * around [block]. Nothing is recorded unless a trace is running.
      */
     private inline fun <T> traced(name: String, block: () -> T): T {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return block()
@@ -390,7 +390,7 @@ class StorageBaselineDeviceTest {
     }
 
     /**
-     * #141 PR8: how long the operation held the note lock, in total and at most once, how long it
+     * How long the operation held the note lock, in total and at most once, how long it
      * waited for it, and which repository methods held it (`name:holds:ms`, longest first).
      */
     private fun lockFields(holds: List<NoteLockHold>): Array<Pair<String, Any?>> {
@@ -407,7 +407,7 @@ class StorageBaselineDeviceTest {
         )
     }
 
-    /** #141 PR8 test handoff, test 1: the probe stroke's own note-lock wait and hold, and its threads. */
+    /** The probe stroke's own note-lock wait and hold, and its threads. */
     private fun probeLockFields(holds: List<NoteLockHold>, threads: List<String>): Array<Pair<String, Any?>> = arrayOf(
         "probeLockHolds" to holds.size,
         "probeLockWaitMs" to holds.sumOf { it.waitNanos } / 1e6,
@@ -442,8 +442,8 @@ class StorageBaselineDeviceTest {
     }
 
     /**
-     * #141 PR8 test handoff, test 1: only the three items whose concurrent stroke slowed down on the
-     * test device (`storage-pr8-lock-hold.md` §18.1), [CONTENTION_ROUNDS] rounds each instead of three,
+     * Only the three items whose concurrent stroke slowed down under lock contention on a test device,
+     * [CONTENTION_ROUNDS] rounds each instead of three,
      * from the same starting note as [measureBaseline] but without the operations between them there.
      * Lines go out as in [measureBaseline]; record a trace around it (run_e2e.py --trace) to see the
      * `pr8-op:` and `pr8-probe:` sections.
@@ -493,14 +493,14 @@ class StorageBaselineDeviceTest {
             measure("copy-page", noteId, pageCount, setOf(pages[3].pageId), ids, probePage, repeats = 3) {
                 copies += requireNotNull(repository.copyPage(noteId, branch, pages[3].pageId, null)).affectedPageId
             }
-            // #141 PR6 window 2: three rounds instead of one, so the median means something.
+            // Three rounds instead of one, so the median means something.
             measure("delete-page", noteId, pageCount, copies.toSet(), ids, probePage, repeats = 3) { r ->
                 repository.deletePage(noteId, branch, copies[r])
             }
             measure("reload-note-after-op", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 repository.loadNote(noteId, branch)
             }
-            // #141 PR8: the holds that build native ink or a preview under the lock on main.
+            // The holds that build native ink or a preview under the lock on main.
             measure("session-page-load", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
                 // A different page each round: a closed session leaves its pages for reuse.
                 loadOnePage(noteId, pages[4 + r])
@@ -537,20 +537,20 @@ class StorageBaselineDeviceTest {
                     assetPolicy = ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP,
                 )
             }
-            // #141 PR8: a PDF first page; the preview renders it with Pdfium.
+            // A PDF first page; the preview renders it with Pdfium.
             repository.importPdf(noteId, branch, Uri.fromFile(pdf(20)), insertAtPageIndex = 0)
             measure("refresh-preview-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 refreshPreview(noteId, "PDF")
             }
             current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }.forEach { repository.deletePage(noteId, branch, it) }
-            // #141 PR7: a large source shows whether the copy holds the note lock.
+            // A large source shows whether the copy holds the note lock.
             val large = largePdf(100, LARGE_PDF_BYTES)
             emit("fixture", "name" to "import-pdf-large", "bytes" to large.length())
             measure("import-pdf-large", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {
                 repository.importPdf(noteId, branch, Uri.fromFile(large), insertAtPageIndex = 0)
             }
             current().filter { it.pageKind == NotePageKind.PDF }.map { it.pageId }.forEach { repository.deletePage(noteId, branch, it) }
-            // #141 PR7 (F2): the library flow on a note just created, as LibraryPdfImportCoordinator runs it.
+            // The library flow on a note just created, as LibraryPdfImportCoordinator runs it.
             val libraryGateway = com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway(
                 branchGateway = repository,
                 assetImportService = repository,
@@ -567,7 +567,7 @@ class StorageBaselineDeviceTest {
                 val createdBranch = requireNotNull(libraryGateway.activeBranchId(created))
                 requireNotNull(libraryGateway.importPdf(created, createdBranch, Uri.fromFile(librarySource)))
             }
-            // #141 PR4: a backup or a note copy holds the note's lock only for the capture. Keep a
+            // A backup or a note copy holds the note's lock only for the capture. Keep a
             // 100-page PDF in the note so its largest file is an asset.
             repository.importPdf(noteId, branch, Uri.fromFile(pdf(100)), insertAtPageIndex = null)
             val captureIds = current().map { it.pageId }
@@ -589,9 +589,9 @@ class StorageBaselineDeviceTest {
                 noteIds += target
                 repository.copyNoteFiles(noteId, target)
             }
-            // #141 PR6: saves that ran a full asset scan on main (P4, I6). The note holds a 100-page
+            // Saves that ran a full asset scan on main. The note holds a 100-page
             // PDF and six images by now. Inputs are read before the timed block: the first window
-            // loaded the note inside it, and that load (190/515 ms) hid the scan (PR6 doc 14.1).
+            // loaded the note inside it, and that load (190/515 ms) hid the scan.
             val imagePage = setOf(pages[1].pageId)
             val images = repository.loadNote(noteId, branch).imageObjects
             measure("move-image", noteId, pageCount, imagePage, captureIds, probePage, repeats = 3) { r ->
@@ -610,7 +610,7 @@ class StorageBaselineDeviceTest {
             measure("save-page-contents", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
                 repository.savePageContents(noteId, branch, contents)
             }
-            // PR6: the scan those saves no longer run, now done once when the note unloads.
+            // The scan those saves no longer run, now done once when the note unloads.
             fileStore.assetGcPendingFile(noteId).createNewFile()
             measure("asset-gc-on-unload", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 1) {
                 check(repository.runPendingAssetGc(noteId)?.skippedReason == null) { "asset GC did not run" }

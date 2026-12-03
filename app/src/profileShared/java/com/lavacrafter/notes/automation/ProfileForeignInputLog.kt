@@ -5,8 +5,8 @@ package com.lavacrafter.notes.automation
 
 /**
  * Touch events that reached the measurement Activity without the harness dispatching them: a real
- * touch on the device, or a system-delivered CANCEL. Phase 6 §82 lost an edit when the harness
- * eraser stream turned into CANCEL after its DOWN and the preserved evidence could not say why.
+ * touch on the device, or a system-delivered CANCEL. Without it, a harness eraser stream that turns
+ * into CANCEL after its DOWN loses an edit and the preserved evidence cannot say why.
  * Records only; it never consumes, alters or reorders input. Bounded samples plus a full count.
  */
 internal class ProfileForeignInputLog {

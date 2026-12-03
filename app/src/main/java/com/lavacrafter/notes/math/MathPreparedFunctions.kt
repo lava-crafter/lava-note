@@ -25,7 +25,7 @@ internal data class MathFunctionGeometryKey(
     val left: Int, val top: Int, val right: Int, val bottom: Int,
     val contentScale: Int,
     val spacing: Int,
-    /** P7-B4: set for a curve, whose parameter range is in [domainStart]/[domainEnd]. */
+    /** Set for a curve, whose parameter range is in [domainStart]/[domainEnd]. */
     val curveKind: MathCurveKind? = null,
 )
 
@@ -40,7 +40,7 @@ internal fun MathWidget.functionGeometryKey(graph: GeoObject.FunctionGraph): Mat
         contentToDocumentScale().toBits(), graph.sampleSpacingPx.toBits())
 }
 
-/** P7-B4: a curve's key; the per-axis content scale is in [MathFunctionGeometryKey.spacing]. */
+/** A curve's key; the per-axis content scale is in [MathFunctionGeometryKey.spacing]. */
 internal fun MathWidget.curveGeometryKey(curve: GeoObject.Curve): MathFunctionGeometryKey {
     val viewport = contentViewportOrDefault()
     val matrix = FloatArray(9).also(transform::getValues).map(Float::toBits)
@@ -65,11 +65,11 @@ class MathPreparedFunctions internal constructor(
     private val geometries: Map<MathFunctionGeometryKey, MathPreparedFunction>,
     val renderRevision: Long,
     val engine: String?,
-    /** P6-3: conditions and holes per function, when the plugin offers math2/6. */
+    /** Conditions and holes per function, when the plugin offers math2/6. */
     private val analyses: Map<MathFunctionGeometryKey, com.lavacrafter.notes.math.compute.MathFunctionAnalysis> = emptyMap(),
-    /** P7-B4: curves left undrawn because the math plugin does not offer curves (math2/7); their text is kept. */
+    /** Curves left undrawn because the math plugin does not offer curves (math2/7); their text is kept. */
     private val unsupportedCurves: Set<MathFunctionGeometryKey> = emptySet(),
-    /** Review H1: functions the plugin answered it cannot draw (UNSUPPORTED); drawn as such, never an error. */
+    /** Functions the plugin answered it cannot draw (UNSUPPORTED); drawn as such, never an error. */
     private val unsupportedFunctions: Set<MathFunctionGeometryKey> = emptySet(),
     /** Functions left out because the plugin could not prepare them (preparation that isolates failures). */
     private val failed: Set<MathFunctionGeometryKey> = emptySet(),
@@ -78,7 +78,7 @@ class MathPreparedFunctions internal constructor(
     val unsupportedFunctionCount: Int get() = unsupportedFunctions.size
     val functionCount: Int get() = geometries.size
 
-    /** Review H2: [widget] has a function or curve the plugin could not prepare, so it is not drawn and cannot be tapped. */
+    /** [widget] has a function or curve the plugin could not prepare, so it is not drawn and cannot be tapped. */
     internal fun notPrepared(widget: MathWidget): Boolean = (failed.isNotEmpty() || unsupportedFunctions.isNotEmpty()) &&
         widget.geoObjects.any { widget.plottedGeometryKey(it).let { key -> key in failed || key in unsupportedFunctions } }
 

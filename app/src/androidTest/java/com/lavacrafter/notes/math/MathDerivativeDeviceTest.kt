@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-C2: derivatives and slopes through the production client (math2/8 over Binder) and a tangent
+ * Derivatives and slopes through the production client (math2/8 over Binder) and a tangent
  * built by the production construction solver. Times go to files/e2e/math-p7-derivatives/timings.json.
  */
 @RunWith(AndroidJUnit4::class)

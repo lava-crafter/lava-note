@@ -8,7 +8,7 @@ data class PreparedGraphInput(val input: String, val defaultVariable: String, va
     fun matches(raw: String, variable: String): Boolean = input == raw && defaultVariable == variable
 }
 
-/** P7-B4: the plugin's reading of an editor input as a curve (math2/7); transient like [PreparedGraphInput]. */
+/** The plugin's reading of an editor input as a curve (math2/7); transient like [PreparedGraphInput]. */
 data class PreparedCurveInput(val input: String, val kind: MathCurveKind) {
     fun matches(raw: String): Boolean = input == raw
 }

@@ -15,8 +15,8 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * C4-2: on the production math page a coordinate field asks the keyboard for plain ASCII (a
- * Chinese-mode keyboard would otherwise give pinyin and full-width brackets) — since P7-D2 the field
+ * On the production math page a coordinate field asks the keyboard for plain ASCII (a
+ * Chinese-mode keyboard would otherwise give pinyin and full-width brackets) — the field
  * uses the math keypad and only its LaTeX mode opens the system keyboard — and full-width input
  * that still arrives (pasted, or a keyboard that ignores the request) is read as its ASCII form and
  * saved exactly, with the raw input kept as typed.
@@ -35,7 +35,7 @@ class MainActivityMathInputE2eTest {
         val raw = "（１／５）＋１／１０"
         editPoint(s.a, R.string.math_x, raw, confirm = false)
 
-        // P7-D2: the field is typed with the math keypad; the system keyboard does not open for it.
+        // The field is typed with the math keypad; the system keyboard does not open for it.
         compose.waitUntil(5_000) { keypadVisible() }
         org.junit.Assert.assertFalse("the system keyboard opened for a math field", imeVisible())
         // Its LaTeX mode is a text field with the system keyboard, which is asked for ASCII.

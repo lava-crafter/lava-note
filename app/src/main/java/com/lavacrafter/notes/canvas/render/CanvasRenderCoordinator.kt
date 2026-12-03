@@ -33,7 +33,7 @@ internal class CanvasRenderCoordinator(
     private var runtimeState = CanvasRuntimeState.VisibleFocused
     private var lastDiagnosticSignature: String? = null
     // Inputs of the last plan cycle. An unrelated recomposition re-runs the host update with the same scene and
-    // stopped motion; planning it again only republishes the same demands as new revisions (Phase 7 §17.14).
+    // stopped motion; planning it again only republishes the same demands as new revisions.
     private var plannedScene: CanvasSceneSnapshot? = null
     private var plannedMotion: CanvasViewportMotionSnapshot? = null
     private var plannedDemandClearingTrims = 0L

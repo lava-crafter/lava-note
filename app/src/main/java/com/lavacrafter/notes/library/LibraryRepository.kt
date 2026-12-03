@@ -47,7 +47,7 @@ class LibraryRepository(
     private val clearPdfOverviewCache: (Long) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     private val newBatchId: () -> String = { UUID.randomUUID().toString() },
-    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so a copy is captured under the source's lock (A7). */
+    /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so a copy is captured under the source's lock. */
     private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(contentFileStore),
 ) : LibraryPdfImportStore {
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()

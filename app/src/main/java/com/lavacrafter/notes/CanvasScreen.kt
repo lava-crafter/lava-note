@@ -238,7 +238,7 @@ internal fun CanvasScreen(
     initialReadingEntryViewport: PreciseViewportPosition? = null,
     onReadingEntryViewportChanged: (PreciseViewportPosition?) -> Unit = {},
 ) {
-    // Profile-only composition markers (Phase 9B record §11): which part of this screen recomposes per frame.
+    // Profile-only composition markers: which part of this screen recomposes per frame.
     com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-outer")
     val runtimeActive = runtimeState.renderingActive
     DisposableEffect(noteId, documentDemandOwnerId) {
@@ -270,7 +270,7 @@ internal fun CanvasScreen(
     val clipboardReader = remember(context) {
         CanvasClipboardReader(context, onChanged = { clipboardRevision += 1 })
     }
-    // #157: process-wide, so our snapshot still pastes as the app image after switching notes.
+    // Process-wide, so our snapshot still pastes as the app image after switching notes.
     val clipboardWriter = remember(context) { CanvasClipboardWriter.shared(context) }
     var pasteMenuState by remember(noteId) { mutableStateOf<CanvasPasteMenuState?>(null) }
     DisposableEffect(clipboardReader) {
@@ -431,7 +431,7 @@ internal fun CanvasScreen(
     val imageObjects = documentState.imageObjects
     val selectionController = session.selectionController
     val strokeSelectionState = session.strokeSelectionState
-    // #157: this pane's own lease on the original behind its app clipboard image. The writer is
+    // This pane's own lease on the original behind its app clipboard image. The writer is
     // shared, so a change in one pane must not free the original another pane copied.
     val appClipboardHold = remember(strokeSelectionState, clipboardWriter) {
         AppClipboardOriginalHold(clipboardWriter)
@@ -985,7 +985,7 @@ internal fun CanvasScreen(
     }
 
     // Read the animated insets only when they are applied: a workspace pane discards them, and the
-    // read alone recomposes the canvas every frame while immersive bars hide (Phase 6 §93).
+    // read alone recomposes the canvas every frame while immersive bars hide.
     val statusBarHeight = if (!applySystemBarsInsets) 0f else {
         with(density) { WindowInsets.systemBars.asPaddingValues().calculateTopPadding().toPx() }
     }
@@ -1098,7 +1098,7 @@ internal fun CanvasScreen(
     }
 
     // Derived states read where they are used, not here: this function body is the largest restart scope of the
-    // screen and must not be invalidated by every viewport frame of a pan or fling (Phase 9B record §8). The route
+    // screen and must not be invalidated by every viewport frame of a pan or fling. The route
     // content below still reads them while composing, so it recomposes per frame as before; callbacks read the
     // current value when they run.
     val viewportScaleState = remember(viewportController) { derivedStateOf { viewportController.currentCanvasScale() } }
@@ -1208,12 +1208,12 @@ internal fun CanvasScreen(
     )
     val selectionUiController = selectionSession.uiController
     val selectionOverlayController = selectionSession.overlayController
-    // #157: the image copy still writing its snapshot; a paste tapped meanwhile waits for it.
+    // The image copy still writing its snapshot; a paste tapped meanwhile waits for it.
     var pendingImageCopy by remember(noteId) { mutableStateOf<PendingImageCopy?>(null) }
     // At most one paste waits for that copy, so repeated taps cannot paste twice.
     val queuedPaste = remember(noteId) { arrayOfNulls<Job>(1) }
     // Leaving or switching the note stops an unpublished copy (no clipboard change, no toast, no
-    // half-done cut) and drops a paste still waiting, which would land in the next note (#157).
+    // half-done cut) and drops a paste still waiting, which would land in the next note.
     DisposableEffect(noteId) {
         onDispose {
             pendingImageCopy?.let { copy ->
@@ -1224,7 +1224,7 @@ internal fun CanvasScreen(
             queuedPaste[0] = null
         }
     }
-    /** A stroke copy or cut replaces any image copy still writing (#157). */
+    /** A stroke copy or cut replaces any image copy still writing. */
     fun supersedeImageCopy() {
         CanvasClipboardCopyRequest()
         pendingImageCopy?.accepted?.complete(false)
@@ -1417,7 +1417,7 @@ internal fun CanvasScreen(
     val pageLayout = viewportController.currentPageLayout()
     val latestPastePageLayout = rememberUpdatedState(pageLayout)
 
-    /** Copies (or cuts) [image] to the clipboard; a paste tapped before it publishes waits for it (#157). */
+    /** Copies (or cuts) [image] to the clipboard; a paste tapped before it publishes waits for it. */
     fun launchImageCopy(image: ImageObjectData, onAccepted: (ImageObjectData) -> Unit) {
         val request = CanvasClipboardCopyRequest()
         val copy = PendingImageCopy(request)
@@ -1446,7 +1446,7 @@ internal fun CanvasScreen(
     /**
      * Pastes the current clipboard candidate centred on [anchorOnPage] of page [pageId]. The target is
      * kept in page coordinates and resolved against the newest layout when the paste runs, because a
-     * paste tapped during an image copy runs only after that copy publishes (#157).
+     * paste tapped during an image copy runs only after that copy publishes.
      */
     fun pasteAt(
         entry: String,
@@ -1633,7 +1633,7 @@ internal fun CanvasScreen(
     com.lavacrafter.notes.performance.MeasurementTrace.end()
     CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
         com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-route-body")
-        // This content must not read the viewport position while composing (Phase 9B record §19): a read here
+        // This content must not read the viewport position while composing: a read here
         // recomposes all of it on every frame of a pan or fling. Values that follow the viewport are derived states,
         // read through delegates, so callbacks get the current value when they run and only the scopes that need
         // them per frame (surface, overlay, the CanvasRouteFrameScope blocks below) subscribe to them.
@@ -2011,7 +2011,7 @@ internal fun CanvasScreen(
             )
         }
 
-        // Restarts on every viewport frame, so it composes in its own scope (Phase 9B record §19); keys and body unchanged.
+        // Restarts on every viewport frame, so it composes in its own scope; keys and body unchanged.
         CanvasRouteFrameScope {
             LaunchedEffect(offsetY, isTransforming, viewportFlingJob != null, twoFingerScrollOnlyEnabled) {
                 fun updateFastScrollVisibility() {
@@ -2112,7 +2112,7 @@ internal fun CanvasScreen(
         }
         
         // Page demand: sampled on every viewport frame (the motion tracker and the visible page set), so it composes
-        // in its own scope (Phase 9B record §19). Inputs, keys and body are unchanged; the timing is the same frame.
+        // in its own scope. Inputs, keys and body are unchanged; the timing is the same frame.
         CanvasRouteFrameScope {
             val selectedElementsForPagePins = strokeSelectionState.observableElementSelection()
             val selectedPageIds = buildSet {
@@ -2178,7 +2178,7 @@ internal fun CanvasScreen(
             ) {
                 val pageSession = retainedDocumentSession ?: return@LaunchedEffect
                 if (noteLoading) return@LaunchedEffect
-                // Profile-only slice (Phase 9B stage B): what building this map costs on every demand.
+                // Profile-only slice: what building this map costs on every demand.
                 val demandProbe = com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:page-demand-evidence") {
                     PageDemandProbe.start(mapOf(
                         "ownerId" to documentDemandOwnerId, "noteId" to noteId, "motion" to documentMotion.name,
@@ -2232,7 +2232,7 @@ internal fun CanvasScreen(
                         } catch (failure: Exception) {
                             if (failure is CancellationException) throw failure
                             // Unreadable pages come back as Failed states; only the manifest throws. Keep
-                            // what is shown instead of taking the app down from a LaunchedEffect (A3).
+                            // what is shown instead of taking the app down from a LaunchedEffect.
                             // Visible pages not loaded yet cannot be: they must not look empty and take ink.
                             // Loaded ones stay shown, but nothing could save their ink now.
                             android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
@@ -2333,7 +2333,7 @@ internal fun CanvasScreen(
                     notePageRect = notePageRect,
                     visibleDocumentRect = viewportRect,
                 )
-                // P7-B2: the placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
+                // The placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
                 val sourcePage = contentRepository.loadMathWorkspacePages(noteId, payload.returnTarget.workspaceId)
                     .firstOrNull { it.workspacePageId == payload.returnTarget.workspacePageId }
                 val upsertResult = built.copy(widgets = built.widgets.map {
@@ -2490,7 +2490,7 @@ internal fun CanvasScreen(
 
         val latestLongPressPageLayout = rememberUpdatedState(pageLayout)
         // The derived state itself, not rememberUpdatedState(viewportTransform): reading the value here would recompose
-        // this content on every viewport frame (Phase 9B record §19).
+        // this content on every viewport frame.
         // Wrapped so the detector follows a rebuilt state; reading .value.value in the callback subscribes nothing.
         val latestLongPressViewportTransform = rememberUpdatedState(viewportTransformState)
         val latestLongPressPasteCandidate = rememberUpdatedState(currentPasteCandidate())
@@ -3150,7 +3150,7 @@ internal fun CanvasScreen(
                         onImageError = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                     )
                 },
-                // A pending image copy counts as a candidate: the paste waits for it (#157). Both
+                // A pending image copy counts as a candidate: the paste waits for it. Both
                 // Paste buttons (selection menu and long-press menu) use this one value.
                 pasteEnabled = pendingImageCopy != null || currentPasteCandidate() != null,
                 onDeleteSelection = {

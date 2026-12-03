@@ -13,7 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * #163 in the real app: Home sorts names naturally, and Recent lists notes in the order they were
+ * Note sorting in the real app: Home sorts names naturally, and Recent lists notes in the order they were
  * last opened (never-opened notes after them), with Recently opened as Recent's default sort.
  */
 @LargeTest

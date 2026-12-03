@@ -30,8 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Phase 8B §15 investigation: why the dense fixture's removal-repair transition is never observed to finish
- * (device windows 2-3, 0/60). Reproduces the dense shape: one page covered by 12 HIGH tiles, a few of them
+ * Why the dense fixture's removal-repair transition was never observed to finish on device. Reproduces the dense shape: one page covered by 12 HIGH tiles, a few of them
  * empty, an erase sweep made of several consecutive content revisions.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -317,7 +316,7 @@ class HistoryDenseRepairTransitionProbeTest {
     }
 
     /**
-     * Phase 8B §16: the device opens the dense fixture at raster scale 1.0 (2x2 HIGH grid, device `requestedScale` 1)
+     * The device opens the dense fixture at raster scale 1.0 (2x2 HIGH grid, device `requestedScale` 1)
      * and only then settles on the 1.952 grid, so the pre-edit state holds coarse HIGH tiles next to the 12 target
      * tiles, three of which are empty (the fixture has ink in a small part of the page). Window data: after the
      * erase the two coarse tiles (0,1) and (1,1) stay fallback sources, `remainingRects=1` each.
@@ -359,7 +358,7 @@ class HistoryDenseRepairTransitionProbeTest {
     }
 
     /**
-     * Phase 8B C4 safety: an empty current tile owns only its own pixels. The coarse 1.0 source (0,1) overlaps the
+     * Safety: an empty current tile owns only its own pixels. The coarse 1.0 source (0,1) overlaps the
      * empty bottom row AND the 1.952 tile (0,2), which never rasters here. The source must stay a fallback and keep
      * painting under the missing tile, while it must not paint under the empty tiles (they are exact and blank).
      * Document point -> screen: x = (x - viewport.left) * viewScale, y = (y - viewport.top) * viewScale.
@@ -405,8 +404,8 @@ class HistoryDenseRepairTransitionProbeTest {
         .filter { it["stage"] == "transition-pending" }
 
     /**
-     * The §15 diagnostic must name why a transition is still pending. The stuck case is a repair raster that has not
-     * landed yet (the former stuck repro, fractional scale with an emptied dirty tile, finishes since C4).
+     * The transition diagnostic must name why a transition is still pending. The stuck case is a repair raster that
+     * has not landed yet (fractional scale with an emptied dirty tile used to get stuck too; it now finishes).
      */
     @Test
     fun transitionPendingDiagnosticDescribesThePendingFallbackSources() {
@@ -431,7 +430,7 @@ class HistoryDenseRepairTransitionProbeTest {
         } finally { rasterDelayMs = 0; h.renderer.close(); h.background.close() }
     }
 
-    /** Phase 8B §12: the diagnostic is built after the draw stamp, never inside render(). */
+    /** The diagnostic is built after the draw stamp, never inside render(). */
     @Test
     fun transitionPendingDiagnosticIsNotBuiltInsideRender() {
         val h = harness()

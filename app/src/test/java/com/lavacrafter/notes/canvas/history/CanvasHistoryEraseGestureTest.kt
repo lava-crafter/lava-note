@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Phase 8C record §3.6: one eraser gesture (DOWN to UP or CANCEL) is one undo step. */
+/** One eraser gesture (DOWN to UP or CANCEL) is one undo step. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CanvasHistoryEraseGestureTest {
@@ -142,7 +142,7 @@ class CanvasHistoryEraseGestureTest {
         assertEquals("the earlier action survives a long erase", 2, history.undoStack.size)
     }
 
-    /** Phase 10 W5: later hits join the open entry without rebuilding it; it is rebuilt once when the gesture ends. */
+    /** Later hits join the open entry without rebuilding it; it is rebuilt once when the gesture ends. */
     @Test
     fun laterHitsOfAGestureDoNotRebuildTheUndoEntry() {
         controller.beginEraseGesture()
@@ -213,7 +213,7 @@ class CanvasHistoryEraseGestureTest {
     }
 
     /**
-     * PR #162 review: panes showing the same note and branch share one history. An undo in another pane during the
+     * Panes showing the same note and branch share one history. An undo in another pane during the
      * gesture must restore every stroke the gesture erased so far, not only the first hit.
      */
     @Test
@@ -239,7 +239,7 @@ class CanvasHistoryEraseGestureTest {
         assertEquals((1..20).toSet() - setOf(2, 5, 8, 12), ids())
     }
 
-    /** PR #162 review: a branch switch before the gesture ends leaves its hits in the entry of the branch it began on. */
+    /** A branch switch before the gesture ends leaves its hits in the entry of the branch it began on. */
     @Test
     fun aBranchSwitchDuringAGestureKeepsEveryHitInTheEarlierBranchEntry() {
         var branch = "main"

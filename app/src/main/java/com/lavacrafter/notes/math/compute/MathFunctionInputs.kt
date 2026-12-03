@@ -60,7 +60,7 @@ internal fun GraphResult.toHostFunction(query: MathGraphQuery, expectedEngine: S
 }
 
 /**
- * The plugin's reading of the function field: a function graph ([graph]) or, P7-B4, a parametric, polar
+ * The plugin's reading of the function field: a function graph ([graph]) or a parametric, polar
  * or implicit curve ([curve], math2/7). [curvesUnavailable]: the text is no function and the installed
  * plugin cannot read curves. [pluginOutdated]: the installed plugin cannot read functions at all (older than
  * the graph lane), so nothing is known about the text.

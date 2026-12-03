@@ -169,7 +169,7 @@ internal class MathSourceSnapshotStore(
         val output = atomic.startWrite()
         try {
             output.write(bytes)
-            // A failed fsync fails the write, as for every snapshot (storage PR2).
+            // A failed fsync fails the write, as for every snapshot.
             output.fd.sync()
             atomic.finishWrite(output)
         } catch (failure: Throwable) {

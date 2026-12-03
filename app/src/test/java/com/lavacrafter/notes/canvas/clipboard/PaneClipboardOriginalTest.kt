@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #157 follow-up review: panes share one writer, so each pane holds its own lease on its original. */
+/** Panes share one writer, so each pane holds its own lease on its original. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], shadows = [ClipboardFileProvider::class], instrumentedPackages = ["androidx.core.content"])
 class PaneClipboardOriginalTest {

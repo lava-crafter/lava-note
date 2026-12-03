@@ -27,7 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * PR5 review, item 1. Inserting a page no longer rewrites the legacy strokes, so the old first
+ * Inserting a page no longer rewrites the legacy strokes, so the old first
  * page's ink keeps page index 0. The preview is painted from the legacy content with the real Ink
  * renderer: math saved on a blank page inserted first must preview without that ink.
  */

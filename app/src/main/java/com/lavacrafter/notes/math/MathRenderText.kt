@@ -20,7 +20,7 @@ class MathRenderText(
     val pending: String,
     val stale: String,
     val sourceMissing: String,
-    /** P7-B4: a curve the installed math plugin cannot draw (no math2/7). */
+    /** A curve the installed math plugin cannot draw (no math2/7). */
     val curveUnsupported: String = "Curves need a newer math plugin",
 ) {
     fun status(status: MathCalculationStatus): String = statuses.getValue(status)

@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-C2 with a plugin from before math2/8 installed (run by hand, see the P7-C2 record): no derivative
+ * Derivatives with a plugin from before math2/8 installed (run by hand): no derivative
  * function (reported as needing a newer plugin), and a tangent with a numeric slope from math2/4 values.
  */
 @RunWith(AndroidJUnit4::class)

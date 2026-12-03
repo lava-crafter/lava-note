@@ -9,7 +9,7 @@ import com.lavacrafter.notes.data.math.MathValueNode
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** P6-2: the plugin's normal forms read as written by hand in labels and exports. */
+/** The plugin's normal forms read as written by hand in labels and exports. */
 class MathExactNormalFormTextTest {
     private fun int(n: Int) = MathValueNode(MathValueKind.INTEGER, n.toString())
     private fun rat(n: Int, d: Int) = MathValueNode(MathValueKind.RATIONAL, n.toString(), d.toString())

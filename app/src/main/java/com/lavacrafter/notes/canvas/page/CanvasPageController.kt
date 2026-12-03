@@ -20,7 +20,7 @@ internal class CanvasPageController(
     private val refreshPreview: suspend (String) -> Unit,
     /**
      * Whether a page session served this pane's last load. Then a page operation applies its result
-     * in place and the page demand loads what is missing (P5); otherwise the note is reloaded. A
+     * in place and the page demand loads what is missing; otherwise the note is reloaded. A
      * session that exists but had closed by the time of the load does not count.
      */
     private val pageSessionActive: () -> Boolean,
@@ -110,7 +110,7 @@ internal class CanvasPageController(
         return performPageOperationAndReload("copyPage pageId=$pageId", clearSelectionUi) {
             contentRepository.copyPage(noteId, currentBranchId(), pageId, insertAtPageIndex).also {
                 // The copy's images took IDs from the note counter; the copied page may not stay loaded,
-                // so the lasso must start past them, not past the loaded maximum (#141 I4).
+                // so the lasso must start past them, not past the loaded maximum.
                 documentState.raiseImageObjectIdFloor(contentRepository.imageObjectIdFloor(noteId))
             }
         }

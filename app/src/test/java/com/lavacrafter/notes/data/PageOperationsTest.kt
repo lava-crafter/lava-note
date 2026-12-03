@@ -321,8 +321,6 @@ class PageOperationsTest {
                     return rebuilds.size.toLong()
                 }
                 override fun pageFinished(ticket: Long, rebuiltStrokes: Int, failed: Boolean, cancelled: Boolean) = Unit
-                override fun rendererCreated(kind: String): Long = 0L
-                override fun rendererClosed(ticket: Long) = Unit
             }
         val session = repository.openDocumentSession(noteId, branchId)
         try {

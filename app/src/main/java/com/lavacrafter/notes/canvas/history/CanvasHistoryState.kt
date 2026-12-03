@@ -11,7 +11,7 @@ internal class CanvasHistoryState {
     val redoStack = mutableListOf<HistoryAction>()
 
     /**
-     * Eraser gestures whose open undo entry is in this history and may still have hits buffered (Phase 10 W5). Panes
+     * Eraser gestures whose open undo entry is in this history and may still have hits buffered. Panes
      * showing the same note and branch share this history, so the buffer lives here: every pane merges all of them
      * before it reads or changes the stacks, and an undo in another pane sees the whole gesture. Guarded by
      * [mutationLock].

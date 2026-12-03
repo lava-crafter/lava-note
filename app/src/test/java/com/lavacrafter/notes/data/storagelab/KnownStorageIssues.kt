@@ -7,7 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 
 /**
- * Registry of problems from issue #141 that still exist in the code.
+ * Registry of known storage defects that still exist in the code.
  *
  * The storage tests state the invariant that must hold once an issue is fixed. While an issue is
  * listed in [OPEN] the assertion is inverted: the test passes only if the defect is still
@@ -16,9 +16,9 @@ import org.junit.Assert.fail
  * keeps stale entries from lingering.
  */
 internal object KnownStorageIssues {
-    /** Plan IDs (A1, P1, ...) whose defect is still present. Fix PRs delete entries. */
+    /** IDs (A1, P1, ...) whose defect is still present. A fix deletes its entry. */
     val OPEN: Set<String> = linkedSetOf<String>(
-        // P1 (page-list changes rewrote every page's shards) was fixed by PR5 entry point by entry point.
+        // P1 (page-list changes rewrote every page's shards) is fixed.
     )
 
     fun isOpen(id: String): Boolean = id in OPEN

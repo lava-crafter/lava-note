@@ -20,7 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-C3: exact solution sets through the production client (math2/9 over Binder) and points built by
+ * Exact solution sets through the production client (math2/9 over Binder) and points built by
  * the production construction solver. Times go to files/e2e/math-p7-solutions/timings.json.
  */
 @RunWith(AndroidJUnit4::class)

@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
  * and the same build runs again against the filled cache.
  */
 internal class MathConstructionSolver(
-    /** Changes when the plugin binding is made again, e.g. after the plugin was updated (review H3). */
+    /** Changes when the plugin binding is made again, e.g. after the plugin was updated. */
     private val pluginEpoch: () -> Long = { 0L },
     private val solve: suspend (List<MathSolveProblem>) -> List<MathSolveOutcome>,
 ) {
@@ -43,11 +43,11 @@ internal class MathConstructionSolver(
 
     val cache = MathSolveCache()
 
-    /** P7-C2: the installed plugin has no math2/8, so derivatives are answered as unsupported. */
+    /** The installed plugin has no math2/8, so derivatives are answered as unsupported. */
     @Volatile var derivativesUnavailable = false
         private set
 
-    /** P7-C3: the installed plugin has no math2/9: no exact solution sets, constructions keep numerical candidates. */
+    /** The installed plugin has no math2/9: no exact solution sets, constructions keep numerical candidates. */
     @Volatile var exactSolvingUnavailable = false
         private set
 
@@ -78,7 +78,7 @@ internal class MathConstructionSolver(
                 }
             } catch (cancel: CancellationException) { throw cancel
             } catch (error: Exception) {
-                // An older plugin without the method (P7-C2 derivatives need math2/8) cannot answer, ever.
+                // An older plugin without the method (derivatives need math2/8) cannot answer, ever.
                 if (error.isCapabilityUnsupported()) {
                     batch.forEach { cache.put(it, MathSolveOutcome(MathSolveStatus.UNSUPPORTED)) }
                     synchronized(capabilityMisses) { capabilityMisses += batch; capabilityEpoch = pluginEpoch() }
@@ -146,7 +146,7 @@ internal fun MathSolveProblem.toWireOrNull(): GraphSolve.Problem? = if (exact) n
     }, input, variable, secondInput, secondVariable, minAxis, maxAxis, params.toDoubleArray())
 } catch (_: IllegalArgumentException) { null }
 
-/** P7-C2: the math2/8 request of a derivative problem; typed positions are sent as typed, others as doubles. */
+/** The math2/8 request of a derivative problem; typed positions are sent as typed, others as doubles. */
 internal fun MathSolveProblem.toDerivativeRequestOrNull(): DerivativeEval.Request? = try {
     require(kind == MathSolveKind.DERIVATIVE)
     DerivativeEval.Request(input, variable, params.mapIndexed { index, value ->
@@ -170,7 +170,7 @@ internal fun DerivativeEval.toHostOutcome(request: DerivativeEval.Request, revis
     }
 }
 
-/** P7-C3: the math2/9 request of an exact problem; operands keep their exact meaning. */
+/** The math2/9 request of an exact problem; operands keep their exact meaning. */
 internal fun MathSolveProblem.toSolveRequestOrNull(): SolveEval.Request? = try {
     require(exact)
     val wireKind = when (kind) {

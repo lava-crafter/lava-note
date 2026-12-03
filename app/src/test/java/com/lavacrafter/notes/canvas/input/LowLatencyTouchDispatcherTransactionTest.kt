@@ -407,7 +407,7 @@ class LowLatencyTouchDispatcherTransactionTest {
     }
 
     /**
-     * PR #162 review: a pen that leaves the page while erasing and comes back somewhere else does not erase along the
+     * A pen that leaves the page while erasing and comes back somewhere else does not erase along the
      * straight line between where it left and where it returned. Its MOVEs off the page are dropped, so the first one
      * back sweeps only its own point.
      */

@@ -28,7 +28,7 @@ import com.lavacrafter.notes.math.exactValue
 import com.lavacrafter.notes.math.normalizeMathWorkspaceWidget
 import kotlinx.coroutines.runBlocking
 
-/** Shared set-up of the C3 production tests: a note whose math page holds one point A. */
+/** Shared set-up of the math production-entry tests: a note whose math page holds one point A. */
 class SeededSource(val noteId: Long, val page: MathWorkspacePageData, val a: MathWidget)
 
 fun GeoObject.exactText(key: String): String? =

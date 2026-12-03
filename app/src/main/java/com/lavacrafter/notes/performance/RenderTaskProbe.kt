@@ -31,7 +31,7 @@ internal class RenderTaskProbe(private val layer: String, initialOwner: String,
     private val lastPendingEvidence = HashMap<Any, Map<String, Any?>>()
 
     /**
-     * Phase 8B §15 diagnostic: a bounded mutation is still waiting after a presentation of [pageKey] was acknowledged.
+     * Transition diagnostic: a bounded mutation is still waiting after a presentation of [pageKey] was acknowledged.
      * Recorded only when that page's evidence changes, so a stuck transition costs a handful of records per page,
      * not one per frame. The comparison is per page: with two visible pages a single "last evidence" alternates
      * between them, never matches and records every frame.

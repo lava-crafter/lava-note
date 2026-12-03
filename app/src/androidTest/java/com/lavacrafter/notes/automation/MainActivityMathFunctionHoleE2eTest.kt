@@ -20,7 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P6-3: a function typed on the production math page gets its real-domain condition and removable
+ * A function typed on the production math page gets its real-domain condition and removable
  * hole from the plugin (math2/6). The hole is drawn as an open circle on the curve, a hovering pen
  * previews its exact coordinates, and the function settings list the domain and the hole.
  */

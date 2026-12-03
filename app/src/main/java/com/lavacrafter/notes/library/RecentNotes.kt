@@ -10,12 +10,12 @@ internal const val RECENT_NOTES_LIMIT = 20
 
 /**
  * Stored open-history length. Longer than [RECENT_NOTES_LIMIT] because readers drop deleted and
- * trashed notes before taking their limit, so dead ids must not use up the visible slots (#163).
+ * trashed notes before taking their limit, so dead ids must not use up the visible slots.
  */
 internal const val RECENT_OPENED_HISTORY_LIMIT = 100
 
 /**
- * Home "Recent" contents (#163): notes from the open history, most recently opened first, then
+ * Home "Recent" contents: notes from the open history, most recently opened first, then
  * the newest notes that were never opened, until [limit] is reached.
  *
  * [candidates] is the unordered result of `NoteDao.observeRecentCandidates`. History ids with no

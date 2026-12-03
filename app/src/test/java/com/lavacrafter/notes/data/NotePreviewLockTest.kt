@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * #141 PR8: previews are drawn without the note lock and published under it. The painter fills
+ * Previews are drawn without the note lock and published under it. The painter fills
  * the page with a colour picked by the first math widget's ID, so the preview file tells which
  * input it was drawn from, and it can be held inside the draw for chosen widget IDs.
  */
@@ -189,7 +189,7 @@ class NotePreviewLockTest {
         assertTrue(repository.isPreviewStale(noteId))
     }
 
-    /** #113 ledger item 149: a page store without pages removes the preview and the marker. */
+    /** A page store without pages removes the preview and the marker. */
     @Test
     fun aRefreshWithNoPagesRemovesThePreviewAndTheStaleMarker() = runBlocking {
         val manifestFile = fileStore.branchPageManifestFile(noteId, branch)

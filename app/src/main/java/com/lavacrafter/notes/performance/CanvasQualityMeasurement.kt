@@ -167,7 +167,7 @@ internal data class QualityDrawRegion(
 )
 
 /**
- * What a draw pass recorded for one layer, copied so a worker can compute its quality later (9B record §16). [compute]
+ * What a draw pass recorded for one layer, copied so a worker can compute its quality later. [compute]
  * is the body [LayerQualityCollector.finish] had before: clip the required area, run [measureLayerQuality], then
  * apply the collector's own flags and the final capacity.
  */
@@ -223,7 +223,7 @@ internal fun interface MeasurementCostSink {
  * A layer quality that is either known or being computed by [MeasurementWorker]. [get] waits for it.
  *
  * The worker takes no lock and reports nothing: the recorder reads layers inside its own monitor (frameCommitted),
- * so a worker that called the recorder would wait on the thread that waits on it (the 9B record §17 deadlock).
+ * so a worker that called the recorder would wait on the thread that waits on it, a deadlock.
  * The reading thread reports instead, once: the worker's time as `draw-measurement-deferred` (no frame token), and
  * a wait on the reading thread as `draw-measurement-wait` against the frame that reads it ([get]'s
  * `readerFrameToken`; the recorder resolves a frame's layers before it takes that frame's measurement overhead),
@@ -315,7 +315,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     }
     /**
      * The required area, computed in [finish] instead of during the draw. Measurement-only content
-     * bounds then cost nothing before the frame's draw stamp (Phase 8B §9.2); a later [required] replaces it.
+     * bounds then cost nothing before the frame's draw stamp; a later [required] replaces it.
      */
     fun requiredLazy(provider: () -> List<QualityRect>?) { requiredProvider = provider }
     fun draw(rect: QualityRect, rasterScale: Double, vector: Boolean = false, contentValid: Boolean = true,
@@ -341,7 +341,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
         pageOutcomes += mapOf("pageIndex" to pageIndex, "outcome" to outcome,
             "highTilesDrawn" to highTilesDrawn, "planMatchesViewport" to planMatchesViewport)
     }
-    /** Target tiles this frame did not draw at target density, and where each one stands (Phase 7 §17.51). */
+    /** Target tiles this frame did not draw at target density, and where each one stands. */
     fun missingTargets(described: List<Map<String, Any?>>, total: Int) {
         missingTargetCount += total
         described.take((MAX_MISSING_TARGETS - missingTargets.size).coerceAtLeast(0)).let(missingTargets::addAll)
@@ -350,7 +350,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     fun finish(): LayerQuality = finishDeferred(offThread = false).get()
 
     /**
-     * Phase 9B record §16: on the UI thread only the inputs are taken (the required provider, which reads renderer
+     * On the UI thread only the inputs are taken (the required provider, which reads renderer
      * state, and copies of what the draw pass recorded); clipping the required area to the viewport and the quality
      * pass run on [MeasurementWorker]. The result is the one [finish] gives on the same inputs. [measurementNanos]
      * keeps the UI-thread part only; the worker reports its time as `draw-measurement-deferred` (no frame token).
@@ -358,7 +358,7 @@ internal class LayerQualityCollector(val layer: String, val viewport: QualityRec
     fun finishDeferred(offThread: Boolean = true,
                        sink: MeasurementCostSink = MeasurementCostSink.Recorder): DeferredLayerQuality {
         // The provider reports its own cost (e.g. scene-content-bounds): it stays outside this segment so each
-        // nanosecond is counted once (PR-8B review R4).
+        // nanosecond is counted once.
         val provided = requiredProvider?.let { provider -> MeasurementTrace.section("p9b:m-required") { provider() } }
         val fromProvider = requiredProvider != null
         val started = android.os.SystemClock.elapsedRealtimeNanos()
@@ -499,7 +499,7 @@ internal data class CanvasMeasurementIdentity(
     fun sameViewAndContent(other: CanvasMeasurementIdentity) = copy(
         pdfDemandRevision = other.pdfDemandRevision, inkDemandRevision = other.inkDemandRevision,
     ) == other
-    /** What made [other] a different view or content (Phase 7 F3: why a stop was superseded). */
+    /** What made [other] a different view or content (why a stop was superseded). */
     fun changedViewOrContent(other: CanvasMeasurementIdentity): List<String> = buildList {
         if (noteId != other.noteId || branchId != other.branchId) add("note-or-branch")
         if (contentRevision != other.contentRevision) add("content")
@@ -568,7 +568,7 @@ internal data class CanvasStopMeasurement(
     val operationGeneration: Long? = null,
     val publicationStages: MutableMap<String, Long> = linkedMapOf(),
     var supersededBy: List<String>? = null,
-    /** How a completed stop ended: `frame-after-final-demand`, or `displayed-at-final-demand` (Phase 7 §17.13). */
+    /** How a completed stop ended: `frame-after-final-demand`, or `displayed-at-final-demand`. */
     var completion: String? = null,
 ) {
     fun asMap(): Map<String, Any?> = linkedMapOf(
@@ -598,9 +598,9 @@ internal data class CanvasStopMeasurement(
 /** Profile-only bounded evidence. Tests instantiate this directly even though debug recorders are off. */
 /** Entries kept per armed trace list; a restore window is about 15-20 frames x 3 panes. */
 private const val MAX_TRACE_ENTRIES = 1024
-/** Page-demand passes kept between checkpoints; each scrollbar page change starts one (Phase 7 §14). */
+/** Page-demand passes kept between checkpoints; each scrollbar page change starts one. */
 private const val MAX_PAGE_DEMANDS = 1024
-/** Cache admissions/removals and reclaim requests kept between checkpoints (Phase 7 §17.51). */
+/** Cache admissions/removals and reclaim requests kept between checkpoints. */
 private const val MAX_RESIDENCY_EVENTS = 16384
 
 internal class CanvasMeasurementRecorder(
@@ -630,7 +630,7 @@ internal class CanvasMeasurementRecorder(
     var cacheState: String = "first-open"
         private set
     private val finalDemands = linkedMapOf<String, MutableMap<String, Pair<CanvasMeasurementIdentity, Long>>>()
-    // Record-only identity/layout evidence for one bounded window (Phase 6 §90). Off unless armed,
+    // Record-only identity/layout evidence for one bounded window. Off unless armed,
     // so trajectory raws and their measurement cost are unchanged.
     var traceArmed = false
         private set
@@ -643,14 +643,14 @@ internal class CanvasMeasurementRecorder(
     private val residencyEvents = ArrayDeque<Map<String, Any?>>()
     private var residencyOverflowCount = 0L
     // What each pane shows: its newest committed pane, plus frames drawn since then whose commit is
-    // still pending. A traversal that changes nothing commits only with the next real render (§17.12).
+    // still pending. A traversal that changes nothing commits only with the next real render.
     private val displayedPanes = linkedMapOf<String, DisplayedPane>()
     private val awaitingCommit = linkedSetOf<Long>()
 
     private class DisplayedPane(val frameToken: Long, val drawnAtNanos: Long, val committedAtNanos: Long, val pane: PaneQualityFrame)
 
     private val renderDispatchCounts = sortedMapOf<String, Long>()
-    /** A render-state dispatch repeating the previous scene and motion input, by kind (Phase 7 §17.14). */
+    /** A render-state dispatch repeating the previous scene and motion input, by kind. */
     @Synchronized fun renderDispatchCounted(kind: String) {
         renderDispatchCounts[kind] = (renderDispatchCounts[kind] ?: 0L) + 1L
     }
@@ -732,7 +732,7 @@ internal class CanvasMeasurementRecorder(
             // Initial layout/source/materialization can change before a note has its first useful
             // frame. Preserve those invalid targets, then observe the ready target from the SAME
             // open request time; do not reset the first-open clock or lose the load entirely.
-            // A programmatic cold jump (Phase 9 record §12) likewise follows the view to where the
+            // A programmatic cold jump likewise follows the view to where the
             // jump lands, timed from the jump command.
             if (currentWorkload["trajectoryId"] == "first-open-v1" ||
                 currentWorkload["cacheState"] == "first-open" ||
@@ -846,7 +846,7 @@ internal class CanvasMeasurementRecorder(
     }
 
     /**
-     * Phase 7 §17.13 terminal B. A final demand that changes no pixels draws no frame after it, so the
+     * A final demand that changes no pixels draws no frame after it, so the
      * stop also ends when, at its final demand publication, every expected pane already shows its target
      * view and content complete: the newest committed pane and every frame drawn since. The terminal is
      * the later of that publication and the commit of what is shown.
@@ -907,9 +907,9 @@ internal class CanvasMeasurementRecorder(
             val cold = activeColdView(pane.identity.ownerId) ?: return@forEach
             val registered = identities[pane.identity.ownerId] ?: return@forEach
             // Same view and content as registered, which a pending cold view's target always is (updateIdentity
-            // sets it on every registration; Phase 9 §5): a demand revision that moved on after this frame
-            // republishes a demand and draws nothing when no pixel changes, so the frame that shows it never
-            // commits until the next real render (Phase 8B §8.3, Phase 9 §5.1).
+            // sets it on every registration): a demand revision that moved on after this frame republishes a
+            // demand and draws nothing when no pixel changes, so the frame that shows it never commits until the
+            // next real render.
             if (cold["status"] != "pending" || !registered.sameViewAndContent(pane.identity)) return@forEach
             if (frame.drawnAtNanos < (cold["requestedAtNanos"] as Long)) return@forEach
             if (cold["firstContentFrameAtNanos"] == null && pane.layers.any { it.contentValid && it.highArea + it.nearHighArea + it.lowArea > 0 }) {

@@ -35,7 +35,7 @@ fun LatexFormulaPreview(rawInput: String) {
     val typeface = remember { Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     val otherwise = androidx.compose.ui.res.stringResource(com.lavacrafter.notes.R.string.math_cases_otherwise)
-    // P7-D1: text the formula model can show is drawn by its layout; anything else by the old preview.
+    // Text the formula model can show is drawn by its layout; anything else by the old preview.
     val metrics = remember { com.lavacrafter.notes.math.input.PaintMathMetrics() }
     val model = remember(rawInput) { com.lavacrafter.notes.math.input.MathFormulaParser.parse(rawInput.ifBlank { "0" }) }
     val layout = remember(rawInput, model, textColor, mutedColor, density.density, otherwise) {
@@ -90,7 +90,7 @@ internal sealed class PreviewLatexPart {
     data class Fraction(val numerator: PreviewLatexPart, val denominator: PreviewLatexPart) : PreviewLatexPart()
     data class SquareRoot(val body: PreviewLatexPart) : PreviewLatexPart()
     data class Script(val base: PreviewLatexPart, val superscript: PreviewLatexPart?, val subscript: PreviewLatexPart?) : PreviewLatexPart()
-    /** P7-A piecewise: value and condition per row. */
+    /** Value and condition per row. */
     data class Cases(val rows: List<Pair<PreviewLatexPart, PreviewLatexPart>>) : PreviewLatexPart()
 }
 

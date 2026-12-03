@@ -25,7 +25,7 @@ import kotlin.math.PI
 import kotlin.math.sqrt
 
 /**
- * P7-B4: parametric, polar and implicit curves typed in the math workspace's function field. The plugin
+ * Parametric, polar and implicit curves typed in the math workspace's function field. The plugin
  * recognizes the kind; a parametric or polar curve gets t/θ range fields. Curves are drawn, open their
  * settings on a tap, are saved with the page, survive a recreation and are drawn in an embed on the note.
  */

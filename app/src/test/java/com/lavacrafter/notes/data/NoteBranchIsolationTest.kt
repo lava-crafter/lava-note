@@ -193,7 +193,7 @@ class NoteBranchIsolationTest {
 
         assertEquals(1, remaining.size)
         assertFalse(fileStore.branchDir(noteId, DEFAULT_NOTE_BRANCH_ID).exists())
-        // #141 PR6: the assets go when the note unloads.
+        // The assets go when the note unloads.
         assertTrue(pdfAsset.isFile)
         repository.runPendingAssetGc(noteId)
         assertFalse(pdfAsset.isFile)

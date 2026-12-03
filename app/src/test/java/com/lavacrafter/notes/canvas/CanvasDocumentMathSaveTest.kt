@@ -50,7 +50,7 @@ class CanvasDocumentMathSaveTest {
         assertTrue(state.changedMathPageIds().isEmpty())
     }
 
-    /** Review H4: a refresh from storage (another pane saved a math page) keeps this pane's unsaved math edits. */
+    /** A refresh from storage (another pane saved a math page) keeps this pane's unsaved math edits. */
     @Test
     fun aRefreshFromStorageKeepsPagesWithUnsavedMathEdits() {
         val state = CanvasDocumentState()

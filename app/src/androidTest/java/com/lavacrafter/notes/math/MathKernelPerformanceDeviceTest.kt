@@ -20,8 +20,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P6-4: measures the installed plugin through the production client, so the same test can run against
- * a pre-P6 baseline build and the current one on the same phone. Writes files/e2e/math-kernel-perf/<engine>.json.
+ * Measures the installed plugin through the production client, so the same test can run against
+ * an older baseline build and the current one on the same phone. Writes files/e2e/math-kernel-perf/<engine>.json.
  * Times are host wall-clock round trips (bind, compute, decode); medians of [REPS] after one warm-up.
  * The host's activity stays in front throughout: with only the instrumentation process as its client the
  * plugin counts as background, and the system's background app freezer froze it mid-request.
@@ -34,7 +34,7 @@ class MathKernelPerformanceDeviceTest {
 
     private companion object {
         const val REPS = 7
-        /** The P6-1 probe corpus. */
+        /** The probe corpus. */
         val SCALARS = listOf("sqrt(-1)", "log(-1)", "log(0)", "1/0", "0^0", "\\sqrt{-4}", "(-8)^(1/3)", "sin(pi/5)",
             "cos(pi/12)", "tan(pi/8)", "sin(pi/7)", "log(8)/log(2)", "\\log_{2}{8}", "\\log_{3}{5}", "e^2", "asin(1/2)",
             "acos(-1)", "atan(1)", "sqrt(2)+sqrt(8)", "sqrt(3+2*sqrt(2))", "1/sqrt(2)", "\\frac{1}{1+\\sqrt{2}}", "abs(-3/4)",

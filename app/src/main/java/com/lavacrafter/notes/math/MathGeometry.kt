@@ -288,7 +288,7 @@ fun nearestIntersection(
 }
 
 /**
- * P7-C3: [nearestIntersection], with the chosen point refined against the exact solution set of the
+ * [nearestIntersection], with the chosen point refined against the exact solution set of the
  * pair that produced it when a function is involved (line/circle pairs are exact through recipes).
  */
 internal fun nearestIntersectionSolved(
@@ -359,7 +359,7 @@ private fun intersectionSearchBounds(geoObject: GeoObject, viewport: RectF?): Re
     // Point intersections accept distances up to the *other* object's stroke width. A point's
     // bounds alone cannot conservatively cover that tolerance, so leave these pairs to the
     // exact intersection check.
-    // P7-B4: curves have no host intersection yet (P7-C); the exact check returns none.
+    // Curves have no host intersection yet; the exact check returns none.
     is GeoObject.Point, is GeoObject.Curve -> null
     is GeoObject.Circle -> RectF(
         (geoObject.centerX - geoObject.radius).toFloat() - NUMERICAL_EPSILON,
@@ -438,7 +438,7 @@ private fun graphSearchRange(
     return AxisRange(min(boundedStart, boundedEnd), max(boundedStart, boundedEnd))
 }
 
-/** P7-C3: [nearestZeroPointOnObject] with a function's zero refined against its exact solution set. */
+/** [nearestZeroPointOnObject] with a function's zero refined against its exact solution set. */
 internal fun nearestZeroPointSolved(
     geoObject: GeoObject,
     guess: MathPoint,
@@ -454,7 +454,7 @@ internal fun nearestZeroPointSolved(
     return solver.refineExact(chosen, problem, geoObject)
 }
 
-/** P7-C3: [nearestExtremumPointOnObject] with a function's extremum refined against its exact solution set. */
+/** [nearestExtremumPointOnObject] with a function's extremum refined against its exact solution set. */
 internal fun nearestExtremumPointSolved(
     geoObject: GeoObject,
     guess: MathPoint,

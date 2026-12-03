@@ -19,7 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
-/** An image asset written outside the note lock (#141 PR7), waiting for [ImageImportService.commitLocked]. */
+/** An image asset written outside the note lock, waiting for [ImageImportService.commitLocked]. */
 internal class StagedImage(
     val noteId: Long,
     val asset: StagedAsset,
@@ -29,8 +29,8 @@ internal class StagedImage(
 ) : Closeable by asset
 
 /**
- * Imports immutable image assets and creates branch-local image placements, in two steps
- * (#141 PR7): [stage] copies or encodes the source without the note lock; [commitLocked]
+ * Imports immutable image assets and creates branch-local image placements, in two steps:
+ * [stage] copies or encodes the source without the note lock; [commitLocked]
  * publishes the asset and writes the placement while the caller holds the lock.
  */
 internal class ImageImportService(
@@ -214,7 +214,7 @@ internal class ImageImportService(
             }
             stageAsset(directory) { output -> decodedBitmap.compress(format, 100, CancellableOutputStream(output, job)) }
         } catch (error: Throwable) {
-            // Throwable, as before PR7: decoding a large bitmap can fail with OutOfMemoryError,
+            // Throwable: decoding a large bitmap can fail with OutOfMemoryError,
             // which means "cannot import this image". stageAsset has already removed its file.
             if (error is CancellationException) throw error
             Log.e(TAG, "failed to encode clipboard image noteId=$noteId", error)

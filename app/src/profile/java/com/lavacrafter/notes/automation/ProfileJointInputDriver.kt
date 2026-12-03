@@ -20,7 +20,7 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
         panInternal(session, -.46f, 480L, fling = false, brake = false, awaitNatural = true, rebound = true)
 
     /**
-     * Consecutive finger pans, each released and settled before the next (Phase 7 §4: a long slow
+     * Consecutive finger pans, each released and settled before the next (a long slow
      * scroll is regrabbed; a near look back and forth reverses). One input spanning all gestures.
      */
     suspend fun pans(session: ProfileCanvasAutomationSession, moves: List<Pair<Float, Long>>, id: String): Map<String, Any?> =

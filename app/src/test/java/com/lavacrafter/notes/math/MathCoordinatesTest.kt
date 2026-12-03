@@ -25,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** P7-B2: a math page's coordinate system (steps, labels, rectangular and polar grids). */
+/** A math page's coordinate system (steps, labels, rectangular and polar grids). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -105,7 +105,7 @@ class MathCoordinatesTest {
         assertTrue(Color.red(bitmap.getPixel(between, 400 - between)) >= 250)
     }
 
-    /** Pages saved before P7-B2 have no coordinate field: they read as the default. */
+    /** Pages saved by older versions have no coordinate field: they read as the default. */
     @OptIn(ExperimentalSerializationApi::class)
     @Test fun pagesWithoutCoordinatesDecodeAsTheDefault() {
         val old = OldPage(7, 1, 0, null, 10, 20)

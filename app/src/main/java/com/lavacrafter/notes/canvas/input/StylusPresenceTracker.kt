@@ -48,7 +48,7 @@ internal class StylusPresenceTracker(
     /**
      * The ink view declined this stream's first DOWN, so Android sends it no more events of the
      * stream, including its UP. Forget the contact now instead of waiting for an UP that never
-     * comes (Phase 10 W2, record §3.4 mechanism 1: lasso or eraser DOWN outside every page).
+     * comes (for example a lasso or eraser DOWN outside every page).
      */
     fun onStreamDeclined(event: MotionEvent) {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -57,7 +57,7 @@ internal class StylusPresenceTracker(
     }
 
     /**
-     * A window-level event seen before any view (record §3.4 mechanism 2). HOVER_EXIT anywhere, or
+     * A window-level event seen before any view. HOVER_EXIT anywhere, or
      * a stylus touching anywhere, ends hover even when the ink view never received the exit. It
      * only clears hover: contacts are still tracked from the ink view's own stream.
      */

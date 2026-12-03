@@ -24,9 +24,9 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Phase 10 W4 / W5 on the real input path: one fast eraser stroke whose samples are far apart crosses thin strokes
- * between them. All must be erased (W4), and one undo must bring all of them back (the gesture is one step; W5 keeps
- * that while merging the step only once).
+ * The eraser sweep and gesture undo on the real input path: one fast eraser stroke whose samples are far apart
+ * crosses thin strokes between them. All must be erased, and one undo must bring all of them back (the gesture is one
+ * step, although its hits are merged into that step only once).
  */
 @LargeTest
 class MainActivityEraserSweepE2eTest {

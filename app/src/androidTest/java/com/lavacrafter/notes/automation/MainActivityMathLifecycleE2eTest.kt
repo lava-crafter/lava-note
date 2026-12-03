@@ -18,7 +18,7 @@ import org.junit.Test
 private const val PLUGIN = "com.lavacrafter.math.plugin.debug"
 
 /**
- * C3-3: lifecycle during editing on the production math page. The app goes to the background (stopped)
+ * Lifecycle during editing on the production math page. The app goes to the background (stopped)
  * with an unconfirmed edit open and comes back with it intact; the plugin process is killed and the
  * next edit reconnects and is evaluated exactly.
  */

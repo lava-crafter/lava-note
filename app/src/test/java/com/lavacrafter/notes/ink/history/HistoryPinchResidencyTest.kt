@@ -29,9 +29,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Phase 7 §17.39 (P7-D3): across a 6.75 -> 10 pinch and a programmatic reset to 6.75, display
- * protection must follow what is drawn. Before P7-D3 every proof fell short of exact, so
- * replaced fallbacks stayed pinned (42 MiB protected for a 15 MiB view after the reset).
+ * Across a 6.75 -> 10 pinch and a programmatic reset to 6.75, display protection must follow
+ * what is drawn. When every proof fell short of exact, replaced fallbacks stayed pinned (42 MiB protected for a 15 MiB view after the reset).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -50,7 +49,7 @@ class HistoryPinchResidencyTest {
             for (x in 0 until 30) for (y in 0 until 40) strokes.add(stroke(id++, 20f * x, 20f * y))
         }
         val requests = java.util.Collections.synchronizedList(mutableListOf<HistoryRasterKey>())
-        // P7-D4 is off in production (§17.47: no device benefit); this test keeps the mechanism correct.
+        // Reusing resident HIGH while zooming is off in production (no device benefit); this test keeps it correct.
         val renderer = BaseHighInkHistoryRenderer(80L shl 20, 80L shl 20, transitionHeadroomBytes = 0,
             reuseResidentHighWhileZooming = true,
             rasterizer = HistoryRasterizer { request, canceled ->

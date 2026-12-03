@@ -81,13 +81,13 @@ class MathLiveFunctionTest {
         assertNotNull(live.geometryFor(good, good.geoObjects.single()))
         assertNull(live.geometryFor(bad, bad.geoObjects.single()))
         assertEquals(1, live.failedCount)
-        // Review H1/H2: which widget was left out is known (listed on the math page, named by a PDF export).
+        // Which widget was left out is known (listed on the math page, named by a PDF export).
         assertTrue(live.notPrepared(bad))
         assertFalse(live.notPrepared(good))
         assertEquals("bad", bad.copy(label = "bad").functionDisplayName())
         // Without isolation (thumbnails, PDF) a failure still fails the whole preparation.
         assertThrows(IllegalArgumentException::class.java) { runBlocking { preparer.prepareDemands(demands) } }
-        // Review H1: a function the plugin answers it cannot draw is not a failure: thumbnails and PDFs go on.
+        // A function the plugin answers it cannot draw is not a failure: thumbnails and PDFs go on.
         val unsupported = MathFunctionPreparer { q -> if (q.input == "y=bad") result(q).copy(status = MathFunctionStatus.UNSUPPORTED) else result(q) }
             .prepareDemands(demands)
         assertEquals(0, unsupported.failedCount)

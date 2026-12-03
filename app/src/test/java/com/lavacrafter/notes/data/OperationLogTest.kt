@@ -25,7 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The tail/corruption rules of [OperationLog] (#141 PR2). */
+/** The tail/corruption rules of [OperationLog]. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)
@@ -128,7 +128,7 @@ class OperationLogTest {
     /**
      * A whole record that does not decode and has no zeroed sector after it was not torn: it is
      * damage or a newer format. It must be reported, and an append must not truncate it away
-     * (review finding 2). Since PR3 the append is refused outright: a record after it could never
+     * The append is refused outright: a record after it could never
      * be read back, so the log is left exactly as it was.
      */
     @Test
@@ -365,7 +365,7 @@ class OperationLogTest {
         assertThrows(IOException::class.java) { newLog().read(file) }
     }
 
-    /** Writers before PR2 had no size limit; a complete oversize record must stay readable. */
+    /** Older writers had no size limit; a complete oversize record must stay readable. */
     @Test
     fun completeOversizeRecordFromAnOlderWriterIsRead() {
         val big = op(*IntArray(700_000) { it + 1 })
@@ -428,7 +428,7 @@ class OperationLogTest {
         @ProtoType(ProtoIntegerType.FIXED) val transactionNonce: Long = 0L,
     )
 
-    /** PR2 adds a nonce field to page records and transactions; an older reader must skip it. */
+    /** Newer writers add a nonce field to page records and transactions; an older reader must skip it. */
     @Test
     fun aReaderWithoutTheNonceFieldSkipsIt() {
         val bytes = ProtoBuf.encodeToByteArray(RecordWithNonce.serializer(), RecordWithNonce(transactionSequence = 7, transactionNonce = -3L))

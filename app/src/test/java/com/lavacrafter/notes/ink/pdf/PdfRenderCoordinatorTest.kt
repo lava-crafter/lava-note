@@ -939,7 +939,7 @@ class PdfRenderCoordinatorTest {
     }
 
     /**
-     * P7-D2 (Phase 7 §17.28, §17.33): a moving demand at an intermediate bucket over the process budget
+     * A moving demand at an intermediate bucket over the process budget
      * reclaims the finer resident tile that already covers the view; demanding that resident tile instead
      * keeps it and rasters nothing.
      */
@@ -1093,7 +1093,7 @@ class PdfRenderCoordinatorTest {
         assertEquals(0L, allocator.snapshot().grantedBytes)
     }
 
-    /** Phase 9 (#139 review): without BASE, a visible tile refused for its size must not hold back one that fits. */
+    /** Without BASE, a visible tile refused for its size must not hold back one that fits. */
     @Test
     fun aRefusedVisibleTileDoesNotHoldBackASmallerVisibleTileThatFits() {
         val big = highRequest(0)
@@ -1117,7 +1117,7 @@ class PdfRenderCoordinatorTest {
         } finally { coordinator.close(); blocker.close() }
     }
 
-    /** Phase 9 review: guard tiles wait for a visible tile the allocator refused, even after it left the queue. */
+    /** Guard tiles wait for a visible tile the allocator refused, even after it left the queue. */
     @Test
     fun aGuardTileWaitsForAVisibleTileTheAllocatorRefused() {
         val big = highRequest(0)
@@ -1144,7 +1144,7 @@ class PdfRenderCoordinatorTest {
         } finally { coordinator.close(); blocker.close() }
     }
 
-    /** Phase 9 review: going past a size refusal without starting any tile leaves no retry flag behind. */
+    /** Going past a size refusal without starting any tile leaves no retry flag behind. */
     @Test
     fun aSizeRefusalWithoutAGrantLeavesNoCompletionRetryPending() {
         val big = highRequest(0)
@@ -1173,8 +1173,8 @@ class PdfRenderCoordinatorTest {
     }
 
     /**
-     * Phase 9 review: a visible page whose motion state requests no visible HIGH (writing, far scrollbar, unsettled
-     * zoom) keeps what it shows protected; without BASE nothing else would be shown (MP §0.3.2).
+     * A visible page whose motion state requests no visible HIGH (writing, far scrollbar, unsettled
+     * zoom) keeps what it shows protected; without BASE nothing else would be shown.
      */
     @Test
     fun aVisiblePageWithoutVisibleRequestsKeepsItsShownTilesProtected() {
@@ -1200,7 +1200,7 @@ class PdfRenderCoordinatorTest {
     }
 
     /**
-     * Phase 9 review: UI_HIDDEN keeps the shown tile but forgets the source. Returning into a motion state that asks
+     * UI_HIDDEN keeps the shown tile but forgets the source. Returning into a motion state that asks
      * for no visible HIGH publishes only [PdfTileDemand.visiblePages]; the kept tile must still be presentable.
      */
     @Test

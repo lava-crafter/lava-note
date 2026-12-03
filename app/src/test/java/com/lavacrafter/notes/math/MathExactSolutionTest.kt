@@ -34,7 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * P7-C3: zeros, extrema and crossings of functions take the exact solution of their construction
+ * Zeros, extrema and crossings of functions take the exact solution of their construction
  * (math2/9) when the plugin can reduce the equation; otherwise they stay numerical candidates, marked.
  */
 @RunWith(RobolectricTestRunner::class)

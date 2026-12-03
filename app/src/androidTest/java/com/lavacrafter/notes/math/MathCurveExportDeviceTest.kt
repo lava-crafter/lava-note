@@ -27,7 +27,7 @@ import java.util.UUID
 import kotlin.math.PI
 
 /**
- * P7-B4: parametric, polar and implicit curves saved as source v10, reopened and drawn by the real
+ * Parametric, polar and implicit curves saved as source v10, reopened and drawn by the real
  * plugin (math2/7) in a cold note preview and a streamed PDF. Each curve has its own colour; pixels are
  * checked on each curve and where the curve must not be (outside a parameter range, across a pole).
  */

@@ -21,7 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * #141 PR3 on a real device: damage is repaired or isolated with real Ink building the page models,
+ * On a real device: damage is repaired or isolated with real Ink building the page models,
  * which host tests cannot do (they check strokes only at the data level). Pass/fail checks.
  */
 @LargeTest

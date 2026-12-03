@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #141 PR6: the asset scan reads the page store (A8) and runs only when a note unloads (P4, I6). */
+/** The asset scan reads the page store and runs only when a note unloads. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)
@@ -71,7 +71,7 @@ class StorageGcDeferralTest {
     fun a8_anAssetOnlyThePageStoreStillReferencesSurvives() = runBlocking {
         val (_, kept) = noteWithImage("kept.png")
         val orphan = asset("orphan.png")
-        // The legacy copy stops being updated (what PR11 does on purpose): it no longer lists the image.
+        // The legacy copy stops being updated (as it will once the legacy files are retired): it no longer lists the image.
         ImageBranchStore(fileStore, ProtoBuf).writeImageObjects(noteId, branch, emptyList())
         marker.createNewFile()
 

@@ -46,7 +46,7 @@ fun fitViewportToTargetRect(
 }
 
 /**
- * The math page's coordinate grid, axes and number labels (P7-B2: rectangular or polar, automatic or
+ * The math page's coordinate grid, axes and number labels (rectangular or polar, automatic or
  * typed steps from the page's [settings]); labels are [labelSizePx] screen pixels.
  */
 fun DrawScope.drawMathWorkspaceGrid(

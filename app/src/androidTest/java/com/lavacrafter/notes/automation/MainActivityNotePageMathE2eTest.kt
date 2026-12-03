@@ -41,7 +41,7 @@ fun MathE2eDriver.waitCanvasCurveShown(shown: Boolean = true) = composeRule.wait
 }
 
 /**
- * P7-B1: the note page has no math editor; all math is edited in the math workspace. Math already on
+ * The note page has no math editor; all math is edited in the math workspace. Math already on
  * a note page (made by the retired canvas editor) is still drawn from its saved source, and the
  * toolbar's math-page action opens the workspace.
  */

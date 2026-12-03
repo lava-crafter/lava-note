@@ -21,18 +21,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 
-/** P7-C1: widgets the page does not show (undefined) or shows faded (outdated), for the top-bar chip. */
+/** Widgets the page does not show (undefined) or shows faded (outdated), for the top-bar chip. */
 internal fun List<MathWidget>.unresolvedMathWidgets(): List<MathWidget> = filter { !it.isDefined || it.outdated }
 
 /**
- * P7-C1: the math page's undefined constructions (not drawn) and outdated ones (last result shown
+ * The math page's undefined constructions (not drawn) and outdated ones (last result shown
  * faded), each with its name, why, and Delete. Undefined ones come back by themselves.
  */
 @Composable
 internal fun MathUndefinedObjectsDialog(
     widgets: List<MathWidget>,
     onDelete: (MathWidget) -> Unit,
-    /** Review H2: functions the math plugin could not prepare (not drawn, so they cannot be tapped). */
+    /** Functions the math plugin could not prepare (not drawn, so they cannot be tapped). */
     notPrepared: Set<Long> = emptySet(),
     onDismiss: () -> Unit,
 ) {

@@ -7,7 +7,7 @@ import com.lavacrafter.notes.data.ImageObjectData
 import java.io.Closeable
 
 /**
- * #157: the lease one canvas pane holds on the original behind its own app clipboard image. The
+ * The lease one canvas pane holds on the original behind its own app clipboard image. The
  * writer is shared by every pane, so a pane never releases the writer's original directly: it
  * drops its own lease, and only retires the writer's hold on the original it copied itself.
  * Main thread only.

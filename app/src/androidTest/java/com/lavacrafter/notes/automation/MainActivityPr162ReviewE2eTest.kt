@@ -40,10 +40,10 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * PR #162 review fixes on the real app (Phase 10 record §13):
- * R1, an eraser that leaves the page and comes back elsewhere does not erase along the line between;
- * R2, an undo in another pane during an erase brings back every stroke the gesture erased so far;
- * R6 (T2), an erase right after a zoom-out ends its removal transition once the view settles.
+ * Eraser edge cases on the real app:
+ * - an eraser that leaves the page and comes back elsewhere does not erase along the line between;
+ * - an undo in another pane during an erase brings back every stroke the gesture erased so far;
+ * - an erase right after a zoom-out ends its removal transition once the view settles.
  */
 @LargeTest
 class MainActivityPr162ReviewE2eTest {
@@ -61,7 +61,7 @@ class MainActivityPr162ReviewE2eTest {
         originalStylusOnly?.let { original -> runBlocking { AppPreferences(composeRule.activity).setStylusOnly(original) } }
     }
 
-    /** R1: down near page 1's bottom, out into page 2, along it, back into page 1 past the strokes, up. */
+    /** Down near page 1's bottom, out into page 2, along it, back into page 1 past the strokes, up. */
     @Test
     fun anEraserThatLeavesThePageDoesNotEraseAlongTheGapWhenItComesBack() {
         val fixture = setUp("PR162-R1-ERASER-OFF-PAGE", pageCount = 2)
@@ -99,7 +99,7 @@ class MainActivityPr162ReviewE2eTest {
         assertEquals("no stroke between the exit and re-entry points was erased", STROKES, after)
     }
 
-    /** R2: the pen erases in the top pane; while it is still down, the bottom pane takes focus and undoes. */
+    /** The pen erases in the top pane; while it is still down, the bottom pane takes focus and undoes. */
     @Test
     fun undoInTheOtherPaneDuringAnEraseRestoresEveryStrokeErasedSoFar() {
         val fixture = setUp("PR162-R2-TWO-PANE-UNDO", pageCount = 1)
@@ -141,7 +141,7 @@ class MainActivityPr162ReviewE2eTest {
         Log.i(TAG, "R2 before: row=$rowY runs=$before")
         assertEquals("all seeded strokes visible in the top pane", STROKES, before)
 
-        // One stroke per MOVE: the first hit opens the undo entry, the rest are buffered (W5).
+        // One stroke per MOVE: the first hit opens the undo entry, the rest are buffered.
         val pen = Pen()
         pen.send(MotionEvent.ACTION_DOWN, screenOf(Offset(xs.first() - 25f, 200f), pane = 0))
         xs.forEach { x -> pen.send(MotionEvent.ACTION_MOVE, screenOf(Offset(x, 200f), pane = 0)) }
@@ -170,7 +170,7 @@ class MainActivityPr162ReviewE2eTest {
         assertEquals("the undo in the other pane restored every erased stroke (bottom pane)", STROKES, restoredBottom)
     }
 
-    /** R6 (T2): pinch out, erase at once, let the view settle; the removal transition must end. Several rounds. */
+    /** Pinch out, erase at once, let the view settle; the removal transition must end. Several rounds. */
     @Test
     fun aRemovalTransitionEndsAfterAZoomOutOnceTheViewSettles() {
         val fixture = setUp("PR162-R6-ERASE-AFTER-ZOOM-OUT", pageCount = 1)

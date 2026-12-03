@@ -110,7 +110,7 @@ internal object ProfileJointFixtureContent {
 
     fun strokes(count: Int, pages: List<PageContentData>, kind: String): List<StrokeData> {
         val normalized = kind.lowercase()
-        val strokeKinds = setOf("distributed", "dense", "long", "overlap", "large-delete", "dense-pages")
+        val strokeKinds = setOf("distributed", "dense", "long", "overlap", "large-delete")
         require(normalized in strokeKinds) { "Unknown stroke fixture kind: $kind" }
         require(count >= 0 && pages.isNotEmpty()) { "count must be non-negative and pages non-empty" }
         return List(count) { index ->
@@ -122,7 +122,6 @@ internal object ProfileJointFixtureContent {
             val local = index - (count * pageIndex / pages.size)
             val points = when (normalized) {
                 "distributed", "dense" -> shortPoints(local, page, 2)
-                "dense-pages" -> gridPoints(local, page)
                 "long" -> longPoints(local, page, 192)
                 "overlap" -> overlapPoints(local, page)
                 else -> if (index == 0) longPoints(local, page, 256) else shortPoints(local, page, 2)
@@ -131,7 +130,7 @@ internal object ProfileJointFixtureContent {
                 id = index + 1,
                 points = points,
                 color = if (normalized == "overlap") Color.argb(128, 20, 60, 170) else Color.BLACK,
-                width = if (normalized == "dense" || normalized == "dense-pages") 1.0f else 2.2f,
+                width = if (normalized == "dense") 1.0f else 2.2f,
                 toolType = 0,
                 penMode = PenMode.FIXED.storageValue,
                 epsilon = 0.01f,
@@ -144,7 +143,7 @@ internal object ProfileJointFixtureContent {
 
     fun strokeMetadata(count: Int, pages: List<PageContentData>, kind: String): Map<String, Any> {
         val normalized = kind.lowercase()
-        require(normalized in setOf("distributed", "dense", "long", "overlap", "large-delete", "dense-pages"))
+        require(normalized in setOf("distributed", "dense", "long", "overlap", "large-delete"))
         val perPage = when (normalized) {
             "dense", "large-delete" -> count
             else -> (count + pages.size - 1) / pages.size
@@ -155,15 +154,6 @@ internal object ProfileJointFixtureContent {
             "initialVisibleMarks" to if (normalized == "large-delete") (count - 1).coerceAtLeast(0) else perPage,
             "longPoints" to if (normalized == "long" || normalized == "large-delete") 192 else 2,
         )
-    }
-
-    /** Phase 7 §17.2 R2: every page densely written, each mark at its own spot (50 x 50 grid). */
-    private fun gridPoints(index: Int, page: PageContentData): List<PointData> {
-        val w = page.pageSize.width
-        val h = page.pageSize.height
-        val x = w * (0.04f + (index % 50) * 0.0185f)
-        val y = h * (0.06f + ((index / 50) % 50) * 0.0175f)
-        return List(2) { point -> PointData(x + point * 4.5f, y + point * 2f, 0.65f, point * 8L) }
     }
 
     private fun shortPoints(index: Int, page: PageContentData, size: Int): List<PointData> {

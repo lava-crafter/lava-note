@@ -42,7 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** P5: with a page session, a page operation applies its result in place instead of reloading the note. */
+/** With a page session, a page operation applies its result in place instead of reloading the note. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class CanvasPageControllerTest {

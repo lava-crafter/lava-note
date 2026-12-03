@@ -72,7 +72,7 @@ class StrokeBranchStore internal constructor(
         return rebuildStrokes(noteId, branchId, readMergedStrokeData(noteId, branchId).values)
     }
 
-    /** Builds native ink for data read earlier; reads nothing, so it needs no lock (#141 PR8). */
+    /** Builds native ink for data read earlier; reads nothing, so it needs no lock. */
     fun buildStrokes(noteId: Long, branchId: String, strokeData: Collection<StrokeData>): List<Stroke> =
         rebuildStrokes(noteId, branchId, strokeData)
 
@@ -106,8 +106,8 @@ class StrokeBranchStore internal constructor(
         }
         ensureBranchParent(noteId, branchId)
         val operationFile = branchFiles(noteId, branchId).operationFile
-        // Durable before the page store publishes the batch and the sync marker is cleared (A6).
-        // A corrupt log refuses the batch (PR3).
+        // Durable before the page store publishes the batch and the sync marker is cleared.
+        // A corrupt log refuses the batch.
         val quarantine = quarantine
         val bytes = operationLog.append(
             operationFile,

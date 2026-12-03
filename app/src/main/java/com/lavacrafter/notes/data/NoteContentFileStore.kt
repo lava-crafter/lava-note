@@ -87,7 +87,7 @@ class NoteContentFileStore(
     fun branchLegacyCompactionFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "legacy_compaction.pending")
 
-    /** Content that a repair or reconciliation would otherwise have deleted (#141 PR3). */
+    /** Content that a repair or reconciliation would otherwise have deleted. */
     fun quarantineDir(noteId: Long): File = File(noteDir(noteId), "quarantine")
 
     fun previewFile(noteId: Long): File = File(noteDir(noteId), "preview.png")
@@ -95,7 +95,7 @@ class NoteContentFileStore(
     /** Exists while saved content may be newer than [previewFile]; survives process restart. */
     fun previewStaleMarkerFile(noteId: Long): File = File(noteDir(noteId), "preview.stale")
 
-    /** Present while an asset may have lost its last reference (#141 PR6); not fsynced, losing it only keeps files. */
+    /** Present while an asset may have lost its last reference; not fsynced, losing it only keeps files. */
     fun assetGcPendingFile(noteId: Long): File = File(noteDir(noteId), "asset_gc.pending")
 
     fun pdfAssetsDir(noteId: Long): File = File(noteDir(noteId), "pdf")

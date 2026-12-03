@@ -279,7 +279,7 @@ fun createMathFunctionWidget(
     return widget.appendObject(graph, expandViewport = false)
 }
 
-/** P7-B4: a curve the math plugin recognized ([kind]) from [input]; drawn on the page like a function. */
+/** A curve the math plugin recognized ([kind]) from [input]; drawn on the page like a function. */
 fun createMathCurveWidget(
     input: String,
     kind: MathCurveKind,

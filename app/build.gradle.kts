@@ -316,16 +316,13 @@ tasks.register<Exec>("verifyReleaseIsolation") {
     dependsOn("assembleRelease", "verifyProfileIsolation")
     val python = verificationPython
     val script = rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath
-    val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release")
+    // Without release signing files AGP writes app-release-unsigned.apk instead. Pick the name from
+    // the same condition that decides signing, so a leftover APK of the other kind is never checked.
+    val releaseApkName = if (hasReleaseSigning) "app-release.apk" else "app-release-unsigned.apk"
+    val releaseApk = layout.buildDirectory.file("outputs/apk/release/$releaseApkName")
     doFirst {
-        // Without release signing files AGP writes app-release-unsigned.apk instead.
-        // If both exist from earlier builds, the newer one is the current build.
-        val dir = releaseApkDir.get().asFile
-        val apk = listOf("app-release.apk", "app-release-unsigned.apk")
-            .map { File(dir, it) }
-            .filter(File::isFile)
-            .maxByOrNull(File::lastModified)
-            ?: throw GradleException("No release APK found in $dir")
+        val apk = releaseApk.get().asFile
+        if (!apk.isFile) throw GradleException("Release APK not found: $apk")
         commandLine(python, script, apk.absolutePath, "--release")
     }
 }

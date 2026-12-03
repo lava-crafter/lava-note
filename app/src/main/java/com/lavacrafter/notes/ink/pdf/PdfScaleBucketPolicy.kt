@@ -9,7 +9,7 @@ internal object PdfScaleBucketPolicy {
 
     /**
      * Values are permille so their key identity is integer-only. Adjacent configured ratios do
-     * not exceed [MAX_LINEAR_OVERSAMPLING], and Phase 3's 0.75x, 1.0x, and 6.75x anchors remain.
+     * not exceed [MAX_LINEAR_OVERSAMPLING], and the 0.75x, 1.0x, and 6.75x anchors remain.
      */
     val DEFAULT_BUCKETS: List<PdfScaleBucketId> = listOf(
         PdfScaleBucketId(750),

@@ -294,7 +294,7 @@
     <string name="math_pdf_export_curve_needs_plugin_update">%1$s needs a newer math plugin to draw its curve, so the PDF was not exported</string>
     <string name="math_outdated_reason">Calculation timed out · showing the last result</string>
     <string name="math_close">Close</string>
-    <!-- P7-C2 derivatives -->
+    <!-- Derivatives -->
     <string name="math_derivative_create">Derivative</string>
     <string name="math_derivative_unavailable">The derivative needs a newer math plugin</string>
     <string name="math_derivative_failed">This function has no derivative the plugin can write</string>

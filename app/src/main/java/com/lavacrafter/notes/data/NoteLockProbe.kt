@@ -4,7 +4,7 @@
 package com.lavacrafter.notes.data
 
 /**
- * Times every hold of a note's lock (issue #141 PR8): how long the holder waited for it and how
+ * Times every hold of a note's lock: how long the holder waited for it and how
  * long it held it. Production never installs an observer, so the cost is one volatile read per
  * hold. With an observer installed the holder's name is taken from the stack once per hold.
  */
@@ -46,7 +46,7 @@ internal data class NoteLockHold(
     val holdNanos: Long,
     /**
      * A [NoteLockMode.READ] taken with `readLocked` whose whole wait was behind other `readLocked`
-     * holders: the wait a read/write lock would have removed (#141 PR8 §20). False otherwise.
+     * holders: the wait a read/write lock would have removed. False otherwise.
      */
     val waitedOnlyBehindReads: Boolean = false,
 )

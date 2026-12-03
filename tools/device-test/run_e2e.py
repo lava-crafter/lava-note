@@ -62,7 +62,7 @@ PLUGIN_ROOT = runner.ROOT.parent / "lava_math_plugin"
 PLUGIN_APK = PLUGIN_ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 N = "com.lavacrafter.notes."
 GROUPS = {
-    # Math device tests that need the plugin (the C2 joint group plus the C3/C4 production tests).
+    # Math device tests that need the plugin (joint solving plus the production-entry tests).
     "math": [N + f"math.{c}" for c in (
         "MathConstructionSolveDeviceTest", "MathEditorSelectionSyncDeviceTest", "MathExactConstraintsDeviceTest",
         "MathExactGeometryDeviceTest", "MathExactLabelsScreenDeviceTest", "MathExactSixExamplesDeviceTest",

@@ -8,7 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * #141 PR7: the anchor is taken from the stored page list as read and resolved against the
+ * The anchor is taken from the stored page list as read and resolved against the
  * canonical list the commit loads; the two differ only on lists canonicalisation repairs.
  */
 class PageInsertionAnchorTest {

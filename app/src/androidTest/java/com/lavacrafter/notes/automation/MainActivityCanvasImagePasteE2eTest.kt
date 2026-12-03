@@ -213,7 +213,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #141 PR6: cutting the only image keeps its asset until the note unloads; the paste still works
+     * Cutting the only image keeps its asset until the note unloads; the paste still works
      * from the clipboard copy, and leaving the note (workspace prune, the UI unload path) collects
      * both assets and clears the pending marker.
      */
@@ -273,7 +273,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #141 PR6 review (doc 17.1, item 1): leaving right after an undo restored a deleted image. The
+     * Leaving right after an undo restored a deleted image. The
      * unload must not collect the asset before the undo's queued save names it again.
      */
     @Test
@@ -513,7 +513,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #157: tapping Paste right after Copy, before the copy has published, must paste the copied
+     * Tapping Paste right after Copy, before the copy has published, must paste the copied
      * image with its crop, not whatever the system clipboard held before the copy.
      */
     @Test
@@ -538,7 +538,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #157 review items 1 and 5: Paste tapped twice while a Cut is still writing its snapshot. The
+     * Paste tapped twice while a Cut is still writing its snapshot. The
      * paste must not be dropped when the cut clears the selection, and it must run only once.
      */
     @Test
@@ -571,7 +571,7 @@ class MainActivityCanvasImagePasteE2eTest {
         assertPastedCopyOf(cropped, originalBytes, pasted, File(fixture.fileStore.noteDir(noteId), pasted.sourcePath))
     }
 
-    /** #157 review item 2: our snapshot still pastes as the cropped app image in another note. */
+    /** Our snapshot still pastes as the cropped app image in another note. */
     @Test
     fun croppedCopyPastesWithCropInAnotherNote() {
         val fixture = DeviceTestFixture()
@@ -597,7 +597,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #157 review 2, item 1: panes share one clipboard writer. Pane B copied image Z, pane A then
+     * Panes share one clipboard writer. Pane B copied image Z, pane A then
      * copied cropped image X, and B deleting Z must not free X's original: A still pastes X as the
      * app image, with its crop and the original bytes.
      */
@@ -915,7 +915,7 @@ class MainActivityCanvasImagePasteE2eTest {
     }
 
     /**
-     * #157: waits for the copy to publish a new clipboard image. The clipboard already holds a
+     * Waits for the copy to publish a new clipboard image. The clipboard already holds a
      * readable image (the test source) before the copy, so readability alone returns too early.
      */
     private fun waitForReadableClipboardImage(context: Context, previousUri: Uri?) {

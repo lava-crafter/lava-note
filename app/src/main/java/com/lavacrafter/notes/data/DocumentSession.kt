@@ -38,7 +38,7 @@ sealed interface DocumentPageState {
         val lastAccessSequence: Long,
     ) : DocumentPageState
     /**
-     * The page could not be loaded. Other pages are unaffected (A3). A [StorageCorruptionException]
+     * The page could not be loaded. Other pages are unaffected. A [StorageCorruptionException]
      * is not retried until the manifest's content revision changes, e.g. after the repository
      * rebuilt the damaged shard; any other exception is retried by the next demand. An [Error]
      * is never recorded here: it propagates and leaves the page unloaded.
@@ -191,7 +191,7 @@ internal class PageBackedDocumentSession(
                 val widgets = try {
                     mathLoader(manifest, pageId)
                 } catch (failure: IOException) {
-                    // One page's unreadable math must not keep the others from refreshing (A3).
+                    // One page's unreadable math must not keep the others from refreshing.
                     // It keeps the math it shows; the repository logged the damage and the rebuild.
                     ready.snapshot.mathWidgets
                 }
@@ -406,7 +406,7 @@ internal class PageBackedDocumentSession(
                     }
                     throw failure
                 }
-                // One unreadable page must not take the document down with it (A3): record it and
+                // One unreadable page must not take the document down with it: record it and
                 // go on with the others. Panes show a placeholder and refuse input for it. The
                 // repository logs the damage and any rebuild attempt; the state keeps the cause.
                 publishIfOpen { states[pageId] = DocumentPageState.Failed(failure, revision) }

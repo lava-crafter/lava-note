@@ -24,7 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * C3-4: one math source with two embeds and ink on the page. The note is duplicated (the
+ * One math source with two embeds and ink on the page. The note is duplicated (the
  * library menu's action, called on the app's library repository); the copy's embeds resolve against the copy's own source (editing it leaves the
  * original alone) and its ink is kept. The original goes to the trash and is restored with its
  * embeds, source, exact values and ink. (Branch copies with notePageId remapping, shared sources

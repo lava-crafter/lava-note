@@ -55,7 +55,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 
 /**
- * #141 PR4: backups and note copies capture a note while no write of it is half done (A7), and
+ * Backups and note copies capture a note while no write of it is half done, and
  * hard links that fall back to copies are logged in every build (D6).
  */
 @RunWith(RobolectricTestRunner::class)

@@ -15,7 +15,7 @@ internal class WorkspaceSessionRegistry(
         (Runtime.getRuntime().maxMemory() / 8L).coerceIn(32L * 1024L * 1024L, 256L * 1024L * 1024L)
     },
     /**
-     * A note's sessions and undo history are gone; its pending asset GC may run (#141 PR6) once
+     * A note's sessions and undo history are gone; its pending asset GC may run once
      * `saved` returns, which waits for the canvas writes queued before the unload.
      */
     private val onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },

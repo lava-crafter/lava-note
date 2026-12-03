@@ -41,7 +41,7 @@ class DocumentLibraryPdfImportGateway(
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult? {
         // Library creates a note before importing, so initialization has supplied one blank page 0.
         // This flow, unlike a regular import into an existing note, gives source page 0 ownership of
-        // note page 0: the PDF's pages replace that page in one commit (#141 PR7, F2), so no state
+        // note page 0: the PDF's pages replace that page in one commit, so no state
         // with both the PDF and the blank page is ever written.
         val placeholder = pageOperations.loadPageContents(noteId, branchId).singleOrNull()
             ?.takeIf { it.pageIndex == 0 && it.pageKind == NotePageKind.STANDARD }

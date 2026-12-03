@@ -18,7 +18,7 @@ internal class BranchContentMutationCoordinator(
     private val strokes: StrokeBranchStore,
     private val images: ImageBranchStore,
     private val math: BranchMathEmbedStore,
-    /** Receives content that reconciliation removes (A5); null only in tests that do not care. */
+    /** Receives content that reconciliation removes; null only in tests that do not care. */
     private val quarantine: NoteQuarantine? = null,
     private val proto: ProtoBuf = ProtoBuf,
 ) {
@@ -43,7 +43,7 @@ internal class BranchContentMutationCoordinator(
         val normalizedImages = rawImages.mapNotNull(resolver::resolve)
         val normalizedMath = rawMath.mapNotNull(resolver::resolve)
         // No reconciliation write happens before all four snapshots were read successfully, and
-        // none before the content it removes is safely in quarantine (A5).
+        // none before the content it removes is safely in quarantine.
         quarantineOrphans(
             noteId, branchId,
             orphanStrokes = normalizedStrokes.mapTo(hashSetOf(), StrokeData::id).let { kept -> rawStrokes.filterNot { it.id in kept } },
@@ -82,7 +82,7 @@ internal class BranchContentMutationCoordinator(
     /**
      * True when a stroke, image or math widget of [branchId] belongs to [pageId] as
      * [loadAndReconcile] would assign it. Reads only: no orphan is quarantined and nothing is
-     * rewritten, so a caller may ask before it starts a mirrored mutation (#141 PR7).
+     * rewritten, so a caller may ask before it starts a mirrored mutation.
      */
     fun pageHasContent(noteId: Long, branchId: String, pageId: Long): Boolean {
         val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
@@ -158,7 +158,7 @@ internal class BranchContentMutationCoordinator(
         }
     }
 
-    /** Returns each copied stroke's new ID by its source ID (D4: the page store copies with the same IDs). */
+    /** Returns each copied stroke's new ID by its source ID (the page store copies with the same IDs). */
     fun copyPage(
         noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
         targetPages: List<PageContentData>, nextStrokeId: () -> Int,

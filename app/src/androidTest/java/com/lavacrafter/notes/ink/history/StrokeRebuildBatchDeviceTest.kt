@@ -61,7 +61,7 @@ class StrokeRebuildBatchDeviceTest {
     }
 
     /**
-     * #164: a stroke moved or resized by the lasso is saved and later re-read from storage. The re-read copy must
+     * A stroke moved or resized by the lasso is saved and later re-read from storage. The re-read copy must
      * count as the same stored content, or the canvas replaces the live stroke and history evicts the page's tiles.
      */
     @Test fun transformedStrokeReadBackFromStorageHasTheSameStoredContent() {

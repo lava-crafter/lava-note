@@ -27,7 +27,7 @@ data class MathSnapshot(
     val widgets: List<MathWidgetData> = emptyList(),
     val workspaces: List<MathWorkspaceData> = emptyList(),
     val workspacePages: List<MathWorkspacePageData> = emptyList(),
-    /** Next workspace and workspace-page IDs (#141 I7); zero means "max + 1", as before these fields. */
+    /** Next workspace and workspace-page IDs; zero means "max + 1", as before these fields. */
     val nextWorkspaceId: Long = 0L,
     val nextWorkspacePageId: Long = 0L,
     // Math plugin migration (v8+). After main's fields: kotlinx ProtoBuf numbers fields by position, and
@@ -59,7 +59,7 @@ data class MathWorkspacePageData(
     val updatedAt: Long,
     val pageSize: PageSizeData? = null,
     val background: PageBackgroundData? = null,
-    /** P7-B2: the page's coordinate system; null is the default (rectangular, automatic steps). Last field (ProtoBuf numbering). */
+    /** The page's coordinate system; null is the default (rectangular, automatic steps). Last field (ProtoBuf numbering). */
     val coordinates: com.lavacrafter.notes.math.MathCoordinateSettings? = null,
 )
 
@@ -99,7 +99,7 @@ data class MathWidgetData(
     val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
     val preciseDependency: MathWidgetDependencySpec? = null,
     val rotationDegrees: Float = 0f,
-    /** P7-C1 (source v10): an undefined construction. Last field (ProtoBuf numbering). */
+    /** Source v10: an undefined construction. Last field (ProtoBuf numbering). */
     val undefinedReason: com.lavacrafter.notes.math.MathUndefinedReason? = null,
 )
 
@@ -242,7 +242,7 @@ sealed class PreciseMathGeoObjectData {
         val metadata: com.lavacrafter.notes.math.MathObjectMetadata? = null,
     ) : PreciseMathGeoObjectData()
 
-    /** P7-B4 (source v10): a parametric, polar or implicit curve; only its raw text and range are mathematical source. */
+    /** Source v10: a parametric, polar or implicit curve; only its raw text and range are mathematical source. */
     @Serializable
     data class Curve(
         val rawInput: String, val kind: com.lavacrafter.notes.math.MathCurveKind,
@@ -253,8 +253,8 @@ sealed class PreciseMathGeoObjectData {
 }
 
 /**
- * The oldest source version that holds these widgets: curves (P7-B4) and undefined constructions
- * (P7-C1) need v10, so older apps refuse rather than misread (draw a stale undefined object).
+ * The oldest source version that holds these widgets: curves and undefined constructions
+ * need v10, so older apps refuse rather than misread (draw a stale undefined object).
  */
 /** Math snapshot versions this app reads; anything above was written by a newer app. */
 internal val READABLE_MATH_SNAPSHOT_VERSIONS: Set<Int> = (7..12).toSet()
@@ -267,9 +267,9 @@ internal fun newerMathSnapshot(version: Int, file: java.io.File): Nothing = thro
     "Math written by a newer app (version $version, this app reads up to ${READABLE_MATH_SNAPSHOT_VERSIONS.max()}): ${file.path}")
 
 /**
- * The oldest source version that can hold [widgets]: v12 for P7-C3 points carrying an exact solution
- * set, v11 for P7-C2 derivatives and function tangents (older versions would rebuild them as nothing),
- * v10 for P7-B4 curves and P7-C1 undefined objects.
+ * The oldest source version that can hold [widgets]: v12 for points carrying an exact solution
+ * set, v11 for derivatives and function tangents (older versions would rebuild them as nothing),
+ * v10 for curves and undefined objects.
  */
 internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int = when {
     widgets.any { widget -> widget.preciseGeoObjects.any { (it as? PreciseMathGeoObjectData.Point)?.metadata?.solution != null } } -> 12

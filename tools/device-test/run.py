@@ -747,9 +747,9 @@ def parse_pdf_performance_log(logcat: str) -> dict[str, object]:
             malformed_required_lines += 1
             continue
         if is_pdf_line and any(name in fields for name in PDF_BASE_LOG_FIELDS):
-            # Phase 9 deleted the canvas PDF BASE; a log with its fields comes from an older build and
+            # The canvas no longer has a whole-page PDF BASE; a log with its fields comes from an older build and
             # would be summed under the HIGH-only schema. Refuse it rather than mix or zero-fill.
-            raise ValueError("pre-Phase-9 PDF log with BASE fields; parse it with the run.py of that build")
+            raise ValueError("PDF log with BASE fields from an older build; parse it with the run.py of that build")
 
         if "Skipped" in line:
             match = SKIPPED_FRAMES_RE.search(line)
@@ -1058,7 +1058,7 @@ def select_high_tile_edge(samples: list[dict[str, object]]) -> int | None:
 
 
 def select_high_tile_edge_with_reason(samples: list[dict[str, object]]) -> tuple[int | None, str]:
-    """Select HIGH edge from viewport-only raster samples using the Phase 3 rule."""
+    """Select HIGH edge from viewport-only raster samples using the fixed-edge rule."""
     viewport_samples = [sample for sample in samples if sample.get("coverageScope") == "VIEWPORT"]
     grouped: dict[int, dict[str, list[dict[str, object]]]] = {}
     for sample in viewport_samples:
@@ -2160,19 +2160,16 @@ def _merge_measurement_segments(
         tasks.extend(values)
     merged.update(arrays)
     merged["tasks"] = tasks
-    # Record-only Phase 7 §14 timelines; segments before them have none, and each export clears them.
+    # Record-only page-demand timelines; segments before them have none, and each export clears them.
     if any("pageDemands" in segment for segment in segments):
         merged["pageDemands"] = [item for segment in segments for item in segment.get("pageDemands") or []]
         merged["pageDemandOverflowCount"] = sum(segment.get("pageDemandOverflowCount") or 0 for segment in segments)
-    # Record-only Phase 7 §17.51 per-key residency; cleared by each export like pageDemands.
+    # Record-only per-key residency; cleared by each export like pageDemands.
     if any("residencyEvents" in segment for segment in segments):
         merged["residencyEvents"] = [item for segment in segments for item in segment.get("residencyEvents") or []]
         merged["residencyOverflowCount"] = sum(segment.get("residencyOverflowCount") or 0 for segment in segments)
     artifact.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
     return merged, None
-
-
-CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS = 6.0
 
 
 def run_profile_workload(
@@ -2183,7 +2180,6 @@ def run_profile_workload(
     suite: str,
     refresh_rate: str | None = None,
     iterations: int = 1,
-    pinned_identity: dict[str, str] | None = None,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2214,8 +2210,6 @@ def run_profile_workload(
     if suite == "profile-canvas-performance":
         try:
             expected_identity = snapshot_device_identity(adb, serial)
-            if pinned_identity is not None and expected_identity != pinned_identity:
-                raise RuntimeError("device identity differs from pinned pre-install identity")
             all_events.append(_identity_event(run_id, 0, "baseline", expected_identity, expected_identity, None))
         except RuntimeError as error:
             reason = str(error)
@@ -2412,7 +2406,7 @@ def parse_profile_baseline_events(events_text: str) -> dict[str, object]:
 
 
 def parse_profile_performance_events(events_text: str) -> dict[str, object]:
-    """Validate the profileable Phase 4 event contract without using debug diagnostics."""
+    """Validate the profileable micro-workload event contract without using debug diagnostics."""
     events = _structured_events(events_text, "profile-performance")
     complete = next((event for event in reversed(events) if event.get("event") == "profile-performance-complete"), None)
     scenarios = [event for event in events if event.get("event") == "scenario-result"]
@@ -2594,7 +2588,7 @@ def phase1_required_groups() -> set[tuple]:
 
 
 def _validate_stopped_motion_observations(workload: dict, stop: dict) -> list[str]:
-    """Phase 3 terminal facts, not joint-HIGH supply or committed-frame completion."""
+    """Baseline terminal facts, not joint-HIGH supply or committed-frame completion."""
     observations = workload.get("motionStopObservations")
     if not isinstance(observations, list) or len(observations) < 2:
         return ["motion_stopped_observations_missing"]

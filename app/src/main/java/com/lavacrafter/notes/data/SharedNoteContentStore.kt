@@ -25,7 +25,7 @@ class SharedNoteContentStore(
     private val fileStore: NoteContentFileStore,
     private val proto: ProtoBuf,
     /**
-     * Told that the note's math source was set aside (#141 PR8). That changes what the note reads,
+     * Told that the note's math source was set aside. That changes what the note reads,
      * and it can happen in any read, including ones under the note lock's read mode, so the
      * repository moves the note's write generation here.
      */
@@ -92,7 +92,7 @@ class SharedNoteContentStore(
             .sortedBy { it.orderIndex }
     }
 
-    /** P7-B2: every existing math page by workspace page id, with its coordinate system (null: default). */
+    /** Every existing math page by workspace page id, with its coordinate system (null: default). */
     fun readMathPageSettings(noteId: Long): Map<Long, com.lavacrafter.notes.math.MathCoordinateSettings?> =
         mathPageSettings(readMathSnapshot(noteId))
 
@@ -109,7 +109,7 @@ class SharedNoteContentStore(
         return com.lavacrafter.notes.math.resolveMathEmbedWidgets(readMathWorkspaceWidgets(noteId, loaded) + branchWidgets, mathPageSettings(loaded))
     }
 
-    /** P7-B2: replaces one page's coordinate settings; widgets and other pages are unchanged. */
+    /** Replaces one page's coordinate settings; widgets and other pages are unchanged. */
     fun writeMathPageCoordinates(noteId: Long, workspaceId: Long, workspacePageId: Long,
         coordinates: com.lavacrafter.notes.math.MathCoordinateSettings?): MathWorkspacePageData =
         mathSource.transaction(fileStore.mathSnapshotFile(noteId)) {
@@ -218,7 +218,7 @@ class SharedNoteContentStore(
             workspaces = snapshot.workspaces.filterNot { it.workspaceId == workspaceId }.withWorkspaceOrder(),
             workspacePages = snapshot.workspacePages.filterNot { it.workspaceId == workspaceId },
             widgets = snapshot.widgets.filterNot { widget -> widget.workspaceId == workspaceId },
-            // Recorded before the IDs leave the snapshot: a note older than the counters has zero here (I7).
+            // Recorded before the IDs leave the snapshot: a note older than the counters has zero here.
             nextWorkspaceId = nextWorkspaceId(snapshot),
             nextWorkspacePageId = nextWorkspacePageId(snapshot),
         ))
@@ -318,7 +318,7 @@ class SharedNoteContentStore(
         workspace.copy(orderIndex = index)
     }
 
-    /** Never reuses a deleted workspace's ID (#141 I7): undo, drafts and viewports still name it. */
+    /** Never reuses a deleted workspace's ID: undo, drafts and viewports still name it. */
     private fun nextWorkspaceId(snapshot: MathSnapshot): Long = maxOf(
         snapshot.nextWorkspaceId,
         (snapshot.workspaces.maxOfOrNull { it.workspaceId } ?: 0L) + 1L,

@@ -230,7 +230,7 @@ internal fun MathPaperEditor(
     }
     val mathDraftState = retainedMathDraftState ?: remember { MathPaneDraftState() }
     val mathOverlayViewRef = remember { mutableStateOf<MathOverlayView?>(null) }
-    // P6-3: the latest prepared functions, for the function settings' conditions and holes.
+    // The latest prepared functions, for the function settings' conditions and holes.
     val latestPreparedFunctions = remember { mutableStateOf(com.lavacrafter.notes.math.MathPreparedFunctions.Empty) }
     var selectedWidgetIndex by mathDraftState::selectedWidgetIndex
     var mathSelectionPreviewWidgetIndex by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<Int?>(null) }
@@ -293,10 +293,10 @@ internal fun MathPaperEditor(
     var functionSettingsPreviewWidget by mathDraftState::functionSettingsPreviewWidget
     var axisMenuExpanded by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
     var undefinedListVisible by remember(noteId, workspaceId, workspacePageId) { mutableStateOf(false) }
-    // P7-C2: why the last derivative could not be made (shown in the function settings).
+    // Why the last derivative could not be made (shown in the function settings).
     var derivativeMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
     var tangentMessage by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<String?>(null) }
-    // P7-B2: this page's coordinate system, reloaded when the note's math source changes (other panes).
+    // This page's coordinate system, reloaded when the note's math source changes (other panes).
     var pageCoordinates by remember(noteId, workspaceId, workspacePageId) { mutableStateOf<com.lavacrafter.notes.math.MathCoordinateSettings?>(null) }
     // Coordinate saves still running (main thread only). While any is, a reload would read the settings
     // they replace, so the grid would flip back until the save ends; the last one to end reloads instead.
@@ -471,7 +471,7 @@ internal fun MathPaperEditor(
     }
 
     /**
-     * Review H6: a derivative or tangent is added only if, once the plugin has answered, its function is
+     * A derivative or tangent is added only if, once the plugin has answered, its function is
      * still on the page unchanged, its settings are still open and the page is not returning to the canvas.
      */
     fun functionSettingsStillFor(source: MathWidget): Boolean = !mathDraftState.returnInFlight &&
@@ -1278,7 +1278,7 @@ internal fun MathPaperEditor(
                     return true
                 }
                 val screenPoint = Offset(event.getX(actionIndex), event.getY(actionIndex))
-                // P6-3: a pen over a removable hole previews its exact coordinates.
+                // A pen over a removable hole previews its exact coordinates.
                 mathOverlayViewRef.value?.let { overlay -> overlay.hoveredHole = overlay.holeNear(screenPoint, with(density) { 24.dp.toPx() }) }
                 val documentPoint = viewportTransformState.value.screenToDocument(screenPoint)
                 val targetIndex = mathInputHandler.pickTargetAt(documentPoint).widgetIndexOrNull(mathWidgets)
@@ -1640,9 +1640,9 @@ internal fun MathPaperEditor(
                     mathDraftState.saveErrorMessage?.let { message ->
                         Text(message, color = ComposeColor(0xFFFFB4AB))
                     }
-                    // P7-C1: constructions the page does not show (undefined) or shows faded (outdated),
+                    // Constructions the page does not show (undefined) or shows faded (outdated),
                     // first in the bar so it is seen.
-                    // Review H2: with them, functions the plugin could not prepare (not drawn, so not tappable).
+                    // With them, functions the plugin could not prepare (not drawn, so not tappable).
                     val notPrepared = latestPreparedFunctions.value.let { prepared -> mathWidgets.filter(prepared::notPrepared) }
                     val unresolved = mathWidgets.unresolvedMathWidgets().let { undefined -> undefined + notPrepared.filterNot { it in undefined } }
                     if (unresolved.isNotEmpty()) {
@@ -2197,7 +2197,7 @@ internal fun MathPaperEditor(
                 ?.let { source -> source.firstFunctionGraphOrNull()?.label ?: source.label },
             tangentMessage = tangentMessage,
             onTangent = onTangent@{ at ->
-                // P7-C2: the tangent at the typed position, a line that follows its function.
+                // The tangent at the typed position, a line that follows its function.
                 if (mathDraftState.returnInFlight) return@onTangent
                 val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onTangent
                 val graph = source.firstFunctionGraphOrNull() ?: return@onTangent
@@ -2224,7 +2224,7 @@ internal fun MathPaperEditor(
                 }
             },
             onDerivative = onDerivative@{
-                // P7-C2: the derivative of the saved function, as a new function that follows it.
+                // The derivative of the saved function, as a new function that follows it.
                 if (mathDraftState.returnInFlight) return@onDerivative
                 val source = functionSettingsWidgetIndex?.let { mathWidgets.getOrNull(it) } ?: return@onDerivative
                 val graph = source.firstFunctionGraphOrNull() ?: return@onDerivative
@@ -2270,7 +2270,7 @@ internal fun MathPaperEditor(
             },
             modifier = Modifier.align(Alignment.TopStart).padding(bottom = keyboardOverlap)
         )
-        // P7-D2: the math keypad of the focused math field, docked under the panels (they shrink above it).
+        // The math keypad of the focused math field, docked under the panels (they shrink above it).
         if (mathKeypad.visible) {
             com.lavacrafter.notes.math.input.MathKeypad(mathKeypad, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .onSizeChanged { mathKeypadHeight = it.height })
@@ -2478,7 +2478,7 @@ private fun MathWidget?.isCircleWidget(): Boolean {
     return this?.geoObjects?.any { it is GeoObject.Circle } == true
 }
 
-/** A function graph or, P7-B4, a curve: both open the function settings. */
+/** A function graph or a curve: both open the function settings. */
 private fun MathWidget?.isFunctionWidget(): Boolean {
     return this?.geoObjects?.any { it.isPlotted() } == true
 }

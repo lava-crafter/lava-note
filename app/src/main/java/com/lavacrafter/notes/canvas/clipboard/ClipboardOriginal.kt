@@ -19,7 +19,7 @@ internal class ClipboardOriginal private constructor(val file: File) : Closeable
         private var closed = false
         val file: File get() = this@ClipboardOriginal.file
 
-        /** Another reference to the same file, even after the owner retired it (#157). */
+        /** Another reference to the same file, even after the owner retired it. */
         fun acquire(): Lease? = synchronized(this@ClipboardOriginal) { if (closed) null else newLease() }
 
         override fun close() {

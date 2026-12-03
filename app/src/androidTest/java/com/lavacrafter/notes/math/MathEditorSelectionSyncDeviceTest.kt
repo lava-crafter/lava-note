@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * C3-1: a canvas selection made while the editor is open (here the first point of a line, at a
+ * A canvas selection made while the editor is open (here the first point of a line, at a
  * coordinate that is not a short decimal) settles. The editor and the page used to keep
  * overwriting each other's draft every frame, at full CPU, once a selection arrived.
  */

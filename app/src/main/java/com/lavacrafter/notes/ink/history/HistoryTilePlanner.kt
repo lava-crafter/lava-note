@@ -32,7 +32,7 @@ internal object HistoryTilePlanner {
         mutationKind: HistoryMutationKind = HistoryMutationKind.NONE,
         mutationDirtyBoundsByPageId: Map<Long, List<HistoryRect>> = emptyMap(),
         appendStrokeIds: Set<Int> = emptySet(),
-        /** The band the motion enters next (P7-G, Phase 7 §17.36); its pages need not be visible yet. */
+        /** The band the motion enters next; its pages need not be visible yet. */
         lookaheadBand: HistoryRect? = null,
     ): HistoryTileDemand {
         val visiblePages = scene.pages.filter { it.identity.documentRect.intersects(viewport) }
@@ -122,8 +122,8 @@ internal object HistoryTilePlanner {
     /**
      * A warm zoom must not allocate an intermediate grid over already sufficient resident ink.
      * Put the contributing keys in demand, not a second protection pool: reset/settle can replace
-     * them normally (P7-D3). Partial, stale or excessively fine coverage keeps the original request.
-     * Off in production: no device benefit (§17.47); see BaseHighInkHistoryRenderer.reuseResidentHighWhileZooming.
+     * them normally. Partial, stale or excessively fine coverage keeps the original request.
+     * Off in production: no device benefit; see BaseHighInkHistoryRenderer.reuseResidentHighWhileZooming.
      */
     fun reuseResidentHigh(
         demand: HistoryTileDemand,

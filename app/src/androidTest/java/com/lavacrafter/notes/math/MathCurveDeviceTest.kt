@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * P7-B3: parametric, polar and implicit curves through the production client (math2/7, Binder), at the
+ * Parametric, polar and implicit curves through the production client (math2/7, Binder), at the
  * phone's full width (1440px over the view). Times go to files/e2e/math-p7-curves/timings.json.
  */
 @RunWith(AndroidJUnit4::class)

@@ -7,7 +7,7 @@ import android.view.MotionEvent
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Window-level stylus signals for canvases (Phase 10 W2, record §3.4 mechanism 2).
+ * Window-level stylus signals for canvases.
  *
  * A canvas sees hover only through its ink view. When the pen hovers over the canvas and then
  * taps a toolbar button, the window receives HOVER_EXIT but the ink view does not, so the canvas

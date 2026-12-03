@@ -29,7 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * C3-1: the production entry. From the library, a note's canvas opens the math workspace through
+ * The production entry. From the library, a note's canvas opens the math workspace through
  * its menu; the math toolbar and tools menu create objects with real stylus taps on the page and
  * text committed through the focused field's input connection, and the page computes exact values
  * in the plugin and saves them. A second paper keeps its own objects.
@@ -148,7 +148,7 @@ class MainActivityMathProductionEntryE2eTest {
         screenshot("6-circle.png")
 
         // Intersection of AB and the circle, from a real tap near it: exact radicals from the plugin
-        // (x = 1/3 + 8√290/145, shown over one denominator since P6-2).
+        // (x = 1/3 + 8√290/145, shown over one denominator).
         clickText(R.string.math_toolbar_point)
         waitText(R.string.math_point_mode_intersection)
         clickText(R.string.math_point_mode_intersection)

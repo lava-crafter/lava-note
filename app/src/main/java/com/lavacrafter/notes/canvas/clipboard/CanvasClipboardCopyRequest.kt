@@ -12,7 +12,7 @@ internal class CanvasClipboardCopyRequest {
 
     fun isCurrent(): Boolean = synchronized(lock) { !cancelled && version == latest }
 
-    /** Stops this copy from publishing and from being accepted: the note it started in is closing (#157). */
+    /** Stops this copy from publishing and from being accepted: the note it started in is closing. */
     fun cancel() = synchronized(lock) { cancelled = true }
 
     fun ensureCurrent() { publish { } }
@@ -20,7 +20,7 @@ internal class CanvasClipboardCopyRequest {
     /**
      * Runs [accept] only while this is still the newest copy. A superseded copy that already
      * published keeps its original: its snapshot stays on the clipboard until a newer copy
-     * publishes or the clipboard moves on, and the newer copy may still fail (#157).
+     * publishes or the clipboard moves on, and the newer copy may still fail.
      */
     fun complete(accept: () -> Unit) {
         if (isCurrent()) accept()
@@ -38,7 +38,7 @@ internal class CanvasClipboardCopyRequest {
 }
 
 /**
- * #157: an image copy still writing its snapshot. [accepted] completes with true once the copy is
+ * An image copy still writing its snapshot. [accepted] completes with true once the copy is
  * on the clipboard and accepted by its pane, and with false when it failed, was superseded or was
  * cancelled; a paste waiting for it pastes only after true.
  */

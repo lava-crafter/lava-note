@@ -8,7 +8,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
 /**
- * Record-only timeline of one CanvasScreen page-demand pass (Phase 7 §14): the fling delay, the
+ * Record-only timeline of one CanvasScreen page-demand pass: the fling delay, the
  * persistence flush, the session lock, manifest and page loads, and the apply. It rides the
  * coroutine context into the document session and never changes what is loaded or when.
  */

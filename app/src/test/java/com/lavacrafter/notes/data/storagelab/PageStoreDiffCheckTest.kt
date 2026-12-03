@@ -24,7 +24,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * The rebuild comparison is what PR5's incremental mirrors are judged by, so it must itself see
+ * The rebuild comparison is what the incremental mirrors are judged by, so it must itself see
  * every kind of divergence. Each case changes the page store behind the legacy files' back.
  */
 @RunWith(RobolectricTestRunner::class)

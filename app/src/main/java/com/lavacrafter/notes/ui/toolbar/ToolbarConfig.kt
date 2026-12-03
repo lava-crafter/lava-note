@@ -15,7 +15,7 @@ enum class ToolbarAction {
     PDF_IMPORT,
     MATH_PAGE,
     /**
-     * Retired (P7-B1): the note page has no math editor; math is edited in the math workspace only.
+     * Retired: the note page has no math editor; math is edited in the math workspace only.
      * Kept so the ProtoBuf ordinals of the actions after it stay valid in saved layouts; removed by
      * [ToolbarLayoutConfig.sanitized] and never offered.
      */

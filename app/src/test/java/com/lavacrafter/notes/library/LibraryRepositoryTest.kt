@@ -396,7 +396,7 @@ class LibraryRepositoryTest {
             context = context,
             notesRootOverride = notesRoot,
             immutableAssetCopier = { source, target ->
-                // The source is the capture taken under the note's lock (#141 PR4), so record targets.
+                // The source is the capture taken under the note's lock, so record targets.
                 copiedImmutableAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
                 target.parentFile?.mkdirs()
                 source.copyTo(target, overwrite = false)

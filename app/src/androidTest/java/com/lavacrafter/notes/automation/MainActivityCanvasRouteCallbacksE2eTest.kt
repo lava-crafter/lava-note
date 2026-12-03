@@ -34,8 +34,8 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Phase 9B record §21: callbacks in the canvas route that read the viewport (C1 and C2 changed them to read the
- * current value when they run, not the value of the last composition). Each test pulls past the bottom of the last
+ * Callbacks in the canvas route that read the viewport must read the current value when they run, not the value of
+ * the last composition. Each test pulls past the bottom of the last
  * page with a finger, which only adds a page when the release callback sees the last page as current, and then uses a
  * second callback that must see the new page as current after the scroll to it:
  * - reading mode opens on the current page;

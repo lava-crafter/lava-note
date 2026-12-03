@@ -181,7 +181,7 @@ class UnwrittenPageTest {
 
     /**
      * What a version before this field does with the manifest: it sees no unwritten pages, so an
-     * unwritten page's missing shards are damage, and PR3 rebuilds the page store from the legacy files.
+     * unwritten page's missing shards are damage, and the page store is rebuilt from the legacy files.
      */
     @Test
     fun aReaderThatDoesNotKnowTheFieldRebuildsFromTheLegacyFiles() {
@@ -194,7 +194,7 @@ class UnwrittenPageTest {
         assertMatchesAfterRestart()
     }
 
-    /** The manifest as PR4 declared it. Field order is the protobuf numbering. */
+    /** The manifest as an older version declared it. Field order is the protobuf numbering. */
     @Serializable
     private data class ManifestBeforePr5(
         val version: Int = 1,

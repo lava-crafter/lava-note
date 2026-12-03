@@ -13,13 +13,13 @@ data class MathCursor(val path: List<MathSlotRef>, val offset: Int) {
 
 /** What the toolbox and keyboard insert as one unit. */
 enum class MathTemplate { FRACTION, POWER, SQRT, NTH_ROOT, ABS, PAREN, LOG_BASE, SUM, CASES,
-    /** P8-4: `^{2}` on the operand before the caret, the caret after it. */
+    /** `^{2}` on the operand before the caret, the caret after it. */
     SQUARE,
-    /** P8-4: `\log_{10}(…)`, the caret in the argument (the dialect reads a bare `\log` as ln). */
+    /** `\log_{10}(…)`, the caret in the argument (the dialect reads a bare `\log` as ln). */
     LOG10 }
 
 /**
- * P7-D1: the formula with its caret, and the editing operations of the native math field. Every
+ * The formula with its caret, and the editing operations of the native math field. Every
  * operation returns a new state; the caret always points into an existing row.
  */
 data class MathEditState(val root: MathRow, val cursor: MathCursor) {
@@ -283,7 +283,7 @@ data class MathEditState(val root: MathRow, val cursor: MathCursor) {
         val node: MathNode = when (name) {
             "sqrt" -> MathRoot(null, MathRow.Empty)
             "abs" -> MathAbs(MathRow.Empty)
-            // P8-4: typed `log(` is the common logarithm, as the log key gives.
+            // Typed `log(` is the common logarithm, as the log key gives.
             "log" -> MathLog(Ten, MathRow.Empty)
             else -> MathFunctionCall(name, MathRow.Empty)
         }

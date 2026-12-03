@@ -76,7 +76,7 @@ internal class CanvasPersistentLayerHost(
             measuredHosts.any { it.rootView === root && it.runtimeState.renderingActive }
 
         /**
-         * Phase 9 record §12.12: `performDraw` captures commit callbacks before `draw()` dispatches
+         * `performDraw` captures commit callbacks before `draw()` dispatches
          * `OnDrawListener`, so the callback is registered here, before `performDraw`, and the draw binds its token.
          */
         private fun armFrameCommit(root: View) {
@@ -191,7 +191,7 @@ internal class CanvasPersistentLayerHost(
             ?: DeferredLayerQuality.done(LayerQuality("ink", "unknown", "unknown", contentValid = false, unknownReason = inkFailure,
                 unknownDetail = historyView.measurementStampDetail(frameToken).takeIf { inkFailure?.startsWith("display-stamp-") == true }))
         CanvasPerformanceMetrics.measurement?.updateIdentity(identity, "draw")
-        // The layers resolve when the recorder first reads them, normally at this frame's commit (9B record §16).
+        // The layers resolve when the recorder first reads them, normally at this frame's commit.
         return PaneQualityFrame(identity, DeferredLayerList(listOf(pdf, ink)))
     }
 
@@ -218,7 +218,7 @@ internal class CanvasPersistentLayerHost(
             lastChildDrawToken = token
         }
         val drawnAt = if (lastChildDrawToken == token) lastChildDrawEndedAtNanos else started
-        // This frame's vsync on the recorder clock (Phase 7 §17.13 first-input split): drawingTime is the
+        // This frame's vsync on the recorder clock: drawingTime is the
         // Choreographer frame time in uptime milliseconds while the tree draws, so it is up to 1ms early.
         val vsyncAt = started - (System.nanoTime() - drawingTime * 1_000_000L) // uptime is CLOCK_MONOTONIC too
         measurePane(token)?.let { recorder.recordPane(token, it, drawnAt, vsyncAt) }
@@ -496,10 +496,10 @@ internal class CanvasPersistentLayerHost(
 
     /**
      * A PDF page draws nothing until it has a published draw plan, and the coalesced plan cycle
-     * runs only after this frame draws (Phase 7 §8.1). When navigation moves a page into an
+     * runs only after this frame draws. When navigation moves a page into an
      * already populated viewport, publish the PDF plan now; the motion sample was already applied
      * by [renderCoordinator]. Opening, restoring and programmatic jumps keep the coalesced path:
-     * planning every page entry synchronously raised 3-pane PSS by 70-100 MiB (Phase 7 §13.2).
+     * planning every page entry synchronously raised 3-pane PSS by 70-100 MiB.
      */
     private fun publishPdfPlanForEnteredPages(navigating: Boolean) {
         val visible = backgroundView.visiblePdfPageIndices()
@@ -585,7 +585,7 @@ internal class CanvasPersistentLayerHost(
             viewportRectFor(transform)?.let { rect ->
                 backgroundView.applyStoppedViewport(transform, rect)
                 historyView.applyStoppedViewport(transform, rect)
-                // #165: images/math otherwise wait for the next Compose update to see the final viewport.
+                // Images/math otherwise wait for the next Compose update to see the final viewport.
                 // An inactive host (hidden tab) draws nothing; the surface update re-applies all three on reactivation.
                 if (runtimeState.renderingActive) {
                     contentView.setVisibleDocumentRect(rect)
@@ -910,7 +910,7 @@ internal class CanvasPersistentLayerHost(
             if (CanvasRenderResourceKind.InkHistory in resources) CanvasPerformanceMetrics.measurement?.task("ink", owner, historyView.measurementDemandRevision, 0L, "ui-applied")
         }
         // The batcher already delivers on the frame callback; invalidate for this frame's traversal
-        // rather than posting another vsync (Phase 7 §17.10).
+        // rather than posting another vsync.
         if (CanvasRenderResourceKind.Pdf in resources) backgroundView.invalidate()
         if (CanvasRenderResourceKind.InkHistory in resources) historyView.invalidate()
         if (CanvasRenderResourceKind.Image in resources) contentView.invalidate()

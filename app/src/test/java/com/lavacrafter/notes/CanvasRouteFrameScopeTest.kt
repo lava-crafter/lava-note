@@ -23,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Phase 9B record §19 (C2): the route content reads the viewport only through derived states and
+ * The route content reads the viewport only through derived states and
  * [CanvasRouteFrameScope], so a pan recomposes the scopes that need every frame and not the route content.
  * The shape below is the one CanvasScreen uses: route content, three slots, frame scopes with effects keyed by
  * per-frame values, and callbacks that read delegates when they run.
@@ -82,7 +82,7 @@ class CanvasRouteFrameScopeTest {
         }
     }
 
-    /** The shape before C2: the route content reads the viewport while composing. */
+    /** The old shape: the route content reads the viewport while composing. */
     @Composable
     private fun BeforeC2Shape(viewport: Viewport, counts: Counts) {
         CanvasRoute(modifier = Modifier.fillMaxSize()) {

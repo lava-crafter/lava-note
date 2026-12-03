@@ -32,8 +32,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * [CanvasLoadController.pageSessionServedLastLoad] is what lets a page operation skip the reload
- * (P5). A session that had closed when the note was loaded is still an object, but serves nothing.
+ * [CanvasLoadController.pageSessionServedLastLoad] is what lets a page operation skip the reload.
+ * A session that had closed when the note was loaded is still an object, but serves nothing.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

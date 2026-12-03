@@ -265,7 +265,7 @@ class JointCanvasPerformanceMetricsTest {
 
         val newer = identity(pdf = 2)
         r.demandPublished(newer, "pdf", true); r.demandPublished(newer, "ink", true)
-        // Same view and content, complete: what is shown already meets the newer demand (§17.13).
+        // Same view and content, complete: what is shown already meets the newer demand.
         r.recordPane(3, pane(id)); r.frameCommitted(3, 300)
         assertEquals("completed", r.stop(stop)!!.status)
         assertEquals("displayed-at-final-demand", r.stop(stop)!!.completion)
@@ -558,7 +558,7 @@ class JointCanvasPerformanceMetricsTest {
     }
 
     @Test fun coldViewCompletesOnAFrameWhoseOnlyDifferenceIsAnOlderDemandRevision() {
-        // Phase 9 §5.1: the full-HIGH frame commits, then a demand revision moves on and the redraw that
+        // The full-HIGH frame commits, then a demand revision moves on and the redraw that
         // shows it changes no pixel, so it never commits. The view is visibly complete at the first commit.
         val r = CanvasMeasurementRecorder(clock)
         r.workload(mapOf("noteId" to 1L, "fixtureId" to "fixture", "cacheState" to "first-open",
@@ -591,7 +591,7 @@ class JointCanvasPerformanceMetricsTest {
         assertNull(cold.last()["firstContentFrameAtNanos"])
     }
 
-    /** Phase 9 record §12: a cold jump's view follows the jump to its destination, timed from the jump command. */
+    /** A cold jump's view follows the jump to its destination, timed from the jump command. */
     @Test fun coldJumpFollowsTheViewToWhereTheJumpLands() {
         val r = CanvasMeasurementRecorder(clock)
         val before = identity(); r.updateIdentity(before)
@@ -691,7 +691,7 @@ class JointCanvasPerformanceMetricsTest {
         assertFalse(r.jointHighSettled())  // nothing committed yet
         r.recordPane(1, pane(id)); r.frameCommitted(1, 110)
         assertTrue(r.jointHighComplete()); assertEquals("exact", r.jointHighSettleBasis())
-        // A demand republished after the last frame draws nothing when no pixel changes (Phase 8B §8.3).
+        // A demand republished after the last frame draws nothing when no pixel changes.
         r.updateIdentity(id.copy(inkDemandRevision = id.inkDemandRevision + 1), "demand-published")
         assertFalse(r.jointHighComplete())
         assertTrue(r.jointHighSettled()); assertEquals("demand-revision-only", r.jointHighSettleBasis())
@@ -703,7 +703,7 @@ class JointCanvasPerformanceMetricsTest {
     }
 
     @Test fun visualSettleSinceACacheClearIgnoresFramesDrawnBeforeIt() {
-        // Phase 9 §10.5 option A: after a measurement cache clear, the complete frame from before the clear
+        // After a measurement cache clear, the complete frame from before the clear
         // must not count as the refilled current view.
         val id = identity(); val r = recorder(id)
         r.recordPane(1, pane(id), 110); r.frameCommitted(1, 120)

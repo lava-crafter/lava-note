@@ -27,7 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** #141 PR7 (F2): creating a note from a PDF replaces its blank page in one commit. */
+/** Creating a note from a PDF replaces its blank page in one commit. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LibraryPdfImportTest {

@@ -12,7 +12,7 @@ import java.io.File
 import org.junit.Test
 
 /**
- * #141 PR4 diagnostic: which hard links an app may create on this device. Logs only (tag
+ * Diagnostic: which hard links an app may create on this device. Logs only (tag
  * HARD_LINK_PROBE), never fails, so it can run on a locked-down device without side effects
  * beyond a few bytes in the app's own directories, removed at the end.
  */

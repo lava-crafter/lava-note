@@ -18,7 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P7-A: a piecewise function typed on the production math page (`\begin{cases}`), previewed as rows,
+ * A piecewise function typed on the production math page (`\begin{cases}`), previewed as rows,
  * drawn with both pieces and no vertical line up the jump between them.
  */
 @LargeTest
@@ -27,7 +27,7 @@ class MainActivityMathPiecewiseE2eTest {
     @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-p7-piecewise")
 
     private fun light(pixel: Int) = Color.red(pixel) > 200 && Color.green(pixel) > 200 && Color.blue(pixel) > 200
-    /** The curve's black stroke (grid lines, P7-B2, are mid grey and do not count). */
+    /** The curve's black stroke (grid lines are mid grey and do not count). */
     private fun dark(pixel: Int) = Color.red(pixel) < 110 && Color.green(pixel) < 110 && Color.blue(pixel) < 110
 
     @Test fun aPiecewiseJumpIsDrawnWithoutARiser() = with(driver) {

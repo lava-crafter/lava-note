@@ -26,7 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Phase 10 off-page ink (record §9): the ink layer is clipped to the stroke's page when the stroke starts
+ * Off-page ink: the ink layer is clipped to the stroke's page when the stroke starts
  * (InkStrokeInputHandler), so the part of a stroke past the page edge must never be shown. A stroke crosses the
  * page's right edge; screenshots while the pen is down, right after pen-up, after the hand-off, and while the next
  * stroke is down count ink pixels outside the page.

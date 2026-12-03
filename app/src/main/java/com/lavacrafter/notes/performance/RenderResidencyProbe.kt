@@ -6,7 +6,7 @@ package com.lavacrafter.notes.performance
 import android.os.SystemClock
 
 /**
- * Observational only (Phase 7 §17.51, per-key attribution). Remembers, per raster key, when it was
+ * Observational only, per-key attribution. Remembers, per raster key, when it was
  * last admitted to and removed from this layer's caches and why, so a frame missing a target tile
  * can say whether the tile was never made, is still pending, or was resident and then evicted, and
  * whose allocation caused that. Never alters a cache, queue or budget; inert without the profile

@@ -17,9 +17,9 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.*
 
-/** One function graph ([query]) or, P7-B4, one curve ([curve]) to prepare for a view. */
+/** One function graph ([query]) or one curve ([curve]) to prepare for a view. */
 internal data class MathFunctionDemand(val key: MathFunctionGeometryKey, val query: MathGraphQuery?, val curve: MathCurveQuery? = null,
-    /** P8-4: the sample spacing the view asks for (content units) before the grid rounds it to a power of two. */
+    /** The sample spacing the view asks for (content units) before the grid rounds it to a power of two. */
     val spacing: Double = Double.NaN) {
     init { require((query == null) != (curve == null)) }
     val viewport: RectF get() = if (curve != null) RectF(curve.minX.toFloat(), curve.minY.toFloat(), curve.maxX.toFloat(), curve.maxY.toFloat())
@@ -142,7 +142,7 @@ internal fun rememberMathPreparedFunctions(widgets: List<MathWidget>, viewport: 
     // prepared margin or zooming a little.
     val visible = if (viewport == null) null else functionDemands(shown, viewport, zoom, margin = 0f)
     val demands = completed?.first?.takeIf { visible != null && it.covers(visible) } ?: wanted
-    // P8-4: the flow sees what the view wants and needs, never the reused demands. Fed with those, two
+    // The flow sees what the view wants and needs, never the reused demands. Fed with those, two
     // earlier preparations that both covered the view were prepared in turn forever (each finishing made
     // the other the conflated next one), so a still page re-sampled its functions several times a second.
     // A preparation that failed (wholly, or for some functions: a timeout, a dead binding, no plugin yet)

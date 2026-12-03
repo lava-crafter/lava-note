@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * P7-C1: a construction without a result is kept as undefined instead of deleted, its dependents
+ * A construction without a result is kept as undefined instead of deleted, its dependents
  * follow, and it comes back (same widget) when its sources allow it again. Deleted sources, cycles
  * in stored data and timeouts have their own states; undefined widgets are saved, not drawn, not hit
  * and never used as a source.

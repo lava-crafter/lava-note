@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 
-/** P6-3: the cold preview and the streamed PDF draw a function's removable hole open, and its condition. */
+/** The cold preview and the streamed PDF draw a function's removable hole open, and its condition. */
 @RunWith(AndroidJUnit4::class)
 class MathFunctionHoleExportDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext

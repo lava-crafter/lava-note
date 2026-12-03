@@ -40,7 +40,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Real canvas acceptance coverage for the Phase 6.1 stationary convergence contract. It relies
+ * Real canvas acceptance coverage for the stationary convergence contract. It relies
  * only on renderer-owned read-only diagnostics during its no-input windows.
  */
 @LargeTest

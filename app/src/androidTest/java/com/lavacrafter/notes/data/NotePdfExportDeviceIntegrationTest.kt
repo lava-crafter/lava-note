@@ -42,7 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Phase 9 record §12.19: a real `NotePdfExporter` export of an imported PDF, reopened and checked against the source.
+ * A real `NotePdfExporter` export of an imported PDF, reopened and checked against the source.
  *
  * `PdfExportRasterPolicyTest` only proves the strip policy. Here every PDF page of the note is exported through the
  * production strip loop, the file is reopened with the platform `PdfRenderer` and compared with the source page
@@ -51,21 +51,19 @@ import org.junit.runner.RunWith
  * a vertical green ramp and dark lines every 8 pt, so a gap shows as a paper-coloured row, a shifted strip as moved
  * line edges, and a missing, repeated or reordered page as the wrong colour.
  *
- * Record §12.21 (after the §12.20 run): a row of the export passes when, per channel, its mean lies within the range
- * of the source rows one above, level and one below (± tolerance). The §12.19 rule ("close to one of those rows")
- * failed on a correct export, because an image edge renders one blended row that a hard vector edge never has.
+ * A row of the export passes when, per channel, its mean lies within the range of the source rows one above, level
+ * and one below (± tolerance). Requiring it to be close to one of those rows fails on a correct export, because an image edge renders one blended row that a hard vector edge never has.
  * Every check is computed and recorded before anything is asserted, and the exported files are kept in
  * `files/test-artifacts/pdf-export/` for the runner to pull.
  *
- * Record §12.26 (after the §12.23 run, reviewed in §12.25): the whole page is compared at full export resolution,
- * band by band, instead of at 256 px wide. At 256 px a 2 pt line is under one pixel, and the export (an image scaled
- * down about 15x) and the source (vectors) sample it differently, so a correct export failed on one row. The 256 px
+ * The whole page is compared at full export resolution, band by band, not at 256 px wide. At 256 px a 2 pt line is
+ * under one pixel, and the export (an image scaled down about 15x) and the source (vectors) sample it differently, so
+ * a correct export can fail on one row. The 256 px
  * reading is still recorded, report only.
  *
- * Record §12.33 (after the §12.31 A1 run): every band is rendered with one context row above and below and only its
- * own rows are judged. A band judged on its own has no row below its last row, so a correct half-pixel line edge that
- * the export's image blends and the vector source fills solid failed on the band's last row (98–112 at rows 2687 and
- * 5887 of the 600 DPI pages; inside a band the next row covers it).
+ * Every band is rendered with one context row above and below and only its own rows are judged. A band judged on its
+ * own has no row below its last row, so a correct half-pixel line edge that the export's image blends and the vector
+ * source fills solid would fail on the band's last row (inside a band the next row covers it).
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -242,7 +240,7 @@ class NotePdfExportDeviceIntegrationTest {
                             return@use
                         }
                         source.openPage(sourceIndex).use { sourcePage ->
-                            // Report only (§12.25): the whole page at 256 px wide. A 15x downscale of the export's
+                            // Report only: the whole page at 256 px wide. A 15x downscale of the export's
                             // image aliases 2 pt lines differently from the vector source, so it is not a judgement.
                             report.pageExcess256 += rangeExcess(render(page, 256, null), render(sourcePage, 256, null))
                             // Whole page at full export resolution, band by band: right page, right order, nothing
@@ -278,7 +276,7 @@ class NotePdfExportDeviceIntegrationTest {
 
     /**
      * [rangeExcess] of the [BAND] rows from [top] (fewer at the page end), rendered with one context row above and below
-     * where the page has one, so the band's first and last rows are judged against both neighbours (§12.33).
+     * where the page has one, so the band's first and last rows are judged against both neighbours.
      */
     private fun bandExcess(page: PdfRenderer.Page, sourcePage: PdfRenderer.Page, widthPx: Int, heightPx: Int, top: Int): Int {
         val from = maxOf(0, top - 1)

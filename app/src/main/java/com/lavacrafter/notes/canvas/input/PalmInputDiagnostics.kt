@@ -13,7 +13,7 @@ import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Debug-only, per-event trace for the small real-device #74 capture. The JSON payload is
+ * Debug-only, per-event trace for the small real-device palm-rejection capture. The JSON payload is
  * deliberately self-contained so `tools/device-test/issue74_trace.py` can collect it from
  * logcat without depending on implementation-specific text logs.
  */

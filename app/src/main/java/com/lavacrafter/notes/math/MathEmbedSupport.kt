@@ -117,7 +117,7 @@ fun normalizeMathEmbedSelectionRect(start: Offset, end: Offset): RectF {
 }
 
 fun collectWorkspaceGeoObjects(widgets: List<MathWidget>): List<GeoObject> {
-    // P7-C1: an undefined construction shows nowhere, embeds included.
+    // An undefined construction shows nowhere, embeds included.
     return widgets.filter { it.isDefined }.flatMap { widget -> widget.geoObjects }
 }
 
@@ -152,7 +152,7 @@ fun syncEmbedWidgetsWithWorkspaceWidgets(
 }
 
 /**
- * [pages] (P7-B2): every existing math page of the note with its coordinate system, from the loader.
+ * [pages]: every existing math page of the note with its coordinate system, from the loader.
  * Embeds take their page's coordinate system and know that the page exists (an existing empty page
  * is not a missing source). Null keeps what each embed already has (callers without the pages,
  * re-resolving already loaded widgets).

@@ -33,7 +33,7 @@ class MathLatexPreviewTest {
         }
     }
 
-    /** P7-A: a piecewise function previews as rows of value and condition, with comparison symbols. */
+    /** A piecewise function previews as rows of value and condition, with comparison symbols. */
     @Test fun casesPreviewAsRowsOfValueAndCondition() {
         val row = LatexPreviewParser("y=\\begin{cases} x^2 & x \\le 0 \\\\ \\frac{1}{x} & \\text{otherwise} \\end{cases}+1").parse() as PreviewLatexPart.Row
         val cases = row.parts.filterIsInstance<PreviewLatexPart.Cases>().single()

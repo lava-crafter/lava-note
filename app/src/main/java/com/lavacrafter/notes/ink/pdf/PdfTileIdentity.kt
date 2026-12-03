@@ -25,7 +25,7 @@ internal value class PdfScaleBucketId(val scalePermille: Int) : Comparable<PdfSc
     }
 }
 
-/** The one canvas PDF raster key: a fixed HIGH tile (the whole-page BASE was deleted in Phase 9). */
+/** The one canvas PDF raster key: a fixed HIGH tile (there is no whole-page BASE). */
 @Serializable
 internal data class PdfHighTileKey(
     val identity: PdfPageIdentity,

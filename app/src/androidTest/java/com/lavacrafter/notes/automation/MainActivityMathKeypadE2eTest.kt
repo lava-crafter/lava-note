@@ -26,7 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * P7-D2: math fields on the production math page are typed with the in-app math keypad: the system
+ * Math fields on the production math page are typed with the in-app math keypad: the system
  * keyboard stays closed, keys and templates build the formula, the panel stays usable above the
  * keypad, the LaTeX key switches to text with the system keyboard and back, and a dialog (coordinate
  * settings) has its own keypad.
@@ -90,7 +90,7 @@ class MainActivityMathKeypadE2eTest {
         assertFalse("the system keyboard opened for a math field", imeVisible())
         clearDefaultFunction()
 
-        // x² + 1/x + sin(x): x² (P8-4: squares and leaves the caret after it), a fraction with an empty
+        // x² + 1/x + sin(x): x² (squares and leaves the caret after it), a fraction with an empty
         // numerator, down into the denominator.
         listOf("x", "square", "plus", "fraction", "1", "down", "x", "right", "plus").forEach { key(it) }
         page("functions"); key("sin")
@@ -105,7 +105,7 @@ class MainActivityMathKeypadE2eTest {
         clickTextWithKeyboardShown(R.string.math_add_to_page)
         compose.waitUntil(30_000) { runCatching { saved().any { (it.geoObjects.singleOrNull() as? GeoObject.FunctionGraph)?.rawInput == expected } }.getOrDefault(false) }
         waitKeyboardClosed()
-        // P7-D3: the new (selected) function's equation label is typeset, not raw text.
+        // The new (selected) function's equation label is typeset, not raw text.
         compose.waitUntil(10_000) { equationLabels().contains("y=$expected" to true) }
         screenshot("2-added.png")
     }
@@ -143,7 +143,7 @@ class MainActivityMathKeypadE2eTest {
     }
 
     /**
-     * P8-4 (user feedback): log is the common logarithm, x² squares, up enters an exponent, `)` brackets
+     * Log is the common logarithm, x² squares, up enters an exponent, `)` brackets
      * what is before it, and deep in a formula the caret and the slot being edited stay visible.
      */
     @Test fun feedbackKeysAndADeepFormula() = with(driver) {

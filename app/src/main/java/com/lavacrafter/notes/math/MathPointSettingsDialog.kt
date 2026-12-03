@@ -304,7 +304,7 @@ internal fun MathWidget.applyPointSettingsDraft(draft: MathPointSettingsDraft, n
     )
 }
 
-/** P7-C3: how a zero, extremum or crossing point was solved: the set's status, exact value, residual and exclusions. */
+/** How a zero, extremum or crossing point was solved: the set's status, exact value, residual and exclusions. */
 @Composable
 private fun MathSolutionSummary(point: GeoObject.Point, info: MathSolutionInfo) {
     val x = point.exactValue("x"); val y = point.exactValue("y")
