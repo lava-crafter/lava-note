@@ -27,15 +27,6 @@ XML = {".xml"}
 EXCLUDED = {"gradlew", "gradlew.bat"}
 EXCLUDED_DIRS = ("gradle/wrapper/",)
 
-# The long-form header the project used before switching to SPDX.
-LEGACY = re.compile(
-    r"(?:^[ \t]*(?:/\*+|<!--)[ \t]*\n)?"
-    r"^Copyright 2026 Muchen Jiang \(lava-crafter\)[ \t]*\n"
-    r".*?^limitations under the License\.[ \t]*\n"
-    r"(?:^[ \t]*(?:\*+/|-->)[ \t]*\n)?",
-    re.MULTILINE | re.DOTALL,
-)
-
 
 def repo_root() -> Path:
     out = subprocess.run(
@@ -68,21 +59,6 @@ def header_for(suffix: str) -> str:
 def has_header(text: str) -> bool:
     head = "\n".join(text.splitlines()[:10])
     return LICENSE_ID in head
-
-
-def strip_legacy(text: str) -> str:
-    match = LEGACY.search(text)
-    if match is None:
-        return text
-    before = text[: match.start()]
-    after = text[match.end() :]
-    # Drop the blank lines that separated the block from its neighbours, keeping
-    # one blank line between them, or none at the start of the file.
-    before = before.rstrip("\n")
-    after = after.lstrip("\n")
-    if before.strip("﻿"):
-        return before + "\n\n" + after
-    return before + after
 
 
 def add_header(text: str, suffix: str) -> str:
@@ -125,8 +101,6 @@ def main() -> int:
         except UnicodeDecodeError:
             continue
         new = text
-        if args.fix:
-            new = strip_legacy(new)
         if target and not has_header(new):
             if args.check:
                 missing.append(rel)

@@ -18,7 +18,6 @@ internal object RenderAllocationProbe {
     private val ownerLayerLastAllocationPeaks = linkedMapOf<Pair<String, String?>, Long>()
 
     fun allocated(layer: String, bitmap: Bitmap) {
-        StartupStateObservation.observer?.event("output-allocation")
         val recorder = CanvasPerformanceMetrics.measurement ?: return
         val started = android.os.SystemClock.elapsedRealtimeNanos()
         val evidence = synchronized(this) {

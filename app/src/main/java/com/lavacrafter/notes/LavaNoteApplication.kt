@@ -4,7 +4,6 @@
 package com.lavacrafter.notes
 
 import android.app.Application
-import android.content.Context
 import com.lavacrafter.notes.canvas.clipboard.ClipboardOriginal
 import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
@@ -18,12 +17,6 @@ class LavaNoteApplication : Application() {
         if (retentionStarted.compareAndSet(false, true)) appContainer.startRetentionCleanup()
     }
 
-    override fun attachBaseContext(base: Context) {
-        super.attachBaseContext(base)
-        // Profile starts numeric observation before ContentProviders or any activity can open notes.
-        com.lavacrafter.notes.automation.ProfileBaselineBootstrap.initialize(this)
-    }
-
     override fun onCreate() {
         super.onCreate()
         ClipboardOriginal.deleteOrphansOnApplicationStart(this)
@@ -31,8 +24,6 @@ class LavaNoteApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        com.lavacrafter.notes.performance.TrimMemoryObservation.observer?.invoke(level)
-        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("interruption")
         RenderMemoryCoordinator.trimMemory(level)
         com.lavacrafter.notes.data.RetainedPageModelPool.dispatchTrimMemory(level)
         WorkspaceSessionMemoryPressure.dispatch(level)

@@ -58,7 +58,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicReference
 import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
-import com.lavacrafter.notes.canvas.logCanvasDebug
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
 import com.lavacrafter.notes.canvas.launchCanvasPersistenceWork
 import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
@@ -117,7 +116,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
 import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
-import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.UnreadablePagePlaceholders
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
@@ -153,7 +151,6 @@ import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.ink.*
 import com.lavacrafter.notes.manager.*
 import com.lavacrafter.notes.math.*
-import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.model.*
 import com.lavacrafter.notes.workspace.ReadingPageViewportState
@@ -178,6 +175,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
+import com.lavacrafter.notes.canvas.logCanvasDebug
+import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
+import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 
 // Exact values are labels and caches, not interaction: compute them once edits settle.
 private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
@@ -421,12 +421,6 @@ internal fun CanvasScreen(
         runtimeId = historyRuntimeId,
     )
     val documentState = session.documentState
-    DisposableEffect(documentState) {
-        if (ProfileCanvasAutomationBridge.enabled) {
-            ProfileCanvasAutomationBridge.observeLifecycleReference("document-state", documentState)
-        }
-        onDispose { }
-    }
     val missingPreviewBackfillSession = remember(noteId) {
         com.lavacrafter.notes.canvas.MissingPreviewBackfillSession()
     }
@@ -2632,9 +2626,6 @@ internal fun CanvasScreen(
                     },
                     onHistoryCanvasViewCreated = {
                         historyCanvasViewRef.value = it
-                        if (ProfileCanvasAutomationBridge.enabled && it != null) {
-                            ProfileCanvasAutomationBridge.observeLifecycleReference("canvas-view", it)
-                        }
                     },
                     onLowLatencyHostCreated = { lowLatencyHostRef.value = it },
                     onInProgressViewCreated = { inkView ->

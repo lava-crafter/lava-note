@@ -16,7 +16,6 @@ import com.lavacrafter.notes.ink.quickRejectCompat
 import android.os.Build
 import com.lavacrafter.notes.BuildConfig
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
-import androidx.ink.nativeloader.InkInternalOnlyApi
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.ink.HistoryRenderRequestClass
@@ -93,18 +92,12 @@ internal class BaseHighInkHistoryRenderer(
     private var constructionTicket: Long? = null
     private val vectorRenderer: CanvasStrokeRenderer
         get() = vectorRendererCache ?: run {
-            val forcePath = com.lavacrafter.notes.performance.ScreenVectorRenderingDiagnostics.forcePathRendering
-            createScreenVectorRenderer(forcePath).also {
+            CanvasStrokeRenderer.create().also {
                 vectorRendererCache = it
                 constructionDiagnostic = com.lavacrafter.notes.performance.NativeConstructionDiagnostics.observer
-                constructionTicket = constructionDiagnostic?.rendererCreated(
-                    if (forcePath) "screen-vector-path" else "screen-vector-default")
+                constructionTicket = constructionDiagnostic?.rendererCreated("screen-vector-default")
             }
         }
-    // Default stays the SDK's mesh-capable strategy; Path is only the explicit Profile A/B arm.
-    @OptIn(InkInternalOnlyApi::class)
-    private fun createScreenVectorRenderer(forcePath: Boolean): CanvasStrokeRenderer =
-        if (forcePath) CanvasStrokeRenderer.create(forcePathRendering = true) else CanvasStrokeRenderer.create()
     private var closed = false
     private val coordinator = HistoryRenderCoordinator(
         rasterizer = rasterizer,

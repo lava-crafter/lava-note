@@ -41,9 +41,3 @@ Device suites:
 ./gradlew deviceAcceptance -Pserial=<serial> -Psuite=pdf-motion-regression
 ./gradlew deviceAcceptance -Pserial=<serial> -Psuite=pdf-performance
 ```
-
-## Measurement debt
-
-The final performance representative may already be cached at observation start.
-Uncached first-HIGH latency and runtime raster throughput are not yet precisely
-measured by the final gate. This is non-blocking measurement debt.

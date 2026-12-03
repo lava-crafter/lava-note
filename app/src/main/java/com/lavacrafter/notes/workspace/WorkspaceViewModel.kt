@@ -115,7 +115,6 @@ class WorkspaceViewModel(
                         persistedWorkspaceIds.clear()
                         persistedWorkspaceIds.addAll(workspaces.map { it.workspaceId })
                     }
-                    com.lavacrafter.notes.performance.StartupStateObservation.observer?.ready("workspace-catalog")
                 }
             }
             launch {
@@ -127,7 +126,6 @@ class WorkspaceViewModel(
                     }
                     reconcileNotes(workspace, notesById)
                 }
-                com.lavacrafter.notes.performance.StartupStateObservation.observer?.ready("workspace-recovery")
             }
             launch {
                 noteDao.observeAllNoteMetadata().collect {
@@ -171,7 +169,6 @@ class WorkspaceViewModel(
     }
 
     suspend fun openNote(noteId: Long): OpenNoteResult {
-        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         val workspaceId = controller.state.workspaceId
         val paneId = controller.state.focusedPaneId
         val note = availableNote(noteId) ?: return OpenNoteResult.Unavailable
@@ -195,7 +192,6 @@ class WorkspaceViewModel(
         noteId: Long,
         notifyOnMaxDocuments: Boolean = true,
     ): OpenNoteResult {
-        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         val note = availableNote(noteId) ?: return OpenNoteResult.Unavailable
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) {
             if (notifyOnMaxDocuments) _events.tryEmit(WorkspaceEvent.MaxDocuments)
@@ -544,7 +540,6 @@ class WorkspaceViewModel(
         viewModelScope.launch { finalizeWorkspaceClose(workspaceId) }
     }
     fun activateWorkspace(workspaceId: WorkspaceId): Boolean {
-        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("session-open")
         val manager = _managerState.value
         if (workspaceId == manager.activeWorkspaceId) return false
         val workspace = manager.workspaces[workspaceId]

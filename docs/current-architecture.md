@@ -1,7 +1,6 @@
 # Current Architecture
 
-This document describes the implemented architecture. Historical files under
-`docs/archive/` may explain why a subsystem exists, but this file and the production
+This document describes the implemented architecture. This file and the production
 code are the source of truth for current ownership.
 
 ## Application shell

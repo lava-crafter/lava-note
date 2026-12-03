@@ -504,9 +504,6 @@ class StrokeManager {
         inProgressStroke.finishInput()
         inProgressStroke.updateShape()
         val inkStroke = inProgressStroke.toImmutable()
-        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
-            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.observeInkReference(inkStroke)
-        }
         val box = inkStroke.shape.computeBoundingBox()
         val bounds = if (box != null) RectF(box.xMin, box.yMin, box.xMax, box.yMax) else null
         if (ENABLE_VERBOSE_STROKE_LOGS) {

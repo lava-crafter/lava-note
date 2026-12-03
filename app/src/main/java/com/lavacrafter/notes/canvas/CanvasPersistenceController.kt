@@ -52,11 +52,7 @@ internal class CanvasPersistenceController(
     private val completionTracker: AndroidxInkCompletionTracker = AndroidxInkCompletionTracker(),
     private val callbackDispatcher: PersistenceCallbackDispatcher = MainThreadPersistenceCallbackDispatcher(),
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
-    private val onPersistenceFailure: () -> Unit = {
-        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
-            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.persistenceWorkFailed()
-        }
-    },
+    private val onPersistenceFailure: () -> Unit = {},
 ) {
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
@@ -89,12 +85,6 @@ internal class CanvasPersistenceController(
                 onPersistenceFailure()
                 android.util.Log.e("CanvasScreen", "$label failed", t)
             }
-        }.also(::observePersistenceJob)
-    }
-
-    private fun observePersistenceJob(job: Job) {
-        if (com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.enabled) {
-            com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge.observePersistenceJob(job)
         }
     }
 
@@ -118,7 +108,6 @@ internal class CanvasPersistenceController(
         }
         // Keep the durable journal; disposal is not a new compaction trigger.
         // Existing requested/native work must finish rather than being cancelled.
-        observePersistenceJob(job)
         job.start()
         return job
     }
@@ -131,7 +120,7 @@ internal class CanvasPersistenceController(
                 persistenceQueue.flush().join()
                 persistChanges(label, block).join()
             }
-        }.also(::observePersistenceJob)
+        }
     }
 
     fun recordPendingOperation() {
@@ -195,7 +184,7 @@ internal class CanvasPersistenceController(
 
     fun flush(): Job {
         flushPendingAppendMutations()
-        return persistenceQueue.flush().also(::observePersistenceJob)
+        return persistenceQueue.flush()
     }
 
     fun hasUnflushedChanges(): Boolean = synchronized(schedulingLock) {
@@ -220,7 +209,6 @@ internal class CanvasPersistenceController(
         // This may be called from inside PersistenceQueue itself (page operations).
         // Track separate scope-owned work, never enqueue and join behind that caller.
         val job = persistenceScope.launch { refreshPreviewWork(branchId, reason) }
-        observePersistenceJob(job)
         job.join()
     }
 
@@ -286,7 +274,6 @@ internal class CanvasPersistenceController(
             }
         }
         requestedCompactJobRef.set(job)
-        observePersistenceJob(job)
         job.invokeOnCompletion {
             requestedCompactJobRef.compareAndSet(job, null)
         }

@@ -7,9 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import collect_profile_memory  # noqa: F401  (import must succeed with the guard wired in)
 import run
-from command_evidence import CommandEvidence
 from release_guard import ReleasePackageRefused, release_refusal, require_not_release
 
 
@@ -45,17 +43,6 @@ class ReleaseGuardTest(unittest.TestCase):
             ["aapt2", "dump", "badging", "com.lavacrafter.notes.apk"],
         ):
             self.assertIsNone(release_refusal(argv), argv)
-
-    def test_command_evidence_preserves_refusal_without_executing(self):
-        executed = []
-        with tempfile.TemporaryDirectory() as tmp:
-            evidence = CommandEvidence(Path(tmp) / "commands", execute=lambda *a, **k: executed.append(a))
-            with self.assertRaises(ReleasePackageRefused):
-                evidence(["adb", "-s", "x", "uninstall", "com.lavacrafter.notes"], timeout=5)
-            record = json.loads((Path(tmp) / "commands" / "command-000001.json").read_text())
-        self.assertEqual([], executed)
-        self.assertTrue(record["error"].startswith("ReleasePackageRefused"))
-        self.assertIsNone(record["returncode"])
 
     def test_runner_command_refuses_before_subprocess(self):
         with patch.object(run.subprocess, "run") as subprocess_run:

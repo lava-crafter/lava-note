@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The Lava Note Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Issue #141 PR1: run the storage baseline / #129 reproduction on the connected device and keep
+# Run the storage baseline / #129 reproduction on the connected device and keep
 # the STORAGE_BASELINE logcat lines. Debug package only; never touches a Release install.
 #
 #   tools/device-test/run_storage_baseline.sh [TestMethod] [output.jsonl]
@@ -15,7 +15,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 method="${1:-}"
-out="${2:-docs/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}"
+out="${2:-build/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}"
 class="com.lavacrafter.notes.data.StorageBaselineDeviceTest"
 [[ -n "$method" ]] && class="$class#$method"
 adb get-state >/dev/null

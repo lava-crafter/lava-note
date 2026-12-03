@@ -314,12 +314,20 @@ tasks.register<Exec>("verifyReleaseIsolation") {
     group = "verification"
     description = "Verifies that debug automation code and semantic markers are absent from release."
     dependsOn("assembleRelease", "verifyProfileIsolation")
-    commandLine(
-        verificationPython,
-        rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath,
-        layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath,
-        "--release",
-    )
+    val python = verificationPython
+    val script = rootProject.file("tools/device-test/verify_release_isolation.py").absolutePath
+    val releaseApkDir = layout.buildDirectory.dir("outputs/apk/release")
+    doFirst {
+        // Without release signing files AGP writes app-release-unsigned.apk instead.
+        // If both exist from earlier builds, the newer one is the current build.
+        val dir = releaseApkDir.get().asFile
+        val apk = listOf("app-release.apk", "app-release-unsigned.apk")
+            .map { File(dir, it) }
+            .filter(File::isFile)
+            .maxByOrNull(File::lastModified)
+            ?: throw GradleException("No release APK found in $dir")
+        commandLine(python, script, apk.absolutePath, "--release")
+    }
 }
 
 tasks.register<Exec>("verifyProfileIsolation") {

@@ -103,10 +103,6 @@ internal fun AppNavHost(
         },
     ) {
         composable(HOME_ROUTE) {
-            DisposableEffect(Unit) {
-                com.lavacrafter.notes.performance.StartupStateObservation.observer?.routeChanged("home")
-                onDispose { com.lavacrafter.notes.performance.StartupStateObservation.observer?.routeChanged("not-home") }
-            }
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
                 windowClass = windowClass,

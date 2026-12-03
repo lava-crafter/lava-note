@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.MoreVert
@@ -33,15 +32,10 @@ import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.draw.drawWithContent
-import com.lavacrafter.notes.performance.StartupStateObservation
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.activity.compose.BackHandler
@@ -73,9 +67,7 @@ import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
-import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
@@ -93,6 +85,10 @@ import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import com.lavacrafter.notes.data.LibraryContentMode
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -189,21 +185,6 @@ fun HomeRoute(
             snackbarHostState.showSnackbar(message)
         }
     }
-
-    val startupObserver = StartupStateObservation.observer
-    if (startupObserver != null) {
-        val manager by workspaceViewModel.managerState.collectAsState()
-        SideEffect {
-            startupObserver.libraryState(selectedFolderId.toString(), homeBackNavigation != LibraryBackNavigation.Pending,
-                manager.globalTabCount, importingNoteIds.size, StartupStateObservation.revision(notes), StartupStateObservation.revision(folders))
-        }
-    }
-    val startupDrawModifier = if (startupObserver?.observeLibraryFrames == true) Modifier.drawWithContent {
-        // A view invalidation only replays the recorded draw; this read lets the observer ask for a real one.
-        startupObserver.libraryRedrawTick?.value
-        drawContent()
-        startupObserver.libraryDrawn()
-    } else Modifier
 
     BackHandler(enabled = homeBackNavigation.handlesBackInLibrary()) {
         viewModel.navigateBackInLibrary()
@@ -305,7 +286,7 @@ fun HomeRoute(
         onTasksClick = onNavigateToTasks,
     ) { onToggleSidebar ->
         Scaffold(
-            modifier = Modifier.then(startupDrawModifier).automationTag(AutomationTags.homeRoot),
+            modifier = Modifier.automationTag(AutomationTags.homeRoot),
             topBar = {
                 Column {
                 LibraryTopBar(

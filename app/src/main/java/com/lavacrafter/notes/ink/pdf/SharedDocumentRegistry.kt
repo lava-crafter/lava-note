@@ -47,7 +47,6 @@ internal class SharedDocumentRegistry<K : Any, H : Any>(
      * open duplicates; it returns null on failure and no entry is created.
      */
     fun acquire(key: K, open: () -> H?): Lease? = synchronized(lock) {
-        com.lavacrafter.notes.performance.StartupStateObservation.observer?.event("pdf-lease-acquire")
         val existing = entries[key]
         if (existing != null) {
             existing.leases += 1

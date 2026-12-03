@@ -1511,54 +1511,6 @@ class DeviceStatsSampler:
             self._stop.wait(self.interval_seconds)
 
 
-def memory_peak_identity(data: dict) -> dict | None:
-    """Called only after runner header identity comparison, even for a growth failure.
-    Host dumps lack startticks: PID + the raw measured elapsed-time window is the
-    strongest attribution from existing commands, not independent startticks proof.
-    """
-    pid, ticks, records = data.get("processId"), data.get("processStartTicks"), data.get("records")
-    if type(pid) is not int or pid <= 0 or not isinstance(ticks, str) or not ticks.isdigit() or int(ticks) <= 0:
-        return None
-    if not isinstance(records, list) or not records:
-        return None
-    windows = []
-    for r in records:
-        if not isinstance(r, dict): return None
-        start, at, end = (r.get(k) for k in ("collectionStartedAtNanos", "atNanos", "collectionEndedAtNanos"))
-        if not all(type(t) is int and t > 0 for t in (start, at, end)) or not start <= at <= end:
-            return None
-        windows.append((start, end))
-    return {"processId": pid, "processStartTicks": ticks,
-            "measurementStartedAtNanos": min(w[0] for w in windows),
-            "measurementEndedAtNanos": max(w[1] for w in windows)}
-
-
-def measured_memory_peak(samples: list[dict], identities: list[dict], package: str) -> dict:
-    """No identity/no qualifying poll is Unknown (None), never a fixture peak or 0.
-    Retain all original samples separately. Do not merge a final post-workload dump.
-    """
-    peak = {"totalPssKb": None, "nativeHeapKb": None}
-    for sample in samples:
-        a = sample.get("attribution", {})
-        t, duration = a.get("deviceElapsedRealtimeMillis"), sample.get("hostCommandDurationSeconds")
-        if a.get("identityAndClockValid") is not True or a.get("package") != package or type(t) is not int:
-            continue
-        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
-            continue
-        # The millisecond timestamp is rounded down; include its uncertainty and
-        # entire host command duration for conservative measured-window inclusion.
-        if not any(a.get("processId") == ident["processId"] and
-                   t * 1_000_000 >= ident["measurementStartedAtNanos"] and
-                   (t + 1 + duration * 1000) * 1_000_000 <= ident["measurementEndedAtNanos"]
-                   for ident in identities):
-            continue
-        for metric in peak:
-            value = sample.get(metric)
-            if type(value) is int and value >= 0 and (peak[metric] is None or value > peak[metric]):
-                peak[metric] = value
-    return peak
-
-
 def device_metadata(adb: str, serial: str) -> dict[str, str]:
     props = {
         "serial": serial,
@@ -2034,32 +1986,6 @@ def _measurement_file_path(path: object, run_id: str, iteration: int) -> bool:
     return any(path.startswith(prefix) and path[len(prefix):] == expected for prefix in prefixes)
 
 
-def memory_stats_policy(suite: str, focused: bool, focused_kind: str) -> dict:
-    memory = suite == "profile-canvas-performance" and focused and focused_kind == "memory"
-    return {"gfxinfoEnabled": not memory,
-            "gfxinfoSkipReason": "memory-lifecycle-avoid-app-main-thread-dump" if memory else None,
-            "meminfoCollectionMode": "system-server-local-no-app-dump"}
-
-
-def _collect_memory_frame_evidence(adb: str, serial: str, events: list[dict], run_id: str,
-                                   iteration: int, output: Path) -> dict:
-    """Auxiliary triage evidence only; never replaces the memory lifecycle verdict."""
-    announced = [e for e in events if e.get("event") == "measurement-file"]
-    artifact = output.with_name(f"joint-measurement-{iteration}.json")
-    error = "missing_or_duplicate_measurement_file_event"
-    value = None
-    if len(announced) == 1:
-        try:
-            value, error = _retrieve_profile_measurement(adb, serial, announced[0], run_id, iteration, artifact)
-        except Exception as exc:
-            error = f"frame_evidence_retrieval_failed:{type(exc).__name__}:{exc}"
-    return {"runId": run_id, "step": "profile-canvas-performance", "event": "memory-frame-evidence",
-            "iteration": iteration, "scope": "auxiliary-joint-frame-triage-not-lifecycle-verdict",
-            "valid": isinstance(value, dict) and error is None, "measurementError": error,
-            "measurementFile": artifact.name if artifact.is_file() else None,
-            "measurementSha256": _file_sha256(artifact) if artifact.is_file() else None}
-
-
 def _retrieve_profile_measurement(
     adb: str, serial: str, event: dict[str, object], run_id: str, iteration: int, artifact: Path,
 ) -> tuple[dict[str, object] | None, str | None]:
@@ -2249,34 +2175,6 @@ def _merge_measurement_segments(
 CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS = 6.0
 
 
-def dump_closed_settle(adb: str, serial: str, event: dict[str, object], out_dir: Path,
-                       package: str) -> dict[str, object]:
-    """Host-side read-only dumps for one held closed cycle; never GC, trim or am commands.
-
-    meminfo uses --local (system_server reads; ActivityThread.dumpMemInfo would run
-    Runtime.gc()). gfxinfo is posted to the app main thread, so reads after it are post-dump.
-    """
-    cycle, pid = event.get("cycle"), event.get("processId")
-    if type(cycle) is not int or type(pid) is not int or pid <= 0:
-        return {"cycle": cycle, "processId": pid, "error": "malformed dump-ready event"}
-    out_dir.mkdir(parents=True, exist_ok=True)
-    result: dict[str, object] = {"cycle": cycle, "processId": pid, "readyAtNanos": event.get("readyAtNanos"),
-                                 "holdEndsAtNanos": event.get("holdEndsAtNanos"), "dumps": []}
-    for name, args in (("meminfo", ("dumpsys", "meminfo", "--local", str(pid))), ("gfxinfo", ("dumpsys", "gfxinfo", package))):
-        path = out_dir / f"cycle-{cycle:02d}-{name}.txt"
-        started = time.monotonic()
-        try:
-            done = command(adb, serial, "shell", *args, check=False, timeout=CLOSED_SETTLE_DUMP_TIMEOUT_SECONDS)
-            path.write_text(done.stdout, encoding="utf-8")
-            entry = {"kind": name, "file": path.name, "returncode": done.returncode,
-                     "stderr": done.stderr[-500:], "sha256": _file_sha256(path)}
-        except subprocess.TimeoutExpired:
-            entry = {"kind": name, "file": None, "returncode": None, "error": "timeout"}
-        entry["hostSeconds"] = round(time.monotonic() - started, 3)
-        result["dumps"].append(entry)
-    return result
-
-
 def run_profile_workload(
     adb: str,
     serial: str,
@@ -2285,23 +2183,7 @@ def run_profile_workload(
     suite: str,
     refresh_rate: str | None = None,
     iterations: int = 1,
-    focused: bool = False,
-    phase1_evidence: bool = False,
     pinned_identity: dict[str, str] | None = None,
-    focused_kind: str = "joint",
-    memory_panes: int = 1,
-    memory_density: int = 1000,
-    memory_acceptance: str = "joint",
-    lifecycle_reference_diagnostics: bool = False,
-    memory_diagnostic_mode: str = "full",
-    memory_sdk_native_pointer_observer: bool = False,
-    memory_ink_graphics_retirement: bool = False,
-    memory_calibration: str = "none",
-    memory_closed_settle: bool = False,
-    screen_vector_arm: str | None = None,
-    memory_closed_policy: str = "immediate",
-    joint_fixture: str = "fine:dense-pages",
-    motion_samples: int = 4,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2321,47 +2203,6 @@ def run_profile_workload(
         ),
     }
     activity, event_tag, event_step, complete_event, failed_event, timeout_seconds = configurations[suite]
-    if memory_calibration not in ("none", "standard", "checkpoints-only"):
-        raise ValueError("Invalid memory calibration mode")
-    memory_mode = focused and focused_kind == "memory"
-    if memory_closed_policy not in ("immediate", "stable-v1") or (memory_closed_policy != "immediate" and not (
-            memory_mode and memory_acceptance == "phase41c-lifecycle" and not lifecycle_reference_diagnostics and
-            memory_calibration == "none" and not memory_closed_settle and not memory_sdk_native_pointer_observer and
-            not memory_ink_graphics_retirement and screen_vector_arm is None)):
-        raise ValueError("Stable closed policy requires non-diagnostic full lifecycle memory without interventions")
-    if memory_calibration != "none" and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "memory-only"):
-        raise ValueError("Memory calibration requires focused memory with memory-only lifecycle diagnostics")
-    if lifecycle_reference_diagnostics and not memory_mode:
-        raise ValueError("Lifecycle reference diagnostics require the focused memory workload")
-    if memory_diagnostic_mode not in ("full", "memory-only") or (memory_diagnostic_mode == "memory-only" and not lifecycle_reference_diagnostics):
-        raise ValueError("Memory-only classification requires explicit lifecycle diagnostics")
-    if memory_sdk_native_pointer_observer and not (memory_mode and lifecycle_reference_diagnostics and memory_diagnostic_mode == "full"):
-        raise ValueError("SDK native pointer observer requires focused memory full diagnostics")
-    if memory_ink_graphics_retirement and not (memory_mode and lifecycle_reference_diagnostics):
-        raise ValueError("Ink Graphics retirement requires explicit focused memory diagnostics")
-    if memory_closed_settle and not (memory_mode and lifecycle_reference_diagnostics and
-            memory_diagnostic_mode == "memory-only" and memory_calibration == "none" and
-            not memory_sdk_native_pointer_observer and not memory_ink_graphics_retirement):
-        raise ValueError("Closed settle hold requires focused memory-only diagnostics without other interventions")
-    if screen_vector_arm is not None and (screen_vector_arm not in ("default", "path") or not focused or
-            focused_kind not in ("memory", "edit-cost", "motion")):
-        raise ValueError("Screen vector A/B arm requires a focused memory, edit-cost or motion workload")
-    if memory_acceptance not in ("joint", "phase41c-lifecycle") or (memory_acceptance != "joint" and not memory_mode):
-        raise ValueError("Revised memory acceptance requires the focused memory workload")
-    fixture_prep_mode = focused and focused_kind == "memory-fixture-prep"
-    if focused:
-        if suite != "profile-canvas-performance" or (iterations != 1 and not memory_mode):
-            raise ValueError("Focused canvas diagnostics require the canvas suite and exactly one iteration")
-        complete_event, timeout_seconds = "measurement-focused-complete", 3600.0 if memory_mode else (
-            1200.0 if focused_kind == "motion-v2" else 600.0)
-        if fixture_prep_mode:
-            complete_event, timeout_seconds = "memory-fixture-prepared", 150.0
-    if memory_mode and (memory_panes not in (1, 2, 3) or memory_density not in (1000, 5000)):
-        raise ValueError("Memory contract requires 1/2/3 panes and 1k/5k density")
-    if phase1_evidence:
-        if focused or suite != "profile-canvas-performance" or iterations != 1:
-            raise ValueError("Phase1 evidence requires one canvas iteration and cannot be combined with focused")
-        complete_event, timeout_seconds = "phase1-evidence-complete", 1200.0
     component = f"{APP_PACKAGE}/com.lavacrafter.notes.automation.{activity}"
     requested_iterations = iterations if suite == "profile-canvas-performance" else 1
     if requested_iterations < 1:
@@ -2382,34 +2223,8 @@ def run_profile_workload(
             transcripts.append(f"device identity guard failed: {reason}\n")
             all_passed = False
 
-    if memory_mode and all_passed:
-        prep_directory = output.parent / "memory-fixture-preparation"
-        prep_directory.mkdir(exist_ok=True)
-        prepared = run_profile_workload(
-            adb, serial, run_id + "-fixture", prep_directory / "preparation.txt", suite,
-            refresh_rate=refresh_rate, focused=True, focused_kind="memory-fixture-prep",
-            pinned_identity=expected_identity,
-        )
-        all_events.append({"runId": run_id, "step": event_step, "event": "memory-fixture-preparation",
-                           "preparationRunId": run_id + "-fixture", "valid": prepared,
-                           "measurementProcess": False})
-        if not prepared:
-            output.write_text("memory fixture preparation failed; no measured batch launched\n", encoding="utf-8")
-            output.with_name(f"{suite}.jsonl").write_text(
-                "\n".join(json.dumps(event, ensure_ascii=False) for event in all_events) + "\n", encoding="utf-8")
-            return False
-        # The preparation process is stopped only before measurement, never inside the 30 cycles.
-        observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
-        if identity_error:
-            all_events.append(_identity_event(run_id, 0, "after-fixture-preparation", expected_identity or {}, observed, identity_error))
-            output.write_text(f"identity changed after fixture preparation: {identity_error}\n", encoding="utf-8")
-            output.with_name(f"{suite}.jsonl").write_text(
-                "\n".join(json.dumps(event, ensure_ascii=False) for event in all_events) + "\n", encoding="utf-8")
-            return False
-        command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
-
     for iteration in range(1, requested_iterations + 1):
-        if not all_passed and not memory_mode:
+        if not all_passed:
             break
         if suite == "profile-canvas-performance":
             observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
@@ -2420,37 +2235,12 @@ def run_profile_workload(
                 transcripts.append(f"device identity guard failed before iteration {iteration}: {identity_error}\n")
                 all_passed = False
                 break
-        if suite == "profile-canvas-performance":
             command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
         start_args = ["shell", "am", "start", "-W", "-n", component, "--es", "runId", run_id]
         if refresh_rate and suite in {"profile-performance", "profile-canvas-performance"}:
             start_args += ["--es", "targetRefreshHz", refresh_rate]
         if suite == "profile-canvas-performance":
             start_args += ["--ei", "iteration", str(iteration)]
-            if focused:
-                start_args += ["--ez", "measurementFocused", "true", "--es", "focusedKind", focused_kind]
-                if focused_kind == "motion-v2":
-                    start_args += ["--es", "jointFixture", joint_fixture, "--ei", "motionSamples", str(motion_samples)]
-                if screen_vector_arm is not None:
-                    start_args += ["--ez", "screenVectorForcePath", "true" if screen_vector_arm == "path" else "false"]
-                if memory_mode:
-                    start_args += ["--ei", "memoryPanes", str(memory_panes), "--ei", "memoryDensity", str(memory_density),
-                                   "--es", "memoryAcceptance", memory_acceptance]
-                    if memory_closed_policy != "immediate":
-                        start_args += ["--es", "closedMeasurementPolicy", memory_closed_policy]
-                    if lifecycle_reference_diagnostics:
-                        start_args += ["--ez", "lifecycleReferenceDiagnostics", "true",
-                                        "--es", "lifecycleDiagnosticMode", memory_diagnostic_mode]
-                    if memory_calibration != "none":
-                        start_args += ["--es", "memoryCalibrationMode", memory_calibration]
-                    if memory_sdk_native_pointer_observer:
-                        start_args += ["--ez", "sdkNativePointerObserverDiagnostics", "true"]
-                    if memory_ink_graphics_retirement:
-                        start_args += ["--ez", "inkGraphicsRetirementDiagnostics", "true"]
-                    if memory_closed_settle:
-                        start_args += ["--ez", "closedSettleDiagnostics", "true"]
-            if phase1_evidence:
-                start_args += ["--ez", "phase1Evidence", "true"]
         started = command(adb, serial, *start_args, check=False)
         transcript = started.stdout + started.stderr
         transcripts.append(transcript)
@@ -2466,7 +2256,6 @@ def run_profile_workload(
             iteration_path.write_text("", encoding="utf-8")
         backgrounded = False
         resumed = False
-        settle_dumped: set[object] = set()
         while time.monotonic() < deadline:
             dumped = command(
                 adb, serial, "shell", "logcat", "-d", "-v", "raw", "-s", f"{event_tag}:I",
@@ -2484,15 +2273,6 @@ def run_profile_workload(
                     for event in iteration_events[previous_count:]:
                         stream.write(json.dumps(event, ensure_ascii=False) + "\n")
             event_names = {event.get("event") for event in iteration_events}
-            if memory_closed_settle:
-                for ready in [event for event in iteration_events if event.get("event") == "memory-closed-settle-dump-ready"]:
-                    if ready.get("cycle") in settle_dumped:
-                        continue
-                    settle_dumped.add(ready.get("cycle"))
-                    all_events.append({"runId": run_id, "step": "profile-canvas-performance",
-                        "event": "memory-closed-settle-host-dump", "iteration": iteration,
-                        **dump_closed_settle(adb, serial, ready, output.with_name(f"closed-settle-{iteration:02d}"),
-                                             APP_PACKAGE)})
             if suite == "profile-canvas-performance" and "background-idle-ready" in event_names and not backgrounded:
                 home = command(adb, serial, "shell", "input", "keyevent", "KEYCODE_HOME", check=False)
                 transcripts.append(home.stdout + home.stderr)
@@ -2521,14 +2301,8 @@ def run_profile_workload(
                     break
             time.sleep(0.25)
 
-        if screen_vector_arm is not None and not any(
-                event.get("event") == "screen-vector-policy" and
-                event.get("forcePathRendering") is (screen_vector_arm == "path") for event in iteration_events):
-            transcripts.append("screen vector A/B arm was not echoed by the app\n")
-            all_passed = False
         all_events.extend(iteration_events)
         if suite == "profile-canvas-performance":
-            iteration_path = output.with_name(f"{suite}-iteration-{iteration:02d}.jsonl")
             iteration_path.write_text(
                 "\n".join(json.dumps(event, ensure_ascii=False) for event in iteration_events) + "\n",
                 encoding="utf-8",
@@ -2536,69 +2310,9 @@ def run_profile_workload(
         event_names = {event.get("event") for event in iteration_events}
         iteration_passed = complete_event in event_names and failed_event not in event_names
         if suite == "profile-canvas-performance":
-            iteration_passed = iteration_passed and (focused or phase1_evidence or (backgrounded and resumed))
-            if memory_mode:
-                peak_identity = None
-                remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/phase41c-memory-{run_id}-{iteration}.json"
-                retrieval_error = None
-                try:
-                    payload = _profile_artifact_transport().read_gzip_file(command, adb, serial, remote, timeout=90.0)
-                    fetched = subprocess.CompletedProcess([], 0, stdout=payload, stderr="")
-                except (RuntimeError, subprocess.TimeoutExpired) as error:
-                    retrieval_error = f"{type(error).__name__}:{error}"
-                    fetched = subprocess.CompletedProcess([], 1, stdout="", stderr=retrieval_error)
-                local = output.with_name(f"phase41c-memory-{iteration}.json")
-                local.write_text(fetched.stdout, encoding="utf-8")
-                try:
-                    from analyze_phase41c_memory import analyze
-                    memory_data = json.loads(fetched.stdout)
-                    memory_result = analyze(memory_data)
-                    if memory_data.get("contract") != "phase41c-memory-v2" or memory_data.get("runId") != run_id or memory_data.get("iteration") != iteration or \
-                            memory_data.get("paneCount") != memory_panes or memory_data.get("density") != memory_density or \
-                            memory_data.get("persistenceOutcomeScope") != "process-cumulative-observed-failure-events-v1" or \
-                            memory_data.get("lifecycleReferenceDiagnostics", False) is not lifecycle_reference_diagnostics or \
-                            memory_data.get("lifecycleDiagnosticMode") != \
-                            (memory_diagnostic_mode if lifecycle_reference_diagnostics else "none") or \
-                            memory_data.get("sdkNativePointerObserverDiagnostics", False) is not memory_sdk_native_pointer_observer or \
-                            memory_data.get("inkGraphicsRetirementDiagnostics", False) is not memory_ink_graphics_retirement or \
-                            memory_data.get("closedSettleDiagnostics", False) is not memory_closed_settle or \
-                            memory_data.get("screenVectorForcePathRendering", False) is not (screen_vector_arm == "path") or \
-                            memory_data.get("closedMeasurementPolicy", "immediate") != memory_closed_policy:
-                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved identity mismatch"]}
-                    elif memory_calibration != "none" and (memory_data.get("memoryCalibrationMode") != memory_calibration or memory_data.get("memoryCalibrationDiagnostics") is not True):
-                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["retrieved calibration identity mismatch"]}
-                    elif memory_calibration == "none" and (memory_data.get("memoryCalibrationMode", "none") != "none" or memory_data.get("memoryCalibrationDiagnostics", False) is not False):
-                        memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["unexpected calibration identity"]}
-                    elif fetched.returncode == 0:
-                        peak_identity = memory_peak_identity(memory_data)
-                except (ValueError, TypeError, KeyError):
-                    memory_result = {"passed": False, "evidenceInsufficient": True, "reasons": ["malformed_or_missing_memory_evidence"]}
-                local.with_suffix(".analysis.json").write_text(json.dumps(memory_result, indent=2), encoding="utf-8")
-                selected = memory_result if memory_acceptance == "joint" else memory_result.get("assessments", {}).get("phase41cLifecycle", {})
-                selected_passed = selected.get("passed") is True
-                iteration_passed = iteration_passed and fetched.returncode == 0 and selected_passed
-                all_events.append({"runId": run_id, "step": "profile-canvas-performance", "event": "memory-analysis",
-                    "iteration": iteration, "measurementFile": local.name, "measurementSha256": _file_sha256(local),
-                    "valid": selected_passed, "acceptanceScope": memory_acceptance,
-                    "lifecycleReferenceDiagnostics": lifecycle_reference_diagnostics,
-                    "lifecycleDiagnosticMode": memory_diagnostic_mode if lifecycle_reference_diagnostics else "none",
-                    "memoryCalibrationMode": memory_calibration,
-                    "acceptanceEligible": memory_calibration == "none" and not lifecycle_reference_diagnostics and
-                        selected.get("evidenceInsufficient") is False,
-                    "sdkNativePointerObserverDiagnostics": memory_sdk_native_pointer_observer,
-                    "inkGraphicsRetirementDiagnostics": memory_ink_graphics_retirement,
-                    "closedSettleDiagnostics": memory_closed_settle,
-                    "closedMeasurementPolicy": memory_closed_policy,
-                    "measuredProcess": peak_identity,
-                    "retrievalError": retrieval_error,
-                    "retrievalTransport": "gzip-read-only-bounded",
-                    "legacyJointPassed": memory_result["passed"], "assessments": memory_result.get("assessments", {}),
-                    "reasons": selected.get("reasons", [])})
+            iteration_passed = iteration_passed and backgrounded and resumed
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
-            if memory_mode:
-                all_events.append(_collect_memory_frame_evidence(
-                    adb, serial, iteration_events, run_id, iteration, output))
-            measurement, measurement_error = (None, None) if memory_mode or fixture_prep_mode else (
+            measurement, measurement_error = (
                 _retrieve_profile_measurement(
                     adb, serial, measurement_events[0], run_id, iteration,
                     output.with_name(f"joint-measurement-{iteration}.json"),
@@ -2621,23 +2335,6 @@ def run_profile_workload(
                 })
             # No raw measurement survives into the next iteration's control-event journal.
             measurement = None
-            if focused and focused_kind == "edit-cost":
-                remote = f"/sdcard/Android/data/{PROFILE_APP_PACKAGE}/files/edit-frame-calibration-{run_id}-{iteration}.json"
-                fetched = command(adb, serial, "shell", "cat", remote, check=False)
-                local = output.with_name(f"edit-frame-calibration-{iteration}.json")
-                local.write_text(fetched.stdout, encoding="utf-8")
-                try:
-                    calibration = json.loads(fetched.stdout)
-                    calibration_errors = validate_edit_frame_calibration(calibration)
-                except (ValueError, TypeError):
-                    calibration_errors = ["malformed_calibration_json"]
-                if fetched.returncode != 0: calibration_errors.append("calibration_retrieval_failed")
-                all_events.append({"runId": run_id, "step": "profile-canvas-performance",
-                    "event": "edit-frame-calibration", "iteration": iteration,
-                    "measurementFile": local.name, "measurementSha256": _file_sha256(local),
-                    "valid": not calibration_errors, "errors": calibration_errors,
-                    "performanceGateEligible": False})
-                if calibration_errors: iteration_passed = False
             observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
             all_events.append(_identity_event(
                 run_id, iteration, "after", expected_identity or {}, observed, identity_error,
@@ -2646,7 +2343,7 @@ def run_profile_workload(
                 transcripts.append(f"device identity guard failed after iteration {iteration}: {identity_error}\n")
                 iteration_passed = False
         all_passed = all_passed and iteration_passed
-        if not iteration_passed and not memory_mode:
+        if not iteration_passed:
             break
 
     output.write_text("\n".join(transcripts), encoding="utf-8")
@@ -2896,45 +2593,6 @@ def phase1_required_groups() -> set[tuple]:
     return groups
 
 
-def validate_edit_frame_calibration(value: object) -> list[str]:
-    """Raw mixed-layer window evidence; validation never makes it an absolute cost gate."""
-    if not isinstance(value, dict): return ["calibration_not_object"]
-    errors = []
-    if type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 1: errors.append("calibration_schema")
-    if value.get("measurementVersion") not in ("profile-window-frames-v1","profile-edit-frame-warm-calibration-v4"): errors.append("calibration_version")
-    if value.get("scope") != "single-pane-production-pdf-ink-edit-navigation-descriptive": errors.append("calibration_scope")
-    if value.get("performanceGateEligible") is not False or value.get("editEffectiveFrameIdentified") is not False: errors.append("calibration_scope")
-    if type(value.get("overflowCount")) is not int or value["overflowCount"] != 0: errors.append("calibration_overflow")
-    if "failure" not in value or value["failure"] is not None: errors.append("calibration_workload_failure")
-    hz = value.get("refreshRateHz")
-    try:
-        valid_hz = type(hz) in (int, float) and math.isfinite(hz) and hz > 0
-    except OverflowError:
-        valid_hz = False
-    if not valid_hz: errors.append("calibration_refresh")
-    rows = value.get("rawFrames")
-    if not isinstance(rows, list) or not rows: return errors + ["calibration_frames_missing"]
-    if len(rows) > 8192: errors.append("calibration_frame_capacity")
-    identities = {}
-    for row in rows:
-        if not isinstance(row, dict): errors.append("calibration_bad_frame"); continue
-        keys = ("intendedVsyncNanos", "actualVsyncNanos", "timelineId", "totalNanos", "drawNanos", "layoutNanos", "syncNanos", "commandNanos", "gpuNanos", "dropped")
-        if any(type(row.get(k)) is not int or row[k] < (-1 if k == "gpuNanos" else 0) for k in keys):
-            errors.append("calibration_bad_frame"); continue
-        if row["dropped"] != 0: errors.append("calibration_dropped")
-        key = (row["timelineId"], row["intendedVsyncNanos"])
-        if key in identities and identities[key] != row: errors.append("calibration_conflicting_frame")
-        identities[key] = row
-    if value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
-        spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
-        analyzer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(analyzer)
-        attribution = analyzer.analyze(value)
-        if attribution["status"] != "diagnostic-only":
-            errors.extend("edit_frame_attribution:" + error for error in attribution["errors"])
-    return sorted(set(errors))
-
-
 def _validate_stopped_motion_observations(workload: dict, stop: dict) -> list[str]:
     """Phase 3 terminal facts, not joint-HIGH supply or committed-frame completion."""
     observations = workload.get("motionStopObservations")
@@ -2976,189 +2634,6 @@ def _validate_stopped_motion_observations(workload: dict, stop: dict) -> list[st
                 any(_json_number(facts.get(k)) != scale for k in ("liveScale", "requestedScale", "appliedScale", "stableScale", "rasterTargetScale"))):
                 reasons.append("motion_stopped_facts_changed")
     return sorted(set(reasons))
-
-
-def parse_focused_canvas_events(events_text: str, measurement_root: Path, phase1: bool = False, focused_kind: str = "joint") -> dict[str, object]:
-    """Strict diagnostic subset validation; explicitly ineligible for a full baseline."""
-    events = _structured_events(events_text, "profile-canvas-performance")
-    reasons = []
-    starts = [e for e in events if e.get("event") == "profile-canvas-performance-start"]
-    complete = [e for e in events if e.get("event") == ("phase1-evidence-complete" if phase1 else "measurement-focused-complete")]
-    if len(starts) != 1 or starts[0].get("buildType") != "profile" or starts[0].get("profileable") is not True:
-        reasons.append("invalid_start")
-    if len(complete) != 1 or complete[0].get("baselineEligible") is not False:
-        reasons.append("invalid_focused_completion")
-    if any(e.get("event") == "profile-canvas-performance-failed" for e in events):
-        reasons.append("failure_event")
-    identities = [e for e in events if e.get("event") == "device-identity"]
-    if sorted(e.get("phase", "") for e in identities) != ["after", "baseline", "before"] or any(e.get("identityValid") is not True for e in identities):
-        reasons.append("invalid_identity_guard")
-    baseline = next((e.get("expected") for e in identities if e.get("phase") == "baseline"), None)
-    if not isinstance(baseline, dict) or any(not baseline.get(k) for k in DEVICE_IDENTITY_FIELDS) or any(
-            e.get("expected") != baseline or e.get("observed") != baseline for e in identities):
-        reasons.append("identity_mismatch")
-    raw_events = [e for e in events if e.get("event") == "joint-measurement"]
-    raw, error = _load_profile_measurement(raw_events[0], 1, measurement_root) if len(raw_events) == 1 else (None, "missing_or_duplicate_measurement")
-    errors = [error] if error else _measurement_contract().validate_measurement(raw)
-    if errors:
-        reasons.append("invalid_measurement")
-    if focused_kind == "motion-v2":
-        # #141 PR8 page-demand probe: every registered trajectory. Read afterwards by
-        # judge_canvas_motion.py and the page-demand summary; not judged here.
-        return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False,
-                "focusedKind": "motion-v2", "reasons": reasons, "measurementErrors": errors, "events": events,
-                "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
-    if phase1:
-        workloads = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict)]
-        required = phase1_required_groups()
-        actual = {}
-        for w in workloads:
-            fixture = w.get("fixtureId") if str(w.get("trajectoryId", "")).startswith("input-v1:") and w.get("trajectoryId") != "input-v1:multi-pane-pan" else None
-            key = (fixture, w.get("trajectoryId"), w.get("paneCount"), w.get("cacheState"))
-            if key in required: actual.setdefault(key, []).append(w)
-        if set(actual) != required or any(len(rows) != 1 for rows in actual.values()): reasons.append("phase1_matrix_missing_or_duplicate")
-        if not complete or complete[0].get("samplingPolicy") != "phase1-descriptive-v1": reasons.append("phase1_sampling_policy_mismatch")
-        openings = {w.get("fixtureId") for w in workloads if w.get("trajectoryId") == "first-open-v1"}
-        if any(fixture not in openings for fixture, _, _, _ in required if fixture): reasons.append("phase1_first_open_missing")
-        stop_ids = {s.get("stopId") for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
-        source_groups = {(w.get("trajectoryId"), w.get("paneCount"), w.get("cacheState")) for rows in actual.values() for w in rows
-                         if isinstance(w.get("input"), dict) and w["input"].get("inputAccepted") is True and w.get("observedStopId") in stop_ids and not w.get("failureReason")}
-        needed_sources = {(trajectory, pane, cache) for _, trajectory, pane, cache in required if trajectory.startswith("input-v1:")}
-        if not needed_sources.issubset(source_groups): reasons.append("phase1_source_without_valid_input")
-        if any(w.get("observedStopId") not in stop_ids for rows in actual.values() for w in rows if not w.get("failureReason")):
-            reasons.append("phase1_observed_stop_missing")
-        failed_inputs = [{k: w.get(k) for k in ("fixtureId", "trajectoryId", "cacheState", "paneCount", "failureReason", "observedStopId")}
-                         for rows in actual.values() for w in rows if w.get("failureReason") or (isinstance(w.get("input"), dict) and w["input"].get("inputAccepted") is not True)]
-        return {"valid": not reasons, "phase1EvidenceEligible": not reasons, "performanceGateEligible": False,
-                "baselineEligible": False, "reportSchemaVersion": 2, "samplingPolicy": "phase1-descriptive-v1",
-                "reasons": reasons, "measurementErrors": errors, "failedInputs": failed_inputs,
-                "groupCounts": [{"fixtureId": key[0], "trajectoryId": key[1], "paneCount": key[2], "cacheState": key[3], "samples": len(rows)} for key, rows in sorted(actual.items(), key=lambda x: str(x[0]))],
-                "statisticalConclusion": "Descriptive baseline only; insufficient independent samples for final per-group P95 gates",
-                "events": events, "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
-    selected = (("input-v1:ordinary-pan", "input-v1:fling-natural", "input-v1:fling-brake",
-                 "input-v1:scrollbar-medium", "input-v1:scrollbar-cancel", "input-v1:pinch-6.75-to10", "input-v1:rebound-top") if focused_kind == "motion" else
-                ("input-v1:erase-neighbours",) if focused_kind == "edit-cost" else
-                ("input-v1:fling-natural", "input-v1:fling-brake") if focused_kind == "fling" else
-                ("input-v1:pinch-6.75-to10", "input-v1:erase-neighbours"))
-    inputs = [w for w in ((raw or {}).get("workloads") or []) if isinstance(w, dict) and w.get("trajectoryId") in selected]
-    expected = {(t, c) for t in selected for c in ("cold-raster", "warm-raster")}
-    if focused_kind == "edit-cost":
-        expected={("input-v1:erase-neighbours","warm-raster")}
-        expected_count=2
-    else: expected_count=len(expected)
-    if len(inputs) != expected_count or {(w.get("trajectoryId"), w.get("cacheState")) for w in inputs} != expected:
-        reasons.append("missing_focused_inputs")
-    if any(not isinstance(w.get("input"), dict) or w["input"].get("inputAccepted") is not True for w in inputs):
-        reasons.append("focused_input_not_accepted")
-    if focused_kind == "motion" and any(
-            w.get("trajectoryId") == "input-v1:pinch-6.75-to10" and
-            (not isinstance(w.get("actualScale"), (int, float)) or abs(w["actualScale"] - 10.0) > 0.10 or
-             not isinstance((w.get("input") or {}).get("requestedStartScale"), (int, float)) or
-             abs((w.get("input") or {})["requestedStartScale"] - 6.75) > 0.01)
-            for w in inputs):
-        reasons.append("motion_final_pinch_scale_invalid")
-    stop_ids = {s.get("stopId") for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
-    if any(w.get("failureReason") or w.get("observedStopId") not in stop_ids for w in inputs):
-        reasons.append("focused_workload_failed_or_missing_stop")
-    observed_ids = {w.get("observedStopId") for w in inputs}
-    if focused_kind != "motion" and any(s.get("status") not in ("completed", "timeout") for s in ((raw or {}).get("stops") or [])
-           if isinstance(s, dict) and s.get("stopId") in observed_ids):
-        reasons.append("focused_stop_superseded_before_observation")
-    if focused_kind == "motion":
-        hz = _json_number((complete[0] if complete else {}).get("refreshRateHz"))
-        frame_ns = 1_000_000_000 / hz if hz and hz > 0 else None
-        stops = {s.get("stopId"): s for s in ((raw or {}).get("stops") or []) if isinstance(s, dict)}
-        if frame_ns is None: reasons.append("motion_refresh_rate_missing")
-        for workload in inputs:
-            inp = workload.get("input") if isinstance(workload.get("input"), dict) else {}
-            if workload.get("trajectoryId") == "input-v1:rebound-top" and inp.get("reboundObserved") is not True:
-                reasons.append("motion_rebound_not_observed")
-            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
-                remaining = inp.get("remainingPointerSnapshots")
-                if (inp.get("noPrematurePointerStop") is not True or not isinstance(remaining, list) or not remaining or
-                    any(not isinstance(row, dict) or row.get("acceptedTouchPointerCount") != 1 or
-                        row.get("navigationActive") is not True or row.get("stopBeforePointerUp") != row.get("stopAfterPointerUp") for row in remaining)):
-                    reasons.append("motion_premature_pointer_stop")
-            if workload.get("trajectoryId") in ("input-v1:scrollbar-medium", "input-v1:scrollbar-cancel"):
-                expected_action = "CANCEL" if workload["trajectoryId"].endswith("cancel") else "UP"
-                if inp.get("finalProgressApplied") is not True or inp.get("terminalAction") != expected_action:
-                    reasons.append("motion_scrollbar_final_progress_missing")
-            stop = stops.get(workload.get("observedStopId"))
-            if stop:
-                reasons.extend(_validate_stopped_motion_observations(workload, stop))
-                # Later materialization can replace content without changing terminal motion.
-                # Keep that raw joint-HIGH failure; it cannot erase first verified publication
-                # or fail Phase 3 when BOTH consumers still prove the same terminal facts.
-                if stop.get("status") == "superseded":
-                    first = _json_number(stop.get("firstDemandPublishedAtNanos"))
-                    terminal = _json_number(stop.get("terminalAtNanos"))
-                    if stop.get("failureReason") != "viewport-or-content-changed" or first is None or terminal is None or terminal < first:
-                        reasons.append("motion_terminal_superseded_before_publication")
-                elif stop.get("status") not in ("pending", "completed", "timeout"):
-                    reasons.append("motion_terminal_lifecycle_invalid")
-            if workload.get("trajectoryId") == "input-v1:pinch-6.75-to10":
-                target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
-                final_scale = _json_number(target.get("liveScale"))
-                if final_scale is None or abs(final_scale - 10.0) > 0.10:
-                    reasons.append("motion_final_pinch_target_invalid")
-            stopped = _json_number(stop.get("stoppedAtNanos")) if stop else None
-            # First verified terminal demands measure publication latency. The latest fields
-            # continue to gate current-revision frame completion, and can advance as tiles arrive.
-            published = _json_number(stop.get("firstDemandPublishedAtNanos")) if stop else None
-            publications = stop.get("firstFinalDemandPublications") if stop else None
-            matched = [p for p in publications if isinstance(p, dict) and p.get("status") == "matched"] if isinstance(publications, list) else []
-            target = stop.get("target") if stop and isinstance(stop.get("target"), dict) else {}
-            owner_publications = [p for p in matched if p.get("ownerId") == target.get("ownerId")]
-            identity_keys = ("ownerId", "paneId", "noteId", "branchId", "contentRevision", "pdfRevision",
-                             "geometryRevision", "viewportGeneration", "viewport", "liveScale")
-            if (len(owner_publications) != 2 or {p.get("layer") for p in owner_publications} != {"pdf", "ink"} or
-                any(not isinstance(p.get("identity"), dict) or any(p["identity"].get(k) != target.get(k) for k in identity_keys) or
-                    type(p.get("expectedRevision")) is not int or p["expectedRevision"] < 0 or
-                    p.get("publishedRevision") != p["expectedRevision"] for p in owner_publications)):
-                reasons.append("motion_two_layer_final_demand_missing")
-            publication_times = [_json_number(p.get("publishedAtNanos")) for p in matched]
-            if stopped is None or published is None or not publication_times or any(t is None for t in publication_times):
-                reasons.append("motion_final_demand_timing_missing")
-            elif (published != max(publication_times) or any(t < stopped for t in publication_times) or
-                  frame_ns is not None and not (0 <= published - stopped <= frame_ns)):
-                reasons.append("motion_final_demand_late")
-    if focused_kind == "edit-cost":
-        if ({w.get("sampleIndex") for w in inputs if type(w.get("sampleIndex")) is int} != {0,1} or
-            any(not isinstance(w.get("initialRasterCache"),dict) or w["initialRasterCache"].get("state")!="retained;current-joint-high-observed-before-input" for w in inputs)):
-            reasons.append("invalid_edit_calibration_initial_state")
-        if any(w.get("fixtureId") != "joint-v1:fine:dense" or type(w.get("paneCount")) is not int or w["paneCount"] != 1 for w in inputs):
-            reasons.append("invalid_edit_cost_fixture_or_panes")
-        for w in inputs:
-            inp = w.get("input") or {}
-            edit = inp.get("editInput") if isinstance(inp, dict) else None
-            if (not isinstance(edit, dict) or edit.get("inputAccepted") is not True or
-                edit.get("targetRemoved") is not True or edit.get("failureReason") or
-                type(inp.get("erasedStrokeCount")) is not int or inp["erasedStrokeCount"] <= 0):
-                reasons.append("edit_cost_target_not_removed")
-        calibrations = [e for e in events if e.get("event") == "edit-frame-calibration"]
-        if len(calibrations) != 1 or calibrations[0].get("valid") is not True:
-            reasons.append("invalid_edit_frame_calibration")
-        elif measurement_root is None or calibrations[0].get("measurementFile") != "edit-frame-calibration-1.json":
-            reasons.append("invalid_edit_frame_calibration_file")
-        else:
-            path = measurement_root / "edit-frame-calibration-1.json"
-            try:
-                if _file_sha256(path) != calibrations[0].get("measurementSha256"):
-                    reasons.append("edit_frame_calibration_hash_mismatch")
-                value = json.loads(path.read_text(encoding="utf-8"))
-                reasons.extend(validate_edit_frame_calibration(value))
-                if not isinstance(value,dict) or value.get("measurementVersion")!="profile-edit-frame-warm-calibration-v4":
-                    reasons.append("edit_cost_calibration_requires_current_contract")
-                if isinstance(value,dict) and value.get("measurementVersion") == "profile-edit-frame-warm-calibration-v4":
-                    spec = importlib.util.spec_from_file_location("profile_edit_frame_analyzer", Path(__file__).with_name("analyze_profile_edit_frames.py"))
-                    analyzer = importlib.util.module_from_spec(spec); spec.loader.exec_module(analyzer)
-                    reasons.extend(analyzer.validate_joint_quality(analyzer.analyze(value), raw))
-            except (OSError, ValueError, TypeError):
-                reasons.append("edit_frame_calibration_unreadable")
-    return {"valid": not reasons, "baselineEligible": False, "performanceGateEligible": False, "focused": True, "reasons": reasons,
-            **({"phase3MotionEvidenceEligible": not reasons} if focused_kind == "motion" else {}),
-            "measurementErrors": errors, "events": events,
-            "perRunMeasurements": [{"iteration": 1, "measurement": raw, "valid": not errors}]}
 
 
 def parse_profile_canvas_performance_events(
@@ -3664,35 +3139,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--refresh-rate", type=float)
     parser.add_argument("--iterations", type=int)
-    parser.add_argument("--canvas-focused", action="store_true", help="One short diagnostic subset; not baseline eligible")
-    parser.add_argument("--canvas-focused-kind", choices=("joint", "fling", "edit-cost", "motion", "motion-v2", "memory"), default="joint")
-    # #141 PR8 page-demand probe: the activity's motion-v2 workload (every registered trajectory).
-    parser.add_argument("--joint-fixture", choices=("fine:dense", "fine:dense-pages"), default="fine:dense-pages",
-                        help="motion-v2 only")
-    parser.add_argument("--motion-samples", type=int, default=4, help="motion-v2 only; even, 2..20")
-    parser.add_argument("--memory-panes", type=int, choices=(1, 2, 3), default=1)
-    parser.add_argument("--memory-density", type=int, choices=(1000, 5000), default=1000)
-    parser.add_argument("--memory-acceptance", choices=("joint", "phase41c-lifecycle"), default="joint",
-                        help="Select lifecycle-only runner verdict; retains legacy joint and system-budget results")
-    parser.add_argument("--phase1-evidence", action="store_true", help="One predeclared descriptive baseline; not a final performance gate")
-    parser.add_argument("--memory-lifecycle-reference-probe", action="store_true",
-                         help="Bounded weak-reference diagnostic; never accepted as lifecycle evidence")
-    parser.add_argument("--memory-diagnostic-mode", choices=("full", "memory-only"), default="full",
-                        help="Diagnostic-only: full existing probes or one category read per closed checkpoint")
-    parser.add_argument("--memory-calibration", choices=("none", "standard", "checkpoints-only"), default="none")
-    parser.add_argument("--memory-sdk-native-pointer-observer", action="store_true",
-                        help="Explicit full diagnostic only: bounded SDK native allocation/cleanup observer")
-    parser.add_argument("--memory-ink-graphics-retirement", action="store_true",
-                        help="Diagnostic only: bounded weak Ink V33 renderer retirement status, no cleanup calls")
-    parser.add_argument("--memory-closed-settle", action="store_true",
-                        help="Diagnostic only: hold formal closed cycles 0-4/25-29 for 20s, read categories, "
-                             "host dumpsys meminfo/gfxinfo at 12s; no GC/trim/release")
-    parser.add_argument("--memory-closed-policy", choices=("immediate", "stable-v1"), default="immediate",
-                        help="Future-only closed growth endpoints: preserve immediate checkpoint, require native/PSS/Graphics stability within 5s")
-    parser.add_argument("--screen-vector-arm", choices=("default", "path"),
-                        help="Diagnostic A/B only: screen history vector fallback default Mesh-capable or forced Path")
-    parser.add_argument("--expected-physical-serial")
-    parser.add_argument("--expected-build-fingerprint")
     parser.add_argument("--artifacts")
     parser.add_argument("--guided-stylus", action="store_true")
     parser.add_argument("--screenshot-on-failure", action="store_true")
@@ -3702,42 +3148,6 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
-    if getattr(args, "canvas_focused", False) and (args.suite != "profile-canvas-performance" or
-            (args.canvas_focused_kind != "memory" and args.iterations not in (None, 1))):
-        parser.error("--canvas-focused requires profile-canvas-performance and one iteration")
-    if args.phase1_evidence and (args.canvas_focused or args.suite != "profile-canvas-performance" or args.iterations not in (None, 1)):
-        parser.error("--phase1-evidence requires one canvas iteration and cannot be combined with focused")
-    if args.canvas_focused_kind != "joint" and not args.canvas_focused:
-        parser.error("--canvas-focused-kind requires --canvas-focused")
-    if args.memory_acceptance != "joint" and not (args.suite == "profile-canvas-performance" and
-            args.canvas_focused and args.canvas_focused_kind == "memory"):
-        parser.error("--memory-acceptance phase41c-lifecycle requires the focused memory workload")
-    if args.memory_lifecycle_reference_probe and not (args.suite == "profile-canvas-performance" and
-            args.canvas_focused and args.canvas_focused_kind == "memory"):
-        parser.error("--memory-lifecycle-reference-probe requires the focused memory workload")
-    if args.memory_diagnostic_mode == "memory-only" and not args.memory_lifecycle_reference_probe:
-        parser.error("--memory-diagnostic-mode memory-only requires --memory-lifecycle-reference-probe")
-    if args.memory_calibration != "none" and not (args.suite == "profile-canvas-performance" and args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "memory-only"):
-        parser.error("--memory-calibration requires focused memory and memory-only lifecycle diagnostics")
-    if args.memory_sdk_native_pointer_observer and not (args.memory_lifecycle_reference_probe and args.memory_diagnostic_mode == "full"):
-        parser.error("--memory-sdk-native-pointer-observer requires --memory-lifecycle-reference-probe and full mode")
-    if args.memory_ink_graphics_retirement and not args.memory_lifecycle_reference_probe:
-        parser.error("--memory-ink-graphics-retirement requires --memory-lifecycle-reference-probe")
-    if args.memory_closed_settle and not (args.memory_lifecycle_reference_probe and
-            args.memory_diagnostic_mode == "memory-only" and args.memory_calibration == "none" and
-            not args.memory_ink_graphics_retirement and not args.memory_sdk_native_pointer_observer):
-        parser.error("--memory-closed-settle requires memory-only lifecycle diagnostics without other interventions")
-    if args.screen_vector_arm is not None and not (args.suite == "profile-canvas-performance" and
-            args.canvas_focused and args.canvas_focused_kind in ("memory", "edit-cost", "motion")):
-        parser.error("--screen-vector-arm requires a focused memory, edit-cost or motion workload")
-    if args.memory_closed_policy != "immediate" and not (args.suite == "profile-canvas-performance" and
-            args.canvas_focused and args.canvas_focused_kind == "memory" and args.memory_acceptance == "phase41c-lifecycle" and
-            not args.memory_lifecycle_reference_probe and args.memory_calibration == "none" and
-            not args.memory_closed_settle and not args.memory_sdk_native_pointer_observer and
-            not args.memory_ink_graphics_retirement and args.screen_vector_arm is None):
-        parser.error("--memory-closed-policy stable-v1 requires non-diagnostic full lifecycle memory without interventions")
-    if args.canvas_focused_kind == "motion-v2" and not (2 <= args.motion_samples <= 20 and args.motion_samples % 2 == 0):
-        parser.error("--motion-samples must be even, 2..20")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3759,12 +3169,6 @@ def main() -> int:
     if shutil.which(args.adb) is None:
         raise RuntimeError(f"ADB executable not found: {args.adb}")
     serial = select_serial(args.adb, args.serial)
-    pinned_identity = None
-    if getattr(args, "expected_physical_serial", None) or getattr(args, "expected_build_fingerprint", None):
-        pinned_identity = snapshot_device_identity(args.adb, serial)
-        if ((getattr(args, "expected_physical_serial", None) and pinned_identity["physicalDeviceSerial"] != args.expected_physical_serial)
-                or (getattr(args, "expected_build_fingerprint", None) and pinned_identity["buildFingerprint"] != args.expected_build_fingerprint)):
-            raise RuntimeError("Pinned physical device identity rejected before installation/settings changes")
     run_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     artifacts = Path(args.artifacts) if args.artifacts else ROOT / "build/test-artifacts" / run_id
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -3850,9 +3254,7 @@ def main() -> int:
             stderr=subprocess.STDOUT,
         )
         if should_sample_device_stats(args.suite):
-            policy = memory_stats_policy(args.suite, getattr(args, "canvas_focused", False),
-                                         getattr(args, "canvas_focused_kind", "joint"))
-            stats_sampler = DeviceStatsSampler(args.adb, serial, sample_gfxinfo=policy["gfxinfoEnabled"])
+            stats_sampler = DeviceStatsSampler(args.adb, serial, sample_gfxinfo=True)
             stats_sampler.start()
         requested_suite = (
             "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest"
@@ -3883,24 +3285,7 @@ def main() -> int:
                 artifacts / f"{args.suite}.txt",
                 args.suite,
                 str(args.refresh_rate) if args.refresh_rate is not None else None,
-                getattr(args, "iterations", None) or (5 if profile_canvas_performance and not getattr(args, "canvas_focused", False) and not getattr(args, "phase1_evidence", False) else 1),
-                focused=getattr(args, "canvas_focused", False),
-                phase1_evidence=getattr(args, "phase1_evidence", False),
-                pinned_identity=pinned_identity,
-                focused_kind=getattr(args, "canvas_focused_kind", "joint"),
-                joint_fixture=getattr(args, "joint_fixture", "fine:dense-pages"),
-                motion_samples=getattr(args, "motion_samples", 4),
-                memory_panes=getattr(args, "memory_panes", 1),
-                memory_density=getattr(args, "memory_density", 1000),
-                memory_acceptance=getattr(args, "memory_acceptance", "joint"),
-                lifecycle_reference_diagnostics=getattr(args, "memory_lifecycle_reference_probe", False),
-                memory_diagnostic_mode=getattr(args, "memory_diagnostic_mode", "full"),
-                memory_sdk_native_pointer_observer=getattr(args, "memory_sdk_native_pointer_observer", False),
-                memory_ink_graphics_retirement=getattr(args, "memory_ink_graphics_retirement", False),
-                memory_calibration=getattr(args, "memory_calibration", "none"),
-                memory_closed_settle=getattr(args, "memory_closed_settle", False),
-                memory_closed_policy=getattr(args, "memory_closed_policy", "immediate"),
-                screen_vector_arm=getattr(args, "screen_vector_arm", None),
+                getattr(args, "iterations", None) or (5 if profile_canvas_performance else 1),
             )
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)
@@ -3934,8 +3319,8 @@ def main() -> int:
             except Exception as error:
                 note_error("stats collection", error)
 
-        policy = memory_stats_policy(args.suite, getattr(args, "canvas_focused", False),
-                                     getattr(args, "canvas_focused_kind", "joint"))
+        policy = {"gfxinfoEnabled": True, "gfxinfoSkipReason": None,
+                      "meminfoCollectionMode": "system-server-local-no-app-dump"}
         try:
             (artifacts / "dumpsys" / "collection-policy.json").write_text(json.dumps(policy, indent=2), encoding="utf-8")
         except Exception as error:
@@ -4105,22 +3490,11 @@ def main() -> int:
         (artifacts / "profile-canvas-performance.jsonl").read_text(encoding="utf-8", errors="replace")
         if (artifacts / "profile-canvas-performance.jsonl").is_file() else ""
     )
-    memory_mode = getattr(args, "canvas_focused", False) and getattr(args, "canvas_focused_kind", "joint") == "memory"
-    memory_events = _structured_events(profile_canvas_performance_events_text, "profile-canvas-performance")
-    memory_results = [e for e in memory_events if e.get("event") == "memory-analysis"]
-    profile_canvas_performance_result = {
-        "valid": len(memory_results) == (args.iterations or 1) and all(e.get("valid") is True for e in memory_results),
-        "contract": "phase41c-memory-v2", "batchResults": memory_results,
-        "acceptanceScope": getattr(args, "memory_acceptance", "joint"), "mechanismEvidenceRequired": True,
-        "baselineEligible": False, "jointAcceptance": False,
-    } if memory_mode else (
-        parse_focused_canvas_events(profile_canvas_performance_events_text, artifacts, phase1=getattr(args, "phase1_evidence", False), focused_kind=getattr(args, "canvas_focused_kind", "joint")) if getattr(args, "canvas_focused", False) or getattr(args, "phase1_evidence", False) else parse_profile_canvas_performance_events(
-            profile_canvas_performance_events_text,
-            minimum_iterations=getattr(args, "iterations", None) or 5,
-            measurement_root=artifacts,
-        )
-        if profile_canvas_performance else None
-    )
+    profile_canvas_performance_result = parse_profile_canvas_performance_events(
+        profile_canvas_performance_events_text,
+        minimum_iterations=getattr(args, "iterations", None) or 5,
+        measurement_root=artifacts,
+    ) if profile_canvas_performance else None
     if args.suite == "pdf-performance" and run_error is not None and benchmark_validity is not None:
         benchmark_validity["benchmarkValid"] = False
         reasons = list(benchmark_validity.get("reasons") or [])
@@ -4166,16 +3540,10 @@ def main() -> int:
     }
     # A short profile workload can finish before the asynchronous sampler's first polling cycle.
     # The final live dumpsys sample remains a valid lower bound for the observed peak.
-    if profile_canvas_performance and memory_mode:
-        peak_meminfo = measured_memory_peak(
-            stats_sampler.memory_samples() if stats_sampler is not None else [],
-            [e["measuredProcess"] for e in memory_results if isinstance(e.get("measuredProcess"), dict)],
-            PROFILE_APP_PACKAGE)
-    else:
-        for metric, value in meminfo.items():
-            peak_value = peak_meminfo.get(metric)
-            if value is not None and (peak_value is None or value > peak_value):
-                peak_meminfo[metric] = value
+    for metric, value in meminfo.items():
+        peak_value = peak_meminfo.get(metric)
+        if value is not None and (peak_value is None or value > peak_value):
+            peak_meminfo[metric] = value
     process_cpu_percent = parse_process_cpu_percent(cpuinfo_text, APP_PACKAGE)
     parsed_log["metrics"]["frame"]["gfxinfoJankyFrames"] = gfxinfo["jankyFrames"]
     parsed_log["metrics"]["frame"]["gfxinfoTotalFrames"] = gfxinfo["totalFrames"]
@@ -4235,12 +3603,10 @@ def main() -> int:
         "debugLogTagsRestored": log_tags_restored,
         "deviceSettingsRestored": device_settings_restored,
         "statsCollectionPolicy": policy,
-        "memoryFrameEvidence": [e for e in memory_events if e.get("event") == "memory-frame-evidence"]
-            if profile_canvas_performance and memory_mode else None,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,
         "peakMeminfo": peak_meminfo,
-        "peakMeminfoScope": "validated-measurement-pid-and-raw-time-window;poll-lower-bound" if profile_canvas_performance and memory_mode else "package-run-poll-lower-bound",
+        "peakMeminfoScope": "package-run-poll-lower-bound",
         "processCpuPercent": process_cpu_percent,
         "metrics": parsed_log["metrics"],
         "benchmark": benchmark if args.suite == "pdf-performance" else None,

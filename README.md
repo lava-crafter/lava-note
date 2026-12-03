@@ -29,8 +29,7 @@ Release signing is optional; the app still builds without the files under `~/.an
 Builds also require the sibling `../lava_plugin_api` checkout. The **Math Plugin PoC**
 Debug launcher entry uses an independently installed `lava_math_plugin` APK for batched
 math computation while keeping input and drawing in this app. It uses an isolated test
-document; the existing math workspace has not been migrated. See
-`docs/ARCHITECTURE_AND_MIGRATION_PLAN.md` and the plugin repository's `plan/`.
+document; the existing math workspace has not been migrated.
 
 ## Current scope
 
@@ -67,8 +66,8 @@ The app is still a single `:app` module, but most code already lives in separate
 - `ui/toolbar/*`
 - `ui/system/*`
 
-See `docs/current-architecture.md` for the implemented architecture and `storage.md`
-for storage lifecycle notes.
+See `docs/current-architecture.md` for the implemented architecture and
+`docs/storage-lifecycle.md` for storage lifecycle notes.
 
 ## Tooling
 
@@ -85,8 +84,6 @@ Current toolbar actions include:
 - math editor
 - undo / redo
 
-See `docs/tools.md`.
-
 ## Performance
 
 Target workloads:
@@ -95,7 +92,7 @@ Target workloads:
 - 1000-page PDFs
 - 50k+ stroke notes
 
-See `docs/performance.md` and `docs/testing.md`.
+How to run the performance workloads is in [CONTRIBUTING.md](CONTRIBUTING.md#performance).
 
 ## Notes
 
@@ -103,19 +100,9 @@ See `docs/performance.md` and `docs/testing.md`.
 - Current storage uses branch-local `page_content.bin`, stroke/image/math-embed branch payloads, note-owned math workspace data, `branches.bin`, `preview.png`, `pdf/`, and `images/`.
 - PDF rendering and annotation rendering should stay independent.
 
-## Documentation index
+## Documentation
 
-- `docs/README.md`
-- `docs/current-architecture.md`
-- `docs/storage-format.md`
-- `docs/pdf-rendering.md`
-- `docs/tools.md`
-- `docs/performance.md`
-- `docs/testing.md`
-- `docs/test-guide.md`
-- `docs/ui-semantic-naming.md`
-- `manual/README.md`
-- `storage.md`
+See [`docs/README.md`](docs/README.md).
 
 ## License
 

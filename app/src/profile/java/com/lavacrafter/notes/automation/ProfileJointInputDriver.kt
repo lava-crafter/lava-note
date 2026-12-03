@@ -28,14 +28,6 @@ internal class ProfileJointInputDriver(private val dispatch: (MotionEvent) -> Bo
             panInternal(session, screenfuls, durationMs, fling = false, brake = false, awaitNatural = true)
         }, "touch-pans", id)
 
-    /** A fling reversed by a second fling before the first one ends (Phase 7 §4 item 4). */
-    suspend fun flingReverse(session: ProfileCanvasAutomationSession): Map<String, Any?> {
-        val first = panInternal(session, 1f, 96L, fling = true, brake = false, awaitNatural = false)
-        delay(150L)
-        val second = panInternal(session, -1f, 96L, fling = true, brake = false, awaitNatural = true)
-        return combine(listOf(first, second), "touch-fling-reverse", "input-v1:fling-reverse")
-    }
-
     private fun combine(parts: List<Map<String, Any?>>, source: String, id: String): Map<String, Any?> {
         val first = parts.first(); val last = parts.last()
         fun sum(key: String) = parts.sumOf { (it[key] as? Number)?.toDouble() ?: 0.0 }

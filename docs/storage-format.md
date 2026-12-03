@@ -22,8 +22,7 @@ to `false`; the editor exposes a per-task visibility switch while retaining hidd
 
 Task descriptions are interpreted and written as Markdown. Legacy `PLAIN` metadata
 remains readable; migration and subsequent writes normalize the format marker without
-rewriting the description text. Materials retain their existing format contract in
-this phase.
+rewriting the description text. Materials retain their existing format contract.
 
 ## Whole-library backup
 
@@ -44,7 +43,7 @@ description markers normalize to Markdown while text, links and revisions remain
 unchanged. New draft writes include explicit visibility and remain excluded from
 whole-library backups.
 
-UI Phase 4 discovers unfinished drafts by task identity, or by board and optional
+The task UI discovers unfinished drafts by task identity, or by board and optional
 prefilled target for an uncreated task. The additive `prefillTarget` draft field
 keeps note-sidebar creation separate from ordinary board creation; draft schema
 version remains 1. The creation UUID is written before the first Room commit and
@@ -57,8 +56,8 @@ Drafts whose files (including `.bak`/`.new`) were last modified more than seven 
 are deleted by the startup retention cleanup unless an open editor holds them, including
 drafts with unsaved edits. The period is fixed.
 
-Each note's files are captured while the note's lock is held and packed after it is released
-(#141 PR4): files that writers only ever replace by rename or delete (snapshots, the preview, PDF
+Each note's files are captured while the note's lock is held and packed after it is released:
+files that writers only ever replace by rename or delete (snapshots, the preview, PDF
 and image assets) are opened and held, so later writes cannot change what is read; everything else
 (operation logs, markers, `.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied into
 `no_backup/note-freeze/<uuid>/` under the lock. Hard links are not used: Android denies them to
@@ -76,8 +75,7 @@ implemented. Future protocol additions must use new numbered fields/ZIP namespac
 Import appends new identities, reuses compatible named groups/tags without changing
 local metadata, maps completion meaning to local roles, and protects existing global
 configuration. Invalidated references receive missing identities and cannot reconnect
-to local objects by numeric-ID coincidence. See [`tasks-phase7.md`](./tasks-phase7.md)
-for detailed merge rules, validation and release boundaries.
+to local objects by numeric-ID coincidence.
 
 ## Current note directory layout
 
@@ -163,7 +161,7 @@ Current payloads:
 The page-demand format adds:
 
 - `manifest.bin` → stable page IDs, current order, generation, clear epoch, stroke-to-page index,
-  pending operation count, transaction sequence, and (since PR5) the pages never written.
+  pending operation count, transaction sequence, and the pages never written.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `page_transactions/` → committed cross-page stroke operations and crash-recovery metadata.
@@ -180,14 +178,14 @@ truncation, so replay after interruption remains idempotent. A shard that cannot
 skipped; its log and the transaction files stay until the shard is rebuilt.
 
 Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current generation, except
-the pages in the manifest's `unwrittenPageIds` (PR5): pages that never had content of their own,
+the pages in the manifest's `unwrittenPageIds`: pages that never had content of their own,
 such as inserted blank pages and imported PDF pages. Their directory is not read, and files an
 interrupted first write left there are ignored; their strokes in `global/` still count. The first
 write to such a page writes all three files, then its transaction (if any), then a manifest
 without it. A missing file of any other page is damage, not an empty page. `strokes.ops` exists
 only once something was appended. An operation log with a corrupt record refuses appends.
 
-Since PR5, page operations no longer rebuild a generation: inserting, moving and importing PDF
+Page operations do not rebuild a generation: inserting, moving and importing PDF
 pages write only the manifest; deleting a page removes its global strokes by a transaction,
 publishes the manifest, then deletes `pages/<pageId>/`; copying writes the copy's shard files and,
 for global strokes, a transaction, then the manifest. Page directories of pages no longer in the

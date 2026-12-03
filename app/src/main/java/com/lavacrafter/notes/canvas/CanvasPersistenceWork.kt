@@ -3,7 +3,6 @@
 
 package com.lavacrafter.notes.canvas
 
-import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -11,11 +10,7 @@ import kotlinx.coroutines.launch
 
 /** Observe the entire production operation, including suspension before a journal Job exists. */
 internal fun CoroutineScope.launchCanvasPersistenceWork(
-    observeJob: (Job) -> Unit = { job ->
-        if (ProfileCanvasAutomationBridge.enabled) {
-            ProfileCanvasAutomationBridge.observePersistenceJob(job)
-        }
-    },
+    observeJob: (Job) -> Unit = {},
     block: suspend CoroutineScope.() -> Unit,
 ): Job {
     // Register before dispatch, even with an immediate/unconfined scope. The observer only
