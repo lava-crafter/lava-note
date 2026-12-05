@@ -1343,6 +1343,8 @@ class HistoryCanvasView : View {
         com.lavacrafter.notes.performance.MeasurementTrace.section(onDrawTraceSection) { drawLayer(canvas) }
     }
 
+    // Called only from onDraw, inside its trace section, so super.onDraw still runs as part of onDraw.
+    @android.annotation.SuppressLint("WrongCall")
     private fun drawLayer(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
         if (!renderingActive) return
