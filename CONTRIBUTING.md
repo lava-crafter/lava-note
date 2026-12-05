@@ -165,6 +165,7 @@ Current prefixes:
 | Settings | `settings-root` | `settings-action-dark-mode` |
 | Canvas | `canvas-toolbar`, `canvas-surface` | `canvas-action-undo` |
 | Workspace | `workspace-root` | `workspace-tab:<id>`, `workspace-action-collapse-tabs` |
+| Reading | `reading-surface` | `reading-action-exit`, `reading-action-jump-to-page` |
 
 Renaming a tag means updating the tests that use it in the same change.
 

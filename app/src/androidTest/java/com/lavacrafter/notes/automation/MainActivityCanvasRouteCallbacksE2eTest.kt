@@ -7,7 +7,10 @@ import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -68,11 +71,18 @@ class MainActivityCanvasRouteCallbacksE2eTest {
         }
         composeRule.onNodeWithTag("lava-menu-item:reading-mode").performClick()
         val expected = "$ADDED_PAGE_COUNT / $ADDED_PAGE_COUNT"
+        // The reading surface states the page position; the page indicator is hidden with the controls.
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("reading-surface").fetchSemanticsNodes().singleOrNull()
+                ?.config?.getOrNull(SemanticsProperties.StateDescription) == expected
+        }
+        // A centre tap shows the controls once the double tap timeout has passed.
+        composeRule.onNodeWithTag("reading-surface").performTouchInput { click(center) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("reading-action-exit").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals(expected)
-        composeRule.onNodeWithTag("reading-exit").performClick()
+        composeRule.onNodeWithTag("reading-action-exit").performClick()
         fixture.writeStateSnapshot(TestRun.runId, testId, "route-callbacks-reading")
     }
 

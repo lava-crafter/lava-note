@@ -20,8 +20,11 @@
     <string name="canvas_reading_exit">Exit</string>
     <string name="canvas_reading_page_indicator">%1$d / %2$d</string>
     <string name="canvas_reading_fit_page">Fit page</string>
+    <string name="canvas_reading_jump_to_page">Go to page</string>
     <string name="canvas_reading_previous_page">Previous page</string>
     <string name="canvas_reading_next_page">Next page</string>
+    <string name="canvas_reading_show_controls">Show reading controls</string>
+    <string name="canvas_reading_hide_controls">Hide reading controls</string>
     <string name="canvas_reading_screen_on_active">Screen awake after recent activity</string>
     <string name="canvas_reading_screen_on_disabled">Screen-awake option is off</string>
     <string name="canvas_reading_screen_on_power_saver">Screen awake disabled by power saver</string>

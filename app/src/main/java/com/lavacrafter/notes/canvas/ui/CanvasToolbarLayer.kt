@@ -874,7 +874,6 @@ internal fun BoxScope.CanvasMoreMenuLayer(
                     label = stringResource(R.string.canvas_menu_reading),
                     onClick = onEnterReading,
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
-                    modifier = Modifier.automationTag(AutomationTags.readingEnter),
                 ),
                 LavaContextAction(
                     id = "math-workspace",

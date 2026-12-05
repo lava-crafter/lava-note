@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.NotePdfPagePainter
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SelectionMenuAnchor
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.constrainOverlayToViewport
 import com.lavacrafter.notes.selectionMenuOffset
 import com.lavacrafter.notes.canvas.input.EraserRadius
@@ -783,7 +785,8 @@ internal fun BoxScope.CanvasSidebarToggle(
                 },
                 modifier = Modifier
                     .gateCanvasFingerInteraction(activeStylusStroke)
-                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
+                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) }
+                    .automationTag(AutomationTags.canvasActionToggleSidebar),
             ) {
                 Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = null)
             }

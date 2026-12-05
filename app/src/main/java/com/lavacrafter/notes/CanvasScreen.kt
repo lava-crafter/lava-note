@@ -35,8 +35,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -44,6 +57,7 @@ import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -118,7 +132,10 @@ import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.UnreadablePagePlaceholders
+import com.lavacrafter.notes.canvas.ui.ReadingGestureCallbacks
 import com.lavacrafter.notes.canvas.ui.ReadingModeControls
+import com.lavacrafter.notes.canvas.ui.messageRes
+import com.lavacrafter.notes.canvas.ui.readingGestures
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnPolicy
 import com.lavacrafter.notes.canvas.ui.ReadingScreenOnStatus
 import com.lavacrafter.notes.canvas.ui.rememberReadingPowerEnvironment
@@ -181,6 +198,17 @@ import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 
 // Exact values are labels and caches, not interaction: compute them once edits settle.
 private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
+private const val READING_CONTROLS_AUTO_HIDE_MS = 4_000L
+private const val READING_TURN_OUT_MS = 140
+private const val READING_TURN_IN_MS = 220
+private const val READING_MIN_FLING_DP_PER_SECOND = 400
+// The same desk colour the route draws behind pages.
+private val READING_BACKDROP_COLOR = ComposeColor(0xFFE8E8EA)
+private val READING_STATUS_TOASTED = setOf(
+    ReadingScreenOnStatus.DisabledByPowerSaver,
+    ReadingScreenOnStatus.DisabledByLowBattery,
+    ReadingScreenOnStatus.InteractionTimedOut,
+)
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 
@@ -1565,8 +1593,13 @@ internal fun CanvasScreen(
     val drawingSurfaceModifier = Modifier.fillMaxSize()
     val historySurfaceModifier = drawingSurfaceModifier
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
-    var readingControlsVisible by remember(noteId) { mutableStateOf(true) }
-    var readingEdgeDragPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingControlsVisible by remember(noteId) { mutableStateOf(false) }
+    var readingSliderHeld by remember(noteId) { mutableStateOf(false) }
+    // Sideways offset of the reading page while it is dragged or slides during a page turn.
+    // Read only in draw and layer lambdas, so a swipe redraws without recomposing.
+    var readingSwipeOffsetPx by remember(noteId) { mutableFloatStateOf(0f) }
+    var readingPageTurnJob by remember(noteId) { mutableStateOf<Job?>(null) }
+    var readingPendingTurnTarget by remember(noteId) { mutableStateOf<Int?>(null) }
     var readingInteractionGeneration by remember(noteId) { mutableLongStateOf(0L) }
     var readingInteractionTimedOut by remember(noteId) { mutableStateOf(false) }
     var readingEntryViewport by remember(noteId) { mutableStateOf(initialReadingEntryViewport) }
@@ -1610,6 +1643,11 @@ internal fun CanvasScreen(
                 screenOriginDocumentY = preciseScreenOriginDocumentY,
             ).also(onReadingEntryViewportChanged)
         } else if (!enabled && readingMode) {
+            readingPageTurnJob?.cancel()
+            readingPageTurnJob = null
+            readingPendingTurnTarget = null
+            readingSwipeOffsetPx = 0f
+            readingControlsVisible = false
             finishReadingViewportInteraction()
             readingEntryViewport?.let { applyProgrammaticViewport(it, "reading_restore_programmatic_stop") }
             readingEntryViewport = null
@@ -1629,9 +1667,29 @@ internal fun CanvasScreen(
         }
     }
     BackHandler(enabled = readingMode) { setReadingMode(false) }
+    // Accessibility users who asked for more time to act get it before the controls go.
+    val readingControlsAutoHideMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        READING_CONTROLS_AUTO_HIDE_MS,
+        containsIcons = true,
+        containsText = true,
+        containsControls = true,
+    ) ?: READING_CONTROLS_AUTO_HIDE_MS
+    LaunchedEffect(readingMode, readingControlsVisible, readingInteractionGeneration, readingSliderHeld, readingControlsAutoHideMs) {
+        if (readingMode && readingControlsVisible && !readingSliderHeld) {
+            delay(readingControlsAutoHideMs)
+            readingControlsVisible = false
+        }
+    }
+    // The status line lives in the hidden controls; a change that ends keep-screen-on is told once.
+    val readingScreenOnMessage = stringResource(readingScreenOnStatus.messageRes())
+    LaunchedEffect(readingMode, readingScreenOnStatus) {
+        if (readingMode && !readingControlsVisible && readingScreenOnStatus in READING_STATUS_TOASTED) {
+            Toast.makeText(context, readingScreenOnMessage, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     com.lavacrafter.notes.performance.MeasurementTrace.end()
-    CanvasRoute(modifier = Modifier.fillMaxSize().background(ComposeColor(0xFFE8E8EA))) {
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(READING_BACKDROP_COLOR)) {
         com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-route-body")
         // This content must not read the viewport position while composing: a read here
         // recomposes all of it on every frame of a pan or fling. Values that follow the viewport are derived states,
@@ -1701,6 +1759,57 @@ internal fun CanvasScreen(
                     screenOriginDocumentY = viewport.originY,
                 ), "reading_fit_programmatic_stop",
             )
+        }
+
+        // A page turn slides the page out sideways, shows the next one, and slides that in from the other side.
+        fun completeReadingPageTurn() {
+            readingPageTurnJob?.cancel()
+            readingPageTurnJob = null
+            readingPendingTurnTarget?.let { showReadingPage(it) }
+            readingPendingTurnTarget = null
+            readingSwipeOffsetPx = 0f
+        }
+
+        fun springBackReadingPage() {
+            readingPageTurnJob?.cancel()
+            if (readingSwipeOffsetPx == 0f) return
+            readingPageTurnJob = scope.launch {
+                animate(
+                    initialValue = readingSwipeOffsetPx,
+                    targetValue = 0f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                ) { value, _ -> readingSwipeOffsetPx = value }
+            }
+        }
+
+        fun turnReadingPage(delta: Int) {
+            val target = readingPageIndex + delta
+            if (delta == 0 || target !in 0 until pageCount) {
+                springBackReadingPage()
+                return
+            }
+            readingPageTurnJob?.cancel()
+            readingPendingTurnTarget = target
+            val width = maxWidth
+            readingPageTurnJob = scope.launch {
+                animate(
+                    initialValue = readingSwipeOffsetPx,
+                    targetValue = -delta * width,
+                    animationSpec = tween(READING_TURN_OUT_MS, easing = FastOutLinearInEasing),
+                ) { value, _ -> readingSwipeOffsetPx = value }
+                showReadingPage(target)
+                readingPendingTurnTarget = null
+                readingSwipeOffsetPx = delta * width
+                animate(
+                    initialValue = readingSwipeOffsetPx,
+                    targetValue = 0f,
+                    animationSpec = tween(READING_TURN_IN_MS, easing = LinearOutSlowInEasing),
+                ) { value, _ -> readingSwipeOffsetPx = value }
+            }
+        }
+
+        fun showReadingBoundaryToast(target: Int) {
+            Toast.makeText(context, if (target < 0) firstPageMessage else lastPageMessage, Toast.LENGTH_SHORT).show()
         }
 
         val profileInputSnapshotProvider = remember(noteId) { java.util.concurrent.atomic.AtomicReference<((Boolean) -> Map<String, Any?>)?>(null) }
@@ -2587,7 +2696,9 @@ internal fun CanvasScreen(
                 sidebarToggleBoundsPx = sidebarToggleBounds,
             )
             CanvasSurfaceLayer(
-                modifier = drawingSurfaceModifier.automationTag(AutomationTags.canvasSurface),
+                modifier = drawingSurfaceModifier
+                    .graphicsLayer { translationX = readingSwipeOffsetPx }
+                    .automationTag(AutomationTags.canvasSurface),
                 contentState = surfaceLayerState.content,
                 mathState = surfaceLayerState.math,
                 renderState = surfaceLayerState.render,
@@ -3027,6 +3138,8 @@ internal fun CanvasScreen(
                 failedPageIds = documentState.failedPageIds,
                 pageLayout = pageLayout,
                 viewportTransform = viewportTransform,
+                // Slides with the reading page during a swipe or page turn, like the surface.
+                offsetXPx = { readingSwipeOffsetPx },
             )
             CanvasOverlayLayer(
                 state = CanvasRouteLayerStateFactory.overlay(
@@ -3316,10 +3429,125 @@ internal fun CanvasScreen(
                 onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             )
             if (readingMode) {
+                val readingMinFlingVelocity = with(density) { READING_MIN_FLING_DP_PER_SECOND.dp.toPx() }
+                val readingGestureCallbacks = object : ReadingGestureCallbacks {
+                    override fun onInteraction() {
+                        recordReadingInteraction()
+                        completeReadingPageTurn()
+                    }
+
+                    override fun onTransform(centroid: Offset, pan: Offset, zoom: Float): Float {
+                        if (!readingTransformContactActive) {
+                            readingTransformContactActive = true
+                            beginViewportTouchInteraction()
+                        }
+                        val layout = pageLayout ?: return 0f
+                        val spec = layout.pageSpec(readingPageIndex) ?: return 0f
+                        val rect = layout.pageRect(spec)
+                        val transform = ReadingViewportPolicy.transform(
+                            pageId = spec.pageId,
+                            bounds = ReadingPageBounds(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble()),
+                            currentScale = currentCanvasScale(),
+                            currentOriginX = preciseScreenOriginDocumentX,
+                            currentOriginY = preciseScreenOriginDocumentY,
+                            viewportWidthPx = maxWidth,
+                            viewportHeightPx = maxHeight,
+                            centroidX = centroid.x,
+                            centroidY = centroid.y,
+                            panX = pan.x,
+                            panY = pan.y,
+                            zoomFactor = zoom,
+                        )
+                        val viewport = transform.viewport
+                        val moved = viewport.scale != currentCanvasScale() ||
+                            viewport.originX != preciseScreenOriginDocumentX ||
+                            viewport.originY != preciseScreenOriginDocumentY
+                        if (moved) {
+                            readingViewports[spec.pageId] = viewport
+                            onReadingViewportChanged(viewport)
+                            canvasUiState.updateViewport(PreciseViewportPosition(viewport.scale, viewport.originX, viewport.originY))
+                        }
+                        return transform.unconsumedPanX
+                    }
+
+                    override fun onSwipe(rawOffsetPx: Float) {
+                        readingSwipeOffsetPx = ReadingViewportPolicy.swipeOffset(
+                            rawOffsetPx = rawOffsetPx,
+                            hasPrevious = readingPageIndex > 0,
+                            hasNext = readingPageIndex + 1 < pageCount,
+                        )
+                    }
+
+                    override fun onSwipeEnd(rawOffsetPx: Float, velocityPxPerSecond: Float) {
+                        turnReadingPage(
+                            ReadingViewportPolicy.swipePageDelta(
+                                offsetPx = rawOffsetPx,
+                                velocityPxPerSecond = velocityPxPerSecond,
+                                viewportWidthPx = maxWidth,
+                                minFlingVelocityPxPerSecond = readingMinFlingVelocity,
+                                hasPrevious = readingPageIndex > 0,
+                                hasNext = readingPageIndex + 1 < pageCount,
+                            )
+                        )
+                    }
+
+                    override fun onSwipeCancel() = springBackReadingPage()
+
+                    override fun onSideTap(zone: Int) {
+                        val target = readingPageIndex + zone
+                        if (target in 0 until pageCount) turnReadingPage(zone) else showReadingBoundaryToast(target)
+                    }
+
+                    override fun onCenterTap() {
+                        readingControlsVisible = !readingControlsVisible
+                    }
+
+                    override fun onCenterDoubleTap() {
+                        showReadingPage(readingPageIndex, forceFit = true)
+                    }
+                }
+                val currentReadingGestureCallbacks = rememberUpdatedState(readingGestureCallbacks)
+                val readingPagePosition = stringResource(R.string.canvas_reading_page_indicator, readingPageIndex + 1, pageCount)
+                val readingControlsToggleLabel = stringResource(
+                    if (readingControlsVisible) R.string.canvas_reading_hide_controls else R.string.canvas_reading_show_controls,
+                )
+                val readingPreviousPageLabel = stringResource(R.string.canvas_reading_previous_page)
+                val readingNextPageLabel = stringResource(R.string.canvas_reading_next_page)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .automationTag(AutomationTags.readingSurface)
+                        // The page indicator is hidden with the controls; the surface always tells the position.
+                        // Taps and swipes are not discoverable to accessibility services, so the surface also
+                        // offers the controls toggle and the page turns as semantics actions.
+                        .semantics {
+                            stateDescription = readingPagePosition
+                            onClick(label = readingControlsToggleLabel) {
+                                readingGestureCallbacks.onInteraction()
+                                readingGestureCallbacks.onCenterTap()
+                                true
+                            }
+                            customActions = buildList {
+                                if (readingPageIndex > 0) {
+                                    add(
+                                        CustomAccessibilityAction(readingPreviousPageLabel) {
+                                            readingGestureCallbacks.onInteraction()
+                                            readingGestureCallbacks.onSideTap(-1)
+                                            true
+                                        },
+                                    )
+                                }
+                                if (readingPageIndex + 1 < pageCount) {
+                                    add(
+                                        CustomAccessibilityAction(readingNextPageLabel) {
+                                            readingGestureCallbacks.onInteraction()
+                                            readingGestureCallbacks.onSideTap(1)
+                                            true
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         .pointerInput(noteId) {
                             try {
                                 awaitEachGesture {
@@ -3333,80 +3561,30 @@ internal fun CanvasScreen(
                                 finishReadingViewportInteraction()
                             }
                         }
-                        .pointerInput(readingPageIndex, pageCount, pageLayout?.renderSignature) {
-                            detectTransformGestures { centroid, pan, zoom, _ ->
-                                if (!readingTransformContactActive) {
-                                    readingTransformContactActive = true
-                                    beginViewportTouchInteraction()
-                                }
-                                recordReadingInteraction()
-                                val layout = pageLayout ?: return@detectTransformGestures
-                                val spec = layout.pageSpec(readingPageIndex) ?: return@detectTransformGestures
-                                val rect = layout.pageRect(spec)
-                                val transform = ReadingViewportPolicy.transform(
-                                    pageId = spec.pageId,
-                                    bounds = ReadingPageBounds(rect.left.toDouble(), rect.top.toDouble(), rect.right.toDouble(), rect.bottom.toDouble()),
-                                    currentScale = currentCanvasScale(),
-                                    currentOriginX = preciseScreenOriginDocumentX,
-                                    currentOriginY = preciseScreenOriginDocumentY,
-                                    viewportWidthPx = maxWidth,
-                                    viewportHeightPx = maxHeight,
-                                    centroidX = centroid.x,
-                                    centroidY = centroid.y,
-                                    panX = pan.x,
-                                    panY = pan.y,
-                                    zoomFactor = zoom,
-                                )
-                                val edgeDrag = ReadingViewportPolicy.accumulateEdgeDrag(
-                                    accumulatedPx = readingEdgeDragPx,
-                                    currentOriginX = preciseScreenOriginDocumentX,
-                                    minOriginX = transform.minOriginX,
-                                    maxOriginX = transform.maxOriginX,
-                                    panX = pan.x,
-                                    zoomFactor = zoom,
-                                    thresholdPx = with(density) { 72.dp.toPx() },
-                                )
-                                readingEdgeDragPx = edgeDrag.accumulatedPx
-                                if (edgeDrag.pageDelta != 0) {
-                                    val next = readingPageIndex + edgeDrag.pageDelta
-                                    if (next in 0 until pageCount) showReadingPage(next)
-                                    else Toast.makeText(
-                                        context,
-                                        if (next < 0) firstPageMessage else lastPageMessage,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    return@detectTransformGestures
-                                }
-                                val viewport = transform.viewport
-                                readingViewports[spec.pageId] = viewport
-                                onReadingViewportChanged(viewport)
-                                canvasUiState.updateViewport(PreciseViewportPosition(viewport.scale, viewport.originX, viewport.originY))
-                            }
-                        }
-                        .pointerInput(readingPageIndex, pageCount) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    recordReadingInteraction()
-                                    readingControlsVisible = !readingControlsVisible
-                                },
-                                onDoubleTap = {
-                                    recordReadingInteraction()
-                                    showReadingPage(readingPageIndex, forceFit = true)
-                                },
-                                onTap = { position ->
-                                    recordReadingInteraction()
-                                    val next = if (position.x < size.width / 2f) readingPageIndex - 1 else readingPageIndex + 1
-                                    if (next !in 0 until pageCount) {
-                                        Toast.makeText(
-                                            context,
-                                            if (next < 0) firstPageMessage else lastPageMessage,
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } else showReadingPage(next)
-                                },
-                            )
-                        },
+                        .readingGestures(noteId) { currentReadingGestureCallbacks.value },
                 ) {
+                    // Covers everything but the reading page, so the pages above and below stay out of view.
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val layout = pageLayout
+                        val spec = layout?.pageSpec(readingPageIndex)
+                        if (layout == null || spec == null) {
+                            drawRect(READING_BACKDROP_COLOR)
+                            return@Canvas
+                        }
+                        val scale = routeViewportState.scale.toDouble()
+                        val left = ((layout.pageLeft(spec).toDouble() - routeViewportState.preciseScreenOriginDocumentX) * scale)
+                            .toFloat() + readingSwipeOffsetPx
+                        val top = ((spec.topPx.toDouble() - routeViewportState.preciseScreenOriginDocumentY) * scale).toFloat()
+                        clipRect(
+                            left = left,
+                            top = top,
+                            right = left + (spec.widthPx * scale).toFloat(),
+                            bottom = top + (spec.heightPx * scale).toFloat(),
+                            clipOp = ClipOp.Difference,
+                        ) {
+                            drawRect(READING_BACKDROP_COLOR)
+                        }
+                    }
                     ReadingModeControls(
                         visible = readingControlsVisible,
                         pageIndex = readingPageIndex,
@@ -3416,18 +3594,17 @@ internal fun CanvasScreen(
                             recordReadingInteraction()
                             setReadingMode(false)
                         },
-                        onPrevious = {
-                            recordReadingInteraction()
-                            if (readingPageIndex > 0) showReadingPage(readingPageIndex - 1)
-                        },
-                        onNext = {
-                            recordReadingInteraction()
-                            if (readingPageIndex + 1 < pageCount) showReadingPage(readingPageIndex + 1)
-                        },
                         onFit = {
                             recordReadingInteraction()
                             showReadingPage(readingPageIndex, forceFit = true)
                         },
+                        onJumpToPage = { index ->
+                            recordReadingInteraction()
+                            completeReadingPageTurn()
+                            showReadingPage(index)
+                        },
+                        onInteraction = ::recordReadingInteraction,
+                        onSliderHeldChanged = { readingSliderHeld = it },
                     )
                 }
             }
@@ -3458,7 +3635,7 @@ internal fun CanvasScreen(
                     readingPageIndex = currentPageIndex
                     pendingReadingFit = true
                     setReadingMode(true)
-                    readingControlsVisible = true
+                    readingControlsVisible = false
                 },
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,

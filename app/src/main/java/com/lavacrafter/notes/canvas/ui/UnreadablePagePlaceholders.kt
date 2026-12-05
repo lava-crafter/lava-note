@@ -38,6 +38,7 @@ internal fun BoxScope.UnreadablePagePlaceholders(
     failedPageIds: Set<Long>,
     pageLayout: PageLayout?,
     viewportTransform: CanvasViewportTransform,
+    offsetXPx: () -> Float = { 0f },
 ) {
     if (failedPageIds.isEmpty() || pageLayout == null) return
     val density = LocalDensity.current
@@ -54,7 +55,7 @@ internal fun BoxScope.UnreadablePagePlaceholders(
         if (width < 1f || height < 1f) return@forEach
         Box(
             modifier = Modifier
-                .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                .offset { IntOffset((left + offsetXPx()).roundToInt(), top.roundToInt()) }
                 .size(with(density) { width.toDp() }, with(density) { height.toDp() })
                 .background(colors.surfaceVariant)
                 .border(1.dp, colors.error),
