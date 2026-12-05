@@ -34,6 +34,8 @@ class NoteContentRepository internal constructor(
     private val strokeManager: StrokeManager,
     /** Null reads PDFs with Pdfium, which is device-only; host tests pass their own. */
     pdfSourceInspector: PdfSourceInspector?,
+    /** The page store's largest commit record; host tests lower it to reach the rebuild a larger one takes. */
+    maxPageCommitBytes: Int = OperationLog.MAX_RECORD_BYTES,
     /** Null draws previews with the real painter; host tests pass their own. */
     previewGeneratorFactory: ((NoteContentFileStore) -> NotePreviewGenerator)? = null,
 ) : DocumentSource, NoteFileSnapshots {
@@ -64,7 +66,7 @@ class NoteContentRepository internal constructor(
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
     private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
     private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
-    private val branchPageStore = BranchPageStore(fileStore, strokeManager, proto, quarantine = quarantine)
+    private val branchPageStore = BranchPageStore(fileStore, strokeManager, proto, quarantine = quarantine, maxCommitBytes = maxPageCommitBytes)
     private val branchContentMutationCoordinator = BranchContentMutationCoordinator(
         branchPageContentStore, strokeBranchStore, imageBranchStore, branchMathEmbedStore, quarantine,
     )
@@ -1406,6 +1408,8 @@ class NoteContentRepository internal constructor(
         mirrored.forEach { branchId ->
             try {
                 branchPageStore.appendMutations(noteId, branchId, byBranch.getValue(branchId))
+            } catch (tooLarge: PageStoreCommitTooLargeException) {
+                rebuildPageStoreForLargeChangeLocked(noteId, branchId, tooLarge)
             } catch (failure: StorageCorruptionException) {
                 // The legacy log already has this batch, so a rebuild from it includes the batch.
                 if (!isPageStoreFile(noteId, branchId, failure.file)) throw failure
@@ -1432,14 +1436,29 @@ class NoteContentRepository internal constructor(
         return block()
     }
 
-    /** An incremental mirror write that meets a damaged page store replaces it from the legacy files. */
+    /**
+     * An incremental mirror write that meets a damaged page store, or a change too large for one
+     * commit record, replaces the store from the legacy files.
+     */
     private inline fun mirrorOrRebuildLocked(noteId: Long, branchId: String, mirror: () -> Unit) {
         try {
             mirror()
+        } catch (tooLarge: PageStoreCommitTooLargeException) {
+            rebuildPageStoreForLargeChangeLocked(noteId, branchId, tooLarge)
         } catch (failure: StorageCorruptionException) {
             if (!isPageStoreFile(noteId, branchId, failure.file)) throw failure
             rebuildPageStoreFromLegacyLocked(noteId, branchId, failure)
         }
+    }
+
+    /**
+     * The page store wrote nothing of a change whose commit record would not fit; the legacy files
+     * already hold it, and a new generation built from them needs no commit. Nothing is damaged,
+     * so nothing goes to quarantine.
+     */
+    private fun rebuildPageStoreForLargeChangeLocked(noteId: Long, branchId: String, tooLarge: PageStoreCommitTooLargeException) {
+        android.util.Log.w(TAG, "Rebuilding page store from legacy for a large change: ${tooLarge.message}")
+        syncPageStoreFromLegacyLocked(noteId, branchId)
     }
 
     private fun tryRebuildPageStoreFromLegacyLocked(noteId: Long, branchId: String, damage: StorageCorruptionException): Boolean =

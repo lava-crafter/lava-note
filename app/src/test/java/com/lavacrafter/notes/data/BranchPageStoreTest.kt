@@ -177,6 +177,26 @@ class BranchPageStoreTest {
         assertTrue(BranchPageStore(fileStore, strokeManager, ProtoBuf).readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
     }
 
+    /** Each index update costs about 15 bytes here, so 150 000 of them exceed the 2 MiB record limit. */
+    @Test
+    fun `a batch too large for one commit record writes nothing`() {
+        val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val before = store.readManifest(noteId, branchId)
+        val batch = (0 until 150_000).map { BranchNoteMutation(branchId, OpType.ADD, testStroke(1_000_000_000 + it, page)) }
+
+        try {
+            store.appendMutations(noteId, branchId, batch)
+            throw AssertionError("expected the batch to be refused")
+        } catch (_: PageStoreCommitTooLargeException) {
+        }
+
+        val pageLog = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), page.pageId.toString()), "g${before.storageGeneration}"), "strokes.ops")
+        assertFalse("the page log took ${pageLog.length()} bytes of records nothing commits", pageLog.exists() && pageLog.length() > 0L)
+        assertEquals(before, BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branchId))
+    }
+
     @Test(expected = IOException::class)
     fun `manifest recovery still rejects corrupt unpublished transactions`() {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)

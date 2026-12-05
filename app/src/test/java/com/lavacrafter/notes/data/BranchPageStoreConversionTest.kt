@@ -172,6 +172,31 @@ class BranchPageStoreConversionTest {
         assertFalse(transactionsDir.exists())
     }
 
+    /**
+     * A newer build committed sequences 1..4 to `commit.log`; an older build, which knows no
+     * `commit.log`, then refused the version 2 manifest, rebuilt, and numbered its transaction files
+     * from 1 again with new nonces. Upgrading again must not take the leftover commits for these.
+     */
+    @Test
+    fun `a commit log left from before a downgrade is not trusted`() {
+        val newer = 73L
+        val store = store()
+        store.replaceFromLegacy(newer, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        (70..73).forEach { id ->
+            store.appendMutations(newer, branchId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(id))))
+        }
+        val leftover = fileStore.branchPageCommitLogFile(newer, branchId).readBytes()
+        writeOldBranch()
+        commitLog.writeBytes(leftover)
+
+        val manifest = store().readManifest(noteId, branchId)
+
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertEquals(3L, manifest.lastAppliedTransactionSequence)
+        assertEquals(4L, manifest.nextTransactionSequence)
+        assertEquals(mapOf(1 to 101L, 2 to 101L, 3 to 101L, 5 to 101L), manifest.strokePageIndex)
+    }
+
     @Test
     fun `the asset scan gives up on an unconverted branch with an unapplied commit`() {
         writeOldBranch()

@@ -46,8 +46,8 @@ import java.nio.file.StandardOpenOption
  *
  * **Appending** truncates the torn tail, writes the batch and fsyncs once, so the truncation and the
  * batch become durable together, before the caller publishes anything that refers to them. An append
- * to an empty log also fsyncs its directory (and any directory it had to create): the log may have
- * just been created, and its directory entry must not be lost once the batch is acknowledged. Every
+ * to a log with no record yet also fsyncs its directory (and any directory it had to create): the log
+ * may have just been created, and its directory entry must not be lost once the batch is acknowledged. Every
  * record is checked against [MAX_RECORD_BYTES] (the reader's limit) and must not be empty (a zero
  * size marks an unwritten header) before it is written. A failure before the torn tail is cut leaves
  * the file as it was; a failure after it truncates back to where the batch started. A corrupt log
@@ -118,7 +118,7 @@ internal class OperationLog<T>(
     /**
      * Appends [records] durably. Returns the bytes written; reported to [StorageWriteProbe] as one
      * APPEND with one fsync, two more when a dropped tail had to be copied aside first (the copy and
-     * its directory), and one more per directory entry an append to an empty log makes durable
+     * its directory), and one more per directory entry an append to a log with no record yet makes durable
      * (the log's, and one per directory created for it). [droppedTailDirectory] gives the directory
      * for that copy, created only when there is one; by default it is the log's own directory.
      */
@@ -154,10 +154,11 @@ internal class OperationLog<T>(
                 // Unlike a snapshot install, nothing else makes these bytes durable: a failed
                 // fsync means the batch was not acknowledged.
                 raf.fd.sync()
-                // An empty log may be one just created (here or by [reset]); ext4 and f2fs persist a new
+                // A log with no record yet may be one just created (here, by [reset], or by an append
+                // killed before its fsync, which left only a torn header); ext4 and f2fs persist a new
                 // entry with the file's fsync in practice, POSIX does not promise it. The caller's
                 // commit may be the only thing that refers to these records.
-                if (length == 0L) fsyncs += syncNewEntries(file, createdDirectories)
+                if (start == 0L) fsyncs += syncNewEntries(file, createdDirectories)
             } catch (failure: Throwable) {
                 forget(file)
                 if (changed) {

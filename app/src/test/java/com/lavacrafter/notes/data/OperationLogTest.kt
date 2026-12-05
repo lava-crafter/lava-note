@@ -473,6 +473,18 @@ class OperationLogTest {
         assertEquals(listOf(dir.absoluteFile), synced)
     }
 
+    /** An append killed before its fsync can leave a new log holding only a torn header. */
+    @Test
+    fun appendOverATornFirstRecordSyncsItsDirectory() {
+        appendRaw(byteArrayOf(0, 0))
+        val synced = mutableListOf<File>()
+
+        newLog(syncDirectory = { synced += it }).append(file, listOf(op(1)))
+
+        assertTrue("synced $synced", dir.absoluteFile in synced)
+        assertEquals(listOf(listOf(1)), ids(newLog()))
+    }
+
     @Test
     fun aFailedDirectorySyncLeavesTheNewLogEmpty() {
         assertThrows(IOException::class.java) {

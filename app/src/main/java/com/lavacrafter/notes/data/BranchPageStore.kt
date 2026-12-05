@@ -162,6 +162,13 @@ private data class PageStoreCommit(
     val pageIds: List<Long> = emptyList(),
 )
 
+/**
+ * A transaction whose commit record (its index updates, mostly) would be larger than the commit
+ * log can hold; nothing of it was written. A new generation needs no commit record, so the caller
+ * rebuilds the page store from the legacy files, which already hold the change.
+ */
+internal class PageStoreCommitTooLargeException(message: String) : IOException(message)
+
 /** What [BranchPageStore.compact] could not fold; their logs and the commit log are kept. */
 internal data class PageStoreCompaction(val skipped: List<StorageCorruptionException>)
 
@@ -188,6 +195,8 @@ internal class BranchPageStore(
     private val quarantine: NoteQuarantine? = null,
     /** Revision for a rebuild whose previous manifest is unreadable; must exceed any revision written before. */
     private val unknownRevisionFloor: () -> Long = System::currentTimeMillis,
+    /** Largest commit record a transaction may have; the commit log reads none larger. */
+    private val maxCommitBytes: Int = OperationLog.MAX_RECORD_BYTES,
 ) {
     private companion object {
         const val TAG = "BranchPageStore"
@@ -200,6 +209,7 @@ internal class BranchPageStore(
          */
         const val MANIFEST_VERSION = 2
         val READABLE_MANIFEST_VERSIONS = setOf(1, MANIFEST_VERSION)
+        const val COMMIT_LOG_CACHE_LIMIT = 64
     }
 
     /** `commit.log` as last read or written, by path; reused while its length and mtime are unchanged. */
@@ -208,7 +218,12 @@ internal class BranchPageStore(
         val highestSequence: Long get() = commits.maxOfOrNull(PageStoreCommit::sequence) ?: 0L
     }
 
-    private val commitLogs = java.util.concurrent.ConcurrentHashMap<String, CommitLogState>()
+    /** The most recently used branches only: each entry holds every commit since the last compaction. */
+    private val commitLogs: MutableMap<String, CommitLogState> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, CommitLogState>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CommitLogState>?) = size > COMMIT_LOG_CACHE_LIMIT
+        },
+    )
 
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
     /**
@@ -224,7 +239,7 @@ internal class BranchPageStore(
     )
     private val commitLog = OperationLog(
         name = "page commit",
-        encode = { commit: PageStoreCommit -> proto.encodeToByteArray(PageStoreCommit.serializer(), commit) },
+        encode = { commit: PageStoreCommit -> encodeCommit(commit) },
         decode = { bytes -> proto.decodeFromByteArray(PageStoreCommit.serializer(), bytes) },
     )
 
@@ -264,6 +279,11 @@ internal class BranchPageStore(
     ): PageStoreManifestSnapshot {
         val directory = fileStore.branchPageTransactionsDir(noteId, branchId)
         val committed = readTransactionFiles(directory).filter(PageStoreTransaction::committed).sortedBy(PageStoreTransaction::sequence)
+        // A version 1 manifest has no commit in `commit.log`: this conversion appends only after
+        // writing version 2. One there is left from before a downgrade, by a build that knows no
+        // `commit.log` and numbered its transactions from 1 again; its sequences and nonces name
+        // other records, and readManifest would apply its later commits.
+        if (stored.version < MANIFEST_VERSION) resetCommitLog(noteId, branchId)
         var manifest = stored
         committed.filter { it.sequence > manifest.lastAppliedTransactionSequence }.forEach { transaction ->
             repairTransactionLogs(noteId, branchId, manifest.storageGeneration, transaction)
@@ -617,11 +637,12 @@ internal class BranchPageStore(
             }
         }
 
-        // First content of an unwritten page: its shard files go first, the transaction that makes
-        // it written (applyTransaction) after them.
-        records.mapTo(linkedSetOf(), RoutedPageOperation::pageId).filter { it in manifest.unwrittenPageIds }
-            .forEach { pageId -> materializePage(noteId, branchId, manifest, pageId) }
-        val committed = commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, mutations.size)
+        val committed = commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, mutations.size) {
+            // First content of an unwritten page: its shard files go first, the transaction that
+            // makes it written (applyTransaction) after them.
+            records.mapTo(linkedSetOf(), RoutedPageOperation::pageId).filter { it in manifest.unwrittenPageIds }
+                .forEach { pageId -> materializePage(noteId, branchId, manifest, pageId) }
+        }
         writeManifest(noteId, branchId, applyTransaction(manifest, committed))
     }
 
@@ -629,6 +650,8 @@ internal class BranchPageStore(
      * Logs and commits one transaction; the caller publishes it with a manifest write. Each page
      * log is durable (and, when new, its directory entry) before the commit is appended: the
      * commit is the only thing that makes its records count, and nothing else holds a copy of them.
+     * A commit record over [maxCommitBytes] throws [PageStoreCommitTooLargeException] before
+     * anything is written, [beforeLogs] included.
      */
     private fun commitTransaction(
         noteId: Long,
@@ -640,11 +663,9 @@ internal class BranchPageStore(
         records: List<RoutedPageOperation>,
         updates: Map<Int, Long?>,
         pendingOperationDelta: Int,
+        beforeLogs: () -> Unit = {},
     ): PageStoreCommit {
         val byPage = records.groupBy(RoutedPageOperation::pageId)
-        byPage.forEach { (pageId, routed) ->
-            appendRecords(noteId, operationFile(noteId, branchId, manifest.storageGeneration, pageId), routed.map(RoutedPageOperation::record))
-        }
         val commit = PageStoreCommit(
             sequence = sequence,
             nonce = nonce,
@@ -653,6 +674,17 @@ internal class BranchPageStore(
             pendingOperationDelta = pendingOperationDelta,
             pageIds = byPage.keys.toList(),
         )
+        // Otherwise the page logs would take records that the commit log then refuses to commit.
+        val commitBytes = encodeCommit(commit).size
+        if (commitBytes > maxCommitBytes) {
+            throw PageStoreCommitTooLargeException(
+                "page commit of ${updates.size} index updates is $commitBytes bytes, over $maxCommitBytes noteId=$noteId branchId=$branchId",
+            )
+        }
+        beforeLogs()
+        byPage.forEach { (pageId, routed) ->
+            appendRecords(noteId, operationFile(noteId, branchId, manifest.storageGeneration, pageId), routed.map(RoutedPageOperation::record))
+        }
         appendCommits(noteId, branchId, listOf(commit))
         afterTransactionCommitted?.invoke()
         return commit
@@ -1039,6 +1071,8 @@ internal class BranchPageStore(
         pendingOperationDelta = pendingOperationDelta,
         pageIds = records.map(RoutedPageOperation::pageId).distinct(),
     )
+
+    private fun encodeCommit(commit: PageStoreCommit): ByteArray = proto.encodeToByteArray(PageStoreCommit.serializer(), commit)
 
     /** Commits the manifest has not applied, in order: at most one, after a crash before its manifest write. */
     private fun commitsAfter(noteId: Long, branchId: String, sequence: Long): List<PageStoreCommit> =
