@@ -156,6 +156,8 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest",
     "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
     "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
+    # Its two halves must run in separate processes: the storage-smoke suite does that.
+    "com.lavacrafter.notes.automation.StorageSmokeRestartTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -2935,6 +2937,57 @@ def run_cold_start_suite(
     )
 
 
+STORAGE_SMOKE_CLASS = "com.lavacrafter.notes.automation.StorageSmokeRestartTest"
+
+
+def run_storage_upgrade_suite(
+    adb: str,
+    serial: str,
+    run_id: str,
+    artifacts: Path,
+    from_app_apk: Path,
+    from_test_apk: Path,
+) -> bool:
+    """The storage smoke notes written by an older debug build, then read by this one.
+
+    The older build's app and test APKs are installed over the current ones (data was just
+    cleared), its StorageSmokeRestartTest#prepare writes the notes, the process is stopped, and the
+    current APKs are installed again with the data kept; this build's assertAfterRestart checks
+    both notes in a new process.
+    """
+    record = {
+        "fromAppApk": str(from_app_apk), "fromAppSha256": _file_sha256(from_app_apk),
+        "fromTestApk": str(from_test_apk), "fromTestSha256": _file_sha256(from_test_apk),
+        "toAppSha256": _file_sha256(APP_APK), "toTestSha256": _file_sha256(TEST_APK),
+        "prepareSuccess": False, "upgradeInstalled": False, "assertSuccess": False,
+    }
+
+    def save() -> None:
+        (artifacts / "storage-upgrade.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    save()
+    for apk in (from_app_apk, from_test_apk):
+        # -d: the older build may carry a lower versionCode; only debug builds are installed here.
+        result = command(adb, serial, "install", "-r", "-d", "-t", str(apk), check=False)
+        if result.returncode != 0 or "Success" not in result.stdout:
+            raise RuntimeError(f"Failed to install {apk}:\n{result.stdout}{result.stderr}")
+    record["prepareSuccess"] = run_instrumentation(
+        adb, serial, run_id, f"{STORAGE_SMOKE_CLASS}#prepare", artifacts / "upgrade-prepare.txt",
+    )
+    save()
+    if not record["prepareSuccess"]:
+        return False
+    command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+    install_debug_apks(adb, serial)
+    record["upgradeInstalled"] = True
+    save()
+    record["assertSuccess"] = run_instrumentation(
+        adb, serial, run_id, f"{STORAGE_SMOKE_CLASS}#assertAfterRestart", artifacts / "instrumentation.txt",
+    )
+    save()
+    return bool(record["assertSuccess"])
+
+
 def run_task_draft_recovery_suite(adb: str, serial: str, run_id: str, artifacts: Path) -> bool:
     test_class = "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest"
     prepare_name = "prepareDraftBeforeHostTerminatesProcess"
@@ -3157,11 +3210,19 @@ def parse_args() -> argparse.Namespace:
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     parser.add_argument("--timeout-minutes", type=float,
                         help="stop an instrumentation run after this many minutes and record it as failed")
+    parser.add_argument("--upgrade-from-app-apk",
+                        help="storage-upgrade: the older debug app APK that writes the notes")
+    parser.add_argument("--upgrade-from-test-apk",
+                        help="storage-upgrade: the older debug test APK built with it")
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
     if args.timeout_minutes is not None and args.timeout_minutes <= 0:
         parser.error("--timeout-minutes must be positive")
+    if args.suite == "storage-upgrade":
+        for option, value in (("--upgrade-from-app-apk", args.upgrade_from_app_apk), ("--upgrade-from-test-apk", args.upgrade_from_test_apk)):
+            if not value or not Path(value).is_file():
+                parser.error(f"storage-upgrade needs {option} naming an existing APK")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3292,6 +3353,11 @@ def main() -> int:
                 "com.lavacrafter.notes.automation.MainActivityTrashWorkspaceE2eTest",
                 "trashAssert",
             ),
+            "storage-smoke": (
+                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#prepare",
+                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#assertAfterRestart",
+                "storageSmokeAssert",
+            ),
         }
         passed = (
             run_profile_workload(
@@ -3306,6 +3372,11 @@ def main() -> int:
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)
             if args.suite == "task-draft-recovery" and not args.guided_stylus
+            else run_storage_upgrade_suite(
+                args.adb, serial, run_id, artifacts,
+                Path(args.upgrade_from_app_apk), Path(args.upgrade_from_test_apk),
+            )
+            if args.suite == "storage-upgrade" and not args.guided_stylus
             else run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
             if args.suite in cold_start_suites and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")

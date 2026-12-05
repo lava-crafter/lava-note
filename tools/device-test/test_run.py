@@ -1598,6 +1598,67 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
             self.assertEqual(original["frames"], value["frames"])
 
 
+class PrepareTestExclusionTest(unittest.TestCase):
+    def test_all_leaves_out_the_storage_smoke_restart_halves(self):
+        args = run.instrumentation_args("run", "all")
+        excluded = args[args.index("notClass") + 1].split(",")
+        self.assertIn("com.lavacrafter.notes.automation.StorageSmokeRestartTest", excluded)
+
+
+class StorageUpgradeSuiteTest(unittest.TestCase):
+    def test_the_older_build_prepares_and_this_build_asserts_on_the_kept_data(self):
+        steps = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            steps.append(args)
+            return SimpleNamespace(returncode=0, stdout="Success\n", stderr="")
+
+        def fake_instrument(adb, serial, run_id, suite, output, extra_args=None):
+            steps.append(("instrument", suite))
+            return True
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "command", side_effect=fake_command), \
+                patch.object(run, "run_instrumentation", side_effect=fake_instrument), \
+                patch.object(run, "install_debug_apks", side_effect=lambda *a: steps.append(("install current",))), \
+                patch.object(run, "_file_sha256", return_value="0" * 64):
+            artifacts = Path(temp_dir)
+            passed = run.run_storage_upgrade_suite(
+                "adb", "serial", "run", artifacts, Path("/old/app-debug.apk"), Path("/old/app-debug-androidTest.apk"),
+            )
+            record = json.loads((artifacts / "storage-upgrade.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(passed)
+        self.assertEqual([
+            ("install", "-r", "-d", "-t", "/old/app-debug.apk"),
+            ("install", "-r", "-d", "-t", "/old/app-debug-androidTest.apk"),
+            ("instrument", f"{run.STORAGE_SMOKE_CLASS}#prepare"),
+            ("shell", "am", "force-stop", run.APP_PACKAGE),
+            ("install current",),
+            ("instrument", f"{run.STORAGE_SMOKE_CLASS}#assertAfterRestart"),
+        ], steps)
+        self.assertNotIn(("shell", "pm", "clear", run.APP_PACKAGE), steps)
+        self.assertTrue(record["prepareSuccess"] and record["upgradeInstalled"] and record["assertSuccess"])
+
+    def test_a_failed_prepare_stops_before_the_upgrade(self):
+        steps = []
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "command", return_value=SimpleNamespace(returncode=0, stdout="Success\n", stderr="")), \
+                patch.object(run, "run_instrumentation", return_value=False), \
+                patch.object(run, "install_debug_apks", side_effect=lambda *a: steps.append("install current")), \
+                patch.object(run, "_file_sha256", return_value="0" * 64):
+            self.assertFalse(run.run_storage_upgrade_suite(
+                "adb", "serial", "run", Path(temp_dir), Path("/old/a.apk"), Path("/old/t.apk"),
+            ))
+        self.assertEqual([], steps)
+
+    def test_the_suite_needs_both_older_apks(self):
+        with patch("sys.argv", ["run.py", "--suite", "storage-upgrade", "--upgrade-from-app-apk", "/missing.apk"]), \
+                patch("sys.stderr"), \
+                self.assertRaises(SystemExit):
+            run.parse_args()
+
+
 class InstrumentationTimeoutTest(unittest.TestCase):
     def test_a_run_that_takes_too_long_is_stopped_and_recorded(self):
         calls = []

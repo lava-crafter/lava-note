@@ -82,6 +82,13 @@ leaves every setting alone, for remote device labs that block such commands.
 `-PtimeoutMinutes=<n>` stops an instrumentation run that takes longer and
 records it as failed.
 
+For storage changes, `-Psuite=storage-smoke` writes notes through the real app
+and checks them again in a new process. `-Psuite=storage-upgrade` does the same
+across an upgrade: an older debug build writes the notes, and this build reads
+them. Build the older version's debug APKs first (for example in a separate
+`git worktree`) and pass them with
+`-PupgradeFromAppApk=<app-debug.apk> -PupgradeFromTestApk=<app-debug-androidTest.apk>`.
+
 For changes to stylus input, prediction or stroke hand-off, also run the
 guided stylus check. It opens a test note and asks you to write and report
 what you saw:

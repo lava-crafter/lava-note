@@ -233,11 +233,15 @@ tasks.register("verifyDevice") {
 /**
  * Options every tools/device-test/run.py task takes besides -Pserial and -Porientation:
  * -PnoDeviceSettings=true changes no device setting (remote device labs can drop the device on
- * `svc power stayon`), -PtimeoutMinutes=<n> stops an instrumentation run that takes longer.
+ * `svc power stayon`), -PtimeoutMinutes=<n> stops an instrumentation run that takes longer,
+ * -PupgradeFromAppApk / -PupgradeFromTestApk name the older build for -Psuite=storage-upgrade.
  */
 fun deviceRunnerOptions(): List<String> = buildList {
     if (providers.gradleProperty("noDeviceSettings").map(String::toBoolean).getOrElse(false)) add("--no-device-settings")
     providers.gradleProperty("timeoutMinutes").orNull?.takeIf(String::isNotBlank)?.let { addAll(listOf("--timeout-minutes", it)) }
+    // -Psuite=storage-upgrade: the older debug build whose notes this build must read.
+    providers.gradleProperty("upgradeFromAppApk").orNull?.takeIf(String::isNotBlank)?.let { addAll(listOf("--upgrade-from-app-apk", it)) }
+    providers.gradleProperty("upgradeFromTestApk").orNull?.takeIf(String::isNotBlank)?.let { addAll(listOf("--upgrade-from-test-apk", it)) }
 }
 
 tasks.register<Exec>("deviceAcceptance") {
