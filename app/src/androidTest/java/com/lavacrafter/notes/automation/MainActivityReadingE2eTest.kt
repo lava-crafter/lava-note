@@ -8,7 +8,17 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.view.WindowManager
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertCountEquals
@@ -16,9 +26,6 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
@@ -76,9 +83,9 @@ class MainActivityReadingE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("canvas-action-more").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
+        composeRule.onNodeWithTag("canvas-action-more").performClick()
         listOf(
             "lava-menu-item:add",
             "lava-menu-item:export-pdf",
@@ -101,47 +108,64 @@ class MainActivityReadingE2eTest {
         } else {
             assertFalse("power policy should suppress the keep-screen-on flag", keepScreenOnFlagIsSet())
         }
-        composeRule.onAllNodesWithText(statusText(expectedScreenOnStatus)).assertCountEquals(1)
-        composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).assertCountEquals(0)
-        composeRule.onAllNodesWithContentDescription("Toggle sidebar").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("canvas-action-more").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("canvas-action-toggle-sidebar").assertCountEquals(0)
         composeRule.onAllNodesWithTag("fast-scroll-thumb").assertCountEquals(0)
-        composeRule.onNodeWithTag("reading-exit").assertIsDisplayed()
+        // Controls start hidden so the whole page is readable.
+        composeRule.onAllNodesWithTag("reading-action-exit").assertCountEquals(0)
         assertReadingPage(1)
-        composeRule.onNodeWithTag("reading-next")
+
+        val surface = composeRule.onNodeWithTag("reading-surface")
+        surface.performTouchInput { swipeLeft() }
+        assertReadingPage(2)
+        surface.performTouchInput { click(Offset(width * 0.9f, centerY)) }
+        assertReadingPage(3)
+        // Past the last page the swipe springs back.
+        surface.performTouchInput { swipeLeft() }
+        assertReadingPage(3)
+        surface.performTouchInput { swipeRight() }
+        assertReadingPage(2)
+        surface.performTouchInput { click(Offset(width * 0.1f, centerY)) }
+        assertReadingPage(1)
+        // A vertical drag never turns the page.
+        surface.performTouchInput { swipeUp() }
+        assertReadingPage(1)
+        surface.performTouchInput { click(Offset(width * 0.9f, centerY)) }
+        assertReadingPage(2)
+        // Accessibility services turn pages through the surface's custom actions.
+        performReadingSurfaceAction(R.string.canvas_reading_next_page)
+        assertReadingPage(3)
+        assertFalse(
+            "the last page offers no next page action",
+            readingSurfaceActionLabels().contains(composeRule.activity.getString(R.string.canvas_reading_next_page)),
+        )
+        performReadingSurfaceAction(R.string.canvas_reading_previous_page)
+        assertReadingPage(2)
+
+        showReadingControls()
+        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals("2 / 3")
+        composeRule.onNodeWithTag("reading-screen-on-status").assertTextEquals(statusText(expectedScreenOnStatus))
+        composeRule.onNodeWithTag("reading-action-fit-page")
             .assertIsDisplayed()
             .assertHasClickAction()
             .assertIsEnabled()
             .performClick()
-        assertReadingPage(2)
-        composeRule.onNodeWithTag("reading-next").performClick()
-        assertReadingPage(3)
-        composeRule.onNodeWithTag("reading-previous").performClick()
-        assertReadingPage(2)
-        composeRule.onNodeWithTag("reading-fit").performClick()
-        composeRule.onNodeWithTag("reading-surface").performTouchInput {
-            down(center)
-            advanceEventTime(700L)
-            up()
-        }
-        composeRule.onAllNodesWithTag("reading-exit").assertCountEquals(0)
-        composeRule.onNodeWithTag("reading-surface").performTouchInput {
-            down(center)
-            advanceEventTime(700L)
-            up()
+        surface.performTouchInput { click(center) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("reading-action-exit").fetchSemanticsNodes().isEmpty()
         }
         if (verifyInteractionTimeout && expectedScreenOnStatus == ReadingScreenOnStatus.Active) {
             composeRule.waitUntil(timeoutMillis = 70_000L) { !keepScreenOnFlagIsSet() }
             assertFalse("reading inactivity should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
-            composeRule.onAllNodesWithText(statusText(ReadingScreenOnStatus.InteractionTimedOut))
-                .assertCountEquals(1)
         }
-        composeRule.onNodeWithTag("reading-exit").assertIsDisplayed().performClick()
+        showReadingControls()
+        composeRule.onNodeWithTag("reading-action-exit").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) { !keepScreenOnFlagIsSet() }
         assertFalse("leaving reading mode should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("canvas-action-more").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
+        composeRule.onNodeWithTag("canvas-action-more").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
@@ -181,11 +205,33 @@ class MainActivityReadingE2eTest {
         }
     )
 
+    /** A centre tap waits out the double tap timeout before it toggles the controls. */
+    private fun showReadingControls() {
+        composeRule.onNodeWithTag("reading-surface").performTouchInput { click(center) }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag("reading-action-exit").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("reading-action-exit").assertIsDisplayed()
+    }
+
+    private fun readingSurfaceActionLabels(): List<String> =
+        composeRule.onNodeWithTag("reading-surface").fetchSemanticsNode()
+            .config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+
+    private fun performReadingSurfaceAction(labelRes: Int) {
+        val label = composeRule.activity.getString(labelRes)
+        val action = composeRule.onNodeWithTag("reading-surface").fetchSemanticsNode()
+            .config[SemanticsActions.CustomActions].single { it.label == label }
+        composeRule.runOnUiThread { action.action() }
+    }
+
     private fun assertReadingPage(page: Int) {
         val expected = "$page / 3"
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("reading-surface").fetchSemanticsNodes().singleOrNull()
+                ?.config?.getOrNull(SemanticsProperties.StateDescription) == expected
         }
-        composeRule.onNodeWithTag("reading-page-indicator").assertTextEquals(expected)
+        composeRule.onNodeWithTag("reading-surface")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expected))
     }
 }

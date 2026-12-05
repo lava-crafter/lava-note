@@ -62,6 +62,7 @@ internal object AutomationTags {
     inline val canvasActionRedo: String? get() = null
     inline val canvasActionTwoFingerScroll: String? get() = null
     inline val canvasActionMore: String? get() = null
+    inline val canvasActionToggleSidebar: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null
     inline val workspaceSaveExternalPdf: String? get() = null
@@ -72,10 +73,9 @@ internal object AutomationTags {
     inline val readingSurface: String? get() = null
     inline val readingExit: String? get() = null
     inline val readingPageIndicator: String? get() = null
+    inline val readingScreenOnStatus: String? get() = null
     inline val readingFit: String? get() = null
-    inline val readingPrevious: String? get() = null
-    inline val readingNext: String? get() = null
-    inline val readingEnter: String? get() = null
+    inline val readingJumpToPage: String? get() = null
     inline val workspaceRoot: String? get() = null
     inline val canvasSurface: String? get() = null
     inline val fastScrollThumb: String? get() = null

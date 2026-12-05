@@ -20,8 +20,11 @@
     <string name="canvas_reading_exit">退出</string>
     <string name="canvas_reading_page_indicator">%1$d / %2$d</string>
     <string name="canvas_reading_fit_page">适配页面</string>
+    <string name="canvas_reading_jump_to_page">跳转页面</string>
     <string name="canvas_reading_previous_page">上一页</string>
     <string name="canvas_reading_next_page">下一页</string>
+    <string name="canvas_reading_show_controls">显示阅读控件</string>
+    <string name="canvas_reading_hide_controls">隐藏阅读控件</string>
     <string name="canvas_reading_screen_on_active">最近有操作，屏幕将保持唤醒</string>
     <string name="canvas_reading_screen_on_disabled">屏幕常亮选项已关闭</string>
     <string name="canvas_reading_screen_on_power_saver">省电模式已禁用屏幕常亮</string>

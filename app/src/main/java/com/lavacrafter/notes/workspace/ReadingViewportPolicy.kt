@@ -19,11 +19,8 @@ data class ReadingViewportTransformResult(
     val viewport: ReadingPageViewportState,
     val minOriginX: Double,
     val maxOriginX: Double,
-)
-
-data class ReadingEdgeDragResult(
-    val accumulatedPx: Float,
-    val pageDelta: Int,
+    /** Horizontal pan, in screen px, that the page could not take because it reached a side edge. */
+    val unconsumedPanX: Float,
 )
 
 object ReadingViewportPolicy {
@@ -88,31 +85,57 @@ object ReadingViewportPolicy {
             ),
             minOriginX = minX,
             maxOriginX = maxX,
+            unconsumedPanX = if (zoomFactor == 1f) {
+                (panX - (currentOriginX - proposedX.coerceIn(minX, maxX)) * newScale).toFloat()
+            } else 0f,
         )
     }
 
-    fun accumulateEdgeDrag(
-        accumulatedPx: Float,
-        currentOriginX: Double,
-        minOriginX: Double,
-        maxOriginX: Double,
-        panX: Float,
-        zoomFactor: Float,
-        thresholdPx: Float,
-    ): ReadingEdgeDragResult {
-        val direction = when {
-            currentOriginX <= minOriginX + EDGE_EPSILON && panX > 0f -> -1
-            currentOriginX >= maxOriginX - EDGE_EPSILON && panX < 0f -> 1
-            else -> 0
-        }
-        if (direction == 0 || zoomFactor != 1f) return ReadingEdgeDragResult(0f, 0)
-        val nextAccumulated = accumulatedPx + abs(panX)
-        return if (nextAccumulated >= thresholdPx) {
-            ReadingEdgeDragResult(0f, direction)
-        } else {
-            ReadingEdgeDragResult(nextAccumulated, 0)
+    /**
+     * The swipe offset shown while a page is dragged sideways. Past the first or last page the
+     * offset is damped, so the page follows the finger reluctantly and springs back.
+     */
+    fun swipeOffset(rawOffsetPx: Float, hasPrevious: Boolean, hasNext: Boolean): Float {
+        val blocked = (rawOffsetPx > 0f && !hasPrevious) || (rawOffsetPx < 0f && !hasNext)
+        return if (blocked) rawOffsetPx * EDGE_RESISTANCE else rawOffsetPx
+    }
+
+    /**
+     * The page step a released swipe asks for: +1 for the next page (dragged left), -1 for the
+     * previous one (dragged right), 0 to spring back. A swipe turns the page when it was dragged
+     * past [distanceFraction] of the viewport width, or flung fast enough in the dragged direction.
+     */
+    fun swipePageDelta(
+        offsetPx: Float,
+        velocityPxPerSecond: Float,
+        viewportWidthPx: Float,
+        minFlingVelocityPxPerSecond: Float,
+        hasPrevious: Boolean,
+        hasNext: Boolean,
+        distanceFraction: Float = SWIPE_DISTANCE_FRACTION,
+    ): Int {
+        if (viewportWidthPx <= 0f || offsetPx == 0f) return 0
+        val direction = if (offsetPx < 0f) 1 else -1
+        val flungSameWay = abs(velocityPxPerSecond) >= minFlingVelocityPxPerSecond &&
+            (velocityPxPerSecond < 0f) == (offsetPx < 0f)
+        val flungBack = abs(velocityPxPerSecond) >= minFlingVelocityPxPerSecond && !flungSameWay
+        val farEnough = abs(offsetPx) >= viewportWidthPx * distanceFraction
+        if (flungBack || !(flungSameWay || farEnough)) return 0
+        return when {
+            direction > 0 && !hasNext -> 0
+            direction < 0 && !hasPrevious -> 0
+            else -> direction
         }
     }
 
-    private const val EDGE_EPSILON = 0.5
+    /** Which third of the reading surface a tap landed in: -1 left, 0 centre, 1 right. */
+    fun tapZone(x: Float, width: Float): Int = when {
+        width <= 0f -> 0
+        x < width / 3f -> -1
+        x > width * 2f / 3f -> 1
+        else -> 0
+    }
+
+    private const val SWIPE_DISTANCE_FRACTION = 0.25f
+    private const val EDGE_RESISTANCE = 0.3f
 }

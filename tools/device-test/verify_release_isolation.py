@@ -18,7 +18,7 @@ FORBIDDEN = (
     b"DebugTestDiagnostics",
     b"LavaTest",
     b"test-artifacts",
-    b"reading-enter",
+    b"reading-surface",
     b"workspace-tab-close:",
     b"note-card:",
     b"folder-item:",
