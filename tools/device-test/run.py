@@ -36,6 +36,34 @@ from release_guard import require_not_release
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _build_tool(name: str) -> Path:
+    """The newest SDK build-tools copy of [name], from ANDROID_HOME, ANDROID_SDK_ROOT or local.properties."""
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    properties = ROOT / "local.properties"
+    if not sdk and properties.is_file():
+        match = re.search(r"^sdk\.dir=(.*)$", properties.read_text(encoding="utf-8"), re.M)
+        sdk = match.group(1).strip() if match else None
+    if not sdk:
+        raise RuntimeError(f"no Android SDK to find {name} in: set ANDROID_HOME or sdk.dir")
+    tools = sorted((Path(sdk) / "build-tools").glob(f"*/{name}"), key=lambda tool: [
+        int(part) if part.isdigit() else -1 for part in tool.parent.name.replace("-", ".").split(".")
+    ])
+    if not tools:
+        raise RuntimeError(f"no {name} under {sdk}/build-tools")
+    return tools[-1]
+
+
+def apk_package(apk: Path) -> str:
+    """The package an APK installs as, read from its manifest."""
+    result = subprocess.run(
+        [str(_build_tool("aapt2")), "dump", "packagename", str(apk)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError(f"cannot read the package of {apk}:\n{result.stdout}{result.stderr}")
+    return result.stdout.strip().splitlines()[-1].strip()
+
+
 def _file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -75,6 +103,8 @@ RUNNER = "androidx.test.runner.AndroidJUnitRunner"
 INSTRUMENTATION_TIMEOUT_SECONDS: float | None = None
 # Appended to instrumentation.txt when the runner stopped a run that took too long.
 RUNNER_TIMEOUT_MARKER = "RUNNER_TIMEOUT"
+# Output files of the instrumentation runs this process stopped for taking too long.
+TIMED_OUT_RUNS: list[str] = []
 DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
@@ -1975,14 +2005,19 @@ def run_instrumentation(
     try:
         result = command(adb, serial, *args, check=False, timeout=timeout)
     except subprocess.TimeoutExpired as expired:
-        # Killing adb leaves the run going on the device; stopping the app ends it, so the
-        # device is free for the next run. What the run printed so far is kept.
-        command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False, timeout=30)
         partial = "".join(
             part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part
             for part in (expired.stdout, expired.stderr) if part
         )
-        output.write_text(f"{partial}\n{RUNNER_TIMEOUT_MARKER}: stopped after {timeout:.0f} s\n", encoding="utf-8")
+        note = f"{RUNNER_TIMEOUT_MARKER}: stopped after {timeout:.0f} s"
+        # Killing adb leaves the run going on the device; stopping the app ends it, so the
+        # device is free for the next run. What the run printed so far is kept either way.
+        try:
+            command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            note += "; force-stop did not answer within 30 s, the run may still be going"
+        output.write_text(f"{partial}\n{note}\n", encoding="utf-8")
+        TIMED_OUT_RUNS.append(output.name)
         return False
     transcript = result.stdout + result.stderr
     output.write_text(transcript, encoding="utf-8")
@@ -2966,8 +3001,14 @@ def run_storage_upgrade_suite(
         (artifacts / "storage-upgrade.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
 
     save()
+    # The release guard can only judge an APK by its name, and -r -d would replace any installed
+    # package, keeping its data: refuse anything but the debug app and its tests before installing.
+    for apk, expected in ((from_app_apk, APP_PACKAGE), (from_test_apk, TEST_PACKAGE)):
+        package = apk_package(apk)
+        if package != expected:
+            raise RuntimeError(f"storage-upgrade installs only {expected} here; {apk} is {package}")
     for apk in (from_app_apk, from_test_apk):
-        # -d: the older build may carry a lower versionCode; only debug builds are installed here.
+        # -d: the older build may carry a lower versionCode.
         result = command(adb, serial, "install", "-r", "-d", "-t", str(apk), check=False)
         if result.returncode != 0 or "Success" not in result.stdout:
             raise RuntimeError(f"Failed to install {apk}:\n{result.stdout}{result.stderr}")
@@ -3223,6 +3264,9 @@ def parse_args() -> argparse.Namespace:
         for option, value in (("--upgrade-from-app-apk", args.upgrade_from_app_apk), ("--upgrade-from-test-apk", args.upgrade_from_test_apk)):
             if not value or not Path(value).is_file():
                 parser.error(f"storage-upgrade needs {option} naming an existing APK")
+        # adb runs in the repository root, not where run.py was started (Gradle starts it in app/).
+        args.upgrade_from_app_apk = str(Path(args.upgrade_from_app_apk).resolve())
+        args.upgrade_from_test_apk = str(Path(args.upgrade_from_test_apk).resolve())
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3691,7 +3735,9 @@ def main() -> int:
         "deviceSettingsRestored": device_settings_restored,
         "deviceSettingsChanged": not getattr(args, "no_device_settings", False),
         "instrumentationTimeoutMinutes": timeout_minutes,
-        "instrumentationTimedOut": RUNNER_TIMEOUT_MARKER in instrumentation,
+        # Any run, the prepare steps' included (recovery-prepare.txt, upgrade-prepare.txt).
+        "instrumentationTimedOut": bool(TIMED_OUT_RUNS),
+        "instrumentationTimedOutRuns": list(TIMED_OUT_RUNS),
         "statsCollectionPolicy": policy,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,
