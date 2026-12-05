@@ -65,8 +65,13 @@ object ReadingViewportPolicy {
         val newScale = (oldScale * zoomFactor).coerceIn(fit.scale, fit.scale * maxZoomMultiplier)
         val visibleWidth = viewportWidthPx / newScale
         val visibleHeight = viewportHeightPx / newScale
-        val proposedX = currentOriginX + centroidX / oldScale - centroidX / newScale - panX / newScale
-        val proposedY = currentOriginY + centroidY / oldScale - centroidY / newScale - panY / newScale
+        // Without a scale change the centroid terms cancel; leaving them out keeps a plain pan exact,
+        // so a page that takes the whole pan reports exactly 0 unconsumed.
+        val scaled = newScale != oldScale
+        val zoomShiftX = if (scaled) centroidX / oldScale - centroidX / newScale else 0f
+        val zoomShiftY = if (scaled) centroidY / oldScale - centroidY / newScale else 0f
+        val proposedX = currentOriginX + zoomShiftX - panX / newScale
+        val proposedY = currentOriginY + zoomShiftY - panY / newScale
         val minX = if (bounds.width <= visibleWidth) {
             bounds.left - (visibleWidth - bounds.width) * 0.5
         } else bounds.left
@@ -75,20 +80,29 @@ object ReadingViewportPolicy {
             bounds.top - (visibleHeight - bounds.height) * 0.5
         } else bounds.top
         val maxY = if (bounds.height <= visibleHeight) minY else bounds.bottom - visibleHeight
+        val clampedX = proposedX.coerceIn(minX, maxX)
         return ReadingViewportTransformResult(
             viewport = ReadingPageViewportState(
                 pageId = pageId,
                 scale = newScale,
-                originX = proposedX.coerceIn(minX, maxX),
+                originX = clampedX,
                 originY = proposedY.coerceIn(minY, maxY),
                 fitMode = newScale <= fit.scale * 1.001f,
             ),
             minOriginX = minX,
             maxOriginX = maxX,
-            unconsumedPanX = if (zoomFactor == 1f) {
-                (panX - (currentOriginX - proposedX.coerceIn(minX, maxX)) * newScale).toFloat()
-            } else 0f,
+            unconsumedPanX = if (zoomFactor == 1f) unconsumedPan(panX, (clampedX - proposedX) * newScale) else 0f,
         )
+    }
+
+    /**
+     * The part of [panX] the clamp cut off. It is 0 when the page took the whole pan, and never
+     * points against or exceeds the pan, even when the page started outside its range.
+     */
+    private fun unconsumedPan(panX: Float, clampedAwayPx: Double): Float = when {
+        panX > 0f -> clampedAwayPx.coerceIn(0.0, panX.toDouble()).toFloat()
+        panX < 0f -> clampedAwayPx.coerceIn(panX.toDouble(), 0.0).toFloat()
+        else -> 0f
     }
 
     /**

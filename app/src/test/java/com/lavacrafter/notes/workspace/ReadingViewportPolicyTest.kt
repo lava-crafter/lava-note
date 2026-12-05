@@ -92,6 +92,86 @@ class ReadingViewportPolicyTest {
     }
 
     @Test
+    fun panInsideZoomedPageReportsExactlyNoUnconsumedPan() {
+        // Any residue here would start a page swipe in the middle of a zoomed page.
+        for (scale in listOf(1.37f, 2f, 2.74f, 3.1f, 5.5f, 1.9f)) {
+            for (pan in listOf(-7f, -3.3f, 5.1f, -1.7f, 12.4f, -0.2f)) {
+                val result = ReadingViewportPolicy.transform(
+                    pageId = 7L,
+                    bounds = page,
+                    currentScale = scale,
+                    currentOriginX = 350.123,
+                    currentOriginY = 900.0,
+                    viewportWidthPx = 1000f,
+                    viewportHeightPx = 1000f,
+                    centroidX = 540.5f,
+                    centroidY = 433.3f,
+                    panX = pan,
+                    panY = 0f,
+                    zoomFactor = 1f,
+                )
+                assertEquals("scale $scale pan $pan", 0f, result.unconsumedPanX)
+            }
+        }
+    }
+
+    @Test
+    fun verticalPanAtSideEdgeReportsNoUnconsumedPan() {
+        val result = ReadingViewportPolicy.transform(
+            pageId = 7L,
+            bounds = page,
+            currentScale = 2f,
+            currentOriginX = 600.0,
+            currentOriginY = 900.0,
+            viewportWidthPx = 1000f,
+            viewportHeightPx = 1000f,
+            centroidX = 540.5f,
+            centroidY = 433.3f,
+            panX = 0f,
+            panY = -40f,
+            zoomFactor = 1f,
+        )
+
+        assertEquals(0f, result.unconsumedPanX)
+    }
+
+    @Test
+    fun pageStartingOutsideItsRangeNeverReportsMoreThanThePan() {
+        // Origin 700 is past the right limit of 600; the clamp moves it back by 100 document px.
+        val result = ReadingViewportPolicy.transform(
+            pageId = 7L,
+            bounds = page,
+            currentScale = 2f,
+            currentOriginX = 700.0,
+            currentOriginY = 200.0,
+            viewportWidthPx = 1000f,
+            viewportHeightPx = 1000f,
+            centroidX = 500f,
+            centroidY = 500f,
+            panX = -10f,
+            panY = 0f,
+            zoomFactor = 1f,
+        )
+        val against = ReadingViewportPolicy.transform(
+            pageId = 7L,
+            bounds = page,
+            currentScale = 2f,
+            currentOriginX = 700.0,
+            currentOriginY = 200.0,
+            viewportWidthPx = 1000f,
+            viewportHeightPx = 1000f,
+            centroidX = 500f,
+            centroidY = 500f,
+            panX = 10f,
+            panY = 0f,
+            zoomFactor = 1f,
+        )
+
+        assertEquals(-10f, result.unconsumedPanX, 0.0001f)
+        assertEquals(0f, against.unconsumedPanX)
+    }
+
+    @Test
     fun pinchNeverReportsUnconsumedPan() {
         val fit = ReadingViewportPolicy.fit(7L, page, 1000f, 1000f)
         val result = ReadingViewportPolicy.transform(

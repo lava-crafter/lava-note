@@ -6,6 +6,8 @@ package com.lavacrafter.notes.canvas.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -24,13 +26,17 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +62,7 @@ internal fun BoxScope.ReadingModeControls(
     onFit: () -> Unit,
     onJumpToPage: (Int) -> Unit,
     onInteraction: () -> Unit,
+    onSliderHeldChanged: (Boolean) -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     AnimatedVisibility(
@@ -67,6 +74,7 @@ internal fun BoxScope.ReadingModeControls(
             .padding(12.dp),
     ) {
         Surface(
+            modifier = Modifier.claimReadingTouches(),
             color = colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
             contentColor = colorScheme.onSurface,
             shape = MaterialTheme.shapes.large,
@@ -92,6 +100,7 @@ internal fun BoxScope.ReadingModeControls(
             .fillMaxWidth(),
     ) {
         Surface(
+            modifier = Modifier.claimReadingTouches(),
             color = colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
             contentColor = colorScheme.onSurface,
             shape = MaterialTheme.shapes.large,
@@ -116,6 +125,7 @@ internal fun BoxScope.ReadingModeControls(
                             pageCount = pageCount,
                             onJumpToPage = onJumpToPage,
                             onInteraction = onInteraction,
+                            onHeldChanged = onSliderHeldChanged,
                             modifier = Modifier.weight(1f),
                         )
                     } else {
@@ -153,11 +163,18 @@ private fun ReadingPageSlider(
     pageCount: Int,
     onJumpToPage: (Int) -> Unit,
     onInteraction: () -> Unit,
+    onHeldChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // Follows the finger while dragging; the page itself changes once, on release.
     var dragValue by remember { mutableStateOf<Float?>(null) }
     val jumpLabel = stringResource(R.string.canvas_reading_jump_to_page)
+    // A finger resting on the slider changes no value, so it is watched directly: the controls must
+    // not hide under it, or the slider would leave before it applies the page.
+    val currentOnHeldChanged by rememberUpdatedState(onHeldChanged)
+    DisposableEffect(Unit) {
+        onDispose { currentOnHeldChanged(false) }
+    }
     Slider(
         value = dragValue ?: pageIndex.toFloat(),
         onValueChange = {
@@ -172,12 +189,33 @@ private fun ReadingPageSlider(
         // Tick marks only while they stay readable; with more pages the value is rounded on release instead.
         steps = if (pageCount <= MAX_SLIDER_TICKED_PAGES) (pageCount - 2).coerceAtLeast(0) else 0,
         modifier = modifier
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    currentOnHeldChanged(true)
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        currentOnHeldChanged(false)
+                    }
+                }
+            }
             .semantics { contentDescription = jumpLabel }
             .automationTag(AutomationTags.readingJumpToPage),
     )
 }
 
 private const val MAX_SLIDER_TICKED_PAGES = 20
+
+/** The page under the bars takes no touches through them: a tap on a label must not turn the page. */
+private fun Modifier.claimReadingTouches(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        // Main pass runs the controls inside the bar first, so they still get their touches.
+        awaitFirstDown(requireUnconsumed = false).consume()
+    }
+}
 
 @Composable
 private fun ReadingModeAction(

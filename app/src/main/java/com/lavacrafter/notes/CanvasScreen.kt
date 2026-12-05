@@ -57,6 +57,7 @@ import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -1593,6 +1594,7 @@ internal fun CanvasScreen(
     val historySurfaceModifier = drawingSurfaceModifier
     var readingPageIndex by remember(noteId) { mutableIntStateOf(0) }
     var readingControlsVisible by remember(noteId) { mutableStateOf(false) }
+    var readingSliderHeld by remember(noteId) { mutableStateOf(false) }
     // Sideways offset of the reading page while it is dragged or slides during a page turn.
     // Read only in draw and layer lambdas, so a swipe redraws without recomposing.
     var readingSwipeOffsetPx by remember(noteId) { mutableFloatStateOf(0f) }
@@ -1665,9 +1667,16 @@ internal fun CanvasScreen(
         }
     }
     BackHandler(enabled = readingMode) { setReadingMode(false) }
-    LaunchedEffect(readingMode, readingControlsVisible, readingInteractionGeneration) {
-        if (readingMode && readingControlsVisible) {
-            delay(READING_CONTROLS_AUTO_HIDE_MS)
+    // Accessibility users who asked for more time to act get it before the controls go.
+    val readingControlsAutoHideMs = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+        READING_CONTROLS_AUTO_HIDE_MS,
+        containsIcons = true,
+        containsText = true,
+        containsControls = true,
+    ) ?: READING_CONTROLS_AUTO_HIDE_MS
+    LaunchedEffect(readingMode, readingControlsVisible, readingInteractionGeneration, readingSliderHeld, readingControlsAutoHideMs) {
+        if (readingMode && readingControlsVisible && !readingSliderHeld) {
+            delay(readingControlsAutoHideMs)
             readingControlsVisible = false
         }
     }
@@ -3129,6 +3138,8 @@ internal fun CanvasScreen(
                 failedPageIds = documentState.failedPageIds,
                 pageLayout = pageLayout,
                 viewportTransform = viewportTransform,
+                // Slides with the reading page during a swipe or page turn, like the surface.
+                offsetXPx = { readingSwipeOffsetPx },
             )
             CanvasOverlayLayer(
                 state = CanvasRouteLayerStateFactory.overlay(
@@ -3593,6 +3604,7 @@ internal fun CanvasScreen(
                             showReadingPage(index)
                         },
                         onInteraction = ::recordReadingInteraction,
+                        onSliderHeldChanged = { readingSliderHeld = it },
                     )
                 }
             }
