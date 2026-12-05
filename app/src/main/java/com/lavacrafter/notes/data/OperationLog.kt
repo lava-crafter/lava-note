@@ -45,7 +45,9 @@ import java.nio.file.StandardOpenOption
  * **Reading** never changes the file and throws [IOException] on corruption.
  *
  * **Appending** truncates the torn tail, writes the batch and fsyncs once, so the truncation and the
- * batch become durable together, before the caller publishes anything that refers to them. Every
+ * batch become durable together, before the caller publishes anything that refers to them. An append
+ * to an empty log also fsyncs its directory (and any directory it had to create): the log may have
+ * just been created, and its directory entry must not be lost once the batch is acknowledged. Every
  * record is checked against [MAX_RECORD_BYTES] (the reader's limit) and must not be empty (a zero
  * size marks an unwritten header) before it is written. A failure before the torn tail is cut leaves
  * the file as it was; a failure after it truncates back to where the batch started. A corrupt log
@@ -115,13 +117,14 @@ internal class OperationLog<T>(
 
     /**
      * Appends [records] durably. Returns the bytes written; reported to [StorageWriteProbe] as one
-     * APPEND with one fsync, three when a dropped tail had to be copied aside first (the copy and
-     * its directory). [droppedTailDirectory] gives the directory for that copy, created only when
-     * there is one; by default it is the log's own directory.
+     * APPEND with one fsync, two more when a dropped tail had to be copied aside first (the copy and
+     * its directory), and one more per directory entry an append to an empty log makes durable
+     * (the log's, and one per directory created for it). [droppedTailDirectory] gives the directory
+     * for that copy, created only when there is one; by default it is the log's own directory.
      */
     fun append(file: File, records: List<T>, droppedTailDirectory: (() -> File)? = null): Long {
         if (records.isEmpty()) return 0L
-        file.parentFile?.mkdirs()
+        val createdDirectories = createDirectories(file.absoluteFile.parentFile)
         StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.APPEND, StorageWritePhase.BEFORE, file) }
         var written = 0L
         var fsyncs = 1
@@ -151,6 +154,10 @@ internal class OperationLog<T>(
                 // Unlike a snapshot install, nothing else makes these bytes durable: a failed
                 // fsync means the batch was not acknowledged.
                 raf.fd.sync()
+                // An empty log may be one just created (here or by [reset]); ext4 and f2fs persist a new
+                // entry with the file's fsync in practice, POSIX does not promise it. The caller's
+                // commit may be the only thing that refers to these records.
+                if (length == 0L) fsyncs += syncNewEntries(file, createdDirectories)
             } catch (failure: Throwable) {
                 forget(file)
                 if (changed) {
@@ -181,6 +188,21 @@ internal class OperationLog<T>(
             FileOutputStream(file, false).use { output -> if (sync) output.fd.sync() }
         }
         remember(file, Verified(0L, file.lastModified(), 0L))
+    }
+
+    /** Creates [directory] and its missing parents; returns those it created, outermost first. */
+    private fun createDirectories(directory: File?): List<File> {
+        if (directory == null) return emptyList()
+        val missing = generateSequence(directory) { it.parentFile }.takeWhile { !it.exists() }.toList().asReversed()
+        directory.mkdirs()
+        return missing.filter(File::isDirectory)
+    }
+
+    /** fsyncs the directory holding [file] and the parent of each of [created]; returns how many. */
+    private fun syncNewEntries(file: File, created: List<File>): Int {
+        val directories = listOfNotNull(file.absoluteFile.parentFile) + created.asReversed().mapNotNull(File::getParentFile)
+        directories.distinct().forEach(syncDirectory)
+        return directories.distinct().size
     }
 
     /** Where the next record goes: the remembered valid end when the file is unchanged, else after a pass. */

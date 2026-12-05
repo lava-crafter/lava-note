@@ -446,4 +446,40 @@ class OperationLogTest {
         log.append(file, listOf(op(2)))
         assertEquals(listOf(listOf(2)), ids(log))
     }
+
+    @Test
+    fun appendToANewLogSyncsItsDirectoryAndTheDirectoriesItCreated() {
+        val nested = File(File(File(dir, "a"), "b"), "ops.bin")
+        val synced = mutableListOf<File>()
+        val log = newLog(syncDirectory = { synced += it })
+
+        log.append(nested, listOf(op(1)))
+
+        val a = File(dir, "a").absoluteFile
+        assertEquals(listOf(File(a, "b"), a, dir.absoluteFile), synced)
+        synced.clear()
+        log.append(nested, listOf(op(2)))
+        assertEquals("a log with records already has a durable entry", emptyList<File>(), synced)
+    }
+
+    @Test
+    fun appendToALogAResetLeftEmptySyncsItsDirectory() {
+        val synced = mutableListOf<File>()
+        val log = newLog(syncDirectory = { synced += it })
+        log.reset(file, sync = false)
+
+        log.append(file, listOf(op(1)))
+
+        assertEquals(listOf(dir.absoluteFile), synced)
+    }
+
+    @Test
+    fun aFailedDirectorySyncLeavesTheNewLogEmpty() {
+        assertThrows(IOException::class.java) {
+            newLog(syncDirectory = { throw IOException("injected directory fsync failure") }).append(file, listOf(op(1)))
+        }
+        assertEquals("the batch was not acknowledged", 0L, file.length())
+        newLog().append(file, listOf(op(2)))
+        assertEquals(listOf(listOf(2)), ids(newLog()))
+    }
 }
