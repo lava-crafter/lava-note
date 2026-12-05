@@ -45,12 +45,13 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Storage smoke test through the real app. Run without the orchestrator, because its
- * clearPackageData would wipe the note between the two halves:
+ * Storage smoke test through the real app. The two halves run in separate processes, without
+ * the orchestrator (its clearPackageData would wipe the notes in between):
  *
- *   adb shell am instrument -w -e class ...StorageSmokeRestartTest#prepare <test runner>
- *   adb shell am force-stop com.lavacrafter.notes.debug        # kill the process
- *   adb shell am instrument -w -e class ...StorageSmokeRestartTest#assertAfterRestart <test runner>
+ *   ./gradlew deviceAcceptance -Psuite=storage-smoke
+ *
+ * `-Psuite=storage-upgrade` runs [prepare] from an older build and [assertAfterRestart] from this
+ * one, on the same data (see CONTRIBUTING.md).
  *
  * [prepare]: import a PDF and an image (data layer: the system pickers cannot be driven), open
  * the note in the canvas, write with the stylus, insert / duplicate / delete / move pages from the

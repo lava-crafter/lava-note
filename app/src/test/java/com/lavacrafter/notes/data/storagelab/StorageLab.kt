@@ -443,6 +443,7 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
                 fileStore.branchPageShardsDir(copyId, branch).deleteRecursively()
                 fileStore.branchGlobalShardDir(copyId, branch).deleteRecursively()
                 fileStore.branchPageTransactionsDir(copyId, branch).deleteRecursively()
+                fileStore.branchPageCommitLogFile(copyId, branch).delete()
                 fileStore.branchPageLegacySyncFile(copyId, branch).delete()
                 val session = newRepository().openDocumentSession(copyId, branch)
                 try {
@@ -468,13 +469,14 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         RecoverableCompressedSnapshotStore(ProtoBuf).write(file, PageStoreManifestSnapshot.serializer(), transform(manifest))
     }
 
-    /** Files [stats] wrote into the page store (manifest, shards, transactions), relative to the note. */
+    /** Files [stats] wrote into the page store (manifest, shards, commit log), relative to the note. */
     fun pageStoreFiles(stats: WriteStats): List<String> {
         val prefixes = listOf(
             fileStore.branchPageManifestFile(noteId, branchId),
             fileStore.branchPageShardsDir(noteId, branchId),
             fileStore.branchGlobalShardDir(noteId, branchId),
             fileStore.branchPageTransactionsDir(noteId, branchId),
+            fileStore.branchPageCommitLogFile(noteId, branchId),
         ).map { "/" + it.relativeTo(noteDir).path }
         return stats.files.filter { file -> prefixes.any(file::startsWith) }
     }

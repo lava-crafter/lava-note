@@ -4,6 +4,7 @@
 import importlib.util
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 import tempfile
@@ -1596,6 +1597,194 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
             value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, Path(directory) / "large.json")
             self.assertIsNone(error)
             self.assertEqual(original["frames"], value["frames"])
+
+
+class PrepareTestExclusionTest(unittest.TestCase):
+    def test_all_leaves_out_the_storage_smoke_restart_halves(self):
+        args = run.instrumentation_args("run", "all")
+        excluded = args[args.index("notClass") + 1].split(",")
+        self.assertIn("com.lavacrafter.notes.automation.StorageSmokeRestartTest", excluded)
+
+
+class StorageUpgradeSuiteTest(unittest.TestCase):
+    def test_the_older_build_prepares_and_this_build_asserts_on_the_kept_data(self):
+        steps = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            steps.append(args)
+            return SimpleNamespace(returncode=0, stdout="Success\n", stderr="")
+
+        def fake_instrument(adb, serial, run_id, suite, output, extra_args=None):
+            steps.append(("instrument", suite))
+            return True
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "command", side_effect=fake_command), \
+                patch.object(run, "run_instrumentation", side_effect=fake_instrument), \
+                patch.object(run, "install_debug_apks", side_effect=lambda *a: steps.append(("install current",))), \
+                patch.object(run, "apk_package", side_effect=lambda apk: run.TEST_PACKAGE if "androidTest" in str(apk) else run.APP_PACKAGE), \
+                patch.object(run, "_file_sha256", return_value="0" * 64):
+            artifacts = Path(temp_dir)
+            passed = run.run_storage_upgrade_suite(
+                "adb", "serial", "run", artifacts, Path("/old/app-debug.apk"), Path("/old/app-debug-androidTest.apk"),
+            )
+            record = json.loads((artifacts / "storage-upgrade.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(passed)
+        self.assertEqual([
+            ("install", "-r", "-d", "-t", "/old/app-debug.apk"),
+            ("install", "-r", "-d", "-t", "/old/app-debug-androidTest.apk"),
+            ("instrument", f"{run.STORAGE_SMOKE_CLASS}#prepare"),
+            ("shell", "am", "force-stop", run.APP_PACKAGE),
+            ("install current",),
+            ("instrument", f"{run.STORAGE_SMOKE_CLASS}#assertAfterRestart"),
+        ], steps)
+        self.assertNotIn(("shell", "pm", "clear", run.APP_PACKAGE), steps)
+        self.assertTrue(record["prepareSuccess"] and record["upgradeInstalled"] and record["assertSuccess"])
+
+    def test_a_failed_prepare_stops_before_the_upgrade(self):
+        steps = []
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "command", return_value=SimpleNamespace(returncode=0, stdout="Success\n", stderr="")), \
+                patch.object(run, "run_instrumentation", return_value=False), \
+                patch.object(run, "install_debug_apks", side_effect=lambda *a: steps.append("install current")), \
+                patch.object(run, "apk_package", side_effect=lambda apk: run.TEST_PACKAGE if "t.apk" in str(apk) else run.APP_PACKAGE), \
+                patch.object(run, "_file_sha256", return_value="0" * 64):
+            self.assertFalse(run.run_storage_upgrade_suite(
+                "adb", "serial", "run", Path(temp_dir), Path("/old/a.apk"), Path("/old/t.apk"),
+            ))
+        self.assertEqual([], steps)
+
+    def test_an_apk_of_another_package_is_refused_before_anything_is_installed(self):
+        steps = []
+        for wrong in ("com.lavacrafter.notes", "com.lavacrafter.notes.profile"):
+            with self.subTest(package=wrong), tempfile.TemporaryDirectory() as temp_dir, \
+                    patch.object(run, "command", side_effect=lambda *a, **k: steps.append(a)), \
+                    patch.object(run, "run_instrumentation", side_effect=lambda *a, **k: steps.append("instrument")), \
+                    patch.object(run, "apk_package", side_effect=lambda apk: wrong if "app.apk" in str(apk) else run.TEST_PACKAGE), \
+                    patch.object(run, "_file_sha256", return_value="0" * 64):
+                with self.assertRaisesRegex(RuntimeError, "installs only"):
+                    run.run_storage_upgrade_suite("adb", "serial", "run", Path(temp_dir), Path("/old/app.apk"), Path("/old/t.apk"))
+        self.assertEqual([], steps)
+
+    def test_the_package_is_read_with_aapt2(self):
+        with tempfile.TemporaryDirectory() as sdk:
+            tools = [Path(sdk) / "build-tools" / version / "aapt2" for version in ("9.0.0", "36.1.0", "37.0.0")]
+            for tool in tools:
+                tool.parent.mkdir(parents=True)
+                tool.write_text("")
+            calls = []
+
+            def fake_run(argv, **kwargs):
+                calls.append(argv)
+                return SimpleNamespace(returncode=0, stdout="com.lavacrafter.notes.debug\n", stderr="")
+
+            with patch.dict(os.environ, {"ANDROID_HOME": sdk}), patch.object(run.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(run.APP_PACKAGE, run.apk_package(Path("/old/app.apk")))
+        self.assertEqual([[str(tools[-1]), "dump", "packagename", "/old/app.apk"]], calls)
+
+    def test_the_suite_needs_both_older_apks(self):
+        with patch("sys.argv", ["run.py", "--suite", "storage-upgrade", "--upgrade-from-app-apk", "/missing.apk"]), \
+                patch("sys.stderr"), \
+                self.assertRaises(SystemExit):
+            run.parse_args()
+
+
+    def test_relative_apk_paths_are_made_absolute(self):
+        # Gradle starts run.py in app/, while adb runs in the repository root: a relative path
+        # must name the same file in both.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            old = Path(temp_dir).resolve()
+            (old / "a.apk").write_bytes(b"")
+            (old / "t.apk").write_bytes(b"")
+            cwd = os.getcwd()
+            os.chdir(old)
+            try:
+                with patch("sys.argv", ["run.py", "--suite", "storage-upgrade",
+                                        "--upgrade-from-app-apk", "a.apk", "--upgrade-from-test-apk", "t.apk"]):
+                    args = run.parse_args()
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(str(old / "a.apk"), args.upgrade_from_app_apk)
+        self.assertEqual(str(old / "t.apk"), args.upgrade_from_test_apk)
+
+
+class InstrumentationTimeoutTest(unittest.TestCase):
+    def test_a_run_that_takes_too_long_is_stopped_and_recorded(self):
+        calls = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            calls.append((args, timeout))
+            if args[:3] == ("shell", "am", "instrument"):
+                raise subprocess.TimeoutExpired(list(args), timeout, output=b"INSTRUMENTATION_STATUS: test=first\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", 90.0), \
+                patch.object(run, "TIMED_OUT_RUNS", []), \
+                patch.object(run, "command", side_effect=fake_command):
+            output = Path(temp_dir) / "instrumentation.txt"
+            self.assertFalse(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", output))
+            transcript = output.read_text(encoding="utf-8")
+            timed_out = list(run.TIMED_OUT_RUNS)
+
+        self.assertEqual(90.0, calls[0][1])
+        self.assertEqual(("shell", "am", "force-stop", run.APP_PACKAGE), calls[1][0])
+        self.assertIn("INSTRUMENTATION_STATUS: test=first", transcript)
+        self.assertIn(f"{run.RUNNER_TIMEOUT_MARKER}: stopped after 90 s", transcript)
+        self.assertEqual(["instrumentation.txt"], timed_out)
+
+    def test_a_force_stop_that_also_times_out_keeps_the_transcript(self):
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            raise subprocess.TimeoutExpired(list(args), timeout, output=b"INSTRUMENTATION_STATUS: test=first\n")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", 90.0), \
+                patch.object(run, "TIMED_OUT_RUNS", []), \
+                patch.object(run, "command", side_effect=fake_command):
+            output = Path(temp_dir) / "instrumentation.txt"
+            self.assertFalse(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", output))
+            transcript = output.read_text(encoding="utf-8")
+            timed_out = list(run.TIMED_OUT_RUNS)
+        self.assertIn("INSTRUMENTATION_STATUS: test=first", transcript)
+        self.assertIn("force-stop did not answer", transcript)
+        self.assertEqual(["instrumentation.txt"], timed_out)
+
+    def test_a_timeout_in_a_prepare_step_is_reported(self):
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            if args[:3] == ("shell", "am", "instrument"):
+                raise subprocess.TimeoutExpired(list(args), timeout)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", 90.0), \
+                patch.object(run, "TIMED_OUT_RUNS", []), \
+                patch.object(run, "command", side_effect=fake_command):
+            run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest#prepare", Path(temp_dir) / "upgrade-prepare.txt")
+            self.assertEqual(["upgrade-prepare.txt"], run.TIMED_OUT_RUNS)
+
+    def test_without_a_timeout_the_run_is_not_limited(self):
+        timeouts = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            timeouts.append(timeout)
+            return SimpleNamespace(returncode=0, stdout="OK (1 test)\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", None), \
+                patch.object(run, "command", side_effect=fake_command):
+            self.assertTrue(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", Path(temp_dir) / "out.txt"))
+        self.assertEqual([None], timeouts)
+
+    def test_timeout_must_be_positive(self):
+        with patch("sys.argv", ["run.py", "--timeout-minutes", "0"]), \
+                patch("sys.stderr"), \
+                self.assertRaises(SystemExit):
+            run.parse_args()
+        with patch("sys.argv", ["run.py", "--suite", "com.example.SomeTest", "--timeout-minutes", "45", "--no-device-settings"]):
+            args = run.parse_args()
+        self.assertEqual(45.0, args.timeout_minutes)
+        self.assertTrue(args.no_device_settings)
 
 
 if __name__ == "__main__":

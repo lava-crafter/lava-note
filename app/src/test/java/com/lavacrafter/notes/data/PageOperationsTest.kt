@@ -149,6 +149,25 @@ class PageOperationsTest {
         assertEquals(PageBackgroundKind.BLANK, replacement.background.kind)
     }
 
+    /** A batch whose commit record would not fit is taken by a rebuild from the legacy files. */
+    @Test
+    fun aBatchTooLargeForOneCommitIsRebuiltFromLegacy() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val small = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager(), null, maxPageCommitBytes = 64)
+        val page = small.loadPage(noteId, branchId, 0).pageContent!!
+        val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+        val generation = stored.readManifest(noteId, branchId).storageGeneration
+
+        small.appendMutations(noteId, (1..40).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
+
+        assertEquals((1..40).toList(), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertTrue("a new generation", stored.readManifest(noteId, branchId).storageGeneration > generation)
+        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+        assertFalse("nothing was damaged", fileStore.quarantineDir(noteId).exists())
+        small.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(7))))
+        assertEquals((1..40).filter { it != 7 }, stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+    }
+
     @Test
     fun freshRepositoryCreatesDefaultBranchAndPage() = runBlocking {
         val freshNoteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE

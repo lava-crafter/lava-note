@@ -73,8 +73,22 @@ below do the same to `com.lavacrafter.notes.profile`). The one exception is
 Do not keep notes you care about in the debug or profile builds. The release
 package is never touched.
 
-`-Psuite` also accepts a fully qualified instrumentation test class, and
-`-Porientation=landscape` runs a suite in landscape.
+`-Psuite` also accepts fully qualified instrumentation test classes, joined by
+commas, and `-Porientation=landscape` runs a suite in landscape.
+
+To keep the device awake and in a fixed orientation, the device tasks change
+some device settings and restore them afterwards. `-PnoDeviceSettings=true`
+leaves every setting alone, for remote device labs that block such commands.
+`-PtimeoutMinutes=<n>` stops an instrumentation run that takes longer and
+records it as failed.
+
+For storage changes, `-Psuite=storage-smoke` writes notes through the real app
+and checks them again in a new process. `-Psuite=storage-upgrade` does the same
+across an upgrade: an older debug build writes the notes, and this build reads
+them. Build the older version's debug APKs first (for example in a separate
+`git worktree`) and pass them with
+`-PupgradeFromAppApk=<app-debug.apk> -PupgradeFromTestApk=<app-debug-androidTest.apk>`,
+either absolute or relative to the directory you run Gradle from.
 
 For changes to stylus input, prediction or stroke hand-off, also run the
 guided stylus check. It opens a test note and asks you to write and report

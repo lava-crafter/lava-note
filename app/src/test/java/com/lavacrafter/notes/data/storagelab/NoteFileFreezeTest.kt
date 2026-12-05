@@ -255,6 +255,8 @@ class NoteFileFreezeTest {
         "branches/main/pages/5/g2/objects.bin", "branches/main/pages/5/g2/math.bin",
         "branches/main/global/g2/strokes.snapshot", "branches/main/global/g2/strokes.ops",
         "branches/main/page_transactions/12.bin", "branches/main/page_transactions/12.bin.new",
+        // Appended to, so copied under the lock like the other logs.
+        "branches/main/commit.log",
         "pdf/doc.pdf", "pdf/doc.pdf.tmp", "images/a.webp",
         "quarantine/1-orphans/math.bin", "quarantine/1-orphans/reason.txt",
         "unknown.dat",

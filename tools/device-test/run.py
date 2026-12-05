@@ -36,6 +36,34 @@ from release_guard import require_not_release
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _build_tool(name: str) -> Path:
+    """The newest SDK build-tools copy of [name], from ANDROID_HOME, ANDROID_SDK_ROOT or local.properties."""
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    properties = ROOT / "local.properties"
+    if not sdk and properties.is_file():
+        match = re.search(r"^sdk\.dir=(.*)$", properties.read_text(encoding="utf-8"), re.M)
+        sdk = match.group(1).strip() if match else None
+    if not sdk:
+        raise RuntimeError(f"no Android SDK to find {name} in: set ANDROID_HOME or sdk.dir")
+    tools = sorted((Path(sdk) / "build-tools").glob(f"*/{name}"), key=lambda tool: [
+        int(part) if part.isdigit() else -1 for part in tool.parent.name.replace("-", ".").split(".")
+    ])
+    if not tools:
+        raise RuntimeError(f"no {name} under {sdk}/build-tools")
+    return tools[-1]
+
+
+def apk_package(apk: Path) -> str:
+    """The package an APK installs as, read from its manifest."""
+    result = subprocess.run(
+        [str(_build_tool("aapt2")), "dump", "packagename", str(apk)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError(f"cannot read the package of {apk}:\n{result.stdout}{result.stderr}")
+    return result.stdout.strip().splitlines()[-1].strip()
+
+
 def _file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -71,6 +99,12 @@ PROFILE_APP_PACKAGE = "com.lavacrafter.notes.profile"
 APP_PACKAGE = DEBUG_APP_PACKAGE
 TEST_PACKAGE = f"{DEBUG_APP_PACKAGE}.test"
 RUNNER = "androidx.test.runner.AndroidJUnitRunner"
+# Set from --timeout-minutes; None lets an instrumentation run take as long as it takes.
+INSTRUMENTATION_TIMEOUT_SECONDS: float | None = None
+# Appended to instrumentation.txt when the runner stopped a run that took too long.
+RUNNER_TIMEOUT_MARKER = "RUNNER_TIMEOUT"
+# Output files of the instrumentation runs this process stopped for taking too long.
+TIMED_OUT_RUNS: list[str] = []
 DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
@@ -152,6 +186,8 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest",
     "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
     "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
+    # Its two halves must run in separate processes: the storage-smoke suite does that.
+    "com.lavacrafter.notes.automation.StorageSmokeRestartTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -1965,7 +2001,24 @@ def run_instrumentation(
         *instrumentation_args(run_id, suite, extra_args),
         f"{TEST_PACKAGE}/{RUNNER}",
     ]
-    result = command(adb, serial, *args, check=False)
+    timeout = INSTRUMENTATION_TIMEOUT_SECONDS
+    try:
+        result = command(adb, serial, *args, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as expired:
+        partial = "".join(
+            part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part
+            for part in (expired.stdout, expired.stderr) if part
+        )
+        note = f"{RUNNER_TIMEOUT_MARKER}: stopped after {timeout:.0f} s"
+        # Killing adb leaves the run going on the device; stopping the app ends it, so the
+        # device is free for the next run. What the run printed so far is kept either way.
+        try:
+            command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False, timeout=30)
+        except subprocess.TimeoutExpired:
+            note += "; force-stop did not answer within 30 s, the run may still be going"
+        output.write_text(f"{partial}\n{note}\n", encoding="utf-8")
+        TIMED_OUT_RUNS.append(output.name)
+        return False
     transcript = result.stdout + result.stderr
     output.write_text(transcript, encoding="utf-8")
     failed_markers = ("FAILURES!!!", "INSTRUMENTATION_FAILED", "shortMsg=Process crashed")
@@ -2919,6 +2972,63 @@ def run_cold_start_suite(
     )
 
 
+STORAGE_SMOKE_CLASS = "com.lavacrafter.notes.automation.StorageSmokeRestartTest"
+
+
+def run_storage_upgrade_suite(
+    adb: str,
+    serial: str,
+    run_id: str,
+    artifacts: Path,
+    from_app_apk: Path,
+    from_test_apk: Path,
+) -> bool:
+    """The storage smoke notes written by an older debug build, then read by this one.
+
+    The older build's app and test APKs are installed over the current ones (data was just
+    cleared), its StorageSmokeRestartTest#prepare writes the notes, the process is stopped, and the
+    current APKs are installed again with the data kept; this build's assertAfterRestart checks
+    both notes in a new process.
+    """
+    record = {
+        "fromAppApk": str(from_app_apk), "fromAppSha256": _file_sha256(from_app_apk),
+        "fromTestApk": str(from_test_apk), "fromTestSha256": _file_sha256(from_test_apk),
+        "toAppSha256": _file_sha256(APP_APK), "toTestSha256": _file_sha256(TEST_APK),
+        "prepareSuccess": False, "upgradeInstalled": False, "assertSuccess": False,
+    }
+
+    def save() -> None:
+        (artifacts / "storage-upgrade.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    save()
+    # The release guard can only judge an APK by its name, and -r -d would replace any installed
+    # package, keeping its data: refuse anything but the debug app and its tests before installing.
+    for apk, expected in ((from_app_apk, APP_PACKAGE), (from_test_apk, TEST_PACKAGE)):
+        package = apk_package(apk)
+        if package != expected:
+            raise RuntimeError(f"storage-upgrade installs only {expected} here; {apk} is {package}")
+    for apk in (from_app_apk, from_test_apk):
+        # -d: the older build may carry a lower versionCode.
+        result = command(adb, serial, "install", "-r", "-d", "-t", str(apk), check=False)
+        if result.returncode != 0 or "Success" not in result.stdout:
+            raise RuntimeError(f"Failed to install {apk}:\n{result.stdout}{result.stderr}")
+    record["prepareSuccess"] = run_instrumentation(
+        adb, serial, run_id, f"{STORAGE_SMOKE_CLASS}#prepare", artifacts / "upgrade-prepare.txt",
+    )
+    save()
+    if not record["prepareSuccess"]:
+        return False
+    command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False)
+    install_debug_apks(adb, serial)
+    record["upgradeInstalled"] = True
+    save()
+    record["assertSuccess"] = run_instrumentation(
+        adb, serial, run_id, f"{STORAGE_SMOKE_CLASS}#assertAfterRestart", artifacts / "instrumentation.txt",
+    )
+    save()
+    return bool(record["assertSuccess"])
+
+
 def run_task_draft_recovery_suite(adb: str, serial: str, run_id: str, artifacts: Path) -> bool:
     test_class = "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest"
     prepare_name = "prepareDraftBeforeHostTerminatesProcess"
@@ -3139,16 +3249,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
+    parser.add_argument("--timeout-minutes", type=float,
+                        help="stop an instrumentation run after this many minutes and record it as failed")
+    parser.add_argument("--upgrade-from-app-apk",
+                        help="storage-upgrade: the older debug app APK that writes the notes")
+    parser.add_argument("--upgrade-from-test-apk",
+                        help="storage-upgrade: the older debug test APK built with it")
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
+    if args.timeout_minutes is not None and args.timeout_minutes <= 0:
+        parser.error("--timeout-minutes must be positive")
+    if args.suite == "storage-upgrade":
+        for option, value in (("--upgrade-from-app-apk", args.upgrade_from_app_apk), ("--upgrade-from-test-apk", args.upgrade_from_test_apk)):
+            if not value or not Path(value).is_file():
+                parser.error(f"storage-upgrade needs {option} naming an existing APK")
+        # adb runs in the repository root, not where run.py was started (Gradle starts it in app/).
+        args.upgrade_from_app_apk = str(Path(args.upgrade_from_app_apk).resolve())
+        args.upgrade_from_test_apk = str(Path(args.upgrade_from_test_apk).resolve())
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
 
 def main() -> int:
-    global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK
+    global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK, INSTRUMENTATION_TIMEOUT_SECONDS
     args = parse_args()
+    timeout_minutes = getattr(args, "timeout_minutes", None)
+    INSTRUMENTATION_TIMEOUT_SECONDS = timeout_minutes * 60.0 if timeout_minutes else None
     profile_workload = args.suite in PROFILE_SUITES
     profile_baseline = args.suite == "profile-baseline"
     profile_performance = args.suite == "profile-performance"
@@ -3270,6 +3397,11 @@ def main() -> int:
                 "com.lavacrafter.notes.automation.MainActivityTrashWorkspaceE2eTest",
                 "trashAssert",
             ),
+            "storage-smoke": (
+                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#prepare",
+                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#assertAfterRestart",
+                "storageSmokeAssert",
+            ),
         }
         passed = (
             run_profile_workload(
@@ -3284,6 +3416,11 @@ def main() -> int:
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)
             if args.suite == "task-draft-recovery" and not args.guided_stylus
+            else run_storage_upgrade_suite(
+                args.adb, serial, run_id, artifacts,
+                Path(args.upgrade_from_app_apk), Path(args.upgrade_from_test_apk),
+            )
+            if args.suite == "storage-upgrade" and not args.guided_stylus
             else run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
             if args.suite in cold_start_suites and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")
@@ -3596,6 +3733,11 @@ def main() -> int:
         "error": run_error,
         "debugLogTagsRestored": log_tags_restored,
         "deviceSettingsRestored": device_settings_restored,
+        "deviceSettingsChanged": not getattr(args, "no_device_settings", False),
+        "instrumentationTimeoutMinutes": timeout_minutes,
+        # Any run, the prepare steps' included (recovery-prepare.txt, upgrade-prepare.txt).
+        "instrumentationTimedOut": bool(TIMED_OUT_RUNS),
+        "instrumentationTimedOutRuns": list(TIMED_OUT_RUNS),
         "statsCollectionPolicy": policy,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,

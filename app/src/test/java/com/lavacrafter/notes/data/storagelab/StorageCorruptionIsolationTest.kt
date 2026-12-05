@@ -254,7 +254,7 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
-    fun a3_compactionSkipsADamagedShardAndKeepsItsTransactions() {
+    fun a3_compactionSkipsADamagedShardAndKeepsTheCommitLog() {
         val (first, second) = twoPages()
         val store = pageStore()
         store.appendMutations(noteId, branchId, listOf(add(1, first), add(2, second)))
@@ -265,7 +265,7 @@ class StorageCorruptionIsolationTest {
         assertEquals(shardFile(second.pageId, "strokes.ops"), result.skipped.single().file)
         assertEquals(0L, shardFile(first.pageId, "strokes.ops").length())
         assertEquals(listOf(1), store.readPageStrokeData(noteId, branchId, first.pageId).map { it.id })
-        assertTrue(lab.fileStore.branchPageTransactionsDir(noteId, branchId).list().orEmpty().isNotEmpty())
+        assertTrue(lab.fileStore.branchPageCommitLogFile(noteId, branchId).length() > 0L)
         assertTrue(store.readManifest(noteId, branchId).pendingOperationCount > 0)
     }
 

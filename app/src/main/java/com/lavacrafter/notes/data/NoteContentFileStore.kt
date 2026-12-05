@@ -76,8 +76,12 @@ class NoteContentFileStore(
     fun branchGlobalShardDir(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "global")
 
+    /** Transaction files of the page store before `commit.log`; converted when the branch is opened. */
     fun branchPageTransactionsDir(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "page_transactions")
+
+    fun branchPageCommitLogFile(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), "commit.log")
 
     /** Durable handoff from legacy stroke writes to the page-store mirror. */
     fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =

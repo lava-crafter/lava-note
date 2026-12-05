@@ -118,7 +118,7 @@ class BranchPageStoreTest {
     }
 
     @Test
-    fun `large batch validates each commit once per shard read and never across reads`() {
+    fun `shard reads reuse the commit log until it changes on disk`() {
         val reads = mutableListOf<File>()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
         val page = pages().first()
@@ -126,42 +126,75 @@ class BranchPageStoreTest {
         store.appendMutations(noteId, branchId, (1..1000).map { id ->
             BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
         })
-        val transaction = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.single()
+        val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
+        assertFalse(fileStore.branchPageTransactionsDir(noteId, branchId).exists())
         repeat(2) {
             reads.clear()
             assertEquals((1..1000).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
-            // Already-published transactions need no recovery decode. The shard still
-            // revalidates its commit once per read, not once per stroke.
-            assertEquals(1, reads.count { it == transaction })
+            // Its own append left the log known: no read at all.
+            assertEquals(0, reads.count { it == commitLog })
         }
-        assertTrue(transaction.delete())
+        reads.clear()
+        val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
+        assertEquals((1..1000).toList(), reopened.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+        assertEquals("a new store reads it once, for the manifest and the shard together", 1, reads.count { it == commitLog })
+
+        assertTrue(commitLog.delete())
         reads.clear()
         assertTrue(store.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
-        // Negative results are also reused locally, but no prior positive result survives.
-        assertEquals(1, reads.count { it == transaction })
+        // Without their commits the records do not count; a changed log is read again.
+        assertEquals(1, reads.count { it == commitLog })
     }
 
     @Test
-    fun `manifest recovery does not decode already published transaction history`() {
-        val reads = mutableListOf<File>()
-        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
+    fun `a stroke batch writes its records once, in the page log`() {
         val page = pages().first()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
-        repeat(8) { index ->
-            store.appendMutations(noteId, branchId,
-                listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(index + 1, page))))
+        val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
+        val pageLog = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), page.pageId.toString()), "g1"), "strokes.ops")
+        store.appendMutations(noteId, branchId, (1..200).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
+
+        assertTrue("the strokes are in the page log", pageLog.length() > 200 * 20)
+        // Sequence, nonce, page and 200 index entries: a few bytes per stroke, no points.
+        assertTrue("commit record of ${commitLog.length()} bytes", commitLog.length() < 200 * 10)
+        assertEquals(2, store.readManifest(noteId, branchId).version)
+    }
+
+    @Test
+    fun `clearing logs no removal per stroke`() {
+        val page = pages().first()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.appendMutations(noteId, branchId, (1..2000).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
+        val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
+        val before = commitLog.length()
+
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
+
+        assertTrue("clear commit of ${commitLog.length() - before} bytes", commitLog.length() - before < 64)
+        assertTrue(store.readManifest(noteId, branchId).strokePageIndex.isEmpty())
+        assertTrue(BranchPageStore(fileStore, strokeManager, ProtoBuf).readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+    }
+
+    /** Each index update costs about 15 bytes here, so 150 000 of them exceed the 2 MiB record limit. */
+    @Test
+    fun `a batch too large for one commit record writes nothing`() {
+        val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val before = store.readManifest(noteId, branchId)
+        val batch = (0 until 150_000).map { BranchNoteMutation(branchId, OpType.ADD, testStroke(1_000_000_000 + it, page)) }
+
+        try {
+            store.appendMutations(noteId, branchId, batch)
+            throw AssertionError("expected the batch to be refused")
+        } catch (_: PageStoreCommitTooLargeException) {
         }
-        val transactions = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.toSet()
-        assertEquals(8, transactions.size)
-        repeat(3) {
-            reads.clear()
-            // A new store must use the durable publication watermark, not an in-memory cache.
-            val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
-            assertEquals(8L, reopened.readManifest(noteId, branchId).lastAppliedTransactionSequence)
-            assertTrue(reads.none { it in transactions })
-        }
-        // This optimization must not remove the commit proofs required for shard replay.
-        assertEquals((1..8).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+
+        val pageLog = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), page.pageId.toString()), "g${before.storageGeneration}"), "strokes.ops")
+        assertFalse("the page log took ${pageLog.length()} bytes of records nothing commits", pageLog.exists() && pageLog.length() > 0L)
+        assertEquals(before, BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branchId))
     }
 
     @Test(expected = IOException::class)
@@ -175,15 +208,13 @@ class BranchPageStoreTest {
     }
 
     @Test(expected = IOException::class)
-    fun `previously read commit does not hide later transaction corruption`() {
+    fun `previously read commit does not hide later commit log corruption`() {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         val page = pages().first()
         store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1, page))))
         assertEquals(listOf(1), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
-        val transaction = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles()!!.single()
-        transaction.writeText("corrupt transaction")
-        File(transaction.parentFile, transaction.name + ".bak").delete()
+        fileStore.branchPageCommitLogFile(noteId, branchId).writeText("corrupt commit log")
         store.readPageStrokeData(noteId, branchId, page.pageId)
     }
 
@@ -361,7 +392,7 @@ class BranchPageStoreTest {
         }
 
         val recovered = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        assertTrue(fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty().isNotEmpty())
+        assertTrue("the old generation's commit is still logged", fileStore.branchPageCommitLogFile(noteId, branchId).length() > 0L)
         assertEquals(listOf(3), recovered.readPageStrokeData(noteId, branchId, pages[0].pageId).map { it.id })
         assertEquals(1L, recovered.readManifest(noteId, branchId).lastAppliedTransactionSequence)
         recovered.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(4, pages[0]))))
