@@ -178,6 +178,11 @@ class StorageSmokeRestartTest {
         for ((idKey, contentKey) in listOf("noteId" to "original", "restoredId" to "restored")) {
             assertEquals(idKey, saved.getJSONObject(contentKey).toString(), content(saved.getLong(idKey)).toString())
         }
+        // Each note has its own UUID, whether it was created by this build or the upgrade gave it one.
+        val notes = runBlocking { fixture.database.noteDao().getAllNotesSnapshot() }
+        val uuids = listOf("noteId", "restoredId").map { key -> notes.single { it.id == saved.getLong(key) }.uuid }
+        assertEquals("distinct UUIDs $uuids", 2, uuids.toSet().size)
+        uuids.forEach { assertEquals(it, java.util.UUID.fromString(it).toString()) }
         // And the edited note in the real canvas.
         openNote(saved.getLong("noteId"))
         SystemClock.sleep(1_500L)

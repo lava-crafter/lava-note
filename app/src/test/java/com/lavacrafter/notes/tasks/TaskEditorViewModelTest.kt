@@ -47,6 +47,7 @@ class TaskEditorViewModelTest {
         draftStore = FileTaskDraftStore(root.resolve("drafts"))
     }
     @After fun after() { vms.clear(); db.close(); root.deleteRecursively() }
+    private suspend fun uuid(noteId: Long) = requireNotNull(db.noteDao().getNoteById(noteId)).uuid
     private fun vm(handle: SavedStateHandle = SavedStateHandle(), store: TaskDraftStore = draftStore, repository: TaskRepository = repo) =
         TaskEditorViewModel(repository, store, library, targets, handle, libraryTargetChoices(db.noteDao()), TargetPresentations(emptyList()))
             .also { vms.put("vm-${next++}", it) }
@@ -72,10 +73,10 @@ class TaskEditorViewModelTest {
         val noteId = library.createNote("Sidebar note", null)
         val boardId = repo.createBoard("Sidebar board", TaskScopes.tags(repo.snapshot().roles.statusGroupId))
         val handle = SavedStateHandle(mapOf("boardId" to boardId,
-            "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to noteId.toString()))
+            "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to uuid(noteId)))
         val first = vm(handle); loaded(first)
         val link = first.state.value.session!!.value.links.single()
-        assertEquals(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()), link.target)
+        assertEquals(ObjectIdentity(ObjectKinds.NOTE, uuid(noteId)), link.target)
         assertEquals(TaskLinkRoles.DESCRIPTION, link.role)
         assertTrue(repo.snapshot().tasks.isEmpty())
         first.edit { it.copy(title = "Created from note") }; first.flushDraft()
@@ -94,7 +95,7 @@ class TaskEditorViewModelTest {
     }
     @Test fun navigationImmediatelySavesAndCloseNeedsNoConfirmation() = runBlocking {
         val note = library.createNote("Note", null)
-        val id = repo.create(NewTask("Task", links = listOf(TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, "$note"), TaskLinkRoles.MATERIAL))))
+        val id = repo.create(NewTask("Task", links = listOf(TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, uuid(note)), TaskLinkRoles.MATERIAL))))
         val editor = vm(SavedStateHandle(mapOf("taskId" to id))); loaded(editor)
         editor.edit { it.copy(description = "Draft") }
         editor.requestLeave(EditorAction.OpenTarget(editor.state.value.session!!.value.links.single()))
@@ -114,7 +115,7 @@ class TaskEditorViewModelTest {
         editor.createLinkedNote("Independent", null, TaskLinkRoles.DESCRIPTION)
         await { editor.state.value.session!!.value.links.size == 1 && !editor.state.value.busy }
         val link = editor.state.value.session!!.value.links.single()
-        val id = link.target.id.toLong()
+        val id = requireNotNull(db.noteDao().getNoteByUuid(link.target.id)).id
         editor.requestLeave(EditorAction.Close)
         val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
         await { closed.isCompleted }
@@ -164,7 +165,7 @@ class TaskEditorViewModelTest {
         editor.dismissError()
         val note = library.createNote("Gone", null)
         library.deleteNote(requireNotNull(db.noteDao().getNoteById(note)))
-        editor.requestLeave(EditorAction.OpenTarget(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, "$note"), role = TaskLinkRoles.MATERIAL)))
+        editor.requestLeave(EditorAction.OpenTarget(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, uuid(note)), role = TaskLinkRoles.MATERIAL)))
         await { editor.state.value.error != null }
         assertEquals("Target is unavailable", editor.state.value.error)
     }
@@ -227,9 +228,10 @@ class TaskEditorViewModelTest {
         await { controlled.started.isCompleted }
         assertTrue(editor.state.value.saving)
         assertFalse(editor.state.value.busy)
+        val noteUuid = uuid(note)
         editor.edit { it.copy(title = "Second", description = "**new**", materials = "hidden", materialsEnabled = false,
             dueDateInput = "2026-10-20", dueTimeInput = "09:15",
-            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, note.toString()), role = TaskLinkRoles.MATERIAL))) }
+            links = listOf(EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, noteUuid), role = TaskLinkRoles.MATERIAL))) }
         shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
         assertEquals("Second", editor.state.value.session!!.value.title)
         controlled.release.complete(Unit)
@@ -239,7 +241,7 @@ class TaskEditorViewModelTest {
         assertEquals("hidden", task.materials)
         assertFalse(task.materialsEnabled)
         assertEquals("2026-10-20", repo.time.dateOf(task.dueAtUtcMillis!!).toString())
-        assertEquals(ObjectIdentity(ObjectKinds.NOTE, note.toString()), repo.snapshot().references.single().target)
+        assertEquals(ObjectIdentity(ObjectKinds.NOTE, uuid(note)), repo.snapshot().references.single().target)
         assertEquals(1, controlled.maxActive)
         assertEquals(2, controlled.writes)
     }
@@ -314,7 +316,7 @@ class TaskEditorViewModelTest {
         await { blankClosed.isCompleted }
         assertNull(draftStore.load(blank.state.value.session!!.sessionId))
         val note = library.createNote("Context", null)
-        val sidebar = vm(SavedStateHandle(mapOf("boardId" to board, "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to note.toString()))); loaded(sidebar)
+        val sidebar = vm(SavedStateHandle(mapOf("boardId" to board, "prefillTargetKind" to ObjectKinds.NOTE, "prefillTargetId" to uuid(note)))); loaded(sidebar)
         assertEquals("", sidebar.state.value.session!!.value.description)
         val fresh = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(fresh)
         assertEquals(first.state.value.session!!.creationId, fresh.state.value.session!!.creationId)

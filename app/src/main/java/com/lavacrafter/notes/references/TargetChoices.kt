@@ -20,10 +20,10 @@ fun targetChoices(sources: List<TargetChoiceSource>): Flow<List<ResolvedTarget>>
 fun libraryTargetChoices(dao: NoteDao): List<TargetChoiceSource> = listOf(
     object : TargetChoiceSource {
         override val kind = ObjectKinds.NOTE
-        override fun observe() = dao.getAllNotes().map { notes -> notes.map { ResolvedTarget(ObjectIdentity(kind, it.id.toString()), it.title, TargetAvailability.ACTIVE) } }
+        override fun observe() = dao.getAllNotes().map { notes -> notes.map { ResolvedTarget(ObjectIdentity(kind, it.uuid), it.title, TargetAvailability.ACTIVE) } }
     },
     object : TargetChoiceSource {
         override val kind = ObjectKinds.FOLDER
-        override fun observe() = dao.getAllFolders().map { folders -> folders.map { ResolvedTarget(ObjectIdentity(kind, it.id.toString()), it.name, TargetAvailability.ACTIVE) } }
+        override fun observe() = dao.getAllFolders().map { folders -> folders.map { ResolvedTarget(ObjectIdentity(kind, it.uuid), it.name, TargetAvailability.ACTIVE) } }
     },
 )

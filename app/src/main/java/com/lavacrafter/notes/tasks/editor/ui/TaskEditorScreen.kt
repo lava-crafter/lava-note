@@ -174,21 +174,26 @@ fun TaskEditorScreen(
                 actions = { OutlinedButton(onClick = { pickerRole = null }) { Text(stringResource(R.string.task_editor_cancel)) } },
             ) {
                 val supported = choices.filter { it.availability == TargetAvailability.ACTIVE && linkPolicy.supports(role, it.identity.kind) }
-                val metadata = notes.associateBy { it.id.toString() }
+                // The browser works with local IDs, like every other library browser and the recent list; a
+                // choice names its note or folder by UUID.
+                val notesByUuid = notes.associateBy { it.uuid }
+                val noteChoices = supported.filter { it.identity.kind == ObjectKinds.NOTE }
+                    .mapNotNull { target -> notesByUuid[target.identity.id]?.let { it.id.toString() to target } }.toMap()
                 browserState.SaveableStateProvider("link-$role") {
                     NoteBrowser(
                         folders = folders,
-                        notes = supported.filter { it.identity.kind == ObjectKinds.NOTE }.map { BrowserNote(it.identity.id, presentations.present(it).label, metadata[it.identity.id]?.folderId) },
-                        onNoteSelected = { id -> onAddTarget(ObjectIdentity(ObjectKinds.NOTE, id), role, replacing); pickerRole = null },
+                        notes = noteChoices.map { (id, target) -> BrowserNote(id, presentations.present(target).label, notesByUuid.getValue(target.identity.id).folderId) },
+                        onNoteSelected = { id -> noteChoices[id]?.let { onAddTarget(it.identity, role, replacing); pickerRole = null } },
                         recentNoteIds = recentNoteIds, modifier = Modifier.weight(1f),
                         onFolderSelected = if (!linkPolicy.supports(role, ObjectKinds.FOLDER)) null else { id ->
-                            supported.firstOrNull { it.identity == ObjectIdentity(ObjectKinds.FOLDER, id.toString()) }?.let {
+                            val folder = folders.firstOrNull { it.id == id }
+                            supported.firstOrNull { folder != null && it.identity == ObjectIdentity(ObjectKinds.FOLDER, folder.uuid) }?.let {
                                 onAddTarget(it.identity, role, replacing); pickerRole = null
                             }
                         },
                     )
                 }
-                supported.filter { it.identity.kind !in setOf(ObjectKinds.NOTE, ObjectKinds.FOLDER) }.forEach { target ->
+                supported.filter { it.identity.kind !in LIBRARY_KINDS }.forEach { target ->
                     TextButton(onClick = { onAddTarget(target.identity, role, replacing); pickerRole = null }) { Text(presentations.present(target).label) }
                 }
             } }
@@ -278,3 +283,5 @@ private fun TaskReadingSection(title: String, tag: String, content: @Composable 
         }
     }
 }
+
+private val LIBRARY_KINDS = setOf(ObjectKinds.NOTE, ObjectKinds.FOLDER, ObjectKinds.LEGACY_NOTE, ObjectKinds.LEGACY_FOLDER)

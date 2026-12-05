@@ -22,6 +22,7 @@ import com.lavacrafter.notes.ui.adaptive.*
 import com.lavacrafter.notes.ui.design.*
 import com.lavacrafter.notes.workspace.*
 import kotlinx.coroutines.runBlocking
+import com.lavacrafter.notes.data.tasks.noteIdentity
 import kotlinx.coroutines.flow.first
 import org.junit.*
 import org.junit.Assert.*
@@ -53,8 +54,8 @@ class TaskSidebarDeviceTest {
         val a = library.createNote("Sidebar A $suffix", folder)
         val b = library.createNote("Sidebar B $suffix", folder)
         notes += listOf(a, b)
-        val linkA = ObjectIdentity(ObjectKinds.NOTE, a.toString())
-        val linkB = ObjectIdentity(ObjectKinds.NOTE, b.toString())
+        val linkA = requireNotNull(library.noteIdentity(a))
+        val linkB = requireNotNull(library.noteIdentity(b))
         tasks += container.taskRepository.create(NewTask("Dual related $suffix", description = "description", materials = "materials", links = listOf(
             TaskLinkInput(linkA, TaskLinkRoles.DESCRIPTION), TaskLinkInput(linkA, TaskLinkRoles.MATERIAL))))
         tasks += container.taskRepository.create(NewTask("B related $suffix", links = listOf(TaskLinkInput(linkB, TaskLinkRoles.DESCRIPTION))))
@@ -139,7 +140,7 @@ class TaskSidebarDeviceTest {
         tasks += created
         val snapshot = runBlocking { container.taskRepository.snapshot() }
         assertEquals(setOf(snapshot.roles.globalBoardId, boardId), snapshot.memberships.filter { it.taskId == created }.map { it.boardId }.toSet())
-        assertTrue(snapshot.references.any { it.source == ObjectIdentity(ObjectKinds.TASK, created) && it.target == ObjectIdentity(ObjectKinds.NOTE, a.toString()) && it.role == TaskLinkRoles.DESCRIPTION })
+        assertTrue(snapshot.references.any { it.source == ObjectIdentity(ObjectKinds.TASK, created) && it.target == runBlocking { container.noteDao.noteIdentity(a) } && it.role == TaskLinkRoles.DESCRIPTION })
         assertEquals(paneCount, workspace.state.value.panes.size)
         compose.onNodeWithText(text(R.string.task_editor_close)).performScrollTo().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isEmpty() }

@@ -915,6 +915,8 @@ class WorkspaceViewModelTest {
 
     private suspend fun insertNotes(vararg noteIds: Long) {
         noteIds.forEach { noteId ->
+            // setUp already inserts some of them; inserts no longer replace an existing row.
+            if (database.noteDao().getNoteById(noteId) != null) return@forEach
             database.noteDao().insertNote(NoteEntity(id = noteId, title = "Note $noteId", folderId = null))
         }
     }

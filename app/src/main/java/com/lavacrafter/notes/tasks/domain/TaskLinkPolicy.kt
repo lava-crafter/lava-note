@@ -17,9 +17,11 @@ class TaskLinkPolicy(private val rules: Map<String, Rule>) {
         }
     }
     companion object {
+        // The legacy kinds are here only so a task keeping a missing legacy link stays valid; a link can be added
+        // only to an active target, and a legacy one never is.
         fun library() = TaskLinkPolicy(mapOf(
-            TaskLinkRoles.DESCRIPTION to Rule(setOf(ObjectKinds.NOTE), 1),
-            TaskLinkRoles.MATERIAL to Rule(setOf(ObjectKinds.NOTE, ObjectKinds.FOLDER)),
+            TaskLinkRoles.DESCRIPTION to Rule(setOf(ObjectKinds.NOTE, ObjectKinds.LEGACY_NOTE), 1),
+            TaskLinkRoles.MATERIAL to Rule(setOf(ObjectKinds.NOTE, ObjectKinds.FOLDER, ObjectKinds.LEGACY_NOTE, ObjectKinds.LEGACY_FOLDER)),
         ))
     }
 }

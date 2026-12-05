@@ -268,9 +268,12 @@ class TaskEditorViewModel(
             try {
                 require(title.isNotBlank()) { "Note title is required" }
                 // Once confirmed, a library note lives independently of task save/discard or scope cancellation.
-                val id = withContext(NonCancellable) { library.createNote(title.trim(), folderId) }
+                val identity = withContext(NonCancellable) {
+                    val id = library.createNote(title.trim(), folderId)
+                    requireNotNull(library.noteIdentity(id)) { "Target is unavailable" }
+                }
                 _state.value = _state.value.copy(busy = false)
-                addTarget(ObjectIdentity(ObjectKinds.NOTE, id.toString()), role)
+                addTarget(identity, role)
             } finally { _state.value = _state.value.copy(busy = false) }
         }
     }

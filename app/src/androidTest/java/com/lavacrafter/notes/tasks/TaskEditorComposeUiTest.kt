@@ -54,11 +54,12 @@ class TaskEditorComposeUiTest {
         assertEquals(raw, legacy.session!!.value.description)
     }
     @Test fun sharedBrowserLinksNestedNoteAndSelectsFolderForCreationAndMaterials() {
-        val folders = listOf(com.lavacrafter.notes.data.FolderEntity(1, "Root"),
-            com.lavacrafter.notes.data.FolderEntity(2, "Second", 1), com.lavacrafter.notes.data.FolderEntity(3, "Deep", 2))
-        val notes = listOf(com.lavacrafter.notes.data.NoteEntity(11, "Target", 3))
-        val choices = listOf(ResolvedTarget(ObjectIdentity(ObjectKinds.NOTE, "11"), "Target", TargetAvailability.ACTIVE),
-            ResolvedTarget(ObjectIdentity(ObjectKinds.FOLDER, "3"), "Deep", TargetAvailability.ACTIVE))
+        val folders = listOf(com.lavacrafter.notes.data.FolderEntity(1, "Root", uuid = "folder-1"),
+            com.lavacrafter.notes.data.FolderEntity(2, "Second", 1, uuid = "folder-2"), com.lavacrafter.notes.data.FolderEntity(3, "Deep", 2, uuid = "folder-3"))
+        val notes = listOf(com.lavacrafter.notes.data.NoteEntity(11, "Target", 3, uuid = "note-11"))
+        // Choices name objects by UUID; the browser shows local IDs.
+        val choices = listOf(ResolvedTarget(ObjectIdentity(ObjectKinds.NOTE, "note-11"), "Target", TargetAvailability.ACTIVE),
+            ResolvedTarget(ObjectIdentity(ObjectKinds.FOLDER, "folder-3"), "Deep", TargetAvailability.ACTIVE))
         var linked: ObjectIdentity? = null
         var createdIn: Long? = null
         var creationCalls = 0
@@ -73,7 +74,7 @@ class TaskEditorComposeUiTest {
         androidx.test.uiautomator.UiDevice.getInstance(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()).waitForIdle(2_000)
         compose.onNodeWithText("Root / Second / Deep").assertIsDisplayed()
         compose.onNodeWithTag("note-browser-search:11").performClick()
-        assertEquals(ObjectIdentity(ObjectKinds.NOTE, "11"), linked)
+        assertEquals(ObjectIdentity(ObjectKinds.NOTE, "note-11"), linked)
         compose.onNodeWithTag("task-editor-create-description").performScrollTo().performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_note_title)).performTextInput("New nested note")
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_note_title)).performImeAction()
@@ -97,7 +98,7 @@ class TaskEditorComposeUiTest {
         compose.onNodeWithTag("note-browser-toggle:2").performClick()
         compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
         compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed().performClick()
-        assertEquals(ObjectIdentity(ObjectKinds.FOLDER, "3"), linked)
+        assertEquals(ObjectIdentity(ObjectKinds.FOLDER, "folder-3"), linked)
     }
     private fun state(value: TaskEditValues = TaskEditValues(description = "**raw**", materialsEnabled = true), links: List<EditorResolvedLink> = emptyList()) =
         TaskEditorUiState(TaskEditorSession("s", null, "c", value = value), TaskSnapshot(TaskRoles("status", "done", "default", "board")), loading = false, resolvedLinks = links)

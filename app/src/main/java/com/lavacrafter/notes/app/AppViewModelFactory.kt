@@ -74,6 +74,7 @@ class AppViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
         modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.sidebar.TaskSidebarViewModel::class.java) ->
             com.lavacrafter.notes.tasks.sidebar.TaskSidebarViewModel(taskRepository, taskRepository, targetResolvers,
+                libraryRepository::noteIdentity,
                 merge(taskTimeSignals, targetChoices(targetChoiceSources).distinctUntilChanged().map { Unit })) as T
         modelClass.isAssignableFrom(TaskEditorViewModel::class.java) -> editor(SavedStateHandle()) as T
         modelClass.isAssignableFrom(com.lavacrafter.notes.tasks.TasksViewModel::class.java) ->

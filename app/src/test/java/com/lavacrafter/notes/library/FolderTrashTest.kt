@@ -207,7 +207,7 @@ class FolderTrashTest {
 
     @Test fun referenceInvalidationAndMetadataDeletionCommitTogetherWithoutDeletingTasks() = runBlocking {
         val a = folder("A"); val n = note("N", a)
-        val noteTarget = ObjectIdentity(ObjectKinds.NOTE, n.id.toString()); val folderTarget = ObjectIdentity(ObjectKinds.FOLDER, a.toString())
+        val noteTarget = ObjectIdentity(ObjectKinds.NOTE, n.uuid); val folderTarget = ObjectIdentity(ObjectKinds.FOLDER, db.noteDao().getFolderById(a)!!.uuid)
         val task = tasks().create(NewTask("Linked", links = listOf(TaskLinkInput(noteTarget, TaskLinkRoles.DESCRIPTION), TaskLinkInput(folderTarget, TaskLinkRoles.MATERIAL))))
         com.lavacrafter.notes.workspace.WorkspaceRepository(db.workspaceDao()).saveNoteLastSession(n.id, com.lavacrafter.notes.workspace.PaneDocumentViewState())
         assertNotNull(db.workspaceDao().getNoteLastSession(n.id))
@@ -224,7 +224,7 @@ class FolderTrashTest {
 
     @Test fun invalidationFailureRollsBackMetadataReferencesAndNeverCleansFiles() = runBlocking {
         val a = folder("A"); val n = note("N", a)
-        val target = ObjectIdentity(ObjectKinds.NOTE, n.id.toString())
+        val target = ObjectIdentity(ObjectKinds.NOTE, n.uuid)
         tasks().create(NewTask("Linked", links = listOf(TaskLinkInput(target, TaskLinkRoles.MATERIAL))))
         repository.deleteFolderSubtree(a)
         val before = tasks().snapshot()

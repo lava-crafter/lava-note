@@ -18,7 +18,10 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
+import com.lavacrafter.notes.data.newLibraryUuid
 import com.lavacrafter.notes.data.publishPreview
+import com.lavacrafter.notes.data.tasks.folderIdentity
+import com.lavacrafter.notes.data.tasks.noteIdentity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -172,6 +175,7 @@ class LibraryRepository(
                             parentId = targetParentId,
                             deletedAt = null,
                             deletionBatchId = null,
+                            uuid = newLibraryUuid(),
                         )
                     )
                 }
@@ -268,8 +272,8 @@ class LibraryRepository(
             val notes = folderIds.chunked(SQL_VARIABLE_BATCH).flatMap { noteDao.getNotesInFolders(it) }
             require(expiredBefore != null || notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
             if (!notes.all { expired(it.deletedAt) }) return@withTransaction none
-            notes.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.id.toString())) }
-            subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.id.toString())) }
+            notes.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.uuid)) }
+            subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.uuid)) }
             notes.forEach { database.workspaceDao().deleteNoteLastSession(it.id) }
             notes.map { it.id }.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteNotesByIds(it) }
             folderIds.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteFoldersByIds(it) }
@@ -318,7 +322,7 @@ class LibraryRepository(
             withContext(NonCancellable) {
                 try {
                     database.withTransaction {
-                        targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()))
+                        invalidateNote(noteId)
                         database.workspaceDao().deleteNoteLastSession(noteId)
                         noteDao.deleteNotesByIds(listOf(noteId))
                     }
@@ -355,7 +359,7 @@ class LibraryRepository(
                 if (current.deletionBatchId != null && folder?.deletedAt != null && folder.deletionBatchId == current.deletionBatchId)
                     return@withTransaction false
             }
-            targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()))
+            targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, current.uuid))
             database.workspaceDao().deleteNoteLastSession(noteId)
             noteDao.deleteNote(current)
             true
@@ -419,7 +423,7 @@ class LibraryRepository(
     /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
     override suspend fun discardCreatedNote(noteId: Long) = withContext(NonCancellable) {
         database.withTransaction {
-            targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()))
+            invalidateNote(noteId)
             database.workspaceDao().deleteNoteLastSession(noteId)
             noteDao.deleteNotesByIds(listOf(noteId))
         }
@@ -501,6 +505,14 @@ class LibraryRepository(
 
     suspend fun noteTitle(noteId: Long): String? = noteDao.getNoteById(noteId)?.title
 
+    /** The identity task references use for the note with local ID [noteId], or null when there is no such note. */
+    suspend fun noteIdentity(noteId: Long): ObjectIdentity? = noteDao.noteIdentity(noteId)
+
+    /** Invalidates references to the note before its row goes; call inside the deleting transaction. */
+    private suspend fun invalidateNote(noteId: Long) {
+        noteDao.noteIdentity(noteId)?.let { targetLifecycle.invalidate(it) }
+    }
+
     private suspend fun copyNote(
         note: NoteEntity,
         targetFolderId: Long?,
@@ -509,6 +521,8 @@ class LibraryRepository(
     ): Long {
         val draftNote = note.copy(
             id = 0,
+            // A copy is a different note: sharing the identity would also fail the unique index.
+            uuid = newLibraryUuid(),
             title = title,
             folderId = targetFolderId,
             createdAt = System.currentTimeMillis(),
@@ -577,10 +591,10 @@ class LibraryRepository(
         attempt {
             database.withTransaction {
                 createdNoteIds.forEach {
-                    targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.toString()))
+                    invalidateNote(it)
                     database.workspaceDao().deleteNoteLastSession(it)
                 }
-                createdFolderIds.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.toString())) }
+                createdFolderIds.forEach { id -> noteDao.folderIdentity(id)?.let { targetLifecycle.invalidate(it) } }
                 if (createdNoteIds.isNotEmpty()) noteDao.deleteNotesByIds(createdNoteIds)
                 if (createdFolderIds.isNotEmpty()) noteDao.deleteFoldersByIds(createdFolderIds.asReversed())
             }

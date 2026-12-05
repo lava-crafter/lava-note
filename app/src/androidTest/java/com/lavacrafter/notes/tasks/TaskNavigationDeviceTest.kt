@@ -75,8 +75,8 @@ class TaskNavigationDeviceTest {
         folderId = library.ensureRootFolder("Phase4 folder $suffix")
         noteId = library.createNote("Phase4 note $suffix", folderId)
         taskId = container.taskRepository.create(NewTask("Phase4 task $suffix", description = "Context preservation", tagIds = setOf("category-1"), materialsEnabled = true, links = listOf(
-            TaskLinkInput(ObjectIdentity(ObjectKinds.NOTE, noteId.toString()), TaskLinkRoles.DESCRIPTION),
-            TaskLinkInput(ObjectIdentity(ObjectKinds.FOLDER, folderId.toString()), TaskLinkRoles.MATERIAL))))
+            TaskLinkInput(requireNotNull(library.noteIdentity(noteId!!)), TaskLinkRoles.DESCRIPTION),
+            TaskLinkInput(ObjectIdentity(ObjectKinds.FOLDER, requireNotNull(container.noteDao.getFolderById(folderId!!)).uuid), TaskLinkRoles.MATERIAL))))
         container.taskViewPreferences.selectBoard("global")
         container.taskViewPreferences.setView("global", TaskViewPreference())
         container.taskRepository.classifyBoard("global", TaskScopes.tags("status"))
