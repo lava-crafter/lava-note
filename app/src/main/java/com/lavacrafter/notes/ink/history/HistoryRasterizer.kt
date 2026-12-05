@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.ink.history
 
+import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Matrix
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
@@ -38,11 +39,15 @@ internal class AndroidHistoryRasterizer(
         }
     }
 
+    // create(forcePathRendering) is restricted to the androidx.ink library group, so it can change in
+    // any Ink release. Through 1.1.0-alpha13 there is no public way to select the Path renderer:
+    // check this again when upgrading Ink.
+    @SuppressLint("RestrictedApi")
     private fun strokeRenderer(): CanvasStrokeRenderer? = synchronized(lifecycleLock) {
         if (closed) null
-        // Ink 1.1.0-alpha06 through alpha10: default software fallback first allocates a native
-        // MeshFormat on every draw, before rejecting Canvas(Bitmap)'s mesh support.
-        // This worker owns only ordinary software canvases; select the SAME SDK Path
+        // Ink 1.1.0-alpha06 through alpha13: the default renderer copies a native MeshFormat for
+        // every coat it draws (PartitionedMesh.renderGroupFormat) before it rejects Canvas(Bitmap)'s
+        // mesh support. This worker owns only ordinary software canvases; select the SAME SDK Path
         // renderer directly. Do not use this factory for screen/hardware canvases.
         else strokeRendererCache ?: CanvasStrokeRenderer.create(forcePathRendering = true)
             .also {

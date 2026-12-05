@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.automation
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Canvas
 import android.graphics.Color
@@ -77,6 +78,9 @@ class HistoryEditCostActivity : Activity() {
     private var frameCaptureStoppedNanos = 0L
     private var frameListenerRegistered = false
     internal val refreshRateHz get() = history.display?.refreshRate?.toDouble()
+    // FRAME_TIMELINE_VSYNC_ID (API 36) is missing from the platform's list of allowed getMetric constants;
+    // the call is guarded by the SDK check.
+    @SuppressLint("WrongConstant")
     private val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, drops ->
         val record = FrameEvent(metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
             if (android.os.Build.VERSION.SDK_INT >= 36) metrics.getMetric(FrameMetrics.FRAME_TIMELINE_VSYNC_ID) else -1L,

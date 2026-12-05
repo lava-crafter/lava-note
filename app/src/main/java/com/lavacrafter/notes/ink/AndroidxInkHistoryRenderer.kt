@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.ink
 
+import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.util.Log
@@ -359,6 +360,10 @@ class AndroidxInkHistoryRenderer : InkHistoryRenderer, TileLocalInkHistoryRender
     // Preview and PDF callers use software canvases. Select the same SDK Path
     // fallback directly, avoiding default mesh-support probing allocations.
     // A hardware Canvas must still use the SDK's default mesh-capable strategy.
+    // create(forcePathRendering) is restricted to the androidx.ink library group, so it can change in
+    // any Ink release. Through 1.1.0-alpha13 there is no public way to select the Path renderer:
+    // check this again when upgrading Ink.
+    @SuppressLint("RestrictedApi")
     private val strokeRenderers = CanvasInkRendererCache { forcePath ->
         CanvasStrokeRenderer.create(forcePathRendering = forcePath)
     }

@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.canvas.scene
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -177,6 +178,8 @@ internal class CanvasDocumentContentView @JvmOverloads constructor(
             android.os.SystemClock.elapsedRealtimeNanos())
     }
 
+    // Called only from onDraw, inside its trace section, so super.onDraw still runs as part of onDraw.
+    @SuppressLint("WrongCall")
     private fun drawContentLayer(canvas: Canvas) {
         super.onDraw(canvas)
         val scene = snapshot ?: return
