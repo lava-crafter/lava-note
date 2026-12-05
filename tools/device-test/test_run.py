@@ -1598,5 +1598,51 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
             self.assertEqual(original["frames"], value["frames"])
 
 
+class InstrumentationTimeoutTest(unittest.TestCase):
+    def test_a_run_that_takes_too_long_is_stopped_and_recorded(self):
+        calls = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            calls.append((args, timeout))
+            if args[:3] == ("shell", "am", "instrument"):
+                raise subprocess.TimeoutExpired(list(args), timeout, output=b"INSTRUMENTATION_STATUS: test=first\n")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", 90.0), \
+                patch.object(run, "command", side_effect=fake_command):
+            output = Path(temp_dir) / "instrumentation.txt"
+            self.assertFalse(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", output))
+            transcript = output.read_text(encoding="utf-8")
+
+        self.assertEqual(90.0, calls[0][1])
+        self.assertEqual(("shell", "am", "force-stop", run.APP_PACKAGE), calls[1][0])
+        self.assertIn("INSTRUMENTATION_STATUS: test=first", transcript)
+        self.assertIn(f"{run.RUNNER_TIMEOUT_MARKER}: stopped after 90 s", transcript)
+
+    def test_without_a_timeout_the_run_is_not_limited(self):
+        timeouts = []
+
+        def fake_command(adb, serial, *args, check=True, text=True, timeout=None):
+            timeouts.append(timeout)
+            return SimpleNamespace(returncode=0, stdout="OK (1 test)\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "INSTRUMENTATION_TIMEOUT_SECONDS", None), \
+                patch.object(run, "command", side_effect=fake_command):
+            self.assertTrue(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", Path(temp_dir) / "out.txt"))
+        self.assertEqual([None], timeouts)
+
+    def test_timeout_must_be_positive(self):
+        with patch("sys.argv", ["run.py", "--timeout-minutes", "0"]), \
+                patch("sys.stderr"), \
+                self.assertRaises(SystemExit):
+            run.parse_args()
+        with patch("sys.argv", ["run.py", "--suite", "com.example.SomeTest", "--timeout-minutes", "45", "--no-device-settings"]):
+            args = run.parse_args()
+        self.assertEqual(45.0, args.timeout_minutes)
+        self.assertTrue(args.no_device_settings)
+
+
 if __name__ == "__main__":
     unittest.main()

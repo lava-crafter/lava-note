@@ -71,6 +71,10 @@ PROFILE_APP_PACKAGE = "com.lavacrafter.notes.profile"
 APP_PACKAGE = DEBUG_APP_PACKAGE
 TEST_PACKAGE = f"{DEBUG_APP_PACKAGE}.test"
 RUNNER = "androidx.test.runner.AndroidJUnitRunner"
+# Set from --timeout-minutes; None lets an instrumentation run take as long as it takes.
+INSTRUMENTATION_TIMEOUT_SECONDS: float | None = None
+# Appended to instrumentation.txt when the runner stopped a run that took too long.
+RUNNER_TIMEOUT_MARKER = "RUNNER_TIMEOUT"
 DEBUG_APP_APK = ROOT / "app/build/outputs/apk/debug/app-debug.apk"
 DEBUG_TEST_APK = ROOT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 PROFILE_APP_APK = ROOT / "app/build/outputs/apk/profile/app-profile.apk"
@@ -1965,7 +1969,19 @@ def run_instrumentation(
         *instrumentation_args(run_id, suite, extra_args),
         f"{TEST_PACKAGE}/{RUNNER}",
     ]
-    result = command(adb, serial, *args, check=False)
+    timeout = INSTRUMENTATION_TIMEOUT_SECONDS
+    try:
+        result = command(adb, serial, *args, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired as expired:
+        # Killing adb leaves the run going on the device; stopping the app ends it, so the
+        # device is free for the next run. What the run printed so far is kept.
+        command(adb, serial, "shell", "am", "force-stop", APP_PACKAGE, check=False, timeout=30)
+        partial = "".join(
+            part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part
+            for part in (expired.stdout, expired.stderr) if part
+        )
+        output.write_text(f"{partial}\n{RUNNER_TIMEOUT_MARKER}: stopped after {timeout:.0f} s\n", encoding="utf-8")
+        return False
     transcript = result.stdout + result.stderr
     output.write_text(transcript, encoding="utf-8")
     failed_markers = ("FAILURES!!!", "INSTRUMENTATION_FAILED", "shortMsg=Process crashed")
@@ -3139,16 +3155,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
+    parser.add_argument("--timeout-minutes", type=float,
+                        help="stop an instrumentation run after this many minutes and record it as failed")
     args = parser.parse_args()
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
+    if args.timeout_minutes is not None and args.timeout_minutes <= 0:
+        parser.error("--timeout-minutes must be positive")
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
 
 def main() -> int:
-    global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK
+    global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK, INSTRUMENTATION_TIMEOUT_SECONDS
     args = parse_args()
+    timeout_minutes = getattr(args, "timeout_minutes", None)
+    INSTRUMENTATION_TIMEOUT_SECONDS = timeout_minutes * 60.0 if timeout_minutes else None
     profile_workload = args.suite in PROFILE_SUITES
     profile_baseline = args.suite == "profile-baseline"
     profile_performance = args.suite == "profile-performance"
@@ -3596,6 +3618,9 @@ def main() -> int:
         "error": run_error,
         "debugLogTagsRestored": log_tags_restored,
         "deviceSettingsRestored": device_settings_restored,
+        "deviceSettingsChanged": not getattr(args, "no_device_settings", False),
+        "instrumentationTimeoutMinutes": timeout_minutes,
+        "instrumentationTimedOut": RUNNER_TIMEOUT_MARKER in instrumentation,
         "statsCollectionPolicy": policy,
         "gfxinfo": gfxinfo,
         "meminfo": meminfo,

@@ -230,6 +230,16 @@ tasks.register("verifyDevice") {
     dependsOn("connectedDebugAndroidTest")
 }
 
+/**
+ * Options every tools/device-test/run.py task takes besides -Pserial and -Porientation:
+ * -PnoDeviceSettings=true changes no device setting (remote device labs can drop the device on
+ * `svc power stayon`), -PtimeoutMinutes=<n> stops an instrumentation run that takes longer.
+ */
+fun deviceRunnerOptions(): List<String> = buildList {
+    if (providers.gradleProperty("noDeviceSettings").map(String::toBoolean).getOrElse(false)) add("--no-device-settings")
+    providers.gradleProperty("timeoutMinutes").orNull?.takeIf(String::isNotBlank)?.let { addAll(listOf("--timeout-minutes", it)) }
+}
+
 tasks.register<Exec>("deviceAcceptance") {
     group = "verification"
     description = "Builds and runs debug-only real-device acceptance tests with automatic artifacts."
@@ -246,6 +256,7 @@ tasks.register<Exec>("deviceAcceptance") {
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    arguments += deviceRunnerOptions()
     if (guidedStylus.get()) arguments += "--guided-stylus"
     commandLine(arguments)
 }
@@ -264,6 +275,7 @@ tasks.register<Exec>("profileBaseline") {
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    arguments += deviceRunnerOptions()
     commandLine(arguments)
 }
 
@@ -282,6 +294,7 @@ tasks.register<Exec>("profilePerformance") {
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    arguments += deviceRunnerOptions()
     refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
     commandLine(arguments)
 }
@@ -304,6 +317,7 @@ tasks.register<Exec>("profileCanvasPerformance") {
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    arguments += deviceRunnerOptions()
     refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
     commandLine(arguments)
 }
@@ -354,6 +368,7 @@ tasks.register<Exec>("deviceGuidedStylus") {
     )
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
+    arguments += deviceRunnerOptions()
     standardInput = System.`in`
     commandLine(arguments)
 }
