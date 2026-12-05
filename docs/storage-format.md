@@ -107,7 +107,8 @@ notes/<noteId>/
     global/g<generation>/
       strokes.snapshot
       strokes.ops
-    page_transactions/<sequence>.bin
+    commit.log
+    page_transactions/<sequence>.bin   (older format, converted on open)
 ```
 
 Rules:
@@ -160,22 +161,43 @@ Current payloads:
 
 The page-demand format adds:
 
-- `manifest.bin` → stable page IDs, current order, generation, clear epoch, stroke-to-page index,
-  pending operation count, transaction sequence, and the pages never written.
+- `manifest.bin` (version 2) → stable page IDs, current order, generation, clear epoch, stroke-to-page
+  index, pending operation count, transaction sequence, and the pages never written.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
-- `page_transactions/` → committed cross-page stroke operations and crash-recovery metadata.
+- `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
+  index changes, the resulting clear epoch, the pending-count change and the shards it wrote.
+  It holds no strokes.
 
 The generation is published only after every new shard has been written and aggregate equivalence
 has been checked. If migration fails before manifest publication, readers continue using the
-legacy aggregate files and never mix the incomplete generation with legacy data. Cross-page moves
-write a staged transaction, append every routed operation, atomically mark the transaction
-committed, and finally update the manifest/index. Opening the manifest repairs a committed
-transaction whose final manifest write was interrupted.
+legacy aggregate files and never mix the incomplete generation with legacy data.
+
+A stroke batch appends its routed records to each affected shard's `strokes.ops`, each append
+fsynced, then appends one record to `commit.log` (fsynced), then writes the manifest. The commit
+record is the only commit point: a shard record counts only when `commit.log` holds its
+transaction's sequence with the same nonce, so the records of an attempt that died before its commit
+stay dead even when the next attempt reuses the sequence with a new nonce. An append to an empty log
+also fsyncs the log's directory, because nothing else holds a copy of a committed record. Opening the
+manifest applies a commit whose manifest write was interrupted.
+
+A clear starts a new epoch; its commit record carries no per-stroke removals, since the new epoch
+starts the index empty.
+
+Version 1 manifests kept transactions in `page_transactions/<sequence>.bin`, written once staged
+and once committed, each with every routed record. Opening such a branch applies and repairs its
+committed transactions as before, writes the manifest as version 2, appends each committed
+transaction's sequence and nonce to `commit.log` (skipping those already there), and deletes the
+directory; every step can be redone after a crash. Old backups contain such branches, so this
+conversion stays. A reader that predates version 2 refuses the manifest and rebuilds the page store
+from the legacy files.
 
 Page-store compaction consumes one shard at a time. Snapshot publication precedes operation-log
-truncation, so replay after interruption remains idempotent. A shard that cannot be read is
-skipped; its log and the transaction files stay until the shard is rebuilt.
+truncation, so replay after interruption remains idempotent. When no shard was skipped, `commit.log`
+is truncated last; a power cut that undoes some of these truncations leaves records that read
+either as already in their snapshot or as uncommitted. A shard that cannot be read is skipped; its
+log and `commit.log` stay until the shard is rebuilt. A rebuild from the legacy files publishes a
+new generation whose transaction sequences start above any on disk, then truncates `commit.log`.
 
 Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current generation, except
 the pages in the manifest's `unwrittenPageIds`: pages that never had content of their own,

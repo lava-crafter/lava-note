@@ -171,7 +171,11 @@ class UnwrittenPageTest {
     @Test
     fun aReaderThatDoesNotKnowTheFieldDecodesTheManifest() {
         val file = lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId)
-        val result = RecoverableCompressedSnapshotStore(ProtoBuf).read(file, ManifestBeforePr5.serializer(), ManifestBeforePr5::version, setOf(1))
+        // Such a reader also predates the commit log, so it refuses the version (see
+        // BranchPageStoreTest); the fields themselves still decode.
+        val refused = RecoverableCompressedSnapshotStore(ProtoBuf).read(file, ManifestBeforePr5.serializer(), ManifestBeforePr5::version, setOf(1))
+        assertEquals(SnapshotReadResult.UnsupportedVersion(2), refused)
+        val result = RecoverableCompressedSnapshotStore(ProtoBuf).read(file, ManifestBeforePr5.serializer(), ManifestBeforePr5::version, setOf(1, 2))
         val decoded = (result as SnapshotReadResult.Present).value
         val current = store.readManifest(lab.noteId, lab.branchId)
         assertEquals(current.pages, decoded.pages)

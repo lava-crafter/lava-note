@@ -1521,6 +1521,7 @@ class NoteContentRepository internal constructor(
     private fun isPageStoreFile(noteId: Long, branchId: String, file: File): Boolean {
         val path = file.absoluteFile
         return path == fileStore.branchPageManifestFile(noteId, branchId).absoluteFile ||
+            path == fileStore.branchPageCommitLogFile(noteId, branchId).absoluteFile ||
             listOf(
                 fileStore.branchPageShardsDir(noteId, branchId),
                 fileStore.branchGlobalShardDir(noteId, branchId),

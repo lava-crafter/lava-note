@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.data
+
+import android.content.Context
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import java.io.File
+import java.nio.file.Files
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.protobuf.ProtoBuf
+import kotlinx.serialization.protobuf.ProtoIntegerType
+import kotlinx.serialization.protobuf.ProtoType
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * A branch written before `commit.log`: transactions in `page_transactions/<sequence>.bin`, a
+ * version 1 manifest. Old backups bring such branches back, so opening one converts it.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
+class BranchPageStoreConversionTest {
+    private lateinit var root: File
+    private lateinit var fileStore: NoteContentFileStore
+    private val strokeManager = StrokeManager()
+    private val noteId = 72L
+    private val branchId = DEFAULT_NOTE_BRANCH_ID
+    private val page = PageContentData(pageId = 101L, pageIndex = 0)
+    private val snapshots = RecoverableCompressedSnapshotStore(ProtoBuf)
+    private val oldLog = OperationLog(
+        name = "old page op",
+        encode = { record: OldRecord -> ProtoBuf.encodeToByteArray(OldRecord.serializer(), record) },
+        decode = { bytes -> ProtoBuf.decodeFromByteArray(OldRecord.serializer(), bytes) },
+    )
+
+    @Before
+    fun setUp() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        root = Files.createTempDirectory("branch-page-conversion").toFile()
+        fileStore = NoteContentFileStore(context, root)
+    }
+
+    @After
+    fun tearDown() {
+        root.deleteRecursively()
+    }
+
+    private fun store() = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+
+    private val transactionsDir get() = fileStore.branchPageTransactionsDir(noteId, branchId)
+    private val commitLog get() = fileStore.branchPageCommitLogFile(noteId, branchId)
+    private val pageLog get() = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), "101"), "g1"), "strokes.ops")
+
+    /**
+     * Writes the branch as the previous version left it: stroke 5 from before nonces (sequence 1,
+     * nonce 0) and stroke 1 (sequence 2) published, strokes 2 and 3 committed but not yet in the
+     * manifest (sequence 3, a crash before the manifest write), stroke 9 from an attempt that died
+     * staged (sequence 4, which the next batch takes again).
+     */
+    private fun writeOldBranch() {
+        store().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        commitLog.delete()
+        transaction(1, 0L, listOf(5), committed = true)
+        transaction(2, 22L, listOf(1), committed = true)
+        transaction(3, 33L, listOf(2, 3), committed = true)
+        transaction(4, 44L, listOf(9), committed = false)
+        rewriteManifest(version = 1, lastApplied = 2, next = 3, index = mapOf(5 to 101L, 1 to 101L))
+    }
+
+    private fun transaction(sequence: Long, nonce: Long, strokeIds: List<Int>, committed: Boolean) {
+        val records = strokeIds.map { id ->
+            OldRecord(transactionSequence = sequence, clearEpoch = 0L, operation = NoteOperation(OpType.ADD, stroke = strokeData(id)), transactionNonce = nonce)
+        }
+        oldLog.append(pageLog, records)
+        snapshots.write(
+            File(transactionsDir, "$sequence.bin"),
+            OldTransaction.serializer(),
+            OldTransaction(
+                sequence = sequence,
+                committed = committed,
+                resultingClearEpoch = 0L,
+                records = records.map { OldRouted(page.pageId, it) },
+                indexUpdates = strokeIds.map { OldIndexUpdate(it, page.pageId) },
+                pendingOperationDelta = 1,
+                nonce = nonce,
+            ),
+        )
+    }
+
+    private fun rewriteManifest(version: Int, lastApplied: Long, next: Long, index: Map<Int, Long>) {
+        val file = fileStore.branchPageManifestFile(noteId, branchId)
+        val current = (snapshots.read(file, PageStoreManifestSnapshot.serializer()) as SnapshotReadResult.Present).value
+        snapshots.write(
+            file,
+            PageStoreManifestSnapshot.serializer(),
+            current.copy(version = version, lastAppliedTransactionSequence = lastApplied, nextTransactionSequence = next, strokePageIndex = index),
+        )
+    }
+
+    @Test
+    fun `opening converts the transaction files and keeps every committed stroke`() {
+        writeOldBranch()
+
+        val manifest = store().readManifest(noteId, branchId)
+
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertFalse(transactionsDir.exists())
+        assertTrue(commitLog.length() > 0L)
+        assertEquals(3L, manifest.lastAppliedTransactionSequence)
+        assertEquals(4L, manifest.nextTransactionSequence)
+        assertEquals(mapOf(1 to 101L, 2 to 101L, 3 to 101L, 5 to 101L), manifest.strokePageIndex)
+        val stored = snapshots.read(fileStore.branchPageManifestFile(noteId, branchId), PageStoreManifestSnapshot.serializer())
+        assertEquals(2, (stored as SnapshotReadResult.Present).value.version)
+    }
+
+    @Test
+    fun `a converted branch takes new batches and compacts`() {
+        writeOldBranch()
+        val store = store()
+        store.readManifest(noteId, branchId)
+        val next = store.readManifest(noteId, branchId).nextTransactionSequence
+
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(2))))
+        assertEquals(next, store.readManifest(noteId, branchId).lastAppliedTransactionSequence)
+        assertEquals(listOf(1, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+
+        assertTrue(store.compact(noteId, branchId).skipped.isEmpty())
+        assertEquals(0L, commitLog.length())
+        assertEquals(listOf(1, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+    }
+
+    /** A crash after the commits were appended and before the directory went: converting again adds none. */
+    @Test
+    fun `converting again after a crash appends no commit twice`() {
+        writeOldBranch()
+        val saved = File(root, "saved-transactions")
+        transactionsDir.copyRecursively(saved)
+        store().readManifest(noteId, branchId)
+        val converted = commitLog.length()
+        saved.copyRecursively(transactionsDir)
+
+        store().readManifest(noteId, branchId)
+
+        assertEquals(converted, commitLog.length())
+        assertFalse(transactionsDir.exists())
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+    }
+
+    /** A crash after the manifest was written and before any commit was appended. */
+    @Test
+    fun `converting again after the manifest alone was written keeps the strokes`() {
+        writeOldBranch()
+        val saved = File(root, "saved-transactions")
+        transactionsDir.copyRecursively(saved)
+        store().readManifest(noteId, branchId)
+        commitLog.delete()
+        saved.copyRecursively(transactionsDir)
+
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertFalse(transactionsDir.exists())
+    }
+
+    @Test
+    fun `the asset scan gives up on an unconverted branch with an unapplied commit`() {
+        writeOldBranch()
+        try {
+            store().readAssetSourcesForScan(noteId, branchId)
+            throw AssertionError("Expected the scan to give up")
+        } catch (_: java.io.IOException) {
+        }
+        store().readManifest(noteId, branchId)
+        assertEquals(listOf(page.pageId), store().readAssetSourcesForScan(noteId, branchId).pages.map { it.pageId })
+    }
+
+    private fun strokeData(id: Int) = StrokeData(
+        id = id,
+        points = listOf(PointData(id.toFloat(), 1f, 1f, 1L), PointData(id.toFloat() + 2f, 3f, 1f, 2L)),
+        color = 0xFF000000.toInt(),
+        width = 4f,
+        toolType = 0,
+        pageIndex = page.pageIndex,
+        pageId = page.pageId,
+        coordinateSpace = StrokeCoordinateSpace.PageLocal,
+    )
+
+    /** The page-log record, routed record, index update and transaction as the previous version declared them. */
+    @Serializable
+    private data class OldRecord(
+        val version: Int = 1,
+        val transactionSequence: Long,
+        val clearEpoch: Long,
+        val operation: NoteOperation,
+        @ProtoType(ProtoIntegerType.FIXED)
+        val transactionNonce: Long = 0L,
+    )
+
+    @Serializable
+    private data class OldRouted(val pageId: Long, val record: OldRecord)
+
+    @Serializable
+    private data class OldIndexUpdate(val strokeId: Int, val pageId: Long? = null)
+
+    @Serializable
+    private data class OldTransaction(
+        val version: Int = 1,
+        val sequence: Long,
+        val committed: Boolean,
+        val resultingClearEpoch: Long,
+        val records: List<OldRouted>,
+        val indexUpdates: List<OldIndexUpdate>,
+        val pendingOperationDelta: Int,
+        @ProtoType(ProtoIntegerType.FIXED)
+        val nonce: Long = 0L,
+    )
+}

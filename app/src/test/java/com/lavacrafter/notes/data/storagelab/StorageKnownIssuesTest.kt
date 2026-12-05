@@ -162,7 +162,7 @@ class StorageKnownIssuesTest {
         // Learn where the commit write of the first transaction sits.
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
         val commitEvent = stats.events.withIndex().last { (_, e) ->
-            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+            e.kind == StorageWriteKind.APPEND && e.phase == StorageWritePhase.BEFORE && e.file.name == "commit.log"
         }.index
         lab.restore(start)
         // Die after the records were appended but before the transaction was marked committed.
@@ -180,19 +180,17 @@ class StorageKnownIssuesTest {
     }
 
     /**
-     * The staged transaction file is fsynced but its directory entry is not, while the records it
-     * covers are fsynced: on f2fs a power cut can keep the records and lose the file. The next batch
-     * then takes the same sequence, and its commit must still not publish the dead records (review
-     * finding 3; the storage lab treats renames as durable, so this removes the file by hand).
+     * Nothing marks an attempt that died before its commit: its records sit in the page log under
+     * the sequence the next batch takes again. That batch's commit must not publish them.
      */
     @Test
-    fun a2_abortedRecordsStayDeadWhenTheStagedFileIsLost() {
+    fun a2_aSequenceTakenAgainAfterADeadAttemptDoesNotPublishItsRecords() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
         pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
         val commitEvent = stats.events.withIndex().last { (_, e) ->
-            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+            e.kind == StorageWriteKind.APPEND && e.phase == StorageWritePhase.BEFORE && e.file.name == "commit.log"
         }.index
         lab.restore(start)
         val injector = lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
@@ -200,12 +198,11 @@ class StorageKnownIssuesTest {
         }
         lab.restore(injector.crashImage!!)
         val sequence = pageStore().readManifest(noteId, branchId).nextTransactionSequence
-        val staged = lab.fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
-            .filter { it.name.startsWith("$sequence.") }
-        assertTrue("the aborted attempt staged its transaction", staged.isNotEmpty())
-        staged.forEach { it.delete() } // the directory entry did not survive the power cut
+        val log = File(lab.pageDir(101L), "strokes.ops")
+        assertTrue("the aborted attempt left its records in the log", log.length() > 0L)
 
         pageStore().appendMutations(noteId, branchId, listOf(add(2, page)))
+        assertEquals("the batch took the dead attempt's sequence", sequence, pageStore().readManifest(noteId, branchId).lastAppliedTransactionSequence)
 
         val visible = pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
         assertEquals("stroke 1 was never committed", listOf(2), visible)
@@ -224,7 +221,7 @@ class StorageKnownIssuesTest {
         val start = lab.capture()
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
         val commitEvent = stats.events.withIndex().last { (_, e) ->
-            e.kind == StorageWriteKind.SNAPSHOT && e.phase == StorageWritePhase.BEFORE && e.file.parentFile.name == "page_transactions"
+            e.kind == StorageWriteKind.APPEND && e.phase == StorageWritePhase.BEFORE && e.file.name == "commit.log"
         }.index
         lab.restore(start)
         val injector = lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
