@@ -30,6 +30,7 @@ import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.manager.StrokeManager
@@ -53,7 +54,7 @@ import org.junit.Test
  * `-Psuite=storage-upgrade` runs [prepare] from an older build and [assertAfterRestart] from this
  * one, on the same data (see CONTRIBUTING.md).
  *
- * [prepare]: import a PDF and an image (data layer: the system pickers cannot be driven), open
+ * [prepare]: import a PDF and an image, the image twice (data layer: the system pickers cannot be driven), open
  * the note in the canvas, write with the stylus, insert / duplicate / delete / move pages from the
  * page sidebar, then export a library backup and import it as a second note. It records what each
  * note should contain. [assertAfterRestart], in a new process: both notes' pages, ink and images
@@ -90,10 +91,15 @@ class StorageSmokeRestartTest {
             repository.loadNote(noteId, branch)
             repository.importPdf(noteId, branch, Uri.fromFile(pdf(3)), insertAtPageIndex = 0)
             val blank = repository.loadPageContents(noteId, branch).maxBy { it.pageIndex }
-            requireNotNull(repository.importImage(
-                noteId, branch, Uri.fromFile(png()), blank.pageIndex, blank.pageSize.width, blank.pageSize.height,
-                pageId = blank.pageId,
-            ))
+            val png = png()
+            val images = List(2) {
+                requireNotNull(repository.importImage(
+                    noteId, branch, Uri.fromFile(png), blank.pageIndex, blank.pageSize.width, blank.pageSize.height,
+                    pageId = blank.pageId,
+                ))
+            }
+            assertEquals("an image imported twice is stored once", 1, images.map { it.sourcePath }.toSet().size)
+            assertEquals(1, NoteContentFileStore(fixture.context).imageAssetsDir(noteId).listFiles().orEmpty().size)
         }
         assertEquals(4, pageIds(noteId).size)
 
@@ -160,10 +166,19 @@ class StorageSmokeRestartTest {
         val expected = content(noteId)
         assertEquals("3 PDF + 1 blank, +insert +duplicate -insert = 5 pages", 5, expected.getJSONArray("pages").length())
         assertEquals("the restored copy has the same pages, ink and images", shape(expected), shape(content(restoredId)))
+        val restoredContent = content(restoredId)
+        // The app records the branch it is on; another writer of branches.bin does not change it.
+        val localBranch = runBlocking {
+            appRepository.createEmptyNoteBranch(restoredId, "Smoke").branchId.also {
+                NoteContentRepository(fixture.context, StrokeManager()).setActiveNoteBranch(restoredId, branch)
+                assertEquals(it, appRepository.loadNoteBranches(restoredId).single { meta -> meta.isActive }.branchId)
+            }
+        }
         record.parentFile!!.mkdirs()
         record.writeText(JSONObject()
             .put("noteId", noteId).put("restoredId", restoredId)
-            .put("original", expected).put("restored", content(restoredId))
+            .put("original", expected).put("restored", restoredContent)
+            .put("localBranch", localBranch)
             .put("pid", android.os.Process.myPid()).toString())
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "storage-smoke", "prepared",
             mapOf("noteId" to noteId, "restoredId" to restoredId))
@@ -183,6 +198,12 @@ class StorageSmokeRestartTest {
         val uuids = listOf("noteId", "restoredId").map { key -> notes.single { it.id == saved.getLong(key) }.uuid }
         assertEquals("distinct UUIDs $uuids", 2, uuids.toSet().size)
         uuids.forEach { assertEquals(it, java.util.UUID.fromString(it).toString()) }
+        // Absent when an older build prepared the notes.
+        saved.optString("localBranch").takeIf { it.isNotEmpty() }?.let { expected ->
+            val app = fixture.context.applicationContext as com.lavacrafter.notes.LavaNoteApplication
+            val branches = runBlocking { app.appContainer.noteContentRepository.loadNoteBranches(saved.getLong("restoredId")) }
+            assertEquals("the active branch survives the restart", expected, branches.single { it.isActive }.branchId)
+        }
         // And the edited note in the real canvas.
         openNote(saved.getLong("noteId"))
         SystemClock.sleep(1_500L)
