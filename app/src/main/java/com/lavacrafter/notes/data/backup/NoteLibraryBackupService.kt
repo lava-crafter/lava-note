@@ -174,11 +174,15 @@ class NoteLibraryBackupService(
                 val noteIdMap = mutableMapOf<Long, Long>()
                 val targetIdentities = mutableMapOf<ObjectIdentity, ObjectIdentity>()
                 val importedUuids = hashSetOf<String>()
+                // Identities this device invalidated when their object was deleted for good. They stay invalidated, so
+                // an object restored from a backup must not come back under one: its old links could not be reconnected.
+                val invalidatedTargets = localTasks.references.filter { it.invalidated }.mapTo(hashSetOf()) { it.target }
                 // An archived UUID is kept unless this device (or this import) already has it: importing the same
                 // backup twice gives two copies, and the second must not take over the first one's identity.
-                suspend fun uuidFor(archived: String?, existsLocally: suspend (String) -> Boolean): String =
-                    archived?.takeIf { isCanonicalUuid(it) && it !in importedUuids && !existsLocally(it) }
-                        ?.also(importedUuids::add) ?: newLibraryUuid()
+                suspend fun uuidFor(archived: String?, kind: String, existsLocally: suspend (String) -> Boolean): String =
+                    archived?.takeIf {
+                        isCanonicalUuid(it) && it !in importedUuids && ObjectIdentity(kind, it) !in invalidatedTargets && !existsLocally(it)
+                    }?.also(importedUuids::add) ?: newLibraryUuid()
                 val remainingFolders = manifest.folders.associateBy { it.id }.toMutableMap()
 
                 while (remainingFolders.isNotEmpty()) {
@@ -194,7 +198,7 @@ class NoteLibraryBackupService(
                         require(trimmedFolderName.isNotBlank() && trimmedFolderName.codePointCount(0, trimmedFolderName.length) <= 30) {
                             "Backup folder name must contain 1 to 30 characters."
                         }
-                        val uuid = uuidFor(folder.uuid, noteDao::folderUuidExists)
+                        val uuid = uuidFor(folder.uuid, ObjectKinds.FOLDER, noteDao::folderUuidExists)
                         val newFolderId = noteDao.insertFolder(
                             FolderEntity(
                                 uuid = uuid,
@@ -226,7 +230,7 @@ class NoteLibraryBackupService(
                         }
                     }
                     val insertedNote = NoteEntity(
-                        uuid = uuidFor(archivedNote.uuid, noteDao::noteUuidExists),
+                        uuid = uuidFor(archivedNote.uuid, ObjectKinds.NOTE, noteDao::noteUuidExists),
                         title = archivedNote.title,
                         folderId = remappedFolderId,
                         createdAt = archivedNote.createdAt,

@@ -5,7 +5,11 @@ package com.lavacrafter.notes.data
 
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
+import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.tasks.libraryTargetResolvers
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -13,6 +17,7 @@ import com.lavacrafter.notes.references.TargetAvailability
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -21,7 +26,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 
 /**
@@ -90,14 +98,16 @@ class LibraryUuidMigrationTest {
         assertEquals(note(2), references.getValue("trash-note").target)
         assertEquals(folder(2), references.getValue("folder").target)
         assertEquals(folder(3), references.getValue("trash-folder").target)
-        // Missing, invalidated or unparsable: left as they were.
+        for (id in listOf("material", "description", "trash-note", "folder", "trash-folder"))
+            assertFalse(id, references.getValue(id).invalidated)
+        // Missing, invalidated or unparsable: the target is left as it was, and the reference is invalidated.
         assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "42"), references.getValue("dangling").target)
         assertEquals(ObjectIdentity(ObjectKinds.LEGACY_FOLDER, "42"), references.getValue("dangling-folder").target)
         assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "999"), references.getValue("invalidated").target)
-        assertTrue(references.getValue("invalidated").invalidated)
         assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "3"), references.getValue("invalidated-live-id").target)
-        assertTrue(references.getValue("invalidated-live-id").invalidated)
         assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "three"), references.getValue("not-a-number").target)
+        for (id in listOf("dangling", "dangling-folder", "invalidated", "invalidated-live-id", "not-a-number"))
+            assertTrue(id, references.getValue(id).invalidated)
         assertEquals(10, references.size)
     }
 
@@ -113,6 +123,28 @@ class LibraryUuidMigrationTest {
             assertEquals(missing, TargetAvailability.MISSING, availability(missing))
         // A legacy identity is missing even when a note with that local ID exists.
         assertEquals(TargetAvailability.MISSING, resolvers.resolve(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "1")).availability)
+    }
+
+    @Test fun theUpgradedLibraryExportsAndImportsWithItsLeftoverReferences() = runBlocking {
+        // A backup refuses a valid reference to an object it does not contain; the leftovers must not be one.
+        val root = Files.createTempDirectory("library-uuid-migration-backup").toFile()
+        val restored = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) { TaskSchema.initialize(db) }
+        }).allowMainThreadQueries().build()
+        try {
+            val bytes = ByteArrayOutputStream().also {
+                NoteLibraryBackupService(context, database, NoteContentFileStore(context, File(root, "source"))).exportTo(it)
+            }.toByteArray()
+            NoteLibraryBackupService(context, restored, NoteContentFileStore(context, File(root, "target")))
+                .importFrom(ByteArrayInputStream(bytes))
+            val resolvers = libraryTargetResolvers(restored.noteDao())
+            val availability = RoomTaskStore(restored).snapshot().references
+                .groupingBy { runBlocking { resolvers.resolve(it).availability } }.eachCount()
+            assertEquals(mapOf(TargetAvailability.ACTIVE to 3, TargetAvailability.IN_TRASH to 2, TargetAvailability.MISSING to 5), availability)
+        } finally {
+            restored.close()
+            root.deleteRecursively()
+        }
     }
 
     @Test fun newRowsAfterTheUpgradeGetDistinctUuids() = runBlocking {

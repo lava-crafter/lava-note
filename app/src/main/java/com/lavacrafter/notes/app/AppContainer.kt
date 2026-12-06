@@ -47,7 +47,9 @@ class AppContainer(context: Context) {
     private fun presentation(kind: String, label: Int) = object : com.lavacrafter.notes.references.TargetPresentationAdapter {
         override val kind = kind
         override fun present(target: com.lavacrafter.notes.references.ResolvedTarget) = com.lavacrafter.notes.references.PresentedTarget(
-            target.title ?: target.identity.id, applicationContext.getString(label), target.availability,
+            // The ID of a missing object (a UUID, or a local ID) means nothing to the reader.
+            target.title ?: applicationContext.getString(com.lavacrafter.notes.R.string.reference_unknown_title),
+            applicationContext.getString(label), target.availability,
         )
     }
     val taskRepository = com.lavacrafter.notes.tasks.domain.TaskRepository(

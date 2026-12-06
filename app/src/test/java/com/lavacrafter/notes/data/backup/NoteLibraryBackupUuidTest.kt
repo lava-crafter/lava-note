@@ -13,6 +13,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.data.tasks.TaskSchema
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.data.tasks.libraryTargetResolvers
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -21,6 +22,10 @@ import com.lavacrafter.notes.tasks.domain.NewTask
 import com.lavacrafter.notes.tasks.domain.TaskLinkInput
 import com.lavacrafter.notes.tasks.domain.TaskLinkRoles
 import com.lavacrafter.notes.tasks.domain.TaskRepository
+import com.lavacrafter.notes.tasks.editor.EditorCommit
+import com.lavacrafter.notes.tasks.editor.EditorLink
+import com.lavacrafter.notes.tasks.editor.TaskEditValues
+import com.lavacrafter.notes.tasks.editor.TaskEditorSession
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
@@ -69,7 +74,8 @@ class NoteLibraryBackupUuidTest {
     private fun service(db: AppDatabase, root: File) = NoteLibraryBackupService(context, db, NoteContentFileStore(context, root))
     private suspend fun export(db: AppDatabase = source, root: File = sourceRoot) =
         ByteArrayOutputStream().also { service(db, root).exportTo(it) }.toByteArray()
-    private suspend fun import(bytes: ByteArray) = service(target, targetRoot).importFrom(ByteArrayInputStream(bytes))
+    private suspend fun import(bytes: ByteArray, db: AppDatabase = target, root: File = targetRoot) =
+        service(db, root).importFrom(ByteArrayInputStream(bytes))
     private fun tasks(db: AppDatabase) = TaskRepository(RoomTaskStore(db), targets = libraryTargetResolvers(db.noteDao()))
 
     private fun manifest(bytes: ByteArray): NoteLibraryBackupManifest = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
@@ -209,6 +215,28 @@ class NoteLibraryBackupUuidTest {
         val description = tasks(target).snapshot().references.single { it.role == TaskLinkRoles.DESCRIPTION }
         assertNotEquals(fixture.note.uuid, description.target.id)
         assertEquals("Note", dao.getNoteByUuid(description.target.id)!!.title)
+    }
+
+    @Test fun aNoteRestoredAfterItWasDeletedForGoodGetsANewUuidAndCanBeLinkedAgain() = runBlocking {
+        val fixture = fixture()
+        val bytes = export()
+        // Deleted for good, as the library does it: the task's link to the note is invalidated and stays so.
+        source.noteDao().deleteNote(fixture.note)
+        TaskTargetLifecycle(source).invalidate(ObjectIdentity(ObjectKinds.NOTE, fixture.note.uuid))
+        import(bytes, source, sourceRoot)
+        // A new UUID: the invalidated link must not name a live note again (the editor would then take it as
+        // already linked and adding the note to the materials would do nothing).
+        val restored = source.noteDao().getAllNotesSnapshot().single { it.title == "Note" }
+        assertNotEquals(fixture.note.uuid, restored.uuid)
+        // The task's description can be reconnected to the restored note.
+        val repository = tasks(source)
+        val base = TaskEditValues.from(repository.snapshot(), fixture.taskId)
+        assertTrue(base.links.single { it.role == TaskLinkRoles.DESCRIPTION }.invalidated)
+        val relinked = base.copy(links = base.links.filterNot { it.role == TaskLinkRoles.DESCRIPTION } +
+            EditorLink(target = ObjectIdentity(ObjectKinds.NOTE, restored.uuid), role = TaskLinkRoles.DESCRIPTION))
+        assertTrue(repository.saveEditor(TaskEditorSession("relink", fixture.taskId, "creation", baseline = base, value = relinked)) is EditorCommit.Saved)
+        val description = repository.snapshot().references.single { it.source.id == fixture.taskId && it.role == TaskLinkRoles.DESCRIPTION }
+        assertEquals(TargetAvailability.ACTIVE, libraryTargetResolvers(source.noteDao()).resolve(description).availability)
     }
 
     @Test fun aNewerManifestVersionIsRefused() = runBlocking {

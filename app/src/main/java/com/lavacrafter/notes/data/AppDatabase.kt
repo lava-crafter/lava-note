@@ -139,21 +139,24 @@ abstract class AppDatabase : RoomDatabase() {
         /**
          * Gives every note and folder a UUID and moves task references from local Room IDs (`note.v1`,
          * `folder.v1`) to UUIDs (`note.v2`, `folder.v2`). A reference is rewritten only while it is valid and its
-         * object still exists; the rest keep their legacy kind and resolve as missing, as they did before.
+         * object still exists; the rest keep their legacy kind and resolve as missing, as they did before. A valid
+         * one left over names nothing any more, so it is invalidated: a backup refuses a valid reference to an object
+         * it does not contain.
+         *
+         * The kinds are written out rather than taken from [ObjectKinds], whose values may change after this version.
          */
         internal val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 val noteUuids = addUuidColumn(db, "notes")
                 val folderUuids = addUuidColumn(db, "folders")
                 val legacy = mapOf(
-                    ObjectKinds.LEGACY_NOTE to (ObjectKinds.NOTE to noteUuids),
-                    ObjectKinds.LEGACY_FOLDER to (ObjectKinds.FOLDER to folderUuids),
+                    "note.v1" to ("note.v2" to noteUuids),
+                    "folder.v1" to ("folder.v2" to folderUuids),
                 )
                 val rewrites = mutableListOf<Array<Any>>()
                 db.query(
                     "SELECT id, targetKind, targetId FROM task_references " +
-                        "WHERE invalidated = 0 AND targetKind IN (?, ?)",
-                    arrayOf<Any>(ObjectKinds.LEGACY_NOTE, ObjectKinds.LEGACY_FOLDER),
+                        "WHERE invalidated = 0 AND targetKind IN ('note.v1', 'folder.v1')",
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val (kind, uuids) = legacy.getValue(cursor.getString(1))
@@ -163,6 +166,7 @@ abstract class AppDatabase : RoomDatabase() {
                     }
                 }
                 rewrites.forEach { db.execSQL("UPDATE task_references SET targetKind = ?, targetId = ? WHERE id = ?", it) }
+                db.execSQL("UPDATE task_references SET invalidated = 1 WHERE invalidated = 0 AND targetKind IN ('note.v1', 'folder.v1')")
             }
 
             /** Adds the column, fills it row by row (SQLite has no UUID function) and returns the IDs given. */

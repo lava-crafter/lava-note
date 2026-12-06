@@ -44,9 +44,9 @@ class TaskPhase3UpgradeDeviceTest {
                 TaskRecord("whitespace", "Nonempty material", 1, 2, materials = " \n"),
             ).associateBy { it.id }
             val references = setOf(
-                ObjectReference("material", ObjectIdentity(ObjectKinds.TASK, "link"), ObjectIdentity(ObjectKinds.NOTE, "1"), TaskLinkRoles.MATERIAL),
-                ObjectReference("invalidated", ObjectIdentity(ObjectKinds.TASK, "invalid"), ObjectIdentity(ObjectKinds.NOTE, "999"), TaskLinkRoles.MATERIAL, true),
-                ObjectReference("description", ObjectIdentity(ObjectKinds.TASK, "description-link"), ObjectIdentity(ObjectKinds.NOTE, "1"), TaskLinkRoles.DESCRIPTION),
+                ObjectReference("material", ObjectIdentity(ObjectKinds.TASK, "link"), ObjectIdentity(ObjectKinds.LEGACY_NOTE, "1"), TaskLinkRoles.MATERIAL),
+                ObjectReference("invalidated", ObjectIdentity(ObjectKinds.TASK, "invalid"), ObjectIdentity(ObjectKinds.LEGACY_NOTE, "999"), TaskLinkRoles.MATERIAL, true),
+                ObjectReference("description", ObjectIdentity(ObjectKinds.TASK, "description-link"), ObjectIdentity(ObjectKinds.LEGACY_NOTE, "1"), TaskLinkRoles.DESCRIPTION),
             )
             RoomTaskStore(db).transaction { before -> before.copy(
                 tasks = tasks,

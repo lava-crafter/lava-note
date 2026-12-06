@@ -25,9 +25,10 @@ restore keep it.
 Task references name notes and folders as `note.v2` / `folder.v2` with the UUID. The
 same migration rewrites each valid `note.v1` / `folder.v1` reference (Room ID) whose
 object still exists; invalidated references and references to missing objects keep the
-legacy kind, which always resolves as missing. Task drafts are not migrated: legacy
-identities in their links and prefill target are converted the same way when a draft
-is read. A version 10 app cannot open a version 11 database.
+legacy kind, which always resolves as missing, and the valid ones among them are
+invalidated (a backup refuses a valid reference to an object it does not contain). Task
+drafts are not migrated: legacy identities in their valid links and prefill target are
+converted the same way when a draft is read. A version 10 app cannot open a version 11 database.
 
 Migration 9→10 adds `tasks.materialsEnabled`
 with a default of `false`. Existing tasks with nonempty materials text or a material
@@ -53,8 +54,9 @@ references. Explicit `false` is preserved through import, identity remapping and
 re-export.
 
 Manifest version 4 adds the optional `uuid` to archived folders (field **8**) and notes
-(field **11**). Import keeps an archived UUID unless this device already has it (or it is
-not in the canonical form); then, and for archives without one, it generates a new UUID.
+(field **11**). Import keeps an archived UUID unless this device already has it, or has an
+invalidated reference to it (the object was deleted for good here), or it is not in the
+canonical form; then, and for archives without one, it generates a new UUID.
 Importing the same archive twice therefore gives two copies with different UUIDs. Within
 the task archive, a reference to an exported note or folder is still written as
 `note.v1` / `folder.v1` with the archive's note/folder ID, as in version 3; import maps

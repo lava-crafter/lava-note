@@ -38,7 +38,7 @@ interface TaskDraftStore {
  * Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs.
  *
  * Drafts are not part of the database upgrade, so [upgradeIdentity] brings every target identity read from one
- * (links and the prefill target) up to date, as the upgrade did for stored references.
+ * (valid links and the prefill target) up to date, as the upgrade did for stored references.
  */
 class FileTaskDraftStore(
     private val directory: File,
@@ -90,7 +90,8 @@ class FileTaskDraftStore(
         }.withCurrentIdentities()
     }
     private suspend fun TaskEditorSession.withCurrentIdentities(): TaskEditorSession {
-        suspend fun TaskEditValues.upgraded() = copy(links = links.map { it.copy(target = upgradeIdentity(it.target)) })
+        // Like the upgrade, an invalidated link is left alone: its local ID may belong to another object by now.
+        suspend fun TaskEditValues.upgraded() = copy(links = links.map { if (it.invalidated) it else it.copy(target = upgradeIdentity(it.target)) })
         return copy(baseline = baseline?.upgraded(), value = value.upgraded(), prefillTarget = prefillTarget?.let { upgradeIdentity(it) })
     }
     /** An uncreated task has no baseline, so any draft of it counts; an existing task's draft counts once it differs from the baseline. */

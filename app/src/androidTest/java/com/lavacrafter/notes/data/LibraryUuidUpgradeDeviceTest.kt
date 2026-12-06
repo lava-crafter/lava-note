@@ -101,6 +101,8 @@ class LibraryUuidUpgradeDeviceTest {
             assertEquals(note(2), references.getValue("trash-note").target)
             assertEquals(ObjectIdentity(ObjectKinds.FOLDER, folders.single { it.id == 2L }.uuid), references.getValue("folder").target)
             assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "42"), references.getValue("dangling").target)
+            // Left over valid, it names nothing any more and is invalidated.
+            assertTrue(references.getValue("dangling").invalidated)
             assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "999"), references.getValue("invalidated").target)
             assertEquals(ObjectIdentity(ObjectKinds.LEGACY_NOTE, "3"), references.getValue("invalidated-live-id").target)
             val availability = references.mapValues { resolvers.resolve(it.value).availability }
@@ -121,9 +123,6 @@ class LibraryUuidUpgradeDeviceTest {
             assertEquals("sidebar-draft", draft?.sessionId)
             assertEquals(note(1), draft!!.value.links.single().target)
 
-            // A valid reference to a missing object cannot be imported (as before this version); the app never
-            // leaves one, since deleting an object invalidates its references.
-            RoomTaskStore(database).transaction { state -> state.copy(references = state.references.filterNot { it.id == "dangling" }.toSet()) to Unit }
             val bytes = ByteArrayOutputStream().also {
                 NoteLibraryBackupService(context, database, NoteContentFileStore(context, File(files, "source"))).exportTo(it)
             }.toByteArray()
@@ -137,8 +136,9 @@ class LibraryUuidUpgradeDeviceTest {
                     restored.noteDao().getAllFoldersSnapshot().map { it.uuid }).toSet())
                 val restoredResolvers = libraryTargetResolvers(restored.noteDao())
                 val restoredReferences = RoomTaskStore(restored).snapshot().references
-                assertEquals(references.size - 1, restoredReferences.size)
-                assertEquals((availability - "dangling").values.sorted(), restoredReferences.map { restoredResolvers.resolve(it).availability }.sorted())
+                // The leftover reference travels too: a backup refuses only a valid reference to a missing object.
+                assertEquals(references.size, restoredReferences.size)
+                assertEquals(availability.values.sorted(), restoredReferences.map { restoredResolvers.resolve(it).availability }.sorted())
             } finally { restored.close() }
         } finally { database.close() }
         Log.i(TAG, "LIBRARY_UUID_UPGRADE_OK")

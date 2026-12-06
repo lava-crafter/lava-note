@@ -65,6 +65,8 @@ class TaskDraftIdentityUpgradeTest {
             EditorLink("ref-2", legacyFolder, TaskLinkRoles.MATERIAL),
             EditorLink(target = missing, role = TaskLinkRoles.MATERIAL, invalidated = true),
             EditorLink(target = ObjectIdentity("attachment.future", "7"), role = "future.role"),
+            // Invalidated when its note was deleted; the local ID now belongs to a live note, which must not take it over.
+            EditorLink("ref-5", legacyNote, TaskLinkRoles.MATERIAL, invalidated = true),
         )
         legacyWriter.save(TaskEditorSession("session", "task", "creation", baseline = TaskEditValues(title = "Old", links = links),
             value = TaskEditValues(title = "Edited", links = links), revision = 3, prefillTarget = legacyNote))
@@ -73,8 +75,8 @@ class TaskDraftIdentityUpgradeTest {
         val expected = listOf(
             EditorLink("ref-1", currentNote, TaskLinkRoles.DESCRIPTION),
             EditorLink("ref-2", currentFolder, TaskLinkRoles.MATERIAL),
-            // Missing objects and other kinds are left alone, as the database upgrade leaves them.
-            links[2], links[3],
+            // Invalidated links, missing objects and other kinds are left alone, as the database upgrade leaves them.
+            links[2], links[3], links[4],
         )
         assertEquals(expected, restored.value.links)
         assertEquals(expected, restored.baseline!!.links)
