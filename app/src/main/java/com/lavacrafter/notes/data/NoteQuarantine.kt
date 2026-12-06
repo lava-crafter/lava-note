@@ -83,6 +83,10 @@ internal class NoteQuarantine(
         syncDirectory(entry)
     }
 
+    /** Keeps a copy of a content-named [asset] whose length is wrong, before an import replaces it. */
+    fun keepReplacedAsset(noteId: Long, asset: File) =
+        copyFile(newEntry(noteId, "asset", "replaced ${asset.path} length=${asset.length()}"), asset)
+
     fun writeBytes(entry: File, name: String, bytes: ByteArray) {
         FileOutputStream(File(entry, name.sanitize())).use { output ->
             output.write(bytes)

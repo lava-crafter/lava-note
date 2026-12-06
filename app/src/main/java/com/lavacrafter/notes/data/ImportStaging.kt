@@ -13,6 +13,9 @@ import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -60,66 +63,88 @@ internal object ImportStaging {
 }
 
 /**
- * An asset written and fsynced to a staging file. [publish] renames it to its final name under the
- * note lock; until then [close] deletes it. [close] is idempotent and safe after [publish].
+ * An asset written and fsynced to a staging file, with the SHA-256 of its bytes. [publish] gives it
+ * its final name under the note lock; [close] deletes whatever is left of the staging file and can
+ * be called more than once.
  */
-internal class StagedAsset(val file: File) : Closeable {
+internal class StagedAsset(
+    val file: File,
+    /** Lower-case hex. */
+    val sha256: String,
+) : Closeable {
+    /**
+     * The target, when [publish] created it under a name nothing had. Only this file may be deleted
+     * when the import then fails: one that was already there can be in use by other pages.
+     */
     @Volatile
-    var published: File? = null
+    var created: File? = null
         private set
 
+    /** The name the asset is published under, so the same bytes get the same name. */
+    fun assetName(extension: String): String = "$sha256.$extension"
+
     /**
-     * Renames the staging file to [target] and fsyncs the directory, so a page list or image
-     * placement committed after this never references a file a power cut could lose. The caller
-     * holds the note lock and chose a [target] that does not exist.
+     * Puts the asset at [target], which is named by [assetName], and fsyncs the directory, so a
+     * page list or image placement committed after this never references a file a power cut could
+     * lose. The caller holds the note lock.
+     *
+     * A [target] that already has the asset's length is reused. Its directory is fsynced all the
+     * same: the import that renamed it may have died before its own fsync. One of another length is
+     * damaged; [setAside] keeps a copy before the rename replaces it.
      */
-    fun publish(target: File) {
-        check(published == null) { "already published as $published" }
-        if (target.exists()) throw IOException("Refusing to overwrite immutable asset: ${target.absolutePath}")
+    fun publish(target: File, setAside: (File) -> Unit) {
+        check(file.isFile) { "no staging file ${file.path}" }
+        val existed = target.exists()
+        val reuse = existed && target.length() == file.length()
+        if (existed && !reuse) setAside(target)
         StorageWriteProbe.bracket(StorageWriteKind.ASSET_PUBLISH, target, fsyncs = 1) {
-            if (!file.renameTo(target)) throw IOException("Cannot publish ${file.name} as ${target.absolutePath}")
-            published = target
-            ImportStaging.release(file)
+            if (!reuse) {
+                if (!file.renameTo(target)) throw IOException("Cannot publish ${file.name} as ${target.absolutePath}")
+                if (!existed) created = target
+            }
             fsyncDirectory(requireNotNull(target.parentFile))
         }
     }
 
     override fun close() {
-        if (published == null) file.delete()
+        file.delete()
         ImportStaging.release(file)
     }
 }
 
 /**
- * Writes an imported asset to a new staging file in [directory] through [write], then fsyncs it.
- * Returns null when [write] reports failure; rethrows cancellation and I/O failures after
- * deleting the staging file. Never takes the note lock.
+ * Writes an imported asset to a new staging file in [directory] through [write], hashing it on the
+ * way, then fsyncs it. Returns null when [write] reports failure; rethrows cancellation and I/O
+ * failures after deleting the staging file. Never takes the note lock.
  */
 internal suspend fun stageAsset(directory: File, write: suspend (OutputStream) -> Boolean): StagedAsset? {
-    val staged = StagedAsset(ImportStaging.newFile(directory))
+    val file = ImportStaging.newFile(directory)
+    var staged: StagedAsset? = null
     try {
-        if (!staged.file.createNewFile()) throw IOException("Staging file exists: ${staged.file.absolutePath}")
-        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.BEFORE, staged.file) }
-        val written = FileOutputStream(staged.file).use { output ->
-            write(output).also { ok ->
+        if (!file.createNewFile()) throw IOException("Staging file exists: ${file.absolutePath}")
+        StorageWriteProbe.emit { StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.BEFORE, file) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val written = FileOutputStream(file).use { output ->
+            val hashing = DigestOutputStream(output, digest)
+            write(hashing).also { ok ->
                 if (ok) {
-                    output.flush()
+                    hashing.flush()
                     output.fd.sync()
                 }
             }
         }
-        if (!written) {
-            staged.close()
-            return null
-        }
+        if (!written) return null
         coroutineContext.ensureActive()
         StorageWriteProbe.emit {
-            StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.AFTER, staged.file, staged.file.length(), fsyncs = 1)
+            StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.AFTER, file, file.length(), fsyncs = 1)
         }
-        return staged
-    } catch (failure: Throwable) {
-        staged.close()
-        throw failure
+        val sha256 = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
+        return StagedAsset(file, sha256).also { staged = it }
+    } finally {
+        if (staged == null) {
+            file.delete()
+            ImportStaging.release(file)
+        }
     }
 }
 

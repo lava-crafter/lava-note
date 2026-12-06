@@ -10,7 +10,6 @@ import androidx.annotation.VisibleForTesting
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import java.io.Closeable
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
@@ -43,8 +42,6 @@ internal class PdfiumSourceInspector(context: Context) : PdfSourceInspector {
 internal class StagedPdf(
     val noteId: Long,
     val asset: StagedAsset,
-    /** The source's name, sanitized; the final name is chosen from it under the lock. */
-    val fileName: String,
     val pageSizes: List<PdfSourcePageSize>,
 ) : Closeable by asset
 
@@ -87,6 +84,7 @@ internal class PdfImportService(
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
     private val sourceInspector: PdfSourceInspector = PdfiumSourceInspector(context),
+    private val quarantine: NoteQuarantine = NoteQuarantine(fileStore),
 ) {
     private val applicationContext = context.applicationContext
 
@@ -96,11 +94,6 @@ internal class PdfImportService(
      * gone. Cancellation propagates. Must not be called with the note lock held.
      */
     suspend fun stage(noteId: Long, sourceUri: Uri): StagedPdf? {
-        val sourceFileName = runCatching { resolveSourceFileName(sourceUri) }
-            .getOrElse { "imported_pdf_${UUID.randomUUID()}" }
-        val fileName = (if (sourceFileName.endsWith(".pdf", ignoreCase = true)) sourceFileName else "$sourceFileName.pdf")
-            .sanitizeFileName()
-            .ifBlank { "imported.pdf" }
         val asset = stageCopy(applicationContext, sourceUri, fileStore.ensurePdfAssetsDir(noteId), TAG) ?: return null
         try {
             coroutineContext.ensureActive()
@@ -119,7 +112,7 @@ internal class PdfImportService(
                 asset.close()
                 return null
             }
-            return StagedPdf(noteId, asset, fileName, sizes)
+            return StagedPdf(noteId, asset, sizes)
         } catch (failure: Throwable) {
             asset.close()
             throw failure
@@ -127,8 +120,8 @@ internal class PdfImportService(
     }
 
     /**
-     * Publishes [staged] under a name free in `pdf/` and commits its pages into [branchId]'s page
-     * list. The caller holds the note lock. Nothing here suspends, so a commit that started is not
+     * Publishes [staged] as `pdf/<sha256>.pdf`, or reuses that file when the note already has it, and
+     * commits its pages into [branchId]'s page list. The caller holds the note lock. Nothing here suspends, so a commit that started is not
      * cut short by cancellation between the rename and the page list.
      *
      * [insertAtPageIndex]: where the pages go (null: the end); [insertionAnchor], when given, takes
@@ -150,7 +143,7 @@ internal class PdfImportService(
             "Invalid source page selection $selected of ${staged.pageSizes.size}"
         }
         val pdfAssetsDir = fileStore.ensurePdfAssetsDir(noteId)
-        val targetFileName = pdfAssetsDir.uniqueFileName(staged.fileName)
+        val targetFileName = staged.asset.assetName("pdf")
         val target = File(pdfAssetsDir, targetFileName)
         val relativePath = "pdf/$targetFileName"
         return try {
@@ -161,7 +154,7 @@ internal class PdfImportService(
             val insertedPageStart = replacedIndex
                 ?: insertionAnchor?.resolve(existingPages)
                 ?: (insertAtPageIndex ?: existingPages.size).coerceIn(0, existingPages.size)
-            staged.asset.publish(target)
+            staged.asset.publish(target) { quarantine.keepReplacedAsset(noteId, it) }
             val pageIds = pageMetadataStore.allocatePageIds(noteId, selected.size)
             val now = System.currentTimeMillis()
             val importedPages = selected.mapIndexed { position, sourcePageIndex ->
@@ -194,8 +187,8 @@ internal class PdfImportService(
             Log.w(TAG, "import failed noteId=$noteId", error)
             // The page-list write can fail after its own rename; only then is the asset referenced.
             // An Error (OOM building the page list) also gets here, so a published file is not
-            // left behind; it is then rethrown.
-            if (staged.asset.published != null && !isAssetCommitted(noteId, branchId, relativePath)) target.delete()
+            // left behind; it is then rethrown. A file that was there before stays: other pages use it.
+            staged.asset.created?.let { created -> if (!isAssetCommitted(noteId, branchId, relativePath)) created.delete() }
             if (error !is Exception) throw error
             null
         }

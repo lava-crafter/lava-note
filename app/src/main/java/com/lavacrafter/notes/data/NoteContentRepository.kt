@@ -127,6 +127,7 @@ class NoteContentRepository internal constructor(
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
         allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
+        quarantine = quarantine,
     )
     private val pdfImportService = PdfImportService(
         context = context,
@@ -134,6 +135,7 @@ class NoteContentRepository internal constructor(
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
         sourceInspector = pdfSourceInspector ?: PdfiumSourceInspector(context),
+        quarantine = quarantine,
     )
     private val notePageService = NotePageService(
         branchStore = branchStore,
