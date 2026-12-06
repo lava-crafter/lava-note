@@ -8,6 +8,7 @@ import android.util.Log
 import com.lavacrafter.notes.data.tasks.upgradeLegacyIdentity
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.LocalActiveBranches
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
@@ -56,8 +57,12 @@ class AppContainer(context: Context) {
         com.lavacrafter.notes.data.tasks.RoomTaskStore(database),
         targets = targetResolvers,
     )
+    private val localActiveBranches = LocalActiveBranches(
+        java.io.File(applicationContext.noBackupFilesDir, LocalActiveBranches.FILE_NAME),
+        noteUuid = noteDao::getNoteUuid,
+    )
     val targetLifecycle = com.lavacrafter.notes.references.TargetLifecycles(
-        listOf(com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(database)),
+        listOf(com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(database), localActiveBranches),
     )
     private val workspaceRepository = WorkspaceRepository(database.workspaceDao())
     val taskViewPreferences = com.lavacrafter.notes.tasks.DataStoreTaskViewPreferences(applicationContext)
@@ -66,7 +71,9 @@ class AppContainer(context: Context) {
     internal val canvasBrushController = CanvasBrushController(CanvasBrushState(), appPreferences)
     val strokeManager = StrokeManager()
     /** The only instance in the process: its per-note locks are what backups and copies wait for. */
-    val noteContentRepository = NoteContentRepository(applicationContext, strokeManager)
+    val noteContentRepository = NoteContentRepository(
+        applicationContext, strokeManager, pdfSourceInspector = null, localActiveBranches = localActiveBranches,
+    )
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,

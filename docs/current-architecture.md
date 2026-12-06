@@ -169,7 +169,8 @@ selection waits for workspace content persistence before returning to Canvas.
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory
 cleanup. `NoteBranchStore` remains responsible only for the `branches.bin`
-registry.
+registry, and reports as active the branch `LocalActiveBranches` records for the
+note on this device.
 
 `ImageImportService` validates image sources, copies immutable assets into the
 note under content-hash names (reusing one the note already has), computes fitted placement size, allocates an object ID across branches,

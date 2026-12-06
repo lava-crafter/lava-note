@@ -145,6 +145,8 @@ Rules:
   branch semantics.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
+- `branches.bin` holds the branch list and a default active branch; the one in use is recorded on
+  the device, see [Active branch](#active-branch).
 - strokes, page ordering, image placement, and note-page math embeds are branch-local.
 - page defaults and math workspace source data are note-owned and shared across branches.
 
@@ -164,6 +166,16 @@ refer to it by that path.
 Assets imported by older versions keep their names (`pdf/<source name>.pdf`,
 `images/image_<uuid>.<extension>`). Nothing depends on the form of a name, so older versions read
 the new ones too. Asset garbage collection goes by the references of every branch.
+
+## Active branch
+
+`no_backup/active_branches.bin` (gzip/protobuf, all notes in one file) maps a note's UUID to the
+branch the note is on, on this device. It is not part of a backup or a note copy, and a note's entry
+is removed when the note is permanently deleted.
+
+A note with no entry, or with an entry naming a branch that no longer exists, uses `activeBranchId` in
+its `branches.bin`. Switching, creating and deleting branches write both, so older versions, restored
+backups and copied notes open on that branch.
 
 ## Page content payload
 
