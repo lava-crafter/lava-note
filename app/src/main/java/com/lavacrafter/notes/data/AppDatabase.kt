@@ -12,13 +12,14 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.lavacrafter.notes.data.tasks.*
+import com.lavacrafter.notes.references.ObjectKinds
 
 @Database(
     entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class,
         TaskEntity::class, TaskTagGroupEntity::class, TaskTagEntity::class, TaskBoardEntity::class,
         TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
         TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -135,6 +136,51 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Gives every note and folder a UUID and moves task references from local Room IDs (`note.v1`,
+         * `folder.v1`) to UUIDs (`note.v2`, `folder.v2`). A reference is rewritten only while it is valid and its
+         * object still exists; the rest keep their legacy kind and resolve as missing, as they did before. A valid
+         * one left over names nothing any more, so it is invalidated: a backup refuses a valid reference to an object
+         * it does not contain.
+         *
+         * The kinds are written out rather than taken from [ObjectKinds], whose values may change after this version.
+         */
+        internal val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val noteUuids = addUuidColumn(db, "notes")
+                val folderUuids = addUuidColumn(db, "folders")
+                val legacy = mapOf(
+                    "note.v1" to ("note.v2" to noteUuids),
+                    "folder.v1" to ("folder.v2" to folderUuids),
+                )
+                val rewrites = mutableListOf<Array<Any>>()
+                db.query(
+                    "SELECT id, targetKind, targetId FROM task_references " +
+                        "WHERE invalidated = 0 AND targetKind IN ('note.v1', 'folder.v1')",
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val (kind, uuids) = legacy.getValue(cursor.getString(1))
+                        // The same parsing the legacy resolvers used.
+                        val uuid = cursor.getString(2).toLongOrNull()?.let(uuids::get) ?: continue
+                        rewrites += arrayOf(kind, uuid, cursor.getString(0))
+                    }
+                }
+                rewrites.forEach { db.execSQL("UPDATE task_references SET targetKind = ?, targetId = ? WHERE id = ?", it) }
+                db.execSQL("UPDATE task_references SET invalidated = 1 WHERE invalidated = 0 AND targetKind IN ('note.v1', 'folder.v1')")
+            }
+
+            /** Adds the column, fills it row by row (SQLite has no UUID function) and returns the IDs given. */
+            private fun addUuidColumn(db: SupportSQLiteDatabase, table: String): Map<Long, String> {
+                // SQLite needs a default to add a NOT NULL column; every row is filled before the unique index exists.
+                db.execSQL("ALTER TABLE $table ADD COLUMN uuid TEXT NOT NULL DEFAULT ''")
+                val ids = buildList { db.query("SELECT id FROM $table").use { while (it.moveToNext()) add(it.getLong(0)) } }
+                val uuids = ids.associateWith { newLibraryUuid() }
+                uuids.forEach { (id, uuid) -> db.execSQL("UPDATE $table SET uuid = ? WHERE id = ?", arrayOf<Any>(uuid, id)) }
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_${table}_uuid ON $table (uuid)")
+                return uuids
+            }
+        }
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -160,6 +206,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {

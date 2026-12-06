@@ -126,7 +126,18 @@ data class ArchivedTaskLibrary(
     @ProtoNumber(15) val references: List<ArchivedObjectReference> = emptyList(),
 )
 
-internal fun TaskSnapshot.toArchive(): ArchivedTaskLibrary = ArchivedTaskLibrary(
+/**
+ * A reference to an archived note or folder names it as `note.v1` / `folder.v1` with its ID in the archive, the
+ * same in every backup version; the import maps that to the new local object. Only a reference whose object is not
+ * in the archive (an invalidated one) can keep a `note.v2` / `folder.v2` identity.
+ */
+private val ARCHIVED_NOTE_KINDS = setOf(ObjectKinds.LEGACY_NOTE, ObjectKinds.NOTE)
+private val ARCHIVED_TARGET_KINDS = ARCHIVED_NOTE_KINDS + setOf(ObjectKinds.LEGACY_FOLDER, ObjectKinds.FOLDER)
+
+/** [archivedTarget] gives the identity a reference target has inside the archive; see [ARCHIVED_NOTE_KINDS]. */
+internal fun TaskSnapshot.toArchive(
+    archivedTarget: (ObjectIdentity) -> ObjectIdentity = { it },
+): ArchivedTaskLibrary = ArchivedTaskLibrary(
     statusGroupId = roles.statusGroupId,
     completedTagId = roles.completedTagId,
     defaultTagId = roles.defaultTagId,
@@ -148,10 +159,11 @@ internal fun TaskSnapshot.toArchive(): ArchivedTaskLibrary = ArchivedTaskLibrary
     memberships = memberships.map { ArchivedMembership(it.boardId, it.taskId) },
     orders = orders.map { ArchivedOrder(it.boardId, it.scope, it.columnKey, it.taskId, it.position) },
     references = references.map { reference ->
+        val target = archivedTarget(reference.target)
         ArchivedObjectReference(
             reference.id,
             ArchivedObjectIdentity(reference.source.kind, reference.source.id),
-            ArchivedObjectIdentity(reference.target.kind, reference.target.id),
+            ArchivedObjectIdentity(target.kind, target.id),
             reference.role,
             reference.invalidated,
         )
@@ -197,13 +209,13 @@ internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
             "Blank reference identity"
         }
         require(reference.source.kind == ObjectKinds.TASK) { "Unsupported reference source kind: ${reference.source.kind}" }
-        require(reference.target.kind == ObjectKinds.NOTE || reference.target.kind == ObjectKinds.FOLDER) {
+        require(reference.target.kind in ARCHIVED_TARGET_KINDS) {
             "Unsupported reference target kind: ${reference.target.kind}"
         }
         require(reference.role == TaskLinkRoles.DESCRIPTION || reference.role == TaskLinkRoles.MATERIAL) {
             "Unsupported reference role: ${reference.role}"
         }
-        require(reference.role != TaskLinkRoles.DESCRIPTION || reference.target.kind == ObjectKinds.NOTE) {
+        require(reference.role != TaskLinkRoles.DESCRIPTION || reference.target.kind in ARCHIVED_NOTE_KINDS) {
             "Description references must target notes"
         }
         ObjectReference(

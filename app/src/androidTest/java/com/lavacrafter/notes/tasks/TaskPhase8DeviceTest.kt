@@ -103,10 +103,10 @@ class TaskPhase8DeviceTest {
         val prior = sourceLibrary.createNote("Previously deleted note", folder)
         val extracted = sourceLibrary.createNote("Extracted note", folder)
         sourceLibrary.deleteNote(requireNotNull(db.noteDao().getNoteById(prior)))
-        val initial = TaskScaleFixture.snapshot(linked, folder)
+        val initial = TaskScaleFixture.snapshot(db.noteDao().getNoteById(linked)!!.uuid, db.noteDao().getFolderById(folder)!!.uuid)
         RoomTaskStore(db).transaction { initial to Unit }
         val repo = repository()
-        val noteIdentity = ObjectIdentity(ObjectKinds.NOTE, linked.toString())
+        val noteIdentity = requireNotNull(sourceLibrary.noteIdentity(linked))
         val dualTask = initial.references.groupBy { it.source.id }.entries.first { (_, links) ->
             links.count { it.target == noteIdentity } == 2 && initial.tasks.getValue(links.first().source.id).deletedAtUtcMillis == null
         }.key

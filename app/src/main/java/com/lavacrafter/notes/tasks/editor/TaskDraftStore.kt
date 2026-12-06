@@ -34,8 +34,16 @@ interface TaskDraftStore {
     suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String> = { emptySet() }): Int
 }
 
-/** Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs. */
-class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
+/**
+ * Atomic, versioned, draft-only files under noBackupFilesDir; never formal queries or library ZIPs.
+ *
+ * Drafts are not part of the database upgrade, so [upgradeIdentity] brings every target identity read from one
+ * (valid links and the prefill target) up to date, as the upgrade did for stored references.
+ */
+class FileTaskDraftStore(
+    private val directory: File,
+    private val upgradeIdentity: suspend (ObjectIdentity) -> ObjectIdentity = { it },
+) : TaskDraftStore {
     private class Coordination {
         val mutex = Mutex()
         val clearedThrough = mutableMapOf<String, Long>()
@@ -62,13 +70,13 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
         val name = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
         return File(directory, "$name.json")
     }
-    private fun read(id: String): TaskEditorSession? {
+    private suspend fun read(id: String): TaskEditorSession? {
         val file = file(id)
         return decode(file, missingIsNull = true)?.also {
             require(it.sessionId == id && it.creationId.isNotBlank() && it.revision >= 0) { "Invalid task draft identity/revision" }
         }
     }
-    private fun decode(file: File, missingIsNull: Boolean): TaskEditorSession? {
+    private suspend fun decode(file: File, missingIsNull: Boolean): TaskEditorSession? {
         val text = try { AtomicFile(file).openRead().bufferedReader().use { it.readText() } }
             catch (missing: FileNotFoundException) {
                 if (missingIsNull && !file.exists() && !File(file.path + ".bak").exists()) return null
@@ -79,7 +87,12 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
             fields["baseline"]?.let { mapOf("baseline" to legacyValues(it)) }.orEmpty())
         return json.decodeFromJsonElement<TaskEditorSession>(compatible).also {
             require(it.schemaVersion == 1) { "Unsupported task draft version: ${it.schemaVersion}" }
-        }
+        }.withCurrentIdentities()
+    }
+    private suspend fun TaskEditorSession.withCurrentIdentities(): TaskEditorSession {
+        // Like the upgrade, an invalidated link is left alone: its local ID may belong to another object by now.
+        suspend fun TaskEditValues.upgraded() = copy(links = links.map { if (it.invalidated) it else it.copy(target = upgradeIdentity(it.target)) })
+        return copy(baseline = baseline?.upgraded(), value = value.upgraded(), prefillTarget = prefillTarget?.let { upgradeIdentity(it) })
     }
     /** An uncreated task has no baseline, so any draft of it counts; an existing task's draft counts once it differs from the baseline. */
     private val TaskEditorSession.isDirty get() = baseline == null || value != baseline
@@ -95,10 +108,12 @@ class FileTaskDraftStore(private val directory: File) : TaskDraftStore {
                     val candidateSession = try {
                         val fields = AtomicFile(candidate).openRead().bufferedReader().use { json.parseToJsonElement(it.readText()).jsonObject }
                         fun text(key: String) = fields[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
-                        val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement<ObjectIdentity>(it) }
+                        val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }
+                            ?.let { upgradeIdentity(json.decodeFromJsonElement<ObjectIdentity>(it)) }
                         text("sessionId")?.takeIf { text("taskId") == taskId && (taskId != null ||
                             (text("boardId") == boardId && text("columnKey") == columnKey && candidatePrefill == prefillTarget)) }
-                    } catch (_: Exception) { null }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { null }
                     if (candidateSession != null && candidateSession !in excluding)
                         read(candidateSession)?.takeIf { it.isDirty } else null
                 }

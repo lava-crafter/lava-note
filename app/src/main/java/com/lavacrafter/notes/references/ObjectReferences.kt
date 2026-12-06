@@ -9,8 +9,19 @@ data class ObjectIdentity(val kind: String, val id: String)
 
 object ObjectKinds {
     const val TASK = "task.v1"
-    const val NOTE = "note.v1"
-    const val FOLDER = "folder.v1"
+    /** A library note by its UUID (`NoteEntity.uuid`), which is the same on every device and in every backup. */
+    const val NOTE = "note.v2"
+    /** A library folder by its UUID (`FolderEntity.uuid`). */
+    const val FOLDER = "folder.v2"
+    /**
+     * A note by its local Room ID, used before notes had UUIDs. A Room ID only means something in the database that
+     * assigned it (another device, or a restored backup, numbers its notes differently), so it never names a note any
+     * more: the database upgrade rewrote every valid legacy reference whose note still existed, and the ones left
+     * resolve as missing. Drafts and old backups still carry legacy identities and are converted when read.
+     */
+    const val LEGACY_NOTE = "note.v1"
+    /** A folder by its local Room ID; see [LEGACY_NOTE]. */
+    const val LEGACY_FOLDER = "folder.v1"
 }
 
 data class ObjectReference(

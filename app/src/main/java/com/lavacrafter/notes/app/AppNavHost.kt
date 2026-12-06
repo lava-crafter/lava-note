@@ -129,7 +129,7 @@ internal fun AppNavHost(
         composable(TASKS_ROUTE) { entry ->
             val request by entry.savedStateHandle.getStateFlow("task.shortcut.request", 0L).collectAsState()
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
-            val openers = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+            val openers = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
                 showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
@@ -169,7 +169,7 @@ internal fun AppNavHost(
         }
         composable(WORKSPACE_ROUTE) {
             val libraryViewModel: WorkspaceLibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
-            val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+            val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = {}, showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             WorkspaceRoute(
                 workspaceViewModel = workspaceViewModel,

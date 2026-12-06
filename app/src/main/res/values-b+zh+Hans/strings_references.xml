@@ -4,4 +4,5 @@
 <resources>
     <string name="reference_kind_note">笔记</string>
     <string name="reference_kind_folder">目录</string>
+    <string name="reference_unknown_title">未知</string>
 </resources>

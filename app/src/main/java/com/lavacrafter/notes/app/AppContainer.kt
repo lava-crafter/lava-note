@@ -5,6 +5,7 @@ package com.lavacrafter.notes.app
 
 import android.content.Context
 import android.util.Log
+import com.lavacrafter.notes.data.tasks.upgradeLegacyIdentity
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteContentRepository
@@ -33,16 +34,22 @@ class AppContainer(context: Context) {
     val targetResolvers = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
     val taskDraftStore = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(
         java.io.File(applicationContext.noBackupFilesDir, "tasks/drafts"),
+        upgradeIdentity = { noteDao.upgradeLegacyIdentity(it) },
     )
     val targetChoiceSources = com.lavacrafter.notes.references.libraryTargetChoices(noteDao)
     val targetPresentations = com.lavacrafter.notes.references.TargetPresentations(listOf(
         presentation(com.lavacrafter.notes.references.ObjectKinds.NOTE, com.lavacrafter.notes.R.string.reference_kind_note),
         presentation(com.lavacrafter.notes.references.ObjectKinds.FOLDER, com.lavacrafter.notes.R.string.reference_kind_folder),
+        // Always missing; still shown as a note or folder that is gone.
+        presentation(com.lavacrafter.notes.references.ObjectKinds.LEGACY_NOTE, com.lavacrafter.notes.R.string.reference_kind_note),
+        presentation(com.lavacrafter.notes.references.ObjectKinds.LEGACY_FOLDER, com.lavacrafter.notes.R.string.reference_kind_folder),
     ))
     private fun presentation(kind: String, label: Int) = object : com.lavacrafter.notes.references.TargetPresentationAdapter {
         override val kind = kind
         override fun present(target: com.lavacrafter.notes.references.ResolvedTarget) = com.lavacrafter.notes.references.PresentedTarget(
-            target.title ?: target.identity.id, applicationContext.getString(label), target.availability,
+            // The ID of a missing object (a UUID, or a local ID) means nothing to the reader.
+            target.title ?: applicationContext.getString(com.lavacrafter.notes.R.string.reference_unknown_title),
+            applicationContext.getString(label), target.availability,
         )
     }
     val taskRepository = com.lavacrafter.notes.tasks.domain.TaskRepository(

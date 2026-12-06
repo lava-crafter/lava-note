@@ -14,7 +14,23 @@ Room stores note/folder/workspace metadata and the task domain (records, tags, r
 boards, classification configuration, memberships, manual orders and references).
 Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
-The Room database is version **10**. Migration 9→10 adds `tasks.materialsEnabled`
+The Room database is version **11**. Migration 10→11 gives every note and folder a
+`uuid` (lower-case, hyphenated random UUID; `TEXT NOT NULL`, unique index), generated
+row by row. It is the identity that is the same on every device and in every backup;
+the Room `id` stays the local key, and note directories keep the name `notes/<id>/`.
+Inserts abort on a clash instead of replacing the existing row. A copied or duplicated
+note or folder, and a newly created one, gets a new UUID; rename, move, Trash and
+restore keep it.
+
+Task references name notes and folders as `note.v2` / `folder.v2` with the UUID. The
+same migration rewrites each valid `note.v1` / `folder.v1` reference (Room ID) whose
+object still exists; invalidated references and references to missing objects keep the
+legacy kind, which always resolves as missing, and the valid ones among them are
+invalidated (a backup refuses a valid reference to an object it does not contain). Task
+drafts are not migrated: legacy identities in their valid links and prefill target are
+converted the same way when a draft is read. A version 10 app cannot open a version 11 database.
+
+Migration 9→10 adds `tasks.materialsEnabled`
 with a default of `false`. Existing tasks with nonempty materials text or a material
 reference (including an invalidated reference or a trashed task) are initialized to
 `true`. Changing this flag preserves materials text and references. New tasks default
@@ -27,15 +43,25 @@ rewriting the description text. Materials retain their existing format contract.
 ## Whole-library backup
 
 The portable ZIP contains `manifest.pb` and `notes/<sourceNoteId>/...`. The current
-writer emits manifest version **3**; readers retain versions 1 and 2, including old
-archives with an omitted default version field. Protobuf field numbers/types from
+writer emits manifest version **4**; readers retain versions 1 to 3, including old
+archives with an omitted default version field, and refuse newer ones. Protobuf field numbers/types from
 the earlier versions are frozen, with new fields appended rather than reordered.
 
 Task archive version 1 appends optional protobuf field **14**, `materialsEnabled`.
 Export always includes the task's explicit state, including `false`. When an old
 archive omits the field, import infers it from nonempty materials text or material
 references. Explicit `false` is preserved through import, identity remapping and
-re-export. The outer manifest remains version 3.
+re-export.
+
+Manifest version 4 adds the optional `uuid` to archived folders (field **8**) and notes
+(field **11**). Import keeps an archived UUID unless this device already has it, or has an
+invalidated reference to it (the object was deleted for good here), or it is not in the
+canonical form; then, and for archives without one, it generates a new UUID.
+Importing the same archive twice therefore gives two copies with different UUIDs. Within
+the task archive, a reference to an exported note or folder is still written as
+`note.v1` / `folder.v1` with the archive's note/folder ID, as in version 3; import maps
+it to the imported object's `note.v2` / `folder.v2` identity. Only a reference whose
+target is not exported (an invalidated one) can carry a `v2` identity in the archive.
 
 Task draft schema version 1 also accepts the added visibility field. Old JSON drafts
 without it infer visibility independently for their baseline and current values;
@@ -231,6 +257,7 @@ The app currently uses note/folder tables rather than a dedicated PDF document t
 
 Important note fields:
 
+- `uuid`
 - `title`
 - `folderId`
 - `deletedAt`

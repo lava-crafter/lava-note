@@ -58,6 +58,13 @@ class TasksNoteLibraryBackupServiceTest {
     private suspend fun export(): ByteArray = ByteArrayOutputStream().also { service(source, sourceRoot).exportTo(it) }.toByteArray()
     private suspend fun import(bytes: ByteArray) = service(target, targetRoot).importFrom(ByteArrayInputStream(bytes))
     private suspend fun snapshot(db: AppDatabase) = RoomTaskStore(db).snapshot()
+    /**
+     * Inside an archive a reference names its note or folder by archive ID (`note.v1`), in the database by UUID
+     * (`note.v2`); NoteLibraryBackupUuidTest checks that mapping. Here only the rest of each reference is compared.
+     */
+    private fun TaskSnapshot.targetsErased() = copy(references = references.map {
+        it.copy(target = ObjectIdentity(it.target.kind.substringBefore('.'), ""))
+    }.toSet())
     private suspend fun set(db: AppDatabase, state: TaskSnapshot) = RoomTaskStore(db).transaction { state to Unit }
     private fun manifest(bytes: ByteArray): NoteLibraryBackupManifest = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
         while (true) {
@@ -79,6 +86,8 @@ class TasksNoteLibraryBackupServiceTest {
     private suspend fun fixture(): TaskSnapshot {
         val note = source.noteDao().insertNote(NoteEntity(title = "Linked", folderId = null))
         val folder = source.noteDao().insertFolder(FolderEntity(name = "Material"))
+        val noteUuid = source.noteDao().getNoteById(note)!!.uuid
+        val folderUuid = source.noteDao().getFolderById(folder)!!.uuid
         val initial = snapshot(source)
         val records = listOf(
             TaskRecord("one", "One", 100, 200, "# Body", TextFormat.MARKDOWN, "Material text", TextFormat.PLAIN, 1_789_999_999_000, true),
@@ -104,9 +113,9 @@ class TasksNoteLibraryBackupServiceTest {
                 TaskOrder("date-board", TaskScopes.DATES, "undated", "trash", 25),
                 TaskOrder("global", TaskScopes.tags("status"), "tag:status-1", "one", 7)),
             references = setOf(
-                ObjectReference("description", ObjectIdentity(ObjectKinds.TASK, "one"), ObjectIdentity(ObjectKinds.NOTE, note.toString()), TaskLinkRoles.DESCRIPTION),
-                ObjectReference("material", ObjectIdentity(ObjectKinds.TASK, "one"), ObjectIdentity(ObjectKinds.FOLDER, folder.toString()), TaskLinkRoles.MATERIAL),
-                ObjectReference("missing", ObjectIdentity(ObjectKinds.TASK, "trash"), ObjectIdentity(ObjectKinds.NOTE, note.toString()), TaskLinkRoles.MATERIAL, true),
+                ObjectReference("description", ObjectIdentity(ObjectKinds.TASK, "one"), ObjectIdentity(ObjectKinds.NOTE, noteUuid), TaskLinkRoles.DESCRIPTION),
+                ObjectReference("material", ObjectIdentity(ObjectKinds.TASK, "one"), ObjectIdentity(ObjectKinds.FOLDER, folderUuid), TaskLinkRoles.MATERIAL),
+                ObjectReference("missing", ObjectIdentity(ObjectKinds.TASK, "trash"), ObjectIdentity(ObjectKinds.NOTE, noteUuid), TaskLinkRoles.MATERIAL, true),
             ),
         )
         set(source, state)
@@ -151,15 +160,15 @@ class TasksNoteLibraryBackupServiceTest {
         }
         assertEquals(before.references.size, restored.references.size)
         val reexport = ByteArrayOutputStream().also { service(target, targetRoot).exportTo(it) }.toByteArray()
-        assertEquals(restored, manifest(reexport).taskLibrary!!.toSnapshot())
+        assertEquals(restored.targetsErased(), manifest(reexport).taskLibrary!!.toSnapshot().targetsErased())
     }
 
     @Test fun v3RoundTripRestoresInitialConfigurationAndAllTaskRelations() = runBlocking {
         val before = fixture()
         val bytes = export()
         val archived = manifest(bytes)
-        assertEquals(3, archived.version)
-        assertEquals(before, requireNotNull(archived.taskLibrary).toSnapshot())
+        assertEquals(4, archived.version)
+        assertEquals(before.targetsErased(), requireNotNull(archived.taskLibrary).toSnapshot().targetsErased())
         val result = import(bytes)
         assertEquals(5, result.taskCount)
         val after = snapshot(target)
@@ -180,11 +189,11 @@ class TasksNoteLibraryBackupServiceTest {
         val invalid = after.references.single { it.invalidated }
         assertTrue(invalid.target.id.startsWith("missing:"))
         val linkedNote = target.noteDao().getAllNotesSnapshot().single()
-        assertEquals(linkedNote.id.toString(), after.references.single { it.role == TaskLinkRoles.DESCRIPTION }.target.id)
-        assertNotEquals(linkedNote.id.toString(), invalid.target.id)
+        assertEquals(linkedNote.uuid, after.references.single { it.role == TaskLinkRoles.DESCRIPTION }.target.id)
+        assertNotEquals(linkedNote.uuid, invalid.target.id)
         // Re-export must preserve stale histories and hidden/nonmember orders, not reject our own archive.
         val reexport = ByteArrayOutputStream().also { service(target, targetRoot).exportTo(it) }.toByteArray()
-        assertEquals(after, requireNotNull(manifest(reexport).taskLibrary).toSnapshot())
+        assertEquals(after.targetsErased(), requireNotNull(manifest(reexport).taskLibrary).toSnapshot().targetsErased())
         val repository = TaskRepository(RoomTaskStore(target), targets = libraryTargetResolvers(target.noteDao()))
         val done = after.tasks.values.single { it.title == "Done" }
         repository.reopen(done.id)
@@ -344,7 +353,7 @@ class TasksNoteLibraryBackupServiceTest {
         NoteContentFileStore(context, targetRoot).ensureNoteDir(existingId).resolve("data.bin").writeText("Do not remove")
         val archive = manifest(export())
         val tasks = requireNotNull(archive.taskLibrary)
-        val reference = tasks.references.first().copy(target = ArchivedObjectIdentity(ObjectKinds.NOTE, "99999"))
+        val reference = tasks.references.first().copy(target = ArchivedObjectIdentity(ObjectKinds.LEGACY_NOTE, "99999"))
         rejectsWithoutChanges(archive.copy(taskLibrary = tasks.copy(references = listOf(reference))),
             mapOf("notes/${archive.notes.single().id}/page.bin" to byteArrayOf(1, 2, 3)))
     }
@@ -360,7 +369,7 @@ class TasksNoteLibraryBackupServiceTest {
             tasks.copy(references = listOf(reference.copy(source = ArchivedObjectIdentity("note", "one")))),
             tasks.copy(references = listOf(reference.copy(role = "future-role"))),
         )) rejectsWithoutChanges(archive.copy(taskLibrary = bad))
-        rejectsWithoutChanges(archive.copy(version = 4))
+        rejectsWithoutChanges(archive.copy(version = NOTE_LIBRARY_BACKUP_VERSION + 1))
         rejectsWithoutChanges(archive.copy(taskLibrary = null))
     }
 
@@ -425,7 +434,7 @@ class TasksNoteLibraryBackupServiceTest {
         }
         service(source, sourceRoot).exportTo(stream)
         assertFalse(firstWrite)
-        assertEquals(captured, requireNotNull(manifest(bytes.toByteArray()).taskLibrary).toSnapshot())
+        assertEquals(captured.targetsErased(), requireNotNull(manifest(bytes.toByteArray()).taskLibrary).toSnapshot().targetsErased())
         assertEquals("Changed after snapshot", snapshot(source).boards.getValue(captured.roles.globalBoardId).name)
     }
 }

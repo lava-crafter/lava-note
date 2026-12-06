@@ -158,6 +158,8 @@ class FolderHierarchyTest {
             parentId = parentId,
             deletedAt = deletedAt,
             deletionBatchId = deletionBatchId,
+            // Fixed, so two calls for the same folder build equal entities.
+            uuid = "folder-$id",
         )
     }
 }

@@ -19,7 +19,7 @@ import androidx.room.PrimaryKey
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("folderId")]
+    indices = [Index("folderId"), Index(value = ["uuid"], unique = true)]
 )
 data class NoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -33,4 +33,12 @@ data class NoteEntity(
     val canvasHeight: Float? = null,
     val canvasPageHeight: Float? = null,
     @ColumnInfo(defaultValue = "NULL") val deletionBatchId: String? = null,
+    /**
+     * Identity that stays the same on every device and across backups, unlike [id]. A copy of a note is a new
+     * note and gets a new one; see [newLibraryUuid].
+     */
+    val uuid: String = newLibraryUuid(),
 )
+
+/** Lower-case, hyphenated random (version 4) UUID, the form every note and folder identity uses. */
+fun newLibraryUuid(): String = java.util.UUID.randomUUID().toString()

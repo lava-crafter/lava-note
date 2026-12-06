@@ -77,7 +77,7 @@ class TaskSidebarScreenTest {
         compose.onNodeWithText("Missing attachment · attachment.future").assertDoesNotExist()
         compose.onNodeWithTag("task-sidebar-materials:one").performScrollTo().performClick()
         compose.onNodeWithText("Missing attachment · attachment.future").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText("Other note · note.v1").performScrollTo().performClick()
+        compose.onNodeWithText("Other note · ${ObjectKinds.NOTE}").performScrollTo().performClick()
         assertEquals(available, opened)
     }
 

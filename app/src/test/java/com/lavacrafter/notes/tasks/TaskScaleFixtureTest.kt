@@ -6,6 +6,7 @@ package com.lavacrafter.notes.tasks
 import com.lavacrafter.notes.data.backup.toArchive
 import com.lavacrafter.notes.data.backup.toSnapshot
 import com.lavacrafter.notes.automation.TaskScaleFixture
+import com.lavacrafter.notes.references.ObjectKinds
 import com.lavacrafter.notes.references.TargetResolvers
 import com.lavacrafter.notes.tasks.domain.*
 import kotlinx.coroutines.runBlocking
@@ -43,11 +44,11 @@ class TaskScaleFixtureTest {
     }
 
     @Test fun archiveProtocolRoundTripsOptionalLinks() {
-        val snapshot = TaskScaleFixture.snapshot(noteId = 123L, folderId = 456L)
+        val snapshot = TaskScaleFixture.snapshot(noteUuid = "note-uuid", folderUuid = "folder-uuid")
         assertEquals(snapshot, snapshot.toArchive().toSnapshot())
         val firstTask = snapshot.references.filter { it.source.id == "scale-task-0002" }
-        assertEquals(2, firstTask.count { it.target.kind == "note.v1" })
-        assertTrue(firstTask.any { it.target.kind == "folder.v1" })
+        assertEquals(2, firstTask.count { it.target.kind == ObjectKinds.NOTE })
+        assertTrue(firstTask.any { it.target.kind == ObjectKinds.FOLDER })
     }
 
     @Test fun repositoryBatchIsAtomicAndAppliesValidChanges() = runBlocking {

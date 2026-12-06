@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.FrozenNoteFiles
 import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.WorkspaceEntity
+import com.lavacrafter.notes.data.newLibraryUuid
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -92,6 +93,7 @@ class NoteLibraryBackupService(
                         iconColor = folder.iconColor,
                         deletedAt = folder.deletedAt,
                         deletionBatchId = folder.deletionBatchId,
+                        uuid = folder.uuid,
                     )
                 },
                 notes = notes.map { note ->
@@ -108,13 +110,14 @@ class NoteLibraryBackupService(
                         canvasHeight = note.canvasHeight,
                         canvasPageHeight = note.canvasPageHeight,
                         deletionBatchId = note.deletionBatchId,
+                        uuid = note.uuid,
                     )
                 },
                 pinnedWorkspaces = pinnedWorkspaces.map { ArchivedWorkspace(it.snapshotBlob) },
                 noteLastSessions = noteLastSessions.map {
                     ArchivedNoteLastSession(it.noteId, it.stateBlob, it.updatedAtUtcMillis)
                 },
-                taskLibrary = taskStore.snapshot().toArchive(),
+                taskLibrary = taskStore.snapshot().toArchive(archivedTarget = archivedTargets(folders, notes)),
             )
         }
 
@@ -153,7 +156,7 @@ class NoteLibraryBackupService(
             val manifest = extractArchive(inputStream = inputStream, extractionRoot = extractionRoot)
             validateLibrary(manifest)
             require(manifest.version < 3 || manifest.taskLibrary != null) { "Version 3 backup is missing task metadata" }
-            require(manifest.version == 3 || manifest.taskLibrary == null) { "Legacy backup contains unsupported task metadata" }
+            require(manifest.version >= 3 || manifest.taskLibrary == null) { "Legacy backup contains unsupported task metadata" }
             val sourceTasks = manifest.taskLibrary?.toSnapshot()
             val extractedNotesRoot = File(extractionRoot, NOTE_LIBRARY_BACKUP_NOTES_ROOT)
             var importedFolderCount = 0
@@ -169,6 +172,17 @@ class NoteLibraryBackupService(
                 val folderIdMap = mutableMapOf<Long, Long>()
                 val folderDepthMap = mutableMapOf<Long, Int>()
                 val noteIdMap = mutableMapOf<Long, Long>()
+                val targetIdentities = mutableMapOf<ObjectIdentity, ObjectIdentity>()
+                val importedUuids = hashSetOf<String>()
+                // Identities this device invalidated when their object was deleted for good. They stay invalidated, so
+                // an object restored from a backup must not come back under one: its old links could not be reconnected.
+                val invalidatedTargets = localTasks.references.filter { it.invalidated }.mapTo(hashSetOf()) { it.target }
+                // An archived UUID is kept unless this device (or this import) already has it: importing the same
+                // backup twice gives two copies, and the second must not take over the first one's identity.
+                suspend fun uuidFor(archived: String?, kind: String, existsLocally: suspend (String) -> Boolean): String =
+                    archived?.takeIf {
+                        isCanonicalUuid(it) && it !in importedUuids && ObjectIdentity(kind, it) !in invalidatedTargets && !existsLocally(it)
+                    }?.also(importedUuids::add) ?: newLibraryUuid()
                 val remainingFolders = manifest.folders.associateBy { it.id }.toMutableMap()
 
                 while (remainingFolders.isNotEmpty()) {
@@ -184,8 +198,10 @@ class NoteLibraryBackupService(
                         require(trimmedFolderName.isNotBlank() && trimmedFolderName.codePointCount(0, trimmedFolderName.length) <= 30) {
                             "Backup folder name must contain 1 to 30 characters."
                         }
+                        val uuid = uuidFor(folder.uuid, ObjectKinds.FOLDER, noteDao::folderUuidExists)
                         val newFolderId = noteDao.insertFolder(
                             FolderEntity(
+                                uuid = uuid,
                                 name = trimmedFolderName,
                                 parentId = remappedParentId,
                                 iconName = folder.iconName.takeIf { it.isNotBlank() } ?: "folder",
@@ -195,6 +211,9 @@ class NoteLibraryBackupService(
                             )
                         )
                         folderIdMap[sourceId] = newFolderId
+                        val identity = ObjectIdentity(ObjectKinds.FOLDER, uuid)
+                        targetIdentities[ObjectIdentity(ObjectKinds.LEGACY_FOLDER, sourceId.toString())] = identity
+                        folder.uuid?.let { targetIdentities[ObjectIdentity(ObjectKinds.FOLDER, it)] = identity }
                         folderDepthMap[sourceId] = folderDepth
                         remainingFolders.remove(sourceId)
                         importedFolderCount += 1
@@ -210,21 +229,24 @@ class NoteLibraryBackupService(
                             "Backup note ${archivedNote.id} references missing folder $sourceFolderId."
                         }
                     }
-                    val newNoteId = noteDao.insertNote(
-                        NoteEntity(
-                            title = archivedNote.title,
-                            folderId = remappedFolderId,
-                            createdAt = archivedNote.createdAt,
-                            deletedAt = archivedNote.deletedAt,
-                            previewPath = null,
-                            canvasWidth = archivedNote.canvasWidth,
-                            canvasHeight = archivedNote.canvasHeight,
-                            canvasPageHeight = archivedNote.canvasPageHeight,
-                            deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
-                        )
+                    val insertedNote = NoteEntity(
+                        uuid = uuidFor(archivedNote.uuid, ObjectKinds.NOTE, noteDao::noteUuidExists),
+                        title = archivedNote.title,
+                        folderId = remappedFolderId,
+                        createdAt = archivedNote.createdAt,
+                        deletedAt = archivedNote.deletedAt,
+                        previewPath = null,
+                        canvasWidth = archivedNote.canvasWidth,
+                        canvasHeight = archivedNote.canvasHeight,
+                        canvasPageHeight = archivedNote.canvasPageHeight,
+                        deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
                     )
+                    val newNoteId = noteDao.insertNote(insertedNote)
                     createdNoteIds += newNoteId
                     noteIdMap[archivedNote.id] = newNoteId
+                    val identity = ObjectIdentity(ObjectKinds.NOTE, insertedNote.uuid)
+                    targetIdentities[ObjectIdentity(ObjectKinds.LEGACY_NOTE, archivedNote.id.toString())] = identity
+                    archivedNote.uuid?.let { targetIdentities[ObjectIdentity(ObjectKinds.NOTE, it)] = identity }
 
                     val archivedNoteDir = File(extractedNotesRoot, archivedNote.id.toString())
                     if (archivedNoteDir.exists()) {
@@ -241,20 +263,7 @@ class NoteLibraryBackupService(
                         ?.absolutePath
 
                     if (previewPath != null) {
-                        noteDao.updateNote(
-                            NoteEntity(
-                                id = newNoteId,
-                                title = archivedNote.title,
-                                folderId = remappedFolderId,
-                                createdAt = archivedNote.createdAt,
-                                deletedAt = archivedNote.deletedAt,
-                                previewPath = previewPath,
-                                canvasWidth = archivedNote.canvasWidth,
-                                canvasHeight = archivedNote.canvasHeight,
-                                canvasPageHeight = archivedNote.canvasPageHeight,
-                                deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
-                            )
-                        )
+                        noteDao.updateNote(insertedNote.copy(id = newNoteId, previewPath = previewPath))
                     }
 
                     importedNoteCount += 1
@@ -263,11 +272,6 @@ class NoteLibraryBackupService(
                 if (sourceTasks != null) taskStore.transaction { current ->
                     // Current target adapters. Future kinds add their identities here without
                     // rewriting task relation merging or interpreting an attachment as a note ID.
-                    val targetIdentities = noteIdMap.map { (old, fresh) ->
-                        ObjectIdentity(ObjectKinds.NOTE, old.toString()) to ObjectIdentity(ObjectKinds.NOTE, fresh.toString())
-                    }.toMap() + folderIdMap.map { (old, fresh) ->
-                        ObjectIdentity(ObjectKinds.FOLDER, old.toString()) to ObjectIdentity(ObjectKinds.FOLDER, fresh.toString())
-                    }.toMap()
                     TaskBackupMerger.merge(current, sourceTasks, restoreInitialConfiguration, targetIdentities) to Unit
                 }
 
@@ -311,6 +315,20 @@ class NoteLibraryBackupService(
             extractionRoot.deleteRecursively()
         }
     }
+
+    /**
+     * Inside the archive a reference names an exported note or folder by its archive ID as `note.v1` / `folder.v1`,
+     * the form every backup version uses; a target that is not exported keeps its identity.
+     */
+    private fun archivedTargets(folders: List<FolderEntity>, notes: List<NoteEntity>): (ObjectIdentity) -> ObjectIdentity {
+        val archived = notes.associate { ObjectIdentity(ObjectKinds.NOTE, it.uuid) to ObjectIdentity(ObjectKinds.LEGACY_NOTE, it.id.toString()) } +
+            folders.associate { ObjectIdentity(ObjectKinds.FOLDER, it.uuid) to ObjectIdentity(ObjectKinds.LEGACY_FOLDER, it.id.toString()) }
+        return { target -> archived[target] ?: target }
+    }
+
+    /** Only the form this app writes; anything else in an archive is replaced by a new UUID on import. */
+    private fun isCanonicalUuid(value: String): Boolean =
+        runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
     private fun validateLibrary(manifest: NoteLibraryBackupManifest) {
         require(manifest.folders.map { it.id }.distinct().size == manifest.folders.size) { "Duplicate backup folder ID" }
