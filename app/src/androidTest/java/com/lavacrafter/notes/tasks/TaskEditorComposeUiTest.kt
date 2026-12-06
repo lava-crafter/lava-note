@@ -132,7 +132,7 @@ class TaskEditorComposeUiTest {
             TaskEditorScreen(state(links = listOf(EditorResolvedLink(link, ResolvedTarget(link.target, "Gone", TargetAvailability.MISSING)))), emptyList(), emptyList(), presentations, time,
                 onEdit = {}, onRequestLeave = { if (it is EditorAction.OpenTarget) opened = true }, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> }, onRemoveLink = { removed = true }, onCreateLinkedNote = { _, _, _ -> })
         }
-        compose.onNodeWithText("Gone · note.v1 · ${compose.activity.getString(R.string.task_editor_missing)}").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Gone · ${ObjectKinds.NOTE} · ${compose.activity.getString(R.string.task_editor_missing)}").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_open)).assertDoesNotExist()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_reconnect)).performScrollTo().performClick()
         compose.onNodeWithText(compose.activity.getString(R.string.task_editor_choose_target)).assertIsDisplayed()

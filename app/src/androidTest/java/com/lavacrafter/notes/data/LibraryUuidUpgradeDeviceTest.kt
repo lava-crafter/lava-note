@@ -57,7 +57,7 @@ class LibraryUuidUpgradeDeviceTest {
         files.deleteRecursively()
     }
 
-    @Test fun upgradeGivesUuidsAndMovesReferencesDraftsAndBackups() = runBlocking {
+    @Test fun upgradeGivesUuidsAndMovesReferencesDraftsAndBackups(): Unit = runBlocking {
         val file = context.getDatabasePath(NAME).apply { parentFile!!.mkdirs() }
         InstrumentationRegistry.getInstrumentation().context.assets.open("databases/ui-phase3-version9.db").use { input ->
             file.outputStream().use { input.copyTo(it) }

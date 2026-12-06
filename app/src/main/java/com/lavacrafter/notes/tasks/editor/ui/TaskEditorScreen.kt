@@ -175,14 +175,15 @@ fun TaskEditorScreen(
             ) {
                 val supported = choices.filter { it.availability == TargetAvailability.ACTIVE && linkPolicy.supports(role, it.identity.kind) }
                 // The browser works with local IDs, like every other library browser and the recent list; a
-                // choice names its note or folder by UUID.
+                // choice names its note or folder by UUID. A choice whose note is not (yet) in [notes] is still
+                // offered, at the top level and keyed by its UUID, which never looks like a local ID.
                 val notesByUuid = notes.associateBy { it.uuid }
                 val noteChoices = supported.filter { it.identity.kind == ObjectKinds.NOTE }
-                    .mapNotNull { target -> notesByUuid[target.identity.id]?.let { it.id.toString() to target } }.toMap()
+                    .associateBy { target -> notesByUuid[target.identity.id]?.id?.toString() ?: target.identity.id }
                 browserState.SaveableStateProvider("link-$role") {
                     NoteBrowser(
                         folders = folders,
-                        notes = noteChoices.map { (id, target) -> BrowserNote(id, presentations.present(target).label, notesByUuid.getValue(target.identity.id).folderId) },
+                        notes = noteChoices.map { (id, target) -> BrowserNote(id, presentations.present(target).label, notesByUuid[target.identity.id]?.folderId) },
                         onNoteSelected = { id -> noteChoices[id]?.let { onAddTarget(it.identity, role, replacing); pickerRole = null } },
                         recentNoteIds = recentNoteIds, modifier = Modifier.weight(1f),
                         onFolderSelected = if (!linkPolicy.supports(role, ObjectKinds.FOLDER)) null else { id ->
