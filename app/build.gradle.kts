@@ -151,7 +151,7 @@ dependencies {
     implementation("com.lavacrafter.plugins:math:1.0.0-alpha.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
-    val material3Version = "1.5.0-alpha26"
+    val material3Version = "1.5.0"
 
     implementation(composeBom)
     testImplementation(composeBom)

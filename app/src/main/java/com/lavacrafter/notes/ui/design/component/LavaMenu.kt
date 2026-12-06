@@ -16,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuAnchorPosition
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -278,7 +279,7 @@ private fun SelectableLavaMenuItem(
     itemCount: Int,
     onSelectAction: (LavaContextAction) -> Unit,
 ) {
-    DropdownMenuItem(
+    SelectableDropdownMenuItem(
         selected = action.selected,
         onClick = { onSelectAction(action) },
         text = {
