@@ -60,6 +60,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.LavaAppLogo
 import kotlinx.coroutines.launch
 
 @Composable
@@ -226,12 +227,7 @@ private fun HomeNavigationRail(
         modifier = Modifier.fillMaxHeight(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         header = {
-            // TODO: Replace the Note placeholder with the official app logo when it is available.
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Note,
-                contentDescription = null,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
+            LavaAppLogo(size = 40.dp, modifier = Modifier.padding(vertical = 12.dp))
         },
     ) {
         HomeRailItem(
