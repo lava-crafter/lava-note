@@ -862,9 +862,10 @@ class WorkspaceViewModelTest {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val dao = object : com.lavacrafter.notes.data.NoteDao by database.noteDao() {
-            override suspend fun getNoteById(id: Long): NoteEntity? {
+            // Opening looks the note up by its identity first; hold note 2 there.
+            override suspend fun getNoteUuid(id: Long): String? {
                 if (id == 2L) { entered.complete(Unit); release.await() }
-                return database.noteDao().getNoteById(id)
+                return database.noteDao().getNoteUuid(id)
             }
         }
         val context = RuntimeEnvironment.getApplication()

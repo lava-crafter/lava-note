@@ -92,7 +92,8 @@ class LibraryUuidTest {
 
         val notes = dao.getAllNotesSnapshot()
         val folders = dao.getAllFoldersSnapshot()
-        assertEquals(4, notes.size)
+        // The original, its duplicate (also in Child), the copy at the root, and the two notes of the Child copy.
+        assertEquals(5, notes.size)
         assertEquals(4, folders.size)
         assertEquals(notes.size, notes.map { it.uuid }.toSet().size)
         assertEquals(folders.size, folders.map { it.uuid }.toSet().size)
