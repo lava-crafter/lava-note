@@ -150,6 +150,27 @@ class TaskSidebarDeviceTest {
         assertEquals(paneCount, workspace.state.value.panes.size)
     }
 
+    @Test fun linkToAPermanentlyDeletedNoteShowsUnknownInsteadOfItsUuid() {
+        val a = notes.first()
+        val uuid = runBlocking {
+            val gone = library.createNote("Sidebar gone $suffix", folder)
+            val target = requireNotNull(library.noteIdentity(gone))
+            tasks += container.taskRepository.create(NewTask("Lost link $suffix", materialsEnabled = true, links = listOf(
+                TaskLinkInput(requireNotNull(library.noteIdentity(a)), TaskLinkRoles.DESCRIPTION), TaskLinkInput(target, TaskLinkRoles.MATERIAL))))
+            library.deleteNote(requireNotNull(container.noteDao.getNoteById(gone)))
+            library.permanentlyDeleteNote(gone)
+            target.id
+        }
+        val task = tasks.last()
+        compose.runOnIdle { workspace.focusPane(workspace.state.value.panes.values.first { workspace.state.value.tabs[it.activeTabId]?.noteId == a }.paneId) }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar-open:$task").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("task-sidebar-open:$task").performScrollTo().performClick()
+        val label = listOf(R.string.reference_unknown_title, R.string.reference_kind_note, R.string.task_editor_missing).joinToString(" · ", transform = ::text)
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(uuid, substring = true).assertCountEquals(0)
+    }
+
     @After fun cleanup() = runBlocking {
         if (::workspace.isInitialized) compose.runOnIdle {
             if (workspace.managerState.value.activeWorkspaceId == testWorkspaceId) workspace.closeWorkspace()
