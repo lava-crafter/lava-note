@@ -3,7 +3,8 @@
 
 package com.lavacrafter.notes.ui.design.component
 
-import androidx.activity.compose.BackHandler
+import android.annotation.SuppressLint
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -19,13 +20,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -107,17 +111,18 @@ fun LavaMenu(
         }
     }
 
-    BackHandler(enabled = expanded && openSubmenuId != null) {
-        openSubmenuId = null
-    }
+    val ungrouped = resolvedSections.size == 1 && resolvedSections.single().label.isBlank()
 
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = ::dismissHierarchy,
         modifier = modifier,
         properties = MenuDefaults.DefaultMenuProperties,
+        // Plain rows are transparent while selectable rows paint the group color, so without a
+        // group behind them the menu itself must have that color for the rows to match.
+        containerColor = if (ungrouped) MenuDefaults.groupStandardContainerColor else MenuDefaults.containerColor,
     ) {
-        if (resolvedSections.size == 1 && resolvedSections.single().label.isBlank()) {
+        if (ungrouped) {
             val section = resolvedSections.single()
             section.actions.forEachIndexed { actionIndex, action ->
                 LavaMenuActionItem(
@@ -126,6 +131,7 @@ fun LavaMenu(
                     itemCount = section.actions.size,
                     expanded = openSubmenuId == action.id,
                     onOpenSubmenu = { openSubmenuId = action.id },
+                    onCloseSubmenu = { openSubmenuId = null },
                     onSelectAction = ::selectAction,
                     onDismissHierarchy = ::dismissHierarchy,
                 )
@@ -151,6 +157,7 @@ fun LavaMenu(
                             itemCount = section.actions.size,
                             expanded = openSubmenuId == action.id,
                             onOpenSubmenu = { openSubmenuId = action.id },
+                            onCloseSubmenu = { openSubmenuId = null },
                             onSelectAction = ::selectAction,
                             onDismissHierarchy = ::dismissHierarchy,
                         )
@@ -187,6 +194,7 @@ private fun LavaMenuActionItem(
     itemCount: Int,
     expanded: Boolean,
     onOpenSubmenu: () -> Unit,
+    onCloseSubmenu: () -> Unit,
     onSelectAction: (LavaContextAction) -> Unit,
     onDismissHierarchy: () -> Unit,
 ) {
@@ -248,14 +256,17 @@ private fun LavaMenuActionItem(
         }
 
         if (expanded) {
+            // The popup reports Back and outside taps through the same callback, and a BackHandler
+            // never sees its Back. OutsideTapEffect takes the taps, which leaves Back here.
             DropdownMenuPopup(
                 expanded = true,
-                onDismissRequest = onDismissHierarchy,
+                onDismissRequest = onCloseSubmenu,
                 popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(
                     MenuAnchorPosition.Right,
                 ),
                 properties = MenuDefaults.DefaultMenuProperties,
             ) {
+                OutsideTapEffect(onDismissHierarchy)
                 DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
                     action.children.forEachIndexed { childIndex, child ->
                         LavaMenuChildItem(
@@ -268,6 +279,43 @@ private fun LavaMenuActionItem(
                 }
             }
         }
+    }
+}
+
+/**
+ * Handles taps outside the popup window hosting this composable in place of the popup.
+ *
+ * The popup itself would dismiss on touch down, which is also how a back swipe from the screen edge
+ * starts. Waiting for the finger to lift tells them apart: the system cancels the touch of a swipe.
+ */
+@SuppressLint("ClickableViewAccessibility") // There is no view to click outside the window.
+@Composable
+private fun OutsideTapEffect(onOutsideTap: () -> Unit) {
+    val window = LocalView.current.rootView
+    val currentOnOutsideTap by rememberUpdatedState(onOutsideTap)
+    DisposableEffect(window) {
+        var tracking = false
+        window.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    tracking = event.x < 0 || event.x >= view.width || event.y < 0 || event.y >= view.height
+                    tracking
+                }
+                MotionEvent.ACTION_OUTSIDE -> {
+                    currentOnOutsideTap()
+                    true
+                }
+                else -> {
+                    val handled = tracking
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        tracking = false
+                        if (handled && event.actionMasked == MotionEvent.ACTION_UP) currentOnOutsideTap()
+                    }
+                    handled
+                }
+            }
+        }
+        onDispose { window.setOnTouchListener(null) }
     }
 }
 
@@ -314,6 +362,10 @@ private fun LavaMenuChildItem(
     itemCount: Int,
     onSelectAction: (LavaContextAction) -> Unit,
 ) {
+    if (action.selectable) {
+        SelectableLavaMenuItem(action, itemIndex, itemCount, onSelectAction)
+        return
+    }
     DropdownMenuItem(
         onClick = { onSelectAction(action) },
         text = {
