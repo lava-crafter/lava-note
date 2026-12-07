@@ -25,7 +25,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The tail/corruption rules of [OperationLog]. */
+/**
+ * What [OperationLog] does whatever its format, and the tail/corruption rules of logs written before
+ * records had checksums ([appendRaw]), which still hold for them. [OperationLogFrameTest] has those
+ * of the current format.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)
@@ -55,7 +59,7 @@ class OperationLogTest {
     @Test
     fun zeroFilledExtensionIsATornTail() {
         val log = newLog()
-        log.append(file, listOf(op(1), op(2)))
+        appendRaw(encoded(op(1), op(2)))
         val good = file.length()
         appendRaw(ByteArray(300))
 
@@ -78,7 +82,7 @@ class OperationLogTest {
     @Test
     fun zeroedRecordsOfTheLastBatchAreATornTail() {
         val log = newLog()
-        log.append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val second = ProtoBuf.encodeToByteArray(NoteOperation.serializer(), bigOp(2))
         check(second.size > 2 * OperationLog.SECTOR_BYTES)
@@ -95,7 +99,7 @@ class OperationLogTest {
      */
     @Test
     fun lostFirstSectorOfTheLastBatchIsATornTailEvenWithLaterDataOnDisk() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val batch = encoded(bigOp(1000), bigOp(2000), bigOp(3000))
         val firstSectorEnd = ((good / OperationLog.SECTOR_BYTES) + 1) * OperationLog.SECTOR_BYTES
@@ -112,7 +116,7 @@ class OperationLogTest {
     /** Same, with a lost sector in the middle of the batch and its later records intact. */
     @Test
     fun lostMiddleSectorMakesTheRestATornTailEvenThoughLaterRecordsDecode() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val batch = encoded(bigOp(1000), bigOp(2000), op(3), op(4))
         val sector = OperationLog.SECTOR_BYTES
@@ -133,7 +137,7 @@ class OperationLogTest {
      */
     @Test
     fun undecodableLastRecordWithoutAZeroedSectorIsCorruptionAndSurvivesAppends() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val garbage = byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f)
         appendRaw(rawRecord(garbage.size, garbage))
         val before = file.readBytes()
@@ -159,7 +163,8 @@ class OperationLogTest {
     @Test
     fun appendIsRefusedAfterTheLogWasDamagedBehindTheCache() {
         val log = newLog()
-        log.append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
+        log.read(file)
         val garbage = byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f)
         appendRaw(rawRecord(garbage.size, garbage))
         appendRaw(encoded(op(2)))
@@ -171,7 +176,7 @@ class OperationLogTest {
 
     @Test
     fun droppedTailGoesToTheDirectoryTheCallerNames() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val torn = encoded(op(2)).let { it.copyOf(it.size - 1) }
         appendRaw(torn)
@@ -183,10 +188,10 @@ class OperationLogTest {
         assertEquals(emptyList<File>(), droppedCopies())
     }
 
-    /** Without a checksum a torn tail could be damage; what an append drops is kept aside. */
+    /** A torn tail could be damage; what an append drops is kept aside. */
     @Test
     fun droppedTailWithDataIsKeptAsideBeforeTheTruncation() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val torn = encoded(op(2)).let { it.copyOf(it.size - 1) }
         appendRaw(torn)
@@ -199,7 +204,7 @@ class OperationLogTest {
 
     @Test
     fun droppedTailOfZerosIsNotKept() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(ByteArray(300))
         newLog().append(file, listOf(op(2)))
         assertEquals(listOf("ops.bin"), dir.list()!!.toList())
@@ -258,7 +263,7 @@ class OperationLogTest {
     /** Finding 2: when the copy of the dropped tail cannot be written, the log must stay as it was. */
     @Test
     fun failedCopyOfTheDroppedTailLeavesTheLogUntouched() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
         val before = file.readBytes()
         dir.setWritable(false)
@@ -275,7 +280,7 @@ class OperationLogTest {
     /** Finding 3: the copy's directory entry is made durable before the log is cut. */
     @Test
     fun directoryOfTheCopyIsSyncedBeforeTheTailIsCut() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
         val tornLength = file.length()
         val synced = mutableListOf<Pair<File, Long>>()
@@ -286,7 +291,7 @@ class OperationLogTest {
 
     @Test
     fun failedDirectorySyncLeavesTheLogUntouchedAndNoCopy() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(encoded(op(2)).let { it.copyOf(it.size - 1) })
         val before = file.readBytes()
 
@@ -304,7 +309,7 @@ class OperationLogTest {
     /** Finding 4: a tail larger than the copy buffer is streamed, and a leading run of zeros does not hide data after it. */
     @Test
     fun largeDroppedTailIsCopiedInFull() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val good = file.length()
         val payload = ByteArray(300 * 1024).also { java.util.Arrays.fill(it, 200 * 1024, it.size, 0x5a) }
         val torn = rawRecord(OperationLog.MAX_RECORD_BYTES, payload)
@@ -343,7 +348,7 @@ class OperationLogTest {
 
     @Test
     fun undecodableRecordFollowedByAGoodOneIsCorruption() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         val garbage = byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f)
         appendRaw(rawRecord(garbage.size, garbage))
         appendRaw(rawRecord(ProtoBuf.encodeToByteArray(NoteOperation.serializer(), op(2)).size, ProtoBuf.encodeToByteArray(NoteOperation.serializer(), op(2))))
@@ -353,14 +358,14 @@ class OperationLogTest {
 
     @Test
     fun nonPositiveSizeFollowedByDataIsCorruption() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(rawRecord(0, byteArrayOf(1, 2, 3)))
         assertThrows(IOException::class.java) { newLog().read(file) }
     }
 
     @Test
     fun oversizeHeaderRunningPastEofIsCorruptionNotATail() {
-        newLog().append(file, listOf(op(1)))
+        appendRaw(encoded(op(1)))
         appendRaw(rawRecord(OperationLog.MAX_RECORD_BYTES + 1, byteArrayOf(1, 2, 3)))
         assertThrows(IOException::class.java) { newLog().read(file) }
     }

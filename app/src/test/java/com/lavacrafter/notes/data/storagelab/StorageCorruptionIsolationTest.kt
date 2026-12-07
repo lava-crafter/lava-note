@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.OperationLog
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageCorruptionException
 import com.lavacrafter.notes.data.StorageWriteKind
@@ -21,7 +22,6 @@ import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.manager.StrokeManager
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -88,14 +88,9 @@ class StorageCorruptionIsolationTest {
     private fun add(id: Int, page: PageContentData) =
         BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
 
-    /** A whole record that does not decode and has no zeroed sector after it: corruption, not a torn tail. */
+    /** A whole record, checksum included, that does not decode: corruption, not a torn tail. */
     private fun appendUndecodableRecord(file: File) {
-        FileOutputStream(file, true).use { output ->
-            DataOutputStream(output).apply {
-                writeInt(5)
-                write(byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f))
-            }
-        }
+        OperationLog("garbage", encode = { bytes: ByteArray -> bytes }, decode = { it }).append(file, listOf(ByteArray(5) { 0x7f }))
     }
 
     private fun quarantineEntries(reason: String): List<File> =

@@ -1109,9 +1109,8 @@ internal class BranchPageStore(
     private fun appendCommits(noteId: Long, branchId: String, commits: List<PageStoreCommit>) {
         val file = fileStore.branchPageCommitLogFile(noteId, branchId)
         val before = commitLogState(noteId, branchId)
-        val quarantine = quarantine
         try {
-            commitLog.append(file, commits, quarantine?.let { { it.newEntry(noteId, "dropped-tail", "commit log ${file.path}") } })
+            commitLog.append(file, commits, droppedTailDirectory = droppedCommits(noteId, file))
         } catch (failure: Throwable) {
             commitLogs.remove(file.absolutePath)
             throw failure
@@ -1120,12 +1119,18 @@ internal class BranchPageStore(
         commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), before.commits + commits)
     }
 
+    private fun droppedCommits(noteId: Long, file: File): (() -> File)? {
+        val quarantine = quarantine ?: return null
+        return { quarantine.newEntry(noteId, "dropped-tail", "commit log ${file.path}") }
+    }
+
     private fun resetCommitLog(noteId: Long, branchId: String) {
         val file = fileStore.branchPageCommitLogFile(noteId, branchId)
         if (!file.exists()) {
             commitLogs.remove(file.absolutePath)
             return
         }
+        commitLog.keepDroppedTail(file, droppedCommits(noteId, file))
         commitLog.reset(file, sync = false)
         commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), emptyList())
     }
@@ -1307,7 +1312,7 @@ internal class BranchPageStore(
         operationLog.append(
             file,
             records,
-            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "page log ${file.path}") } },
+            droppedTailDirectory = quarantine?.let { { it.newEntry(noteId, "dropped-tail", "page log ${file.path}") } },
         )
     }
 

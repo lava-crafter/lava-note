@@ -11,6 +11,7 @@ import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteOperation
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.OperationLog
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StorageWriteKind
@@ -74,14 +75,15 @@ class StorageKnownIssuesTest {
     private fun add(id: Int, page: PageContentData) =
         BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
 
-    /** Offsets at which each length-prefixed record in [file] ends. */
+    /** Offsets at which each record in [file] ends. */
     private fun recordEnds(file: File): List<Long> {
         val ends = mutableListOf<Long>()
         RandomAccessFile(file, "r").use { raf ->
             var offset = 0L
-            while (offset + 4 <= raf.length()) {
+            while (offset + OperationLog.FRAME_HEADER_BYTES <= raf.length()) {
                 raf.seek(offset)
-                offset += 4 + raf.readInt()
+                assertEquals(OperationLog.FRAME_MAGIC, raf.readInt())
+                offset += OperationLog.FRAME_HEADER_BYTES + raf.readInt()
                 ends += offset
             }
         }

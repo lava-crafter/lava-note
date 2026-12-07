@@ -112,8 +112,8 @@ class StrokeBranchStore internal constructor(
         val bytes = operationLog.append(
             operationFile,
             operations,
-            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
-        )
+            droppedTailDirectory = quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
+        ).bytes
         Log.d(
             TAG,
             "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} bytes=$bytes opsBytesAfter=${operationFile.length()}"
@@ -148,6 +148,11 @@ class StrokeBranchStore internal constructor(
     fun writeSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
         ensureBranchParent(noteId, branchId)
         val files = branchFiles(noteId, branchId)
+        val quarantine = quarantine
+        operationLog.keepDroppedTail(
+            files.operationFile,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${files.operationFile.path}") } },
+        )
         writeSnapshotAtomically(
             snapshotFile = files.snapshotFile,
             operationFile = files.operationFile,

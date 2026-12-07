@@ -9,9 +9,7 @@ import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import java.io.DataOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -78,11 +76,9 @@ class StorageCorruptionDeviceTest {
         return File(generation, name)
     }
 
-    private fun appendUndecodableRecord(file: File) = FileOutputStream(file, true).use { output ->
-        DataOutputStream(output).apply {
-            writeInt(5)
-            write(byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f))
-        }
+    /** A whole record, checksum included, that does not decode: corruption, not a torn tail. */
+    private fun appendUndecodableRecord(file: File) {
+        OperationLog("garbage", encode = { bytes: ByteArray -> bytes }, decode = { it }).append(file, listOf(ByteArray(5) { 0x7f }))
     }
 
     /** Page states and the stroke ids of each ready page, read by a fresh repository (a new process). */
