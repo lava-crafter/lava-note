@@ -146,13 +146,22 @@ class StrokeBranchStore internal constructor(
     }
 
     fun writeSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
-        ensureBranchParent(noteId, branchId)
-        val files = branchFiles(noteId, branchId)
+        val operationFile = branchFiles(noteId, branchId).operationFile
         val quarantine = quarantine
         operationLog.keepDroppedTail(
-            files.operationFile,
-            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${files.operationFile.path}") } },
+            operationFile,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
         )
+        restoreSnapshot(noteId, branchId, strokes)
+    }
+
+    /**
+     * As [writeSnapshot], for [strokes] read from the page store, which has every acknowledged one:
+     * nothing in the old log is needed, so it is not read and need not be readable.
+     */
+    fun restoreSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
+        ensureBranchParent(noteId, branchId)
+        val files = branchFiles(noteId, branchId)
         writeSnapshotAtomically(
             snapshotFile = files.snapshotFile,
             operationFile = files.operationFile,

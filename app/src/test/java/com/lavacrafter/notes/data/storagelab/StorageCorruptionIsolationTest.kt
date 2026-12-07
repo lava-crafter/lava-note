@@ -432,6 +432,48 @@ class StorageCorruptionIsolationTest {
 
     private fun tear(log: File) = FileOutputStream(log, true).use { it.write(tornRecord) }
 
+    /** No entry can be made, as on a full disk. */
+    private fun blockQuarantine() = lab.fileStore.quarantineDir(noteId).let { dir ->
+        assertFalse(dir.exists())
+        dir.writeText("")
+    }
+
+    private fun mark(marker: File) {
+        marker.parentFile!!.mkdirs()
+        marker.writeBytes(byteArrayOf(1))
+    }
+
+    /** The new generation is already published, and failing would leave the old one on disk with every retry. */
+    @Test
+    fun aRebuildDoesNotNeedTheDroppedTailOfTheCommitLog() {
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        tear(lab.fileStore.branchPageCommitLogFile(noteId, branchId))
+        mark(lab.fileStore.branchPageLegacySyncFile(noteId, branchId))
+        blockQuarantine()
+
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
+
+        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
+        assertEquals(1, File(lab.fileStore.branchPageShardsDir(noteId, branchId), first.pageId.toString()).list()!!.size)
+    }
+
+    /** The page store has every acknowledged stroke. */
+    @Test
+    fun restoringTheLegacyStrokesDoesNotNeedTheDroppedTailOfTheirLog() {
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        tear(lab.fileStore.branchOperationFile(noteId, branchId))
+        mark(lab.fileStore.branchLegacyCompactionFile(noteId, branchId))
+        blockQuarantine()
+
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
+
+        val observation = lab.observe()
+        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), observation.strokes)
+        assertEquals(observation.strokes, observation.legacyStrokes)
+    }
+
     /** Nothing after the committed end of a page log was ever acknowledged. */
     @Test
     fun droppedPageLogTailNeedsNoCopy() {

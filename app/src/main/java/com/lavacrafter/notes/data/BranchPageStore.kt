@@ -1161,7 +1161,13 @@ internal class BranchPageStore(
             commitLogs.remove(file.absolutePath)
             return
         }
-        commitLog.keepDroppedTail(file, droppedCommits(noteId, file))
+        // The commits are already replaced, or were left by another build: failing to keep their torn
+        // tail, which holds no strokes, must not fail the rebuild, compaction or conversion.
+        try {
+            commitLog.keepDroppedTail(file, droppedCommits(noteId, file))
+        } catch (failure: IOException) {
+            Log.e(TAG, "dropped the torn tail of ${file.path}: it could not be quarantined", failure)
+        }
         commitLog.reset(file, sync = false)
         commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), emptyList())
     }
