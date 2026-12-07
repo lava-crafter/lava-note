@@ -70,15 +70,15 @@ class PageOperationsTest {
                 defaultBackground = PageBackgroundData(PageBackgroundKind.GRID),
             ),
         )
-        val added = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
+        val added = requireNotNull(repository.addStandardPage(noteId, insertAtPageIndex = 0)).pageContents.first()
 
         assertTrue(initial.pageId > 0L)
         assertNotEquals(initial.pageId, added.pageId)
         assertEquals(PageSizeData(500f, 700f), added.pageSize)
         assertEquals(PageBackgroundKind.GRID, added.background.kind)
 
-        val moved = requireNotNull(repository.movePage(noteId, added.pageId, 0)).pageContents
-        assertEquals(added.pageId, moved.first().pageId)
+        val moved = requireNotNull(repository.movePage(noteId, added.pageId, 1)).pageContents
+        assertEquals(added.pageId, moved.last().pageId)
         assertEquals(listOf(0, 1), moved.map { it.pageIndex })
 
         val copiedId = requireNotNull(repository.copyPage(noteId, added.pageId)).affectedPageId
@@ -136,6 +136,33 @@ class PageOperationsTest {
 
         assertEquals(original, recovered)
         assertFalse(backup.exists())
+    }
+
+    @Test
+    fun aNewPageTakesThePreviousPageSizeAndOnlyAFirstPageTheDefaultSize() = runBlocking {
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val initial = repository.loadPageContents(noteId, branchId).single()
+        repository.savePageContents(noteId, branchId, listOf(initial.copy(pageSize = PageSizeData(595f, 842f))))
+        repository.updatePageDefaults(
+            noteId,
+            NotePageDefaults(
+                defaultPageSize = PageSizeData(1123f, 794f),
+                defaultBackground = PageBackgroundData(PageBackgroundKind.GRID),
+            ),
+        )
+
+        val appended = requireNotNull(repository.addStandardPage(noteId, branchId)).pageContents.last()
+        assertEquals(PageSizeData(595f, 842f), appended.pageSize)
+        assertEquals(PageBackgroundKind.GRID, appended.background.kind)
+
+        val first = requireNotNull(repository.addStandardPage(noteId, branchId, 0)).pageContents.first()
+        assertEquals(PageSizeData(1123f, 794f), first.pageSize)
+
+        // Pages: first (1123x794), initial (595x842), appended (595x842).
+        val afterFirst = requireNotNull(repository.addStandardPage(noteId, branchId, 1)).pageContents[1]
+        assertEquals(PageSizeData(1123f, 794f), afterFirst.pageSize)
+        val afterInitial = requireNotNull(repository.addStandardPage(noteId, branchId, 3)).pageContents[3]
+        assertEquals(PageSizeData(595f, 842f), afterInitial.pageSize)
     }
 
     @Test

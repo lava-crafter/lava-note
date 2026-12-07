@@ -10,6 +10,7 @@ import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
@@ -143,6 +144,20 @@ class ImportPipelineTest {
             gate.release.countDown()
         }
         running.await()
+    }
+
+    @Test
+    fun aPageAddedAfterPdfPagesTakesTheirSize() = runBlocking {
+        val repository = lab.newRepository()
+        val pdf = requireNotNull(repository.importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null))
+        val pdfPage = repository.loadPageContents(lab.noteId, lab.branchId)[pdf.insertedPageStart]
+        assertEquals(NotePageKind.PDF, pdfPage.pageKind)
+
+        val added = requireNotNull(repository.addStandardPage(lab.noteId, lab.branchId)).pageContents.last()
+        assertEquals(NotePageKind.STANDARD, added.pageKind)
+        assertEquals(PageSizeData(595f, 842f), pdfPage.pageSize)
+        assertEquals(pdfPage.pageSize, added.pageSize)
+        lab.assertPageStoreMatchesLegacy()
     }
 
     @Test
