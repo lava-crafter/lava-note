@@ -73,6 +73,7 @@ import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
+import com.lavacrafter.notes.ui.design.component.LavaAppLogo
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
@@ -131,12 +132,7 @@ fun AppSidebar(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 } else {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Note,
-                        contentDescription = null,
-                        modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
+                    LavaAppLogo(size = if (isCompactHeight) 28.dp else 36.dp)
                 }
             }
         }

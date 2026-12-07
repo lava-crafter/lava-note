@@ -5,9 +5,10 @@ package com.lavacrafter.notes.data
 
 import androidx.room.Entity
 import androidx.room.ColumnInfo
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "folders")
+@Entity(tableName = "folders", indices = [Index(value = ["uuid"], unique = true)])
 data class FolderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
@@ -16,4 +17,6 @@ data class FolderEntity(
     val iconColor: String = "#1976D2",
     @ColumnInfo(defaultValue = "NULL") val deletedAt: Long? = null,
     @ColumnInfo(defaultValue = "NULL") val deletionBatchId: String? = null,
+    /** Identity that stays the same on every device and across backups, unlike [id]; see [NoteEntity.uuid]. */
+    val uuid: String = newLibraryUuid(),
 )

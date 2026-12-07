@@ -7,7 +7,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoNumber
 
-internal const val NOTE_LIBRARY_BACKUP_VERSION = 3
+/**
+ * 1, 2: notes and folders. 3: adds the task library. 4: adds note and folder UUIDs. The version only grows; an
+ * older reader refuses a newer archive.
+ */
+internal const val NOTE_LIBRARY_BACKUP_VERSION = 4
 internal const val NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY = "manifest.pb"
 internal const val NOTE_LIBRARY_BACKUP_NOTES_ROOT = "notes"
 internal const val NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME = "preview.png"
@@ -50,6 +54,8 @@ data class ArchivedFolder(
     @ProtoNumber(5) val iconColor: String = "#1976D2",
     @ProtoNumber(6) val deletedAt: Long? = null,
     @ProtoNumber(7) val deletionBatchId: String? = null,
+    /** Since version 4. The import keeps it unless this device already has a folder with it. */
+    @ProtoNumber(8) val uuid: String? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -65,6 +71,8 @@ data class ArchivedNote(
     @ProtoNumber(8) val canvasHeight: Float? = null,
     @ProtoNumber(9) val canvasPageHeight: Float? = null,
     @ProtoNumber(10) val deletionBatchId: String? = null,
+    /** Since version 4. The import keeps it unless this device already has a note with it. */
+    @ProtoNumber(11) val uuid: String? = null,
 )
 
 data class NoteLibraryBackupExportResult(

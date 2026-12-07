@@ -22,6 +22,7 @@ import com.lavacrafter.notes.ui.adaptive.*
 import com.lavacrafter.notes.ui.design.*
 import com.lavacrafter.notes.workspace.*
 import kotlinx.coroutines.runBlocking
+import com.lavacrafter.notes.data.tasks.noteIdentity
 import kotlinx.coroutines.flow.first
 import org.junit.*
 import org.junit.Assert.*
@@ -53,8 +54,8 @@ class TaskSidebarDeviceTest {
         val a = library.createNote("Sidebar A $suffix", folder)
         val b = library.createNote("Sidebar B $suffix", folder)
         notes += listOf(a, b)
-        val linkA = ObjectIdentity(ObjectKinds.NOTE, a.toString())
-        val linkB = ObjectIdentity(ObjectKinds.NOTE, b.toString())
+        val linkA = requireNotNull(library.noteIdentity(a))
+        val linkB = requireNotNull(library.noteIdentity(b))
         tasks += container.taskRepository.create(NewTask("Dual related $suffix", description = "description", materials = "materials", links = listOf(
             TaskLinkInput(linkA, TaskLinkRoles.DESCRIPTION), TaskLinkInput(linkA, TaskLinkRoles.MATERIAL))))
         tasks += container.taskRepository.create(NewTask("B related $suffix", links = listOf(TaskLinkInput(linkB, TaskLinkRoles.DESCRIPTION))))
@@ -139,7 +140,7 @@ class TaskSidebarDeviceTest {
         tasks += created
         val snapshot = runBlocking { container.taskRepository.snapshot() }
         assertEquals(setOf(snapshot.roles.globalBoardId, boardId), snapshot.memberships.filter { it.taskId == created }.map { it.boardId }.toSet())
-        assertTrue(snapshot.references.any { it.source == ObjectIdentity(ObjectKinds.TASK, created) && it.target == ObjectIdentity(ObjectKinds.NOTE, a.toString()) && it.role == TaskLinkRoles.DESCRIPTION })
+        assertTrue(snapshot.references.any { it.source == ObjectIdentity(ObjectKinds.TASK, created) && it.target == runBlocking { container.noteDao.noteIdentity(a) } && it.role == TaskLinkRoles.DESCRIPTION })
         assertEquals(paneCount, workspace.state.value.panes.size)
         compose.onNodeWithText(text(R.string.task_editor_close)).performScrollTo().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isEmpty() }
@@ -147,6 +148,27 @@ class TaskSidebarDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("task-detail-title").assertTextContains(title)
         assertEquals(paneCount, workspace.state.value.panes.size)
+    }
+
+    @Test fun linkToAPermanentlyDeletedNoteShowsUnknownInsteadOfItsUuid() {
+        val a = notes.first()
+        val uuid = runBlocking {
+            val gone = library.createNote("Sidebar gone $suffix", folder)
+            val target = requireNotNull(library.noteIdentity(gone))
+            tasks += container.taskRepository.create(NewTask("Lost link $suffix", materialsEnabled = true, links = listOf(
+                TaskLinkInput(requireNotNull(library.noteIdentity(a)), TaskLinkRoles.DESCRIPTION), TaskLinkInput(target, TaskLinkRoles.MATERIAL))))
+            library.deleteNote(requireNotNull(container.noteDao.getNoteById(gone)))
+            library.permanentlyDeleteNote(gone)
+            target.id
+        }
+        val task = tasks.last()
+        compose.runOnIdle { workspace.focusPane(workspace.state.value.panes.values.first { workspace.state.value.tabs[it.activeTabId]?.noteId == a }.paneId) }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar-open:$task").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("task-sidebar-open:$task").performScrollTo().performClick()
+        val label = listOf(R.string.reference_unknown_title, R.string.reference_kind_note, R.string.task_editor_missing).joinToString(" · ", transform = ::text)
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(uuid, substring = true).assertCountEquals(0)
     }
 
     @After fun cleanup() = runBlocking {

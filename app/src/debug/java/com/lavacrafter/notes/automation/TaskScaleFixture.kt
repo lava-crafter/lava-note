@@ -14,7 +14,7 @@ public object TaskScaleFixture {
     private const val DAY = 86_400_000L
     private val epoch = Instant.parse("2026-10-12T12:00:00Z").toEpochMilli()
 
-    public fun snapshot(noteId: Long? = null, folderId: Long? = null, epochMillis: Long = epoch): TaskSnapshot {
+    public fun snapshot(noteUuid: String? = null, folderUuid: String? = null, epochMillis: Long = epoch): TaskSnapshot {
         val base = TaskDefaults.snapshot()
         val categories = (0 until 96).map { i -> TaskTag("category-$i", "category", "Category ${i.toString().padStart(2, '0')}", enabled = i % 17 != 0) }
         val boards = (0 until 19).associate { i ->
@@ -65,14 +65,14 @@ public object TaskScaleFixture {
         val references = buildSet {
             tasks.keys.forEachIndexed { i, id ->
                 val source = ObjectIdentity(ObjectKinds.TASK, id)
-                if (noteId != null && (i == 1 || i % 10 == 0)) {
-                    val target = ObjectIdentity(ObjectKinds.NOTE, noteId.toString())
+                if (noteUuid != null && (i == 1 || i % 10 == 0)) {
+                    val target = ObjectIdentity(ObjectKinds.NOTE, noteUuid)
                     add(ObjectReference("scale-ref-note-description-$i", source, target, TaskLinkRoles.DESCRIPTION))
                     if (i == 1) add(ObjectReference("scale-ref-note-material-$i", source, target, TaskLinkRoles.MATERIAL))
                 }
-                if (folderId != null && (i == 1 || i % 8 == 0)) {
+                if (folderUuid != null && (i == 1 || i % 8 == 0)) {
                     add(ObjectReference("scale-ref-folder-$i", source,
-                        ObjectIdentity(ObjectKinds.FOLDER, folderId.toString()), TaskLinkRoles.MATERIAL))
+                        ObjectIdentity(ObjectKinds.FOLDER, folderUuid), TaskLinkRoles.MATERIAL))
                 }
             }
         }

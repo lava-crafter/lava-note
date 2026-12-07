@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.tasks.noteIdentity
 import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.math.MathEmbedInsertPayload
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
@@ -162,8 +163,8 @@ class WorkspaceViewModel(
     private val noteTargets = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(noteDao)
 
     private suspend fun availableNote(noteId: Long): com.lavacrafter.notes.references.ResolvedTarget? {
-        val target = noteTargets.resolve(com.lavacrafter.notes.references.ObjectIdentity(com.lavacrafter.notes.references.ObjectKinds.NOTE, noteId.toString()))
-        if (target.availability == com.lavacrafter.notes.references.TargetAvailability.ACTIVE) return target
+        val target = noteDao.noteIdentity(noteId)?.let { noteTargets.resolve(it) }
+        if (target?.availability == com.lavacrafter.notes.references.TargetAvailability.ACTIVE) return target
         _events.tryEmit(WorkspaceEvent.NoteUnavailable)
         return null
     }

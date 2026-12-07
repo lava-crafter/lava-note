@@ -57,6 +57,12 @@ interface NoteDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     suspend fun getFolderById(id: Long): FolderEntity?
 
+    @Query("SELECT * FROM folders WHERE uuid = :uuid")
+    suspend fun getFolderByUuid(uuid: String): FolderEntity?
+
+    @Query("SELECT uuid FROM folders WHERE id = :id")
+    suspend fun getFolderUuid(id: Long): String?
+
     @Query("SELECT * FROM folders WHERE parentId IS NULL AND deletedAt IS NULL AND name = :name ORDER BY id ASC LIMIT 1")
     suspend fun getRootFolderByName(name: String): FolderEntity?
 
@@ -75,7 +81,8 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE deletedAt IS NULL AND folderId IN (:folderIds) ORDER BY id ASC")
     suspend fun getActiveNotesInFolders(folderIds: List<Long>): List<NoteEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Never REPLACE: a clash on the unique uuid would silently delete the other folder. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertFolder(folder: FolderEntity): Long
 
     @Transaction
@@ -90,7 +97,8 @@ interface NoteDao {
     @Query("DELETE FROM folders WHERE id IN (:folderIds)")
     suspend fun deleteFoldersByIds(folderIds: List<Long>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Never REPLACE: a clash on the unique uuid would silently delete the other note. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertNote(note: NoteEntity): Long
 
     @Delete
@@ -104,6 +112,18 @@ interface NoteDao {
 
     @Query("SELECT * FROM notes WHERE id = :id")
     suspend fun getNoteById(id: Long): NoteEntity?
+
+    @Query("SELECT * FROM notes WHERE uuid = :uuid")
+    suspend fun getNoteByUuid(uuid: String): NoteEntity?
+
+    @Query("SELECT uuid FROM notes WHERE id = :id")
+    suspend fun getNoteUuid(id: Long): String?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM notes WHERE uuid = :uuid)")
+    suspend fun noteUuidExists(uuid: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM folders WHERE uuid = :uuid)")
+    suspend fun folderUuidExists(uuid: String): Boolean
 
     @Query("SELECT * FROM notes WHERE id IN (:ids)")
     suspend fun getNotesByIds(ids: List<Long>): List<NoteEntity>

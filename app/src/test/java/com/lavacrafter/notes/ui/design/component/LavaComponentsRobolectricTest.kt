@@ -3,17 +3,23 @@
 
 package com.lavacrafter.notes.ui.design.component
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -35,6 +41,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -384,5 +391,156 @@ class LavaComponentsRobolectricTest {
             },
             useUnmergedTree = true,
         ).assertCountEquals(1)
+    }
+
+    @Test
+    fun selectableSubmenuChildPublishesSelection() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.size(320.dp)) {
+                    LavaMenu(
+                        expanded = true,
+                        onDismissRequest = {},
+                        actions = listOf(
+                            LavaContextAction(
+                                id = "grouped",
+                                label = "Grouped",
+                                onClick = {},
+                                children = listOf(
+                                    LavaContextAction("a", "A", onClick = {}, selectable = true, selected = true),
+                                    LavaContextAction("b", "B", onClick = {}, selectable = true),
+                                ),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("lava-menu-item:grouped").performClick()
+        composeRule.onNodeWithTag("lava-menu-item:a").assertIsSelected()
+        composeRule.onNodeWithTag("lava-menu-item:b").assertIsNotSelected()
+    }
+
+    @Test
+    fun backClosesOnlyTheSubmenuThenTheMenu() {
+        var expanded by mutableStateOf(true)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.size(320.dp)) {
+                    LavaMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        actions = listOf(
+                            LavaContextAction(
+                                id = "add",
+                                label = "Add",
+                                onClick = {},
+                                children = listOf(LavaContextAction("child", "Child", onClick = {})),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("lava-menu-item:add").performClick()
+        pressBackInWindowOf("lava-menu-item:child")
+        composeRule.onNodeWithTag("lava-menu-item:child").assertDoesNotExist()
+        composeRule.onNodeWithTag("lava-menu-item:add").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(true, expanded) }
+
+        pressBackInWindowOf("lava-menu-item:add")
+        composeRule.runOnIdle { assertEquals(false, expanded) }
+    }
+
+    @Test
+    fun tapOutsideSubmenuClosesTheWholeMenu() {
+        var expanded by mutableStateOf(true)
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.size(320.dp)) {
+                    LavaMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        actions = listOf(
+                            LavaContextAction(
+                                id = "add",
+                                label = "Add",
+                                onClick = {},
+                                children = listOf(LavaContextAction("child", "Child", onClick = {})),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("lava-menu-item:add").performClick()
+        val root = composeRule.onNodeWithTag("lava-menu-item:child").fetchSemanticsNode().root as ViewRootForTest
+        fun touchOutside(action: Int) {
+            composeRule.runOnIdle {
+                val event = MotionEvent.obtain(0L, 0L, action, -10f, -10f, 0)
+                root.view.rootView.dispatchTouchEvent(event)
+                event.recycle()
+            }
+        }
+
+        // A back swipe starts as an outside touch that the system then cancels.
+        touchOutside(MotionEvent.ACTION_DOWN)
+        touchOutside(MotionEvent.ACTION_CANCEL)
+        composeRule.onNodeWithTag("lava-menu-item:child").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(true, expanded) }
+
+        touchOutside(MotionEvent.ACTION_DOWN)
+        touchOutside(MotionEvent.ACTION_UP)
+        composeRule.runOnIdle { assertEquals(false, expanded) }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun plainAndSelectableRowsShareABackground() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.size(320.dp)) {
+                    LavaMenu(
+                        expanded = true,
+                        onDismissRequest = {},
+                        actions = listOf(
+                            LavaContextAction("first", "A", onClick = {}, selectable = true, selected = true),
+                            LavaContextAction("selectable", "B", onClick = {}, selectable = true),
+                            LavaContextAction("plain", "C", onClick = {}),
+                            LavaContextAction("last", "D", onClick = {}),
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Draw the popup window itself: rows can be transparent over the menu surface.
+        fun background(tag: String): Int {
+            val node = composeRule.onNodeWithTag(tag).fetchSemanticsNode()
+            return composeRule.runOnIdle {
+                val view = (node.root as ViewRootForTest).view
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                val bounds = node.boundsInRoot
+                bitmap.getPixel((bounds.left + bounds.width * 0.75f).toInt(), bounds.center.y.toInt())
+            }
+        }
+        assertEquals(background("lava-menu-item:selectable"), background("lava-menu-item:plain"))
+    }
+
+    /** Sends Back to the window that shows [tag], as the system does for the focused popup. */
+    private fun pressBackInWindowOf(tag: String) {
+        val root = composeRule.onNodeWithTag(tag).fetchSemanticsNode().root as ViewRootForTest
+        composeRule.runOnIdle {
+            val window = root.view.rootView
+            window.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+            window.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+        }
+        composeRule.waitForIdle()
     }
 }

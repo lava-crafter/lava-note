@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.app
 
 import android.util.Log
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -16,6 +17,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -51,7 +54,6 @@ internal fun AppNavHost(
     taskShortcutRequests: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
-    val motion = LocalLavaMotion.current
     val scope = rememberCoroutineScope()
     val editors = remember { com.lavacrafter.notes.tasks.shortcuts.TaskShortcutEditors() }
     var shortcutRequest by rememberSaveable { mutableLongStateOf(0L) }
@@ -64,44 +66,7 @@ internal fun AppNavHost(
         }
     }
     CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
-    NavHost(
-        navController = navController,
-        startDestination = HOME_ROUTE,
-        enterTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                EnterTransition.None
-            } else {
-                fadeIn(tween(motion.expressiveMillis)) + slideInHorizontally(
-                    animationSpec = tween(motion.expressiveMillis),
-                    initialOffsetX = { it / 12 },
-                )
-            }
-        },
-        exitTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                ExitTransition.None
-            } else {
-                fadeOut(tween(motion.standardMillis)) + slideOutHorizontally(
-                    animationSpec = tween(motion.standardMillis),
-                    targetOffsetX = { -it / 12 },
-                )
-            }
-        },
-        popEnterTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                EnterTransition.None
-            } else {
-                fadeIn(tween(motion.standardMillis))
-            }
-        },
-        popExitTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                ExitTransition.None
-            } else {
-                fadeOut(tween(motion.standardMillis))
-            }
-        },
-    ) {
+    LavaNavHost(navController) {
         composable(HOME_ROUTE) {
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
@@ -129,7 +94,7 @@ internal fun AppNavHost(
         composable(TASKS_ROUTE) { entry ->
             val request by entry.savedStateHandle.getStateFlow("task.shortcut.request", 0L).collectAsState()
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
-            val openers = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+            val openers = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
                 showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
@@ -169,7 +134,7 @@ internal fun AppNavHost(
         }
         composable(WORKSPACE_ROUTE) {
             val libraryViewModel: WorkspaceLibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
-            val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, workspaceViewModel,
+            val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = {}, showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             WorkspaceRoute(
                 workspaceViewModel = workspaceViewModel,
@@ -196,7 +161,7 @@ internal fun AppNavHost(
     }
 }
 
-private const val HOME_ROUTE = "home"
+internal const val HOME_ROUTE = "home"
 private const val SETTINGS_ROUTE = "settings"
 internal const val WORKSPACE_ROUTE = "workspace"
 internal const val TASKS_ROUTE = "tasks"
@@ -205,4 +170,54 @@ internal const val TASKS_ROUTE = "tasks"
 internal fun returnFromWorkspace(navController: NavHostController) {
     if (navController.currentDestination?.route != WORKSPACE_ROUTE) return
     if (!navController.popBackStack()) navController.navigate(HOME_ROUTE) { launchSingleTop = true }
+}
+
+/** The app's NavHost with its transitions; the workspace never animates. */
+@Composable
+internal fun LavaNavHost(navController: NavHostController, builder: NavGraphBuilder.() -> Unit) {
+    val motion = LocalLavaMotion.current
+    val popEnterTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
+        if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+            EnterTransition.None
+        } else {
+            fadeIn(tween(motion.standardMillis))
+        }
+    }
+    val popExitTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
+        if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+            ExitTransition.None
+        } else {
+            fadeOut(tween(motion.standardMillis))
+        }
+    }
+    NavHost(
+        navController = navController,
+        startDestination = HOME_ROUTE,
+        enterTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(motion.expressiveMillis)) + slideInHorizontally(
+                    animationSpec = tween(motion.expressiveMillis),
+                    initialOffsetX = { it / 12 },
+                )
+            }
+        },
+        exitTransition = {
+            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
+                ExitTransition.None
+            } else {
+                fadeOut(tween(motion.standardMillis)) + slideOutHorizontally(
+                    animationSpec = tween(motion.standardMillis),
+                    targetOffsetX = { -it / 12 },
+                )
+            }
+        },
+        popEnterTransition = popEnterTransition,
+        popExitTransition = popExitTransition,
+        // These don't inherit the pop transitions: the library's default shrinks the screen.
+        predictivePopEnterTransition = { popEnterTransition() },
+        predictivePopExitTransition = { popExitTransition() },
+        builder = builder,
+    )
 }

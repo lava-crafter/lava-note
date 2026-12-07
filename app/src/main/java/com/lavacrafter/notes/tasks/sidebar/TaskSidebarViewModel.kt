@@ -18,6 +18,8 @@ class TaskSidebarViewModel(
     val repository: TaskRepository,
     private val reverseQuery: ReverseReferenceQuery,
     private val targets: TargetResolvers,
+    /** The identity references use for a note's local ID; null once the note is gone. */
+    private val noteIdentity: suspend (Long) -> ObjectIdentity?,
     timeSignals: Flow<Unit> = emptyFlow(),
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(TaskSidebarState())
@@ -42,6 +44,7 @@ class TaskSidebarViewModel(
         refresh()
     }
     fun dismissError() { mutableState.update { it.copy(error = null) } }
+    suspend fun identityOf(noteId: Long): ObjectIdentity? = noteIdentity(noteId)
 
     private suspend fun refreshNow() {
         val request = mutableState.value
@@ -50,7 +53,8 @@ class TaskSidebarViewModel(
         mutableState.update { it.copy(loading = true) }
         try {
             val snapshot = repository.snapshot()
-            val refs = reverseQuery.referencesTo(ObjectIdentity(ObjectKinds.NOTE, note.toString()))
+            val target = noteIdentity(note)
+            val refs = target?.let { reverseQuery.referencesTo(it) }.orEmpty()
                 .filter { !it.invalidated && it.source.kind == ObjectKinds.TASK }
             val roles = refs.groupBy { it.source.id }.mapValues { (_, list) -> list.map { it.role }.toSet() }
             val remaining = request.mode == TaskSidebarMode.REMAINING
@@ -65,7 +69,7 @@ class TaskSidebarViewModel(
                 val id = task.id
                 val completed = snapshot.isCompleted(id)
                 val otherRefs = materialsBySource[ObjectIdentity(ObjectKinds.TASK, id)].orEmpty()
-                    .filter { it.target != ObjectIdentity(ObjectKinds.NOTE, note.toString()) }
+                    .filter { it.target != target }
                     .distinctBy { it.target }
                 val other = if (id in request.expandedTaskIds) otherRefs.map { ref -> TaskSidebarTarget(ref, targets.resolve(ref)) } else emptyList()
                 TaskSidebarEntry(task, completed, tagsByTask[id].orEmpty().mapNotNull { snapshot.tags[it.tagId] }.distinctBy { it.id },

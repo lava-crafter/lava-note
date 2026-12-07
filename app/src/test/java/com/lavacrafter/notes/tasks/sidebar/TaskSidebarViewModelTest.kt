@@ -33,6 +33,8 @@ class TaskSidebarViewModelTest {
         while (!test()) { shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS); delay(1) }
     }
     private val note = ObjectIdentity(ObjectKinds.NOTE, "1")
+    /** These tests name note N by the identity "N"; the app looks the UUID up. */
+    private val identityById: suspend (Long) -> ObjectIdentity? = { ObjectIdentity(ObjectKinds.NOTE, it.toString()) }
 
     @Test fun rolesDeduplicateAndCompletionRemainingAndRealtimeMutations() = runBlocking {
         val store = Store(); val resolver = object : TargetResolver {
@@ -44,7 +46,7 @@ class TaskSidebarViewModelTest {
             TaskLinkInput(note, TaskLinkRoles.DESCRIPTION), TaskLinkInput(note, TaskLinkRoles.MATERIAL)))
         val board = repo.createBoard("School", TaskScopes.tags(repo.snapshot().roles.statusGroupId))
         repo.batch(setOf(task), listOf(TaskBatchOperation.AddToBoard(board)))
-        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(emptyList())); val owner = ViewModelStore().also { it.put("vm", vm) }
+        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(emptyList()), identityById); val owner = ViewModelStore().also { it.put("vm", vm) }
         try {
             vm.bindNote(1); await { !vm.state.value.loading && vm.state.value.entries.isNotEmpty() }
             val entry = vm.state.value.entries.single()
@@ -85,7 +87,7 @@ class TaskSidebarViewModelTest {
         }
         val refs = repo.snapshot().references.map { if (it.target == folder) it.copy(invalidated = true) else it }.toSet()
         store.data.value = store.data.value.copy(references = refs)
-        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(listOf(resolver))); val owner = ViewModelStore().also { it.put("vm", vm) }
+        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(listOf(resolver)), identityById); val owner = ViewModelStore().also { it.put("vm", vm) }
         try {
             vm.bindNote(1); await { !vm.state.value.loading && vm.state.value.entries.isNotEmpty() }
             assertTrue(vm.state.value.entries.single().otherTargets.isEmpty())
@@ -125,7 +127,7 @@ class TaskSidebarViewModelTest {
             }
         }
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(listOf(changing)), changes)
+        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(listOf(changing)), identityById, changes)
         val owner = ViewModelStore().also { it.put("vm", vm) }
         try {
             vm.bindNote(1); await { !vm.state.value.loading && vm.state.value.entries.size == 1 }
@@ -156,7 +158,7 @@ class TaskSidebarViewModelTest {
                     ObjectReference("invalid", ObjectIdentity(ObjectKinds.TASK, id), target, TaskLinkRoles.MATERIAL, true))
             }
         }
-        val vm = TaskSidebarViewModel(repo, query, TargetResolvers(emptyList()))
+        val vm = TaskSidebarViewModel(repo, query, TargetResolvers(emptyList()), identityById)
         val owner = ViewModelStore().also { it.put("vm", vm) }
         try {
             vm.bindNote(1); await { !vm.state.value.loading && vm.state.value.entries.isNotEmpty() }
@@ -169,7 +171,7 @@ class TaskSidebarViewModelTest {
     @Test fun failedStaleActionRemainsVisibleAfterAutomaticRefresh() = runBlocking {
         val store = Store(); val repo = TaskRepository(store, targets = TargetResolvers(emptyList()))
         val id = repo.create(NewTask("Stale action"))
-        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(emptyList()))
+        val vm = TaskSidebarViewModel(repo, repo, TargetResolvers(emptyList()), identityById)
         val owner = ViewModelStore().also { it.put("vm", vm) }
         try {
             vm.bindNote(1); vm.setMode(TaskSidebarMode.REMAINING)

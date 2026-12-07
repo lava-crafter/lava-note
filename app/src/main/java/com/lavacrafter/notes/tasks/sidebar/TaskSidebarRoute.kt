@@ -48,6 +48,7 @@ internal fun TaskSidebarRoute(
     var includeCompleted by rememberSaveable { mutableStateOf(false) }
     var boards by remember { mutableStateOf<List<TaskBoard>?>(null) }
     var chosenBoard by remember { mutableStateOf<String?>(null) }
+    var prefillTarget by remember { mutableStateOf<ObjectIdentity?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(vm, noteId) { vm.bindNote(noteId); vm.setMode(mode); vm.setIncludeCompleted(includeCompleted) }
     DisposableEffect(lifecycle, vm) {
@@ -64,6 +65,7 @@ internal fun TaskSidebarRoute(
         onNew = { scope.launch {
             try {
                 val snapshot = vm.repository.snapshot()
+                prefillTarget = requireNotNull(vm.identityOf(noteId)) { operationFailed }
                 chosenBoard = snapshot.roles.globalBoardId
                 boards = snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -94,7 +96,7 @@ internal fun TaskSidebarRoute(
             } },
             confirmButton = { TextButton(onClick = {
                 onEditor(TaskEditorRequest(UUID.randomUUID().toString(), boardId = chosenBoard,
-                    prefillTarget = ObjectIdentity(ObjectKinds.NOTE, noteId.toString())))
+                    prefillTarget = prefillTarget))
                 boards = null
             }, enabled = chosenBoard != null, modifier = Modifier.testTag("task-sidebar-create")) { Text(stringResource(R.string.task_editor_create)) } },
             dismissButton = { TextButton(onClick = { boards = null }) { Text(stringResource(R.string.task_editor_cancel)) } })
