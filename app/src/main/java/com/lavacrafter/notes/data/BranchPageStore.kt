@@ -160,6 +160,22 @@ private data class PageStoreCommit(
     val pendingOperationDelta: Int = 0,
     /** Shards the transaction appended to; they are written once it is applied. */
     val pageIds: List<Long> = emptyList(),
+    /** The logs of those shards as the transaction left them, except logs of the format without frames. */
+    val logs: List<CommittedLog> = emptyList(),
+)
+
+/**
+ * Everything before [end] in the shard's log is durable, as long as the log's frames have [run].
+ * Fixed-size, so that the size of a commit is known before its logs are written.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+private data class CommittedLog(
+    val pageId: Long,
+    @ProtoType(ProtoIntegerType.FIXED)
+    val run: Long,
+    @ProtoType(ProtoIntegerType.FIXED)
+    val end: Long,
 )
 
 /**
@@ -210,11 +226,19 @@ internal class BranchPageStore(
         const val MANIFEST_VERSION = 2
         val READABLE_MANIFEST_VERSIONS = setOf(1, MANIFEST_VERSION)
         const val COMMIT_LOG_CACHE_LIMIT = 64
+        val NOTHING_COMMITTED = OperationLog.CommittedEnds(emptyMap())
     }
 
     /** `commit.log` as last read or written, by path; reused while its length and mtime are unchanged. */
     private class CommitLogState(val length: Long, val lastModified: Long, val commits: List<PageStoreCommit>) {
         val nonces: Map<Long, Long> = commits.associate { it.sequence to it.nonce }
+        private val committedEnds: Map<Long, OperationLog.CommittedEnds> by lazy {
+            commits.flatMap(PageStoreCommit::logs).groupBy(CommittedLog::pageId).mapValues { (_, logs) ->
+                OperationLog.CommittedEnds(logs.groupBy(CommittedLog::run).mapValues { (_, ofRun) -> ofRun.maxOf(CommittedLog::end) })
+            }
+        }
+
+        fun committedEnds(pageId: Long): OperationLog.CommittedEnds = committedEnds[pageId] ?: NOTHING_COMMITTED
         val highestSequence: Long get() = commits.maxOfOrNull(PageStoreCommit::sequence) ?: 0L
     }
 
@@ -236,6 +260,7 @@ internal class BranchPageStore(
         name = "page op",
         encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
         decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes) },
+        syncBeforeFirstAppend = false,
     )
     private val commitLog = OperationLog(
         name = "page commit",
@@ -296,7 +321,13 @@ internal class BranchPageStore(
         val missing = committed.filter { it.sequence !in present }
         // Already applied: only the commit proof is needed, not the index updates.
         if (missing.isNotEmpty()) {
-            appendCommits(noteId, branchId, missing.map { PageStoreCommit(sequence = it.sequence, nonce = it.nonce, resultingClearEpoch = it.resultingClearEpoch) })
+            val commits = missing.map { PageStoreCommit(sequence = it.sequence, nonce = it.nonce, resultingClearEpoch = it.resultingClearEpoch) }
+            // The repair may have started a log, and nothing else says what of it is committed.
+            val logs = committed.flatMap { it.records.map(RoutedPageOperation::pageId) }.distinct().mapNotNull { pageId ->
+                operationFile(noteId, branchId, manifest.storageGeneration, pageId).takeIf(File::isFile)?.let(operationLog::read)
+                    ?.takeIf { it.run != 0L }?.let { CommittedLog(pageId, it.run, it.validEnd) }
+            }
+            appendCommits(noteId, branchId, commits.dropLast(1) + commits.last().copy(logs = logs))
         }
         deleteTree(directory)
         Log.i(TAG, "converted ${committed.size} transaction files noteId=$noteId branchId=$branchId")
@@ -542,18 +573,8 @@ internal class BranchPageStore(
     ): List<StrokeData> {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
-        val localData = if (pageId in manifest.unwrittenPageIds) emptyList() else readMergedStrokeData(
-            noteId,
-            branchId,
-            pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration),
-            manifest,
-        )
-        val globalData = readMergedStrokeData(
-            noteId,
-            branchId,
-            globalGenerationDir(noteId, branchId, manifest.storageGeneration),
-            manifest,
-        ).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
+        val localData = if (pageId in manifest.unwrittenPageIds) emptyList() else readMergedStrokeData(noteId, branchId, pageId, manifest)
+        val globalData = readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
         return (localData + globalData).map { it.copy(pageId = pageId, pageIndex = page.pageIndex) }
     }
 
@@ -678,6 +699,8 @@ internal class BranchPageStore(
             indexUpdates = updates.map { (id, pageId) -> StrokeIndexUpdate(id, pageId) },
             pendingOperationDelta = pendingOperationDelta,
             pageIds = byPage.keys.toList(),
+            // Placeholders of the size the real ones will have.
+            logs = byPage.keys.map { CommittedLog(it, run = -1L, end = -1L) },
         )
         // Otherwise the page logs would take records that the commit log then refuses to commit.
         val commitBytes = encodeCommit(commit).size
@@ -687,12 +710,16 @@ internal class BranchPageStore(
             )
         }
         beforeLogs()
-        byPage.forEach { (pageId, routed) ->
-            appendRecords(noteId, operationFile(noteId, branchId, manifest.storageGeneration, pageId), routed.map(RoutedPageOperation::record))
+        val committed = commitLogState(noteId, branchId)
+        val logs = byPage.mapNotNull { (pageId, routed) ->
+            val file = operationFile(noteId, branchId, manifest.storageGeneration, pageId)
+            val appended = appendRecords(noteId, file, routed.map(RoutedPageOperation::record), committed.committedEnds(pageId))
+            if (appended.run == 0L) null else CommittedLog(pageId, appended.run, appended.end)
         }
-        appendCommits(noteId, branchId, listOf(commit))
-        afterTransactionCommitted?.invoke()
-        return commit
+        return commit.copy(logs = logs).also {
+            appendCommits(noteId, branchId, listOf(it))
+            afterTransactionCommitted?.invoke()
+        }
     }
 
     /**
@@ -873,7 +900,7 @@ internal class BranchPageStore(
     private fun globalStrokeIdsOf(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageIds: Set<Long>): List<Int> {
         if (pageIds.isEmpty() || manifest.strokePageIndex.values.none { it == GLOBAL_PAGE_ID }) return emptyList()
         val indexes = manifest.pages.filter { it.pageId in pageIds }.mapTo(hashSetOf(), PageContentData::pageIndex)
-        return readMergedStrokeData(noteId, branchId, globalGenerationDir(noteId, branchId, manifest.storageGeneration), manifest)
+        return readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest)
             .filter { it.pageId in pageIds || (it.pageId <= 0L && it.pageIndex in indexes) }
             .map(StrokeData::id)
     }
@@ -898,16 +925,16 @@ internal class BranchPageStore(
      */
     fun compact(noteId: Long, branchId: String): PageStoreCompaction {
         val manifest = readManifest(noteId, branchId)
-        val directories = manifest.pages.filter { it.pageId !in manifest.unwrittenPageIds }.map { page ->
-            pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
-        } + globalGenerationDir(noteId, branchId, manifest.storageGeneration)
+        val shards = manifest.pages.map(PageContentData::pageId).filter { it !in manifest.unwrittenPageIds } + GLOBAL_PAGE_ID
         val skipped = mutableListOf<StorageCorruptionException>()
         val folded = mutableListOf<File>()
-        directories.filter { File(it, "strokes.ops").length() > 0L }.forEach { directory ->
+        shards.forEach { pageId ->
+            val directory = shardDir(noteId, branchId, pageId, manifest.storageGeneration)
+            if (File(directory, "strokes.ops").length() == 0L) return@forEach
             // One damaged shard must not stop the others from being folded. It keeps its log,
             // and the commit log its records need to count as committed.
             val merged = try {
-                readMergedStrokeData(noteId, branchId, directory, manifest)
+                readMergedStrokeData(noteId, branchId, pageId, manifest)
             } catch (damaged: StorageCorruptionException) {
                 Log.w(TAG, "compaction skipped ${directory.path}: ${damaged.message}")
                 skipped += damaged
@@ -1006,16 +1033,18 @@ internal class BranchPageStore(
     private fun readMergedStrokeData(
         noteId: Long,
         branchId: String,
-        directory: File,
+        pageId: Long,
         manifest: PageStoreManifestSnapshot,
     ): List<StrokeData> {
+        val directory = shardDir(noteId, branchId, pageId, manifest.storageGeneration)
         val snapshot = readStrokeSnapshot(directory)
         val map = linkedMapOf<Int, StrokeData>()
         if (snapshot.clearEpoch == manifest.clearEpoch) snapshot.strokes.forEach { map[it.id] = it }
         // Checked against the commit log as it is on disk now: a changed or missing log is read
         // again, a damaged one throws.
-        val committed = commitLogState(noteId, branchId).nonces
-        readRecords(File(directory, "strokes.ops")).forEach { record ->
+        val commits = commitLogState(noteId, branchId)
+        val committed = commits.nonces
+        readRecords(File(directory, "strokes.ops"), commits.committedEnds(pageId)).forEach { record ->
             if (record.clearEpoch != manifest.clearEpoch ||
                 committed[record.transactionSequence] != record.transactionNonce) return@forEach
             when (record.operation.type) {
@@ -1307,19 +1336,25 @@ internal class BranchPageStore(
      * Durable before the transaction that refers to them is marked committed. A corrupt log
      * refuses the batch; the caller rebuilds the store from the legacy copy.
      */
-    private fun appendRecords(noteId: Long, file: File, records: List<PageStrokeOperationRecord>) {
+    private fun appendRecords(
+        noteId: Long,
+        file: File,
+        records: List<PageStrokeOperationRecord>,
+        committed: OperationLog.CommittedEnds? = null,
+    ): OperationLog.Appended {
         val quarantine = quarantine
-        operationLog.append(
+        return operationLog.append(
             file,
             records,
+            committed,
             droppedTailDirectory = quarantine?.let { { it.newEntry(noteId, "dropped-tail", "page log ${file.path}") } },
         )
     }
 
-    private fun readRecords(file: File): List<PageStrokeOperationRecord> {
+    private fun readRecords(file: File, committed: OperationLog.CommittedEnds? = null): List<PageStrokeOperationRecord> {
         onFileRead?.invoke(file)
         if (!file.isFile) return emptyList()
-        return operationLog.read(file).records
+        return operationLog.read(file, committed).records
     }
 
     private fun pageGenerationDir(noteId: Long, branchId: String, pageId: Long, generation: Long): File =
@@ -1329,11 +1364,11 @@ internal class BranchPageStore(
         File(fileStore.branchGlobalShardDir(noteId, branchId), "g$generation")
 
     private fun operationFile(noteId: Long, branchId: String, generation: Long, pageId: Long): File =
-        File(
-            if (pageId == GLOBAL_PAGE_ID) globalGenerationDir(noteId, branchId, generation)
-            else pageGenerationDir(noteId, branchId, pageId, generation),
-            "strokes.ops",
-        )
+        File(shardDir(noteId, branchId, pageId, generation), "strokes.ops")
+
+    private fun shardDir(noteId: Long, branchId: String, pageId: Long, generation: Long): File =
+        if (pageId == GLOBAL_PAGE_ID) globalGenerationDir(noteId, branchId, generation)
+        else pageGenerationDir(noteId, branchId, pageId, generation)
 
     private fun syncGenerationDirectories(noteId: Long, branchId: String, pages: List<PageContentData>, generation: Long) {
         val shards = pages.map { pageGenerationDir(noteId, branchId, it.pageId, generation) } + globalGenerationDir(noteId, branchId, generation)

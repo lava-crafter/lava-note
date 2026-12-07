@@ -29,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -427,19 +428,44 @@ class StorageCorruptionIsolationTest {
         assertFalse(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
     }
 
+    private val tornRecord = byteArrayOf(0, 0, 0, 40, 1, 2, 3)
+
+    private fun tear(log: File) = FileOutputStream(log, true).use { it.write(tornRecord) }
+
+    /** Nothing after the committed end of a page log was ever acknowledged. */
     @Test
-    fun droppedPageLogTailGoesToQuarantine() {
+    fun droppedPageLogTailNeedsNoCopy() {
         val (first, _) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        val log = shardFile(first.pageId, "strokes.ops")
-        FileOutputStream(log, true).use { it.write(byteArrayOf(0, 0, 0, 40, 1, 2, 3)) }
+        tear(shardFile(first.pageId, "strokes.ops"))
 
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
 
         assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
-        val entry = quarantineEntries("dropped-tail").single()
-        assertTrue(entry.list()!!.toList().toString(), entry.list()!!.any { it.startsWith("strokes.ops.dropped-") })
-        assertTrue(log.parentFile!!.list()!!.none { ".dropped-" in it })
+        assertEquals(emptyList<File>(), quarantineEntries("dropped-tail"))
+    }
+
+    @Test
+    fun droppedTailsOfTheOtherLogsGoToQuarantine() {
+        val logs = listOf(lab.fileStore.branchOperationFile(noteId, branchId), lab.fileStore.branchPageCommitLogFile(noteId, branchId))
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        val writes = listOf<suspend (NoteContentRepository) -> Unit>(
+            { it.appendMutations(noteId, listOf(add(2, first))) },
+            { it.compact(noteId, branchId, emptyList()) },
+        )
+        writes.forEach { write ->
+            logs.forEach(::tear)
+            runBlocking { write(lab.newRepository()) }
+
+            assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
+            val entries = quarantineEntries("dropped-tail")
+            val kept = entries.flatMap { it.listFiles()!!.toList() }.filter { ".dropped-" in it.name }
+            assertEquals(logs.map(File::getName).sorted(), kept.map { it.name.substringBefore(".dropped-") }.sorted())
+            kept.forEach { assertArrayEquals(tornRecord, it.readBytes()) }
+            assertTrue(logs.first().parentFile!!.list()!!.none { ".dropped-" in it })
+            entries.forEach { it.deleteRecursively() }
+        }
     }
 
     @Test

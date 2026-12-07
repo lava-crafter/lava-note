@@ -141,6 +141,20 @@ class BranchPageStoreConversionTest {
         assertEquals(listOf(1, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
     }
 
+    /** The repair starts the missing log anew: the conversion must also say what of it is committed. */
+    @Test
+    fun `damage to a log the conversion wrote is found`() {
+        writeOldBranch()
+        pageLog.delete()
+        rewriteManifest(version = 1, lastApplied = 0, next = 1, index = emptyMap())
+        store().readManifest(noteId, branchId)
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+
+        pageLog.writeBytes(pageLog.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })
+
+        org.junit.Assert.assertThrows(CorruptOperationLogException::class.java) { store().readPageStrokeData(noteId, branchId, page.pageId) }
+    }
+
     /** A crash after the commits were appended and before the directory went: converting again adds none. */
     @Test
     fun `converting again after a crash appends no commit twice`() {

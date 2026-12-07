@@ -142,6 +142,8 @@ internal class OperationLog<T>(
         /** Offset where the last readable record ends. */
         val validEnd: Long,
         val length: Long,
+        /** Zero for an empty log or one without frames. */
+        val run: Long,
     ) {
         /** Bytes after the readable records: a torn tail that the next append removes. */
         val tornBytes: Long get() = length - validEnd
@@ -167,7 +169,7 @@ internal class OperationLog<T>(
         val records = ArrayList<T>()
         val walked = walk(file, length, committed) { records += it }
         rememberWalk(file, length, lastModified, walked)
-        return Contents(records, walked.validEnd, length)
+        return Contents(records, walked.validEnd, length, walked.run)
     }
 
     /**
@@ -307,7 +309,9 @@ internal class OperationLog<T>(
         val lastModified = file.lastModified()
         val known = synchronized(verified) { verified[file.absolutePath] }
         if (known != null && known.length == length && known.lastModified == lastModified &&
-            (committed == null || committed.endOf(known.run) <= known.validEnd)
+            (committed == null || committed.endOf(known.run) <= known.validEnd) &&
+            // A file put in this one's place within the clock's resolution: frames of a wrong run would be lost.
+            (known.validEnd == 0L || runOfFirstFrame(file) == known.run)
         ) {
             return known
         }
@@ -407,6 +411,12 @@ internal class OperationLog<T>(
         val header = ByteBuffer.allocate(FRAME_HEADER_BYTES)
             .putInt(FRAME_MAGIC).putInt(payload.size).putInt(Math.toIntExact(position - batchStart)).putLong(run).putInt(crcOf(payload))
         return header.putInt(headerCrc(header.array(), position)).array()
+    }
+
+    /** Zero when the log does not start with a frame. */
+    private fun runOfFirstFrame(file: File): Long = RandomAccessFile(file, "r").use { raf ->
+        if (raf.length() < FRAME_HEADER_BYTES) return 0L
+        parseFrame(ByteArray(FRAME_HEADER_BYTES).also(raf::readFully), 0L)?.run ?: 0L
     }
 
     /** Null when [header] is not a frame header written at [position]. */
