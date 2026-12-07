@@ -126,6 +126,45 @@ internal class OperationLog<T>(
         private val MAGIC_BYTES: ByteArray = ByteBuffer.allocate(HEADER_BYTES).putInt(FRAME_MAGIC).array()
     }
 
+    /** Reads and writes frames, one at a time; a log has thousands, so it reuses its objects. */
+    private class FrameCodec {
+        /** Holds a frame header; the position its CRC also covers takes the CRC's place to compute it. */
+        val bytes = ByteArray(FRAME_HEADER_BYTES - Int.SIZE_BYTES + Long.SIZE_BYTES)
+        private val fields = ByteBuffer.wrap(bytes)
+        private val crc = CRC32()
+
+        /** Null when [bytes] is not a frame header written at [position]; overwrites [bytes]. */
+        fun parseHeader(position: Long): Frame? {
+            if (fields.getInt(0) != FRAME_MAGIC) return null
+            val size = fields.getInt(4)
+            val batchStart = position - fields.getInt(8)
+            val run = fields.getLong(12)
+            val payloadCrc = fields.getInt(20)
+            if (fields.getInt(24) != headerCrc(position)) return null
+            if (size !in 1..MAX_RECORD_BYTES || run == 0L || batchStart !in 0..position) return null
+            return Frame(position, size, batchStart, run, payloadCrc)
+        }
+
+        fun putHeader(position: Long, payload: ByteArray, batchStart: Long, run: Long) {
+            fields.putInt(0, FRAME_MAGIC).putInt(4, payload.size).putInt(8, Math.toIntExact(position - batchStart))
+                .putLong(12, run).putInt(20, payloadCrc(payload))
+            fields.putInt(24, headerCrc(position))
+        }
+
+        fun payloadCrc(payload: ByteArray): Int {
+            crc.reset()
+            crc.update(payload, 0, payload.size)
+            return crc.value.toInt()
+        }
+
+        private fun headerCrc(position: Long): Int {
+            fields.putLong(24, position)
+            crc.reset()
+            crc.update(bytes, 0, bytes.size)
+            return crc.value.toInt()
+        }
+    }
+
     /** For each run of a log, where its last acknowledged append ended. */
     class CommittedEnds(private val byRun: Map<Long, Long>) {
         val isEmpty: Boolean get() = byRun.isEmpty()
@@ -214,6 +253,7 @@ internal class OperationLog<T>(
                 changed = true
                 if (length > start) raf.setLength(start)
                 raf.seek(start)
+                val frames = FrameCodec()
                 val output = DataOutputStream(BufferedOutputStream(Channels.newOutputStream(raf.channel)))
                 records.forEach { record ->
                     val bytes = encode(record)
@@ -222,7 +262,8 @@ internal class OperationLog<T>(
                     }
                     if (bytes.isEmpty()) throw IOException("$name record encodes to zero bytes: ${file.path}")
                     if (run != 0L) {
-                        output.write(frameHeader(start + written, bytes, start, run))
+                        frames.putHeader(start + written, bytes, start, run)
+                        output.write(frames.bytes, 0, FRAME_HEADER_BYTES)
                         written += FRAME_HEADER_BYTES
                     } else {
                         output.writeInt(bytes.size)
@@ -348,16 +389,16 @@ internal class OperationLog<T>(
         // Of a first frame whose header is whole but whose payload is not.
         var firstRun = 0L
         DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
-            val header = ByteArray(FRAME_HEADER_BYTES)
+            val frames = FrameCodec()
             while (length - offset >= FRAME_HEADER_BYTES) {
-                input.readFully(header)
-                val frame = parseFrame(header, offset) ?: break
+                input.readFully(frames.bytes, 0, FRAME_HEADER_BYTES)
+                val frame = frames.parseHeader(offset) ?: break
                 if (run != 0L && frame.run != run) break
                 if (run == 0L) firstRun = frame.run
                 if (frame.end > length) break
                 val payload = ByteArray(frame.size)
                 input.readFully(payload)
-                if (crcOf(payload) != frame.payloadCrc) break
+                if (frames.payloadCrc(payload) != frame.payloadCrc) break
                 val record = try {
                     decode(payload)
                 } catch (failure: Exception) {
@@ -384,7 +425,7 @@ internal class OperationLog<T>(
     private fun findFrame(file: File, from: Long, length: Long, accept: (Frame) -> Boolean): Frame? =
         RandomAccessFile(file, "r").use { raf ->
             val buffer = ByteArray(COPY_BUFFER_BYTES)
-            val header = ByteArray(FRAME_HEADER_BYTES)
+            val frames = FrameCodec()
             var start = from
             while (length - start >= FRAME_HEADER_BYTES) {
                 val count = minOf(length - start, buffer.size.toLong()).toInt()
@@ -395,11 +436,11 @@ internal class OperationLog<T>(
                     val position = start + index
                     if (length - position < FRAME_HEADER_BYTES) break
                     raf.seek(position)
-                    raf.readFully(header)
-                    val frame = parseFrame(header, position)?.takeIf { it.end <= length && accept(it) } ?: continue
+                    raf.readFully(frames.bytes, 0, FRAME_HEADER_BYTES)
+                    val frame = frames.parseHeader(position)?.takeIf { it.end <= length && accept(it) } ?: continue
                     val payload = ByteArray(frame.size)
                     raf.readFully(payload)
-                    if (crcOf(payload) == frame.payloadCrc) return frame
+                    if (frames.payloadCrc(payload) == frame.payloadCrc) return frame
                 }
                 // A magic number may straddle the two reads.
                 start += count - (HEADER_BYTES - 1)
@@ -407,37 +448,13 @@ internal class OperationLog<T>(
             null
         }
 
-    private fun frameHeader(position: Long, payload: ByteArray, batchStart: Long, run: Long): ByteArray {
-        val header = ByteBuffer.allocate(FRAME_HEADER_BYTES)
-            .putInt(FRAME_MAGIC).putInt(payload.size).putInt(Math.toIntExact(position - batchStart)).putLong(run).putInt(crcOf(payload))
-        return header.putInt(headerCrc(header.array(), position)).array()
-    }
-
     /** Zero when the log does not start with a frame. */
     private fun runOfFirstFrame(file: File): Long = RandomAccessFile(file, "r").use { raf ->
         if (raf.length() < FRAME_HEADER_BYTES) return 0L
-        parseFrame(ByteArray(FRAME_HEADER_BYTES).also(raf::readFully), 0L)?.run ?: 0L
+        val frames = FrameCodec()
+        raf.readFully(frames.bytes, 0, FRAME_HEADER_BYTES)
+        frames.parseHeader(0L)?.run ?: 0L
     }
-
-    /** Null when [header] is not a frame header written at [position]. */
-    private fun parseFrame(header: ByteArray, position: Long): Frame? {
-        val fields = ByteBuffer.wrap(header)
-        if (fields.getInt() != FRAME_MAGIC) return null
-        val size = fields.getInt()
-        val batchStart = position - fields.getInt()
-        val run = fields.getLong()
-        val payloadCrc = fields.getInt()
-        if (fields.getInt() != headerCrc(header, position)) return null
-        if (size !in 1..MAX_RECORD_BYTES || run == 0L || batchStart !in 0..position) return null
-        return Frame(position, size, batchStart, run, payloadCrc)
-    }
-
-    private fun headerCrc(header: ByteArray, position: Long): Int = CRC32().apply {
-        update(header, 0, FRAME_HEADER_BYTES - Int.SIZE_BYTES)
-        update(ByteBuffer.allocate(Long.SIZE_BYTES).putLong(position).array())
-    }.value.toInt()
-
-    private fun crcOf(payload: ByteArray): Int = CRC32().apply { update(payload) }.value.toInt()
 
     private fun newRun(): Long {
         while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
