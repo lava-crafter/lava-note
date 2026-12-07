@@ -40,7 +40,7 @@ class StorageCrashMatrixTest {
     private fun runScript(script: Script, reproduces: Set<String>): MatrixResult {
         val result = CrashMatrix(lab).run(script)
         println("MATRIX ${script.name}: events=${result.eventCount} crashPoints=${result.crashPoints} " +
-            "truncationRollbacks=${result.truncationRollbacks} divergences=" + result.byIssue.mapValues { it.value.size })
+            "truncationRollbacks=${result.truncationRollbacks} lostRenames=${result.lostRenames} divergences=" + result.byIssue.mapValues { it.value.size })
         result.byIssue.forEach { (issue, list) -> list.take(2).forEach { println("   $issue $it") } }
         assertEquals("model disagrees with the code even without a crash", emptyList<String>(), result.baselineProblems)
         expectOnly(result.byIssue.mapValues { (_, list) -> list.map(Divergence::toString) }, script.name)

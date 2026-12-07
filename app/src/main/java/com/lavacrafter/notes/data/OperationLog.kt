@@ -342,6 +342,15 @@ internal class OperationLog<T>(
 }
 
 /**
+ * Makes the snapshots renamed into [directory] durable. Needed before emptying a log whose records
+ * they hold: AtomicFile fsyncs the file but not its directory, so a power cut could keep the
+ * truncation and lose the rename, leaving the old snapshot and no records.
+ */
+internal fun syncInstalledSnapshots(directory: File) {
+    StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, directory, fsyncs = 1) { fsyncDirectory(directory) }
+}
+
+/**
  * fsyncs [directory] so an entry created in it survives a power cut. fsync on a newly created file
  * does not promise that by POSIX (ext4 and f2fs happen to persist it in practice).
  */

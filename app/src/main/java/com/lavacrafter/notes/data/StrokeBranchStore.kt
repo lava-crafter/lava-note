@@ -262,6 +262,8 @@ class StrokeBranchStore internal constructor(
 
     private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
+        // Without this a power cut could bring the old snapshot back beside an emptied log.
+        if (operationFile.length() > 0L) syncInstalledSnapshots(requireNotNull(snapshotFile.parentFile))
         // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
         // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
         operationLog.reset(operationFile, sync = true)

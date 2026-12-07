@@ -59,11 +59,22 @@ internal enum class StorageWriteKind {
 
     /** A staged asset renamed to its final name under the note lock, then its directory fsynced. */
     ASSET_PUBLISH,
+
+    /**
+     * A directory fsynced so that the snapshots renamed into it survive a power cut.
+     * [StorageWriteEvent.file] is the directory. A directory fsync that is part of another write
+     * (an append to a new log, an asset's publication) is counted there instead.
+     */
+    DIRECTORY_SYNC,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */
 internal val StorageWriteKind.isDeletion: Boolean
     get() = this == StorageWriteKind.DELETE_TREE || this == StorageWriteKind.DELETE_FILE
+
+/** Kinds that put a file's contents on disk. */
+internal val StorageWriteKind.writesFile: Boolean
+    get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

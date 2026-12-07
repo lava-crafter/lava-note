@@ -381,7 +381,7 @@ class StorageBaselineDeviceTest {
             }
             emit(
                 "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
-                "writes" to done.size, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
+                "writes" to done.count { it.kind.writesFile }, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
                 "untouchedPageShardWrites" to untouched, "probeStrokeWritesExcluded" to probeWrites,
                 *lockFields(lockRecorder.holds.toList()),
                 *probeLockFields(lockRecorder.probeHolds.toList(), probeThreads.seen.toList()),

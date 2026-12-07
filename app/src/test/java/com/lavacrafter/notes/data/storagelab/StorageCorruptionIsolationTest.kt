@@ -16,6 +16,10 @@ import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageCorruptionException
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
+import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.DataOutputStream
 import java.io.File
@@ -123,6 +127,31 @@ class StorageCorruptionIsolationTest {
         val entry = quarantineEntries("page-store").single()
         assertEquals("not a snapshot", File(entry, "strokes.snapshot").readText())
         assertTrue(lab.observe().openable)
+    }
+
+    /** The rebuild empties the commit log the old generation needs: the new one must be on disk by then. */
+    @Test
+    fun a3_rebuildIsDurableBeforeTheOldCommitsAreDropped() {
+        val (first, second) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first), add(2, second))) }
+        appendUndecodableRecord(shardFile(second.pageId, "strokes.ops"))
+        val injector = CrashInjector(lab.noteDir, plan = null, tmpParent = lab.noteDir)
+        val emptied = mutableListOf<String>()
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.BEFORE && event.file.length() > 0L) {
+                emptied += event.file.name
+            }
+            injector.onEvent(event)
+            assertFalse("a rename is not durable at $event", injector.lostRename)
+        }
+        try {
+            // Refused by the damaged page log, so the store is rebuilt.
+            runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(3, second))) }
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+        assertEquals(listOf("commit.log"), emptied)
+        assertEquals(mapOf(1 to first.pageId, 2 to second.pageId, 3 to second.pageId), lab.observe().strokes)
     }
 
     @Test

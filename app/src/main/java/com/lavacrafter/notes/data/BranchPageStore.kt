@@ -392,7 +392,12 @@ internal class BranchPageStore(
         )
 
         verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
+        // The old generation and its commits are dropped below, so the new one must be durable first:
+        // its files, the directories made for them, and the manifest. A first generation replaces none.
+        val replacesGeneration = isActive(noteId, branchId)
+        if (replacesGeneration) syncGenerationDirectories(noteId, branchId, orderedPages, generation)
         writeManifest(noteId, branchId, manifest)
+        if (replacesGeneration) syncManifest(noteId, branchId)
         afterGenerationPublished?.invoke()
         deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
         resetCommitLog(noteId, branchId)
@@ -897,6 +902,7 @@ internal class BranchPageStore(
             pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)
         } + globalGenerationDir(noteId, branchId, manifest.storageGeneration)
         val skipped = mutableListOf<StorageCorruptionException>()
+        val folded = mutableListOf<File>()
         directories.filter { File(it, "strokes.ops").length() > 0L }.forEach { directory ->
             // One damaged shard must not stop the others from being folded. It keeps its log,
             // and the commit log its records need to count as committed.
@@ -907,8 +913,12 @@ internal class BranchPageStore(
                 skipped += damaged
                 return@forEach
             }
-            writeStrokeSnapshot(directory, manifest.clearEpoch, merged)
+            installStrokeSnapshot(directory, manifest.clearEpoch, merged)
+            folded += directory
         }
+        // No log is emptied before the snapshot that replaces it is durable, nor the commit log
+        // before the manifest. All renames come first: the first fsync then usually covers the rest.
+        folded.forEach(::syncInstalledSnapshots)
         writeManifest(
             noteId,
             branchId,
@@ -919,11 +929,14 @@ internal class BranchPageStore(
                 pendingOperationCount = if (skipped.isEmpty()) 0 else manifest.pendingOperationCount,
             ),
         )
+        val dropCommits = skipped.isEmpty() && fileStore.branchPageCommitLogFile(noteId, branchId).length() > 0L
+        if (dropCommits) syncManifest(noteId, branchId)
+        folded.forEach(::emptyStrokeLog)
         // Every log is folded and truncated, so no record needs a commit any more. The truncations
         // and this reset are not fsynced: a power cut can undo any of them, and either way a
         // record reads as its snapshot already has it, or as dead. A later commit never vouches for
         // an undone record: it has a higher sequence, or reuses a dead attempt's with another nonce.
-        if (skipped.isEmpty()) resetCommitLog(noteId, branchId)
+        if (dropCommits) resetCommitLog(noteId, branchId)
         deleteOrphanPageDirectories(noteId, branchId, manifest)
         return PageStoreCompaction(skipped)
     }
@@ -1203,16 +1216,28 @@ internal class BranchPageStore(
     }
 
     private fun writeStrokeSnapshot(directory: File, clearEpoch: Long, strokes: List<StrokeData>) {
+        installStrokeSnapshot(directory, clearEpoch, strokes)
+        emptyStrokeLog(directory)
+    }
+
+    private fun installStrokeSnapshot(directory: File, clearEpoch: Long, strokes: List<StrokeData>) {
         directory.mkdirs()
         snapshots.write(
             File(directory, "strokes.snapshot"),
             PageStrokeSnapshot.serializer(),
             PageStrokeSnapshot(clearEpoch = clearEpoch, strokes = strokes),
         )
-        // Not fsynced on its own: replaying the old committed records over the snapshot that
-        // already contains them gives the same strokes, and the next append's fsync covers it.
-        operationLog.reset(File(directory, "strokes.ops"), sync = false)
     }
+
+    /**
+     * Not fsynced on its own: replaying the old committed records over the snapshot that
+     * already contains them gives the same strokes, and the next append's fsync covers it.
+     */
+    private fun emptyStrokeLog(directory: File) = operationLog.reset(File(directory, "strokes.ops"), sync = false)
+
+    /** Makes the last manifest write durable, before the commits it has applied are dropped. */
+    private fun syncManifest(noteId: Long, branchId: String) =
+        syncInstalledSnapshots(requireNotNull(fileStore.branchPageManifestFile(noteId, branchId).parentFile))
 
     private fun readStrokeSnapshot(directory: File): PageStrokeSnapshot {
         val file = File(directory, "strokes.snapshot")
@@ -1304,6 +1329,13 @@ internal class BranchPageStore(
             else pageGenerationDir(noteId, branchId, pageId, generation),
             "strokes.ops",
         )
+
+    private fun syncGenerationDirectories(noteId: Long, branchId: String, pages: List<PageContentData>, generation: Long) {
+        val shards = pages.map { pageGenerationDir(noteId, branchId, it.pageId, generation) } + globalGenerationDir(noteId, branchId, generation)
+        // Children before parents; the branch directory follows with the manifest.
+        (shards + shards.map { requireNotNull(it.parentFile) } + fileStore.branchPageShardsDir(noteId, branchId)).distinct()
+            .forEach(::syncInstalledSnapshots)
+    }
 
     private fun cleanupOldGenerations(noteId: Long, branchId: String, retainedGeneration: Long) {
         val old = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().flatMap { pageDir ->

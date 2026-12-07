@@ -6,6 +6,7 @@ package com.lavacrafter.notes.data.storagelab
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.StorageWriteEvent
+import com.lavacrafter.notes.data.StorageWriteProbe
 import kotlinx.coroutines.runBlocking
 
 /** A named list of ops applied to a note that starts from [initial] (built by [setup]). */
@@ -35,6 +36,8 @@ internal class MatrixResult(
     val crashPoints: Int,
     /** POWER_LOSS crash points whose image also undid a log truncation that was never fsynced. */
     val truncationRollbacks: Int,
+    /** LOST_RENAME crash points where a snapshot's rename was still at risk. */
+    val lostRenames: Int,
     val divergences: List<Divergence>,
     val baselineProblems: List<String>,
     val perOpStats: List<Pair<String, WriteStats>>,
@@ -105,6 +108,7 @@ internal class CrashMatrix(private val lab: StorageLab) {
         val divergences = mutableListOf<Divergence>()
         var crashPoints = 0
         var truncationRollbacks = 0
+        var lostRenames = 0
         val firstEventOfOp = eventsPerOp.runningFold(0) { acc, events -> acc + events.size }
         val allEvents = eventsPerOp.flatten()
         val powerLossDiffers = CrashInjector.powerLossDiffers(allEvents)
@@ -113,15 +117,25 @@ internal class CrashMatrix(private val lab: StorageLab) {
                 val opIndex = firstEventOfOp.indexOfLast { it <= k }
                 for (kind in kinds) {
                     if (!CrashInjector.appliesTo(kind, allEvents[k], powerLossDiffers[k]) || !select(k, kind)) continue
-                    crashPoints++
                     lab.restore(start)
                     val injector = lab.runWithCrash(CrashPlan(k, kind)) {
                         // Replay relies on before[] and deterministic page-ID allocation.
                         val repo = lab.newRepository()
-                        script.ops.forEachIndexed { index, op -> runBlocking { op.run(repo, lab, before[index]) } }
+                        script.ops.forEachIndexed { index, op ->
+                            (StorageWriteProbe.observer as CrashInjector).operationStarts()
+                            runBlocking { op.run(repo, lab, before[index]) }
+                        }
                     }
                     val image = injector.crashImage
                         ?: error("${script.name}: crash plan #$k never fired (non-deterministic replay?)")
+                    if (kind == CrashKind.LOST_RENAME) {
+                        if (!injector.lostRename) {
+                            image.dispose()
+                            continue
+                        }
+                        lostRenames++
+                    }
+                    crashPoints++
                     val found = mutableListOf<Divergence>()
                     if (injector.rolledBackTruncation) truncationRollbacks++
                     // A power cut that also undid a truncation: judge the lost appends alone first,
@@ -144,7 +158,7 @@ internal class CrashMatrix(private val lab: StorageLab) {
             }
         }
         start.dispose()
-        return MatrixResult(script, allEvents.size, crashPoints, truncationRollbacks, divergences, baselineProblems, perOpStats)
+        return MatrixResult(script, allEvents.size, crashPoints, truncationRollbacks, lostRenames, divergences, baselineProblems, perOpStats)
     }
 
     private suspend fun applyOp(repository: com.lavacrafter.notes.data.NoteContentRepository, op: Op, state: ModelState): ModelState =
@@ -190,6 +204,7 @@ internal class CrashMatrix(private val lab: StorageLab) {
                 !pagesOk -> report("A?pages", "page list ${recovered.pages} not in ${allowed.map { it.pages }.distinct()}")
                 allowed.any { it.pages == recovered.pages && it.strokes == recovered.strokes } ->
                     report("A?content", "images or math recovered=$recovered not in allowed ${allowed.size} states (before=$before after=$after)")
+                kind == CrashKind.LOST_RENAME -> report("A?rename", "edits lost with a snapshot's rename (missing=${lostAcked.sorted()}); recovered=$recovered")
                 // Appended log bytes were never fsynced, so a power cut can drop them: acknowledged
                 // strokes vanish, or acknowledged erasures are undone.
                 kind == CrashKind.POWER_LOSS -> report("A6", "acknowledged edits lost (missing=${lostAcked.sorted()}); recovered=$recovered")
