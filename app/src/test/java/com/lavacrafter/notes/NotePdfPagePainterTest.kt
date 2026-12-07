@@ -24,6 +24,7 @@ import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.ink.PageBackgroundRenderer
 import com.lavacrafter.notes.math.GeoObject
+import com.lavacrafter.notes.math.MathPagePlacement
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
@@ -274,5 +275,38 @@ class NotePdfPagePainterTest {
         assertEquals(listOf(301L), resolveRenderableMathWidgetsForPage(widgets, 7L, 1, pageRect).map { it.id })
         // A page without an id is matched by index, as before.
         assertEquals(listOf(301L, 302L, 303L), resolveRenderableMathWidgetsForPage(widgets, 0L, 0, pageRect).map { it.id })
+    }
+
+    /** Math saved relative to its page is drawn on that page wherever the export or preview layout puts it. */
+    @Test
+    fun resolveRenderableMathWidgetsForPage_placesMathSavedOnItsPage() {
+        val pages = listOf(
+            PageContentData(pageId = 1L, pageIndex = 0, pageSize = PageSizeData(794f, 1123f)),
+            PageContentData(pageId = 2L, pageIndex = 1, pageSize = PageSizeData(1123f, 794f)),
+        )
+        val layout = PageLayout.build(pages, 794f, 1123f, pageGapPx = 0f)
+        fun embed(id: Long, pageId: Long, pageIndex: Int, onPage: RectF) = MathWidget(
+            id = id,
+            bounds = RectF(onPage),
+            contentViewport = RectF(0f, 0f, 100f, 100f),
+            interactionMode = MathWidgetInteractionMode.EMBED,
+            storageRole = MathWidgetStorageRole.EMBED,
+            notePageId = pageId,
+            pageIndex = notePageIndexToStoredMathPageIndex(pageIndex),
+            pagePlacement = MathPagePlacement(0f, 0f, RectF(onPage)),
+        )
+        // On page 1 near its bottom edge, hanging 30 px onto page 2.
+        val overhanging = embed(401L, 1L, 0, RectF(100f, 1050f, 300f, 1153f))
+        val onSecondPage = embed(402L, 2L, 1, RectF(10f, 20f, 110f, 70f))
+
+        val first = resolveRenderableMathWidgetsForPage(listOf(overhanging, onSecondPage), 1L, 0, layout.pageRect(0)!!, layout)
+        // Page 1 is centered on the wider document.
+        val firstLeft = (1123f - 794f) / 2f
+        assertEquals(listOf(401L), first.map { it.id })
+        assertEquals(RectF(firstLeft + 100f, 1050f, firstLeft + 300f, 1153f), first.single().bounds)
+
+        val second = resolveRenderableMathWidgetsForPage(listOf(overhanging, onSecondPage), 2L, 1, layout.pageRect(1)!!, layout)
+        assertEquals(listOf(401L, 402L), second.map { it.id })
+        assertEquals(RectF(10f, 1123f + 20f, 110f, 1123f + 70f), second.single { it.id == 402L }.bounds)
     }
 }

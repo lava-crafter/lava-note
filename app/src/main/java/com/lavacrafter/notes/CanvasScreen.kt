@@ -975,6 +975,13 @@ internal fun CanvasScreen(
         mathController.persistMathWidgets()
     }
 
+    // Math an older version saved in document coordinates is written again relative to its page, so
+    // later layout changes (a wider PDF page, pages inserted before it) move it with the page.
+    val mathBoundsMigrationRequests = documentState.mathBoundsMigrationRequests
+    LaunchedEffect(noteId, mathBoundsMigrationRequests) {
+        if (mathBoundsMigrationRequests > 0) persistMathWidgets()
+    }
+
     // Exact coordinates and measurements for math widgets placed directly on note pages, computed
     // by the math plugin once edits settle (as on the math page). Embeds show their workspace
     // source's values and are not computed here. Geometry is never changed: answers are merged
@@ -2466,6 +2473,14 @@ internal fun CanvasScreen(
                 val upsertResult = built.copy(widgets = built.widgets.map {
                     if (it.id != built.selectedWidgetId) it else it.copy(embedCoordinates = sourcePage?.coordinates,
                         embedSourcePageExists = sourcePage != null, embedSourceMissing = it.embedSourceMissing && sourcePage == null)
+                        // A new embed has document bounds: tie it to its page so it is saved relative to the page.
+                        .let { embed ->
+                            if (embed.pagePlacement != null) embed
+                            else {
+                                val ownPageRect = embed.notePageId?.let(layout::pageSpecById)?.let(layout::pageRect) ?: notePageRect
+                                embed.placedAt(ownPageRect.left, ownPageRect.top)
+                            }
+                        }
                 })
                 val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
                 onPreviewPathUpdated(previewResult)

@@ -162,6 +162,8 @@ internal class SelectionSessionController(
                     pageIndex = notePageIndexToStoredMathPageIndex(targetPageIndex),
                     notePageId = targetPageId,
                     bounds = movedBounds,
+                    // Document coordinates now; tied to the target page when placed.
+                    pagePlacement = null,
                 ).also { mathWidgets.add(it) }
             }
             if (pastedStrokes.isEmpty() && pastedImages.isEmpty() && pastedMath.isEmpty()) return null

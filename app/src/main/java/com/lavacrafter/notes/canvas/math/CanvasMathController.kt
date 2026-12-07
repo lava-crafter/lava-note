@@ -55,6 +55,8 @@ internal class CanvasMathController(
 
     fun persistMathWidgets() {
         val branchId = currentBranchId()
+        // Widgets added without a layout change (a paste) are tied to their page before they are written.
+        documentState.placeMathWidgets()
         val pageIds = documentState.changedMathPageIds()
         val widgets = documentState.mathWidgets.toList()
         persistChanges("saveMathWidgets noteId=$noteId") {

@@ -105,7 +105,7 @@ internal class NotePreviewGenerator(
         if (superseded()) return NotePreviewRender.Superseded
 
         val preparedFunctions = try {
-            prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.pageId, firstPage.index, pageLayout.pageRect(firstPage)), pageLayout.pageRect(firstPage), 1f)
+            prepareFunctions(com.lavacrafter.notes.resolveRenderableMathWidgetsForPage(mathWidgets, firstPage.pageId, firstPage.index, pageLayout.pageRect(firstPage), pageLayout), pageLayout.pageRect(firstPage), 1f)
         } catch (error: Throwable) {
             if (error is java.util.concurrent.CancellationException) throw error
             return NotePreviewRender.Failed(error)

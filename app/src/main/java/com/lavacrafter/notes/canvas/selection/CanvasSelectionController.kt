@@ -662,11 +662,14 @@ internal fun transformMathWidgetForCanvasSelection(
         center[1] + height * 0.5f,
     )
     val targetPage = pageLayout?.pageSpecForCanvasPoint(mappedBounds.centerX(), mappedBounds.centerY())
+    val notePageId = targetPage?.pageId ?: source.notePageId
     return source.copy(
         bounds = mappedBounds,
         rotationDegrees = normalizeRotationDegrees(source.rotationDegrees + transform.rotationDegrees),
         pageIndex = targetPage?.let { notePageIndexToStoredMathPageIndex(it.index) } ?: source.pageIndex,
-        notePageId = targetPage?.pageId ?: source.notePageId,
+        notePageId = notePageId,
+        // On another page the bounds are document coordinates, to be tied to that page when placed.
+        pagePlacement = source.pagePlacement.takeIf { notePageId == source.notePageId },
     )
 }
 

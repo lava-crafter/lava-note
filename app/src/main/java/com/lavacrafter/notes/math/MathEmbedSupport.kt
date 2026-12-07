@@ -362,8 +362,11 @@ fun upsertMathEmbedWidget(
                     backgroundColor = DEFAULT_EMBED_BACKGROUND_COLOR,
                     interactionMode = MathWidgetInteractionMode.EMBED,
                     storageRole = MathWidgetStorageRole.EMBED,
-                    notePageId = payload.returnTarget.notePageId.takeIf { it > 0L },
-                    pageIndex = notePageIndexToStoredMathPageIndex(payload.returnTarget.notePageIndex),
+                    // An edited embed stays on its page (its bounds are kept relative to that page), whichever
+                    // page the canvas showed when its workspace opened.
+                    notePageId = widget.notePageId ?: payload.returnTarget.notePageId.takeIf { it > 0L },
+                    pageIndex = if (widget.notePageId != null) widget.pageIndex
+                        else notePageIndexToStoredMathPageIndex(payload.returnTarget.notePageIndex),
                     workspaceId = payload.returnTarget.workspaceId,
                     workspacePageId = payload.returnTarget.workspacePageId,
                     embedSourceWorkspacePageIndex = sourceWorkspacePageIndex,

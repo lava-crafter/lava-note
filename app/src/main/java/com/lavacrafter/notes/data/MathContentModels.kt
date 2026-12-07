@@ -18,6 +18,8 @@ import com.lavacrafter.notes.math.MathWidgetDependencySpec
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathPagePlacement
+import com.lavacrafter.notes.math.boundsOnPageOrNull
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -99,8 +101,13 @@ data class MathWidgetData(
     val preciseGeoObjects: List<PreciseMathGeoObjectData> = emptyList(),
     val preciseDependency: MathWidgetDependencySpec? = null,
     val rotationDegrees: Float = 0f,
-    /** Source v10: an undefined construction. Last field (ProtoBuf numbering). */
+    /** Source v10: an undefined construction. */
     val undefinedReason: com.lavacrafter.notes.math.MathUndefinedReason? = null,
+    /**
+     * File v13: [bounds] are relative to the widget's note page instead of document coordinates.
+     * Last field (ProtoBuf numbering).
+     */
+    val boundsOnPage: Boolean = false,
 )
 
 /** Version-7 wire shape. Do not reorder or change these Float fields. */
@@ -257,7 +264,7 @@ sealed class PreciseMathGeoObjectData {
  * need v10, so older apps refuse rather than misread (draw a stale undefined object).
  */
 /** Math snapshot versions this app reads; anything above was written by a newer app. */
-internal val READABLE_MATH_SNAPSHOT_VERSIONS: Set<Int> = (7..12).toSet()
+internal val READABLE_MATH_SNAPSHOT_VERSIONS: Set<Int> = (7..13).toSet()
 
 /**
  * A math file from a newer app is refused, never set aside: that app reads it fine, so quarantining it
@@ -284,14 +291,18 @@ internal fun requiredMathSourceVersion(widgets: List<MathWidgetData>): Int = whe
  * The version a branch embed snapshot or a page's `math.bin` is written with. Content that needs v10 or
  * later (curves, undefined reasons, derivatives, tangents, solution sets) is labelled with that version so
  * an older host refuses the file instead of misreading it; anything else stays v7, which older hosts read.
+ * Bounds saved relative to their page need v13: an older host would draw them as document coordinates.
  */
-internal fun requiredMathWidgetFileVersion(widgets: List<MathWidgetData>): Int =
-    requiredMathSourceVersion(widgets).takeIf { it >= 10 } ?: 7
+internal fun requiredMathWidgetFileVersion(widgets: List<MathWidgetData>): Int = when {
+    widgets.any(MathWidgetData::boundsOnPage) -> 13
+    else -> requiredMathSourceVersion(widgets).takeIf { it >= 10 } ?: 7
+}
 
 fun MathWidget.toSnapshot(): MathWidgetData {
+    val boundsOnPage = boundsOnPageOrNull()
     return MathWidgetData(
         id = id,
-        bounds = bounds.toSnapshot(),
+        bounds = (boundsOnPage ?: bounds).toSnapshot(),
         contentViewport = contentViewport?.toSnapshot(),
         transform = transform.toSnapshot(),
         rotationDegrees = rotationDegrees,
@@ -320,6 +331,7 @@ fun MathWidget.toSnapshot(): MathWidgetData {
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex,
         embedSourceWidgetIds = embedSourceWidgetIds,
         undefinedReason = undefinedReason,
+        boundsOnPage = boundsOnPage != null,
     )
 }
 
@@ -359,6 +371,7 @@ fun MathWidgetData.toMathWidget(): MathWidget {
         embedSourceWorkspacePageIndex = embedSourceWorkspacePageIndex?.coerceAtLeast(0),
         embedSourceWidgetIds = embedSourceWidgetIds.filter { it > 0L }.distinct(),
         undefinedReason = undefinedReason,
+        pagePlacement = if (boundsOnPage) MathPagePlacement(0f, 0f, bounds.toRectF()) else null,
     )
 }
 

@@ -90,6 +90,8 @@ internal fun rememberCanvasSession(
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
+    // Before anything loads: math is placed on pages laid out with this gap.
+    documentState.pageGapPx = canvasPageGapPx
     val sceneCoordinator = remember(noteId, documentState) { CanvasSceneCoordinator() }
     val brushState = brushController.state
     val selectionController = remember(noteId) { SelectionController() }
@@ -274,7 +276,9 @@ internal fun rememberCanvasSession(
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
+            branchDocumentStateProvider = branchDocumentStateProvider
+                ?.let { provider -> { branchId: String -> provider(branchId).also { it.pageGapPx = canvasPageGapPx } } }
+                ?: { documentState },
             branchDocumentSessionProvider = branchDocumentSessionProvider ?: { null },
             documentDemandOwnerId = documentDemandOwnerId,
             onBranchActivated = onBranchActivated,

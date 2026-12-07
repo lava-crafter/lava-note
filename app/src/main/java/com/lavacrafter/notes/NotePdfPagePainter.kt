@@ -30,6 +30,8 @@ import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.math.drawMathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.notePageIndexForCanvas
+import com.lavacrafter.notes.math.placedAt
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.CanvasViewportTransform
@@ -439,7 +441,7 @@ internal class NotePdfPagePainter(
         preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
     ) {
         val pageRect = pageLayout.pageRect(pageSpec)
-        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.pageId, pageSpec.index, pageRect)
+        val pageWidgets = resolveRenderableMathWidgetsForPage(mathWidgets, pageSpec.pageId, pageSpec.index, pageRect, pageLayout)
             .filter { widget -> widget.isEmbedWidget() == embedOnly }
         if (pageWidgets.isEmpty()) {
             return
@@ -557,6 +559,8 @@ internal fun resolveRenderableMathWidgetsForPage(
     pageId: Long,
     pageIndex: Int,
     pageRect: RectF,
+    /** Places math of other pages (an embed overhanging this one) on its own page; without it, only this page's math is placed. */
+    pageLayout: PageLayout? = null,
 ): List<MathWidget> {
     // Page-backed snapshots already contain resolved embeds but not their source workspace.
     // Re-resolving that partial list would replace the live points with a missing-source stub.
@@ -565,15 +569,25 @@ internal fun resolveRenderableMathWidgetsForPage(
     } else {
         mathWidgets
     }
-    return resolved.filter { widget ->
-        widget.isRenderableOnMainNote() && (
-            if (widget.isEmbedWidget()) {
-                rectsIntersect(widget.documentBounds(), pageRect)
-            } else {
-                // By page id when both sides have one: a stored index goes stale when pages move.
-                if (pageId > 0L) widget.matchesCanvasNotePage(pageId, pageIndex) else widget.matchesCanvasNotePage(pageIndex)
-            }
-        )
+    val onPage: (MathWidget) -> Boolean = { widget ->
+        // By page id when both sides have one: a stored index goes stale when pages move.
+        if (pageId > 0L) widget.matchesCanvasNotePage(pageId, pageIndex) else widget.matchesCanvasNotePage(pageIndex)
+    }
+    val ownPageRect: (MathWidget) -> RectF? = { widget ->
+        if (onPage(widget)) pageRect
+        else pageLayout?.let { layout ->
+            (widget.notePageId?.let(layout::pageSpecById) ?: widget.notePageIndexForCanvas()?.let(layout::pageSpec))
+                ?.let(layout::pageRect)
+        }
+    }
+    return resolved.mapNotNull { widget ->
+        if (!widget.isRenderableOnMainNote()) return@mapNotNull null
+        // Math is placed on its page in this layout; math saved in document coordinates by an older
+        // version (no placement) keeps its bounds.
+        val placed = ownPageRect(widget)?.let { widget.placedAt(it.left, it.top) } ?: widget
+        placed.takeIf {
+            if (it.isEmbedWidget()) rectsIntersect(it.documentBounds(), pageRect) else onPage(it)
+        }
     }
 }
 
