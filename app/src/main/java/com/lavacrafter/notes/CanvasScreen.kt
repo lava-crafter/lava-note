@@ -420,6 +420,7 @@ internal fun CanvasScreen(
         historyCanvasViewProvider = { historyCanvasViewRef.value },
         completionTracker = androidxInkCompletionTracker,
         onPreviewPathUpdated = onPreviewPathUpdated,
+        onChangeNotSaved = { failure -> showChangeNotSaved(context, failure) },
         scope = scope,
         persistenceScope = persistenceScope,
         historyRuntimeId = historyRuntimeId,
@@ -1060,6 +1061,23 @@ internal fun CanvasScreen(
 
     var palmRejectionEnabled by remember(isStylusOnlyFlow) { mutableStateOf(isStylusOnlyFlow) }
     var branchActionInFlight by remember(noteId) { mutableStateOf(false) }
+
+    fun launchBranchAction(action: suspend () -> Unit) {
+        if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return
+        scope.launch {
+            branchActionInFlight = true
+            try {
+                action()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                // Uncaught it would end the process, and with it any strokes not saved yet.
+                android.util.Log.e("CanvasScreen", "branch action failed noteId=$noteId", failure)
+                showChangeNotSaved(context, failure)
+            } finally {
+                branchActionInFlight = false
+            }
+        }
+    }
 
     val canvasInputOwnership = remember(noteId) { CanvasInputOwnership() }
     val canvasFastScrollInteraction = remember(noteId, touchNavigationConfiguration) {
@@ -3314,110 +3332,74 @@ internal fun CanvasScreen(
                     pageActions.updatePageDefaults(defaults)
                 },
                 onSwitchNoteBranch = { branchId ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            selectionUiController.clearSelectionUi()
-                            resetLassoState()
-                            val result = session.noteBranchController.switchTo(branchId)
-                            if (result != null) {
-                                selectionMenuVisible = false
-                                selectedImageObjectId = null
-                                clearFinishedStrokeHandoff()
-                                loadVersion += 1
-                            }
-                        } finally {
-                            branchActionInFlight = false
+                    launchBranchAction {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        val result = session.noteBranchController.switchTo(branchId)
+                        if (result != null) {
+                            selectionMenuVisible = false
+                            selectedImageObjectId = null
+                            clearFinishedStrokeHandoff()
+                            loadVersion += 1
                         }
                     }
                 },
                 onRenameNoteBranch = { branchId, name ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            session.noteBranchController.rename(branchId, name)
-                            clearFinishedStrokeHandoff()
-                            loadVersion += 1
-                        } finally {
-                            branchActionInFlight = false
-                        }
+                    launchBranchAction {
+                        session.noteBranchController.rename(branchId, name)
+                        clearFinishedStrokeHandoff()
+                        loadVersion += 1
                     }
                 },
                 onDuplicateNoteBranch = { branchId, name ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            selectionUiController.clearSelectionUi()
-                            resetLassoState()
-                            session.noteBranchController.duplicate(branchId, name)
-                            selectionMenuVisible = false
-                            selectedImageObjectId = null
-                            clearFinishedStrokeHandoff()
-                            loadVersion += 1
-                        } finally {
-                            branchActionInFlight = false
-                        }
+                    launchBranchAction {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        session.noteBranchController.duplicate(branchId, name)
+                        selectionMenuVisible = false
+                        selectedImageObjectId = null
+                        clearFinishedStrokeHandoff()
+                        loadVersion += 1
                     }
                 },
                 onDeleteNoteBranch = { branchId ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            val deletingActiveBranch = branchId == documentState.activeNoteBranchId
+                    launchBranchAction {
+                        val deletingActiveBranch = branchId == documentState.activeNoteBranchId
+                        if (deletingActiveBranch) {
+                            selectionUiController.clearSelectionUi()
+                            resetLassoState()
+                        }
+                        val result = session.noteBranchController.delete(branchId)
+                        if (result != null) {
                             if (deletingActiveBranch) {
-                                selectionUiController.clearSelectionUi()
-                                resetLassoState()
+                                selectionMenuVisible = false
+                                selectedImageObjectId = null
                             }
-                            val result = session.noteBranchController.delete(branchId)
-                            if (result != null) {
-                                if (deletingActiveBranch) {
-                                    selectionMenuVisible = false
-                                    selectedImageObjectId = null
-                                }
-                                clearFinishedStrokeHandoff()
-                                loadVersion += 1
-                            }
-                        } finally {
-                            branchActionInFlight = false
+                            clearFinishedStrokeHandoff()
+                            loadVersion += 1
                         }
                     }
                 },
                 onCreateNoteBranchFromCurrent = { name ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            selectionUiController.clearSelectionUi()
-                            resetLassoState()
-                            session.noteBranchController.createAndSwitchTo(name)
-                            selectionMenuVisible = false
-                            selectedImageObjectId = null
-                            clearFinishedStrokeHandoff()
-                            loadVersion += 1
-                        } finally {
-                            branchActionInFlight = false
-                        }
+                    launchBranchAction {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        session.noteBranchController.createAndSwitchTo(name)
+                        selectionMenuVisible = false
+                        selectedImageObjectId = null
+                        clearFinishedStrokeHandoff()
+                        loadVersion += 1
                     }
                 },
                 onCreateEmptyNoteBranch = { name ->
-                    if (branchActionInFlight || notifyIfDocumentMutationBlocked()) return@CanvasOverlayLayer
-                    scope.launch {
-                        branchActionInFlight = true
-                        try {
-                            selectionUiController.clearSelectionUi()
-                            resetLassoState()
-                            session.noteBranchController.createEmptyAndSwitchTo(name)
-                            selectionMenuVisible = false
-                            selectedImageObjectId = null
-                            clearFinishedStrokeHandoff()
-                            loadVersion += 1
-                        } finally {
-                            branchActionInFlight = false
-                        }
+                    launchBranchAction {
+                        selectionUiController.clearSelectionUi()
+                        resetLassoState()
+                        session.noteBranchController.createEmptyAndSwitchTo(name)
+                        selectionMenuVisible = false
+                        selectedImageObjectId = null
+                        clearFinishedStrokeHandoff()
+                        loadVersion += 1
                     }
                 },
                 notesContent = notesSidebarContent,
@@ -3846,4 +3828,10 @@ private fun BoxScope.CanvasBlockingStatusOverlay(message: String) {
             }
         }
     }
+}
+
+private fun showChangeNotSaved(context: android.content.Context, failure: Throwable) {
+    val message = if (failure is com.lavacrafter.notes.data.UnsavedStrokesException) R.string.canvas_change_waits_for_strokes
+    else R.string.canvas_change_not_saved
+    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 }

@@ -24,6 +24,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -165,6 +168,15 @@ class NoteContentRepository internal constructor(
         branchPageContentStore = branchPageContentStore,
         branchMathEmbedStore = branchMathEmbedStore,
     )
+
+    private val unsavedStrokes = UnsavedStrokes(
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        branchExists = { noteId, branchId -> fileStore.branchDir(noteId, branchId).isDirectory },
+        write = ::appendMutations,
+    )
+
+    /** Notes with strokes that could not be saved so far; they are kept in memory and retried. */
+    val notesWithUnsavedStrokes: StateFlow<Set<Long>> get() = unsavedStrokes.failingNotes
 
     private fun mutexFor(noteId: Long): NoteLock = synchronized(appendMutexByNote) {
         appendMutexByNote.getOrPut(noteId) { NoteLock(noteId) }
@@ -375,6 +387,7 @@ class NoteContentRepository internal constructor(
         loadNote(noteId, activeBranchIdForOperation(noteId))
 
     override suspend fun loadNote(noteId: Long, branchId: String): NoteLoadResult = withContext(Dispatchers.IO) {
+        val unsaved = unsavedStrokes.of(noteId, branchId)
         val loadContext = currentCoroutineContext()
         // The lock covers reading; the ink is built after it is released.
         val build: () -> NoteLoadResult = mutexFor(noteId).withLock {
@@ -403,13 +416,14 @@ class NoteContentRepository internal constructor(
                 }
             }
         }
-        build()
+        build().let { it.copy(strokes = it.strokes.withUnsaved(unsaved)) }
     }
 
     override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
         loadPage(noteId, activeBranchIdForOperation(noteId), pageIndex)
 
     override suspend fun loadPage(noteId: Long, branchId: String, pageIndex: Int): DocumentPageSnapshot = withContext(Dispatchers.IO) {
+        val unsaved = unsavedStrokes.of(noteId, branchId)
         val build: () -> DocumentPageSnapshot = mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
             val branches = branchStore.ensureBranches(noteId)
@@ -426,7 +440,7 @@ class NoteContentRepository internal constructor(
                 readLegacyPageLocked(noteId, branchId, pageIndex, branches)
             }
         }
-        build()
+        build().withUnsaved(unsaved)
     }
 
     override fun openDocumentSession(noteId: Long, branchId: String): DocumentSession =
@@ -437,6 +451,7 @@ class NoteContentRepository internal constructor(
             onRetainPageModels = { pages -> retainedPageModels.retain(noteId, branchId, pages) },
             retainedPageStrokes = { pageId -> retainedPageModels.take(noteId, branchId, pageId) },
             writeGeneration = { mutexFor(noteId).writeGeneration },
+            unsavedStrokes = { unsavedStrokes.of(noteId, branchId) },
             manifestLoader = {
                 withContext(Dispatchers.IO) {
                     // A first open may initialize or migrate, but only for the manifest it returns.
@@ -786,6 +801,7 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent = withContext(Dispatchers.IO) {
+        val unsaved = unsavedStrokes.of(noteId, branchId)
         val loadContext = currentCoroutineContext()
         // The lock covers reading; the ink is built after it is released.
         val build: () -> NoteBranchContent = mutexFor(noteId).withLock {
@@ -815,7 +831,8 @@ class NoteContentRepository internal constructor(
                 noteBranchService.loadContentData(noteId, branchId)
             }
         }
-        build()
+        // A branch that does not exist is answered with the active one.
+        build().let { if (it.branchId == branchId) it.copy(strokes = it.strokes.withUnsaved(unsaved)) else it }
     }
 
     override suspend fun createNoteBranch(noteId: Long, displayName: String): NoteBranchMeta = withContext(Dispatchers.IO) {
@@ -850,7 +867,10 @@ class NoteContentRepository internal constructor(
     override suspend fun deleteNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         retainedPageModels.forget(noteId, branchId)
         mutexFor(noteId).withLock {
-            noteBranchService.delete(noteId, branchId).also { branchPageStore.delete(noteId, branchId) }
+            noteBranchService.delete(noteId, branchId).also { remaining ->
+                branchPageStore.delete(noteId, branchId)
+                if (remaining.none { it.branchId == branchId }) unsavedStrokes.drop(noteId, branchId)
+            }
         }
     }
 
@@ -1238,6 +1258,14 @@ class NoteContentRepository internal constructor(
         }
     }
 
+    override suspend fun saveStrokes(noteId: Long, mutations: List<BranchNoteMutation>) = unsavedStrokes.save(noteId, mutations)
+
+    override fun saveStrokesLater(noteId: Long, mutations: List<BranchNoteMutation>) = unsavedStrokes.saveLater(noteId, mutations)
+
+    override fun hasUnsavedStrokes(noteId: Long): Boolean = unsavedStrokes.hasUnsaved(noteId)
+
+    override suspend fun retryUnsavedStrokes(noteId: Long) = unsavedStrokes.retry(noteId)
+
     override suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
@@ -1349,6 +1377,7 @@ class NoteContentRepository internal constructor(
 
     override fun deleteNoteFiles(noteId: Long) {
         retainedPageModels.forget(noteId)
+        unsavedStrokes.drop(noteId)
         // Marked after the write, as withLock does: a manifest read during it must not keep this generation.
         try {
             fileStore.deleteNoteFiles(noteId)

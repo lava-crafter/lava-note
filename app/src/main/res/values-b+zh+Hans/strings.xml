@@ -28,6 +28,10 @@
     <string name="lava_menu_submenu_collapsed">已收起</string>
     <string name="canvas_pull_to_add_page">继续上拉以添加新页面</string>
     <string name="canvas_release_to_add_page">松手添加新页面</string>
+    <string name="unsaved_strokes_notice">有笔画还没有保存。请检查剩余存储空间，保存之前不要关闭应用。</string>
+    <string name="unsaved_strokes_retry">立即重试</string>
+    <string name="canvas_change_not_saved">刚才的更改没有保存成功。</string>
+    <string name="canvas_change_waits_for_strokes">没有执行：还有笔画没有保存。</string>
     <string name="canvas_page_unreadable">此页无法读取，已禁止在此页书写。损坏的文件已保留在笔记的隔离目录中。</string>
     <string name="trash_restore_to">恢复到…</string>
     <string name="trash_delete_folder_title">永久删除文件夹？</string>

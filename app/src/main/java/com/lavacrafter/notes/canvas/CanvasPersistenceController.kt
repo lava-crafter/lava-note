@@ -54,6 +54,8 @@ internal class CanvasPersistenceController(
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
     // Test seam: tests count failures here. The app only logs them.
     private val onPersistenceFailure: () -> Unit = {},
+    /** A change other than strokes was not saved, or not made; nothing tries it again. */
+    private val onChangeNotSaved: (Throwable) -> Unit = {},
 ) {
     val pendingOperationCount = AtomicInteger(0)
     val exitNavigationInProgress = AtomicBoolean(false)
@@ -75,7 +77,9 @@ internal class CanvasPersistenceController(
     private val retirementJobRef = AtomicReference<Job?>(null)
     private var lastInputActivityUptimeMs = NO_PENDING_ACTIVITY_UPTIME_MS
 
-    fun persistChanges(label: String, block: suspend () -> Unit): Job {
+    fun persistChanges(label: String, block: suspend () -> Unit): Job = enqueue(label, onChangeNotSaved, block)
+
+    private fun enqueue(label: String, onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit): Job {
         return persistenceQueue.enqueue {
             try {
                 block()
@@ -85,6 +89,7 @@ internal class CanvasPersistenceController(
                 }
                 onPersistenceFailure()
                 android.util.Log.e("CanvasScreen", "$label failed", t)
+                onFailure(t)
             }
         }
     }
@@ -110,6 +115,8 @@ internal class CanvasPersistenceController(
         // Keep the durable journal; disposal is not a new compaction trigger.
         // Existing requested/native work must finish rather than being cancelled.
         job.start()
+        // A scope that is already cancelled never runs the job. Its strokes still have to be handed over.
+        job.invokeOnCompletion { cancelled -> if (cancelled != null) flushPendingAppendMutations() }
         return job
     }
 
@@ -119,7 +126,11 @@ internal class CanvasPersistenceController(
                 completionTracker.awaitMutationSafe()
                 flushPendingAppendMutations()
                 persistenceQueue.flush().join()
-                persistChanges(label, block).join()
+                persistChanges(label) {
+                    // A page copied, moved or deleted without strokes the user sees on it would be wrong for good.
+                    contentRepository.retryUnsavedStrokes(noteId)
+                    block()
+                }.join()
             }
         }
     }
@@ -189,14 +200,16 @@ internal class CanvasPersistenceController(
     }
 
     fun hasUnflushedChanges(): Boolean = synchronized(schedulingLock) {
-        pendingAppendMutations.isNotEmpty() || !persistenceQueue.isIdle()
+        pendingAppendMutations.isNotEmpty() || !persistenceQueue.isIdle() || contentRepository.hasUnsavedStrokes(noteId)
     }
 
+    /** Throws, before the caller changes the branch, when strokes cannot be saved. */
     suspend fun flushForBranchMutation() {
         documentMutationMutex.withLock {
             completionTracker.awaitMutationSafe()
             flushPendingAppendMutations()
             persistenceQueue.flush().join()
+            contentRepository.retryUnsavedStrokes(noteId)
             compactInternal()?.join()
             persistenceQueue.flush().join()
         }
@@ -318,8 +331,13 @@ internal class CanvasPersistenceController(
         if (drained.isEmpty()) {
             return
         }
-        persistChanges("append mutations noteId=$noteId count=${drained.size}") {
-            contentRepository.appendMutations(noteId, drained)
+        val handedOver = AtomicBoolean(false)
+        enqueue("append mutations noteId=$noteId count=${drained.size}") {
+            handedOver.set(true)
+            contentRepository.saveStrokes(noteId, drained)
+        }.invokeOnCompletion {
+            // The scope was cancelled before this batch's turn.
+            if (!handedOver.get()) contentRepository.saveStrokesLater(noteId, drained)
         }
     }
 
@@ -414,7 +432,7 @@ internal class CanvasPersistenceController(
 
         val branchId = currentBranchId()
         val currentStrokes = snapshotCurrentStrokes()
-        val job = persistChanges("compact noteId=$noteId") {
+        val job = enqueue("compact noteId=$noteId") {
             var compactSucceeded = false
             try {
                 val previewResult = contentRepository.compact(noteId, branchId, currentStrokes)

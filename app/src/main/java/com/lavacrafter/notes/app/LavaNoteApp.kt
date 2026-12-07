@@ -29,6 +29,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
+import com.lavacrafter.notes.data.UnsavedStrokesException
 import com.lavacrafter.notes.library.ExternalPdfPlacementResult
 import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
@@ -153,6 +154,23 @@ fun LavaNoteApp(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomStart),
             )
+            val unsavedNotes by appContainer.noteContentRepository.notesWithUnsavedStrokes.collectAsState()
+            if (unsavedNotes.isNotEmpty()) {
+                UnsavedStrokesNotice(
+                    onRetry = {
+                        unsavedNotes.forEach { noteId ->
+                            scope.launch {
+                                try {
+                                    appContainer.noteContentRepository.retryUnsavedStrokes(noteId)
+                                } catch (_: UnsavedStrokesException) {
+                                    // The notice stays.
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
         }
     }
 }

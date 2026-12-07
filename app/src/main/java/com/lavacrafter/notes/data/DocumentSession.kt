@@ -124,6 +124,8 @@ internal class PageBackedDocumentSession(
     private val pageReloader: (suspend (NoteManifest, Long, List<Stroke>) -> DocumentPageSnapshot)? = null,
     /** Moves on every possible write to this note; without it each demand re-reads the manifest. */
     private val writeGeneration: (() -> Long)? = null,
+    /** Stroke changes of this branch that are not on disk yet; what a demand returns includes them. */
+    private val unsavedStrokes: () -> List<BranchNoteMutation> = { emptyList() },
 ) : DocumentSession {
     private val mutex = Mutex()
     // close() is synchronous and may race a suspending loader holding mutex.
@@ -154,13 +156,16 @@ internal class PageBackedDocumentSession(
         val probe = currentCoroutineContext()[PageDemandProbe]
         probe?.stage("session-locked")
         checkOpen()
+        val unsaved = unsavedStrokes()
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
         // Only a write changes the manifest, so navigation keeps the one already read.
         val unwritten = manifestGeneration != null && writeGeneration?.invoke() == manifestGeneration
         val manifest = loadManifestLocked(refresh = !unwritten)
         probe?.stage(if (unwritten) "manifest-cached" else "manifest-loaded")
-        materializeLocked(manifest)
+        val materialized = materializeLocked(manifest)
+        if (unsaved.isEmpty()) materialized
+        else materialized.copy(readyPages = materialized.readyPages.map { it.withUnsaved(unsaved) })
     } }
 
     override suspend fun removeDemand(ownerId: String): DocumentMaterialization = whileOpen { mutex.withLock {

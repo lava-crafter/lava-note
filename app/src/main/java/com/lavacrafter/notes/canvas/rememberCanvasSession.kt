@@ -63,6 +63,7 @@ internal fun rememberCanvasSession(
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
+    onChangeNotSaved: (Throwable) -> Unit,
     scope: CoroutineScope,
     persistenceScope: CoroutineScope,
     historyRuntimeId: Any,
@@ -162,6 +163,7 @@ internal fun rememberCanvasSession(
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
             completionTracker = completionTracker,
+            onChangeNotSaved = onChangeNotSaved,
         )
     }
     DisposableEffect(persistenceController) {
