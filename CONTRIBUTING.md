@@ -9,7 +9,7 @@ conventions a pull request is expected to follow.
 You need:
 
 1. JDK 17
-2. Android SDK 37, with platform-tools (`adb`) on `PATH`
+2. Android SDK Platform 37.2 (`platforms;android-37.2`), with platform-tools (`adb`) on `PATH`
 3. Python 3 (`python3`), used by the verification and device-test tasks
 4. `local.properties` with `sdk.dir`
 5. A checkout of [lava_plugin_api](https://github.com/Eric-1029/lava_plugin_api)

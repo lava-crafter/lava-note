@@ -5,7 +5,7 @@ code are the source of truth for current ownership.
 
 ## Application shell
 
-The app requires Android 7.0 (API 24) or newer, with compileSdk and targetSdk 37.
+The app requires Android 7.0 (API 24) or newer, with compileSdk 37.2 and targetSdk 37.
 
 The Debug-only `pluginpoc` entry verifies an independent math compute APK using the sibling
 `lava_plugin_api` composite build. Native editing, IME, gestures and graph drawing remain in

@@ -36,7 +36,12 @@ if (hasReleaseSigning) {
 
 extensions.configure<ApplicationExtension> {
     namespace = "com.lavacrafter.notes"
-    compileSdk = 37
+    // Compose 1.13 requires compiling against API 37.1 or later; targetSdk stays 37.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.lavacrafter.notes"
@@ -150,8 +155,7 @@ kotlin {
 dependencies {
     implementation("com.lavacrafter.plugins:math:1.0.0-alpha.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    val composeBom = platform("androidx.compose:compose-bom:2026.08.00")
-    val material3Version = "1.5.0"
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
 
     implementation(composeBom)
     testImplementation(composeBom)
@@ -160,9 +164,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-compose:1.13.0")
-    // Expressive APIs remain opt-in; access is isolated in the Lava design facade.
-    implementation("androidx.compose.material3:material3:$material3Version")
-    implementation("androidx.compose.material3:material3-window-size-class:$material3Version")
+    // Versions come from the BOM.
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3-window-size-class")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.input:input-motionprediction:1.0.0")

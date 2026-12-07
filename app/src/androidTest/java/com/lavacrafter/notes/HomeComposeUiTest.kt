@@ -990,7 +990,8 @@ class HomeComposeUiTest {
             }.isSuccess
         }
 
-        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        // The expanded search bar is a popup, so Back must go through the focused window.
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
         composeRule.waitUntil(5_000L) {
             composeRule.onAllNodesWithTag(
                 "library-search-expanded-content",

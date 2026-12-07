@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
@@ -36,10 +35,9 @@ data class LavaFabMenuAction(
 /**
  * Product facade for the Material 3 Expressive FAB menu.
  *
- * Feature screens should use this component instead of depending directly on the experimental
+ * Feature screens should use this component instead of depending directly on the
  * Material 3 Expressive primitives.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LavaFabMenu(
     expanded: Boolean,
