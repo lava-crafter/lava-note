@@ -1584,7 +1584,7 @@ class NoteContentRepository internal constructor(
         val entry = quarantine.newEntry(noteId, "legacy-strokes", "branch=$branchId ${damage.message}")
         quarantine.copyFile(entry, fileStore.branchSnapshotFile(noteId, branchId))
         quarantine.copyFile(entry, fileStore.branchOperationFile(noteId, branchId))
-        strokeBranchStore.writeSnapshot(noteId, branchId, strokes)
+        strokeBranchStore.restoreSnapshot(noteId, branchId, strokes)
         return true
     }
 
@@ -1662,7 +1662,7 @@ class NoteContentRepository internal constructor(
                 android.util.Log.e(TAG, "Legacy compaction restore failed; serving the page store noteId=$noteId branchId=$branchId", damage)
                 return true
             }
-            strokeBranchStore.writeSnapshot(noteId, branchId, strokes)
+            strokeBranchStore.restoreSnapshot(noteId, branchId, strokes)
             failedLegacySyncs.remove(key)
             clearDurableMarker(legacyCompaction)
         }

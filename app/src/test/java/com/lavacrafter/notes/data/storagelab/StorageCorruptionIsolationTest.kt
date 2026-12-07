@@ -14,10 +14,14 @@ import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.OperationLog
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageCorruptionException
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
+import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.manager.StrokeManager
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -25,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -84,14 +89,9 @@ class StorageCorruptionIsolationTest {
     private fun add(id: Int, page: PageContentData) =
         BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
 
-    /** A whole record that does not decode and has no zeroed sector after it: corruption, not a torn tail. */
+    /** A whole record, checksum included, that does not decode: corruption, not a torn tail. */
     private fun appendUndecodableRecord(file: File) {
-        FileOutputStream(file, true).use { output ->
-            DataOutputStream(output).apply {
-                writeInt(5)
-                write(byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f))
-            }
-        }
+        OperationLog("garbage", encode = { bytes: ByteArray -> bytes }, decode = { it }).append(file, listOf(ByteArray(5) { 0x7f }))
     }
 
     private fun quarantineEntries(reason: String): List<File> =
@@ -123,6 +123,31 @@ class StorageCorruptionIsolationTest {
         val entry = quarantineEntries("page-store").single()
         assertEquals("not a snapshot", File(entry, "strokes.snapshot").readText())
         assertTrue(lab.observe().openable)
+    }
+
+    /** The rebuild empties the commit log the old generation needs: the new one must be on disk by then. */
+    @Test
+    fun a3_rebuildIsDurableBeforeTheOldCommitsAreDropped() {
+        val (first, second) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first), add(2, second))) }
+        appendUndecodableRecord(shardFile(second.pageId, "strokes.ops"))
+        val injector = CrashInjector(lab.noteDir, plan = null, tmpParent = lab.noteDir)
+        val emptied = mutableListOf<String>()
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.BEFORE && event.file.length() > 0L) {
+                emptied += event.file.name
+            }
+            injector.onEvent(event)
+            assertFalse("a rename is not durable at $event", injector.lostRename)
+        }
+        try {
+            // Refused by the damaged page log, so the store is rebuilt.
+            runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(3, second))) }
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+        assertEquals(listOf("commit.log"), emptied)
+        assertEquals(mapOf(1 to first.pageId, 2 to second.pageId, 3 to second.pageId), lab.observe().strokes)
     }
 
     @Test
@@ -403,19 +428,86 @@ class StorageCorruptionIsolationTest {
         assertFalse(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
     }
 
+    private val tornRecord = byteArrayOf(0, 0, 0, 40, 1, 2, 3)
+
+    private fun tear(log: File) = FileOutputStream(log, true).use { it.write(tornRecord) }
+
+    /** No entry can be made, as on a full disk. */
+    private fun blockQuarantine() = lab.fileStore.quarantineDir(noteId).let { dir ->
+        assertFalse(dir.exists())
+        dir.writeText("")
+    }
+
+    private fun mark(marker: File) {
+        marker.parentFile!!.mkdirs()
+        marker.writeBytes(byteArrayOf(1))
+    }
+
+    /** The new generation is already published, and failing would leave the old one on disk with every retry. */
     @Test
-    fun droppedPageLogTailGoesToQuarantine() {
+    fun aRebuildDoesNotNeedTheDroppedTailOfTheCommitLog() {
         val (first, _) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        val log = shardFile(first.pageId, "strokes.ops")
-        FileOutputStream(log, true).use { it.write(byteArrayOf(0, 0, 0, 40, 1, 2, 3)) }
+        tear(lab.fileStore.branchPageCommitLogFile(noteId, branchId))
+        mark(lab.fileStore.branchPageLegacySyncFile(noteId, branchId))
+        blockQuarantine()
 
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
 
         assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
-        val entry = quarantineEntries("dropped-tail").single()
-        assertTrue(entry.list()!!.toList().toString(), entry.list()!!.any { it.startsWith("strokes.ops.dropped-") })
-        assertTrue(log.parentFile!!.list()!!.none { ".dropped-" in it })
+        assertEquals(1, File(lab.fileStore.branchPageShardsDir(noteId, branchId), first.pageId.toString()).list()!!.size)
+    }
+
+    /** The page store has every acknowledged stroke. */
+    @Test
+    fun restoringTheLegacyStrokesDoesNotNeedTheDroppedTailOfTheirLog() {
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        tear(lab.fileStore.branchOperationFile(noteId, branchId))
+        mark(lab.fileStore.branchLegacyCompactionFile(noteId, branchId))
+        blockQuarantine()
+
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
+
+        val observation = lab.observe()
+        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), observation.strokes)
+        assertEquals(observation.strokes, observation.legacyStrokes)
+    }
+
+    /** Nothing after the committed end of a page log was ever acknowledged. */
+    @Test
+    fun droppedPageLogTailNeedsNoCopy() {
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        tear(shardFile(first.pageId, "strokes.ops"))
+
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
+
+        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
+        assertEquals(emptyList<File>(), quarantineEntries("dropped-tail"))
+    }
+
+    @Test
+    fun droppedTailsOfTheOtherLogsGoToQuarantine() {
+        val logs = listOf(lab.fileStore.branchOperationFile(noteId, branchId), lab.fileStore.branchPageCommitLogFile(noteId, branchId))
+        val (first, _) = twoPages()
+        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        val writes = listOf<suspend (NoteContentRepository) -> Unit>(
+            { it.appendMutations(noteId, listOf(add(2, first))) },
+            { it.compact(noteId, branchId, emptyList()) },
+        )
+        writes.forEach { write ->
+            logs.forEach(::tear)
+            runBlocking { write(lab.newRepository()) }
+
+            assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
+            val entries = quarantineEntries("dropped-tail")
+            val kept = entries.flatMap { it.listFiles()!!.toList() }.filter { ".dropped-" in it.name }
+            assertEquals(logs.map(File::getName).sorted(), kept.map { it.name.substringBefore(".dropped-") }.sorted())
+            kept.forEach { assertArrayEquals(tornRecord, it.readBytes()) }
+            assertTrue(logs.first().parentFile!!.list()!!.none { ".dropped-" in it })
+            entries.forEach { it.deleteRecursively() }
+        }
     }
 
     @Test

@@ -28,6 +28,7 @@ import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.isDeletion
+import com.lavacrafter.notes.data.writesFile
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
@@ -69,6 +70,13 @@ internal enum class CrashKind {
      * never fsynced is undone (the old records come back next to whatever replaced them).
      */
     POWER_LOSS,
+
+    /**
+     * Power cut after a log was emptied: the truncation reached the disk, but a snapshot or manifest
+     * installed before it in the same operation did not, because its directory was not fsynced in
+     * between. The old snapshot is back (or none, if there was none) and the log's records are gone.
+     */
+    LOST_RENAME,
 }
 
 internal data class CrashPlan(val atEvent: Int, val kind: CrashKind, val tornFraction: Double = 0.5)
@@ -79,23 +87,23 @@ internal data class WriteStats(
     private val noteDir: File,
 ) {
     private val completed = events.filter { it.phase == StorageWritePhase.AFTER }
-    val writes: Int get() = completed.count { !it.kind.isDeletion }
+    val writes: Int get() = completed.count { it.kind.writesFile }
     val bytes: Long get() = completed.sumOf { it.bytes }
     val fsyncs: Int get() = completed.sumOf { it.fsyncs }
     val deletes: Int get() = completed.count { it.kind.isDeletion }
     fun count(kind: StorageWriteKind): Int = completed.count { it.kind == kind }
 
     /** Distinct files written, relative to the note directory. */
-    val files: Set<String> get() = completed.filter { !it.kind.isDeletion }
+    val files: Set<String> get() = completed.filter { it.kind.writesFile }
         .mapTo(sortedSetOf()) { relative(it.file) }
 
     /** Writes that landed in [pageId]'s stroke/object/math shard (any generation). */
     fun shardWrites(pageId: Long): Int = completed.count {
-        !it.kind.isDeletion && "/pages/$pageId/" in relative(it.file)
+        it.kind.writesFile && "/pages/$pageId/" in relative(it.file)
     }
 
     fun writesTo(filter: (String) -> Boolean): Int = completed.count {
-        !it.kind.isDeletion && filter(relative(it.file))
+        it.kind.writesFile && filter(relative(it.file))
     }
 
     private fun relative(file: File): String = "/" + file.relativeToOrSelf(noteDir).path.removeSuffix(".new")
@@ -149,6 +157,23 @@ internal class CrashInjector(
     /** Log files with changes that are not yet on stable storage, for the power-loss model. */
     private val durable = mutableMapOf<File, Durable>()
 
+    /**
+     * Snapshots installed in this operation whose directory was not fsynced since, with what the
+     * file held before (null: it did not exist). Those a log truncation followed are [atRisk].
+     */
+    private val installed = mutableMapOf<File, ByteArray?>()
+    private val atRisk = mutableMapOf<File, ByteArray?>()
+
+    /** [CrashKind.LOST_RENAME]: the crash image differs from what process death leaves. */
+    val lostRename: Boolean get() = atRisk.isNotEmpty()
+
+    /** The next operation starts; what the previous one renamed has reached the disk by now. */
+    fun operationStarts() {
+        if (fired) return
+        installed.clear()
+        atRisk.clear()
+    }
+
     override fun onEvent(event: StorageWriteEvent) {
         if (fired) return
         val index = eventCount++
@@ -166,6 +191,7 @@ internal class CrashInjector(
      */
     private fun trackDurability(event: StorageWriteEvent) {
         val file = event.file
+        trackRenames(event)
         when {
             event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.BEFORE ->
                 durable.getOrPut(file) { Durable.Prefix(file.length()) }
@@ -177,6 +203,24 @@ internal class CrashInjector(
                 durable.remove(file)
             event.kind.isDeletion && event.phase == StorageWritePhase.AFTER ->
                 durable.keys.removeAll { it == file || it.startsWith(file) }
+        }
+    }
+
+    private fun trackRenames(event: StorageWriteEvent) {
+        val file = event.file
+        when {
+            event.kind == StorageWriteKind.SNAPSHOT && event.phase == StorageWritePhase.BEFORE && file.name in LOG_BACKED_SNAPSHOTS ->
+                if (file !in installed) installed[file] = if (file.isFile) file.readBytes() else null
+            event.kind == StorageWriteKind.TRUNCATE && event.phase == StorageWritePhase.BEFORE && file.length() > 0L ->
+                installed.forEach { (target, old) -> if (target !in atRisk) atRisk[target] = old }
+            event.kind == StorageWriteKind.DIRECTORY_SYNC && event.phase == StorageWritePhase.AFTER -> {
+                installed.keys.removeAll { it.parentFile == file }
+                atRisk.keys.removeAll { it.parentFile == file }
+            }
+            event.kind.isDeletion && event.phase == StorageWritePhase.AFTER -> {
+                installed.keys.removeAll { it == file || it.startsWith(file) }
+                atRisk.keys.removeAll { it == file || it.startsWith(file) }
+            }
         }
     }
 
@@ -202,6 +246,10 @@ internal class CrashInjector(
                     val staged = inImage(event.staging)
                     RandomAccessFile(staged, "rw").use { it.setLength((event.bytes * plan.tornFraction).toLong()) }
                 }
+            }
+            CrashKind.LOST_RENAME -> atRisk.forEach { (file, old) ->
+                val copy = inImage(file)
+                if (old != null) copy.writeBytes(old) else copy.delete()
             }
             CrashKind.POWER_LOSS -> {
                 // Unsynced appends are lost; a truncated log keeps only what was fsynced after it (nothing).
@@ -231,6 +279,9 @@ internal class CrashInjector(
     }
 
     companion object {
+        /** Snapshots whose contents a log also holds until the log is emptied. */
+        private val LOG_BACKED_SNAPSHOTS = setOf("strokes.snapshot", "manifest.bin", "snapshot.bin")
+
         /**
          * True when this crash kind can produce a state distinct from process death at [event].
          * [unsynced] is [powerLossDiffers] for that event.
@@ -238,6 +289,8 @@ internal class CrashInjector(
         fun appliesTo(kind: CrashKind, event: StorageWriteEvent, unsynced: Boolean): Boolean = when (kind) {
             CrashKind.PROCESS_DEATH -> true
             CrashKind.POWER_LOSS -> unsynced
+            // The matrix drops the crash points where nothing was at risk ([lostRename]).
+            CrashKind.LOST_RENAME -> event.phase == StorageWritePhase.AFTER
             CrashKind.TORN_WRITE ->
                 (event.kind == StorageWriteKind.APPEND && event.phase == StorageWritePhase.AFTER && event.bytes > 1) ||
                     (event.phase == StorageWritePhase.STAGED && event.staging != null)

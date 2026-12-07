@@ -112,8 +112,8 @@ class StrokeBranchStore internal constructor(
         val bytes = operationLog.append(
             operationFile,
             operations,
-            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
-        )
+            droppedTailDirectory = quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
+        ).bytes
         Log.d(
             TAG,
             "appendOperations noteId=$noteId branchId=$branchId count=${operations.size} bytes=$bytes opsBytesAfter=${operationFile.length()}"
@@ -146,6 +146,20 @@ class StrokeBranchStore internal constructor(
     }
 
     fun writeSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
+        val operationFile = branchFiles(noteId, branchId).operationFile
+        val quarantine = quarantine
+        operationLog.keepDroppedTail(
+            operationFile,
+            quarantine?.let { { it.newEntry(noteId, "dropped-tail", "legacy log ${operationFile.path}") } },
+        )
+        restoreSnapshot(noteId, branchId, strokes)
+    }
+
+    /**
+     * As [writeSnapshot], for [strokes] read from the page store, which has every acknowledged one:
+     * nothing in the old log is needed, so it is not read and need not be readable.
+     */
+    fun restoreSnapshot(noteId: Long, branchId: String, strokes: List<StrokeData>) {
         ensureBranchParent(noteId, branchId)
         val files = branchFiles(noteId, branchId)
         writeSnapshotAtomically(
@@ -262,6 +276,8 @@ class StrokeBranchStore internal constructor(
 
     private fun writeSnapshotAtomically(snapshotFile: File, operationFile: File, snapshot: NoteSnapshot) {
         snapshots.write(snapshotFile, NoteSnapshot.serializer(), snapshot)
+        // Without this a power cut could bring the old snapshot back beside an emptied log.
+        if (operationFile.length() > 0L) syncInstalledSnapshots(requireNotNull(snapshotFile.parentFile))
         // Snapshot install precedes log truncation. A CLEAR in the old log is not idempotent
         // over the new snapshot; the caller's recovery marker must outlive a durable truncation.
         operationLog.reset(operationFile, sync = true)

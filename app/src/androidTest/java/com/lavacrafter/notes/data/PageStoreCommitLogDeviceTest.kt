@@ -10,9 +10,7 @@ import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
-import java.io.DataOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.util.Collections
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -130,11 +128,9 @@ class PageStoreCommitLogDeviceTest {
         return File(File(shard, "g$generation"), "strokes.ops")
     }
 
-    private fun appendUndecodableRecord(file: File) = FileOutputStream(file, true).use { output ->
-        DataOutputStream(output).apply {
-            writeInt(5)
-            write(byteArrayOf(0x7f, 0x7f, 0x7f, 0x7f, 0x7f))
-        }
+    /** A whole record, checksum included, that does not decode: corruption, not a torn tail. */
+    private fun appendUndecodableRecord(file: File) {
+        OperationLog("garbage", encode = { bytes: ByteArray -> bytes }, decode = { it }).append(file, listOf(ByteArray(5) { 0x7f }))
     }
 
     /** Page states and the stroke ids of each ready page, read by a fresh repository (a new process). */
@@ -206,19 +202,24 @@ class PageStoreCommitLogDeviceTest {
 
         StorageWriteProbe.observer = StorageWriteObserver { events += it }
         try {
-            repository().appendMutations(noteId, listOf(add(1, first)))
+            val repository = repository()
+            repository.appendMutations(noteId, listOf(add(1, first)))
             val firstAppend = commitAppends().single()
             events.clear()
-            repository().appendMutations(noteId, listOf(add(2, first)))
+            repository.appendMutations(noteId, listOf(add(2, first)))
             val secondAppend = commitAppends().single()
+            events.clear()
+            repository().appendMutations(noteId, listOf(add(3, first)))
+            val newProcessAppend = commitAppends().single()
 
             Log.i(TAG, "fs=${filesystemOfAppFiles()} firstCommitFsyncs=${firstAppend.fsyncs} laterCommitFsyncs=${secondAppend.fsyncs}")
             assertEquals("the log and its directory", 2, firstAppend.fsyncs)
             assertEquals("the log only", 1, secondAppend.fsyncs)
+            assertEquals("what an earlier process may have left unsynced, then the log", 2, newProcessAppend.fsyncs)
         } finally {
             StorageWriteProbe.observer = null
         }
-        assertEquals(mapOf(first.pageId to listOf(1, 2)), open(noteId, first.pageId))
+        assertEquals(mapOf(first.pageId to listOf(1, 2, 3)), open(noteId, first.pageId))
     }
 
     /**

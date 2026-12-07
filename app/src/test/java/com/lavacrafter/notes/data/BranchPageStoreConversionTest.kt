@@ -6,7 +6,9 @@ package com.lavacrafter.notes.data
 import android.content.Context
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import java.io.DataOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.file.Files
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -39,11 +41,6 @@ class BranchPageStoreConversionTest {
     private val branchId = DEFAULT_NOTE_BRANCH_ID
     private val page = PageContentData(pageId = 101L, pageIndex = 0)
     private val snapshots = RecoverableCompressedSnapshotStore(ProtoBuf)
-    private val oldLog = OperationLog(
-        name = "old page op",
-        encode = { record: OldRecord -> ProtoBuf.encodeToByteArray(OldRecord.serializer(), record) },
-        decode = { bytes -> ProtoBuf.decodeFromByteArray(OldRecord.serializer(), bytes) },
-    )
 
     @Before
     fun setUp() {
@@ -61,7 +58,16 @@ class BranchPageStoreConversionTest {
 
     private val transactionsDir get() = fileStore.branchPageTransactionsDir(noteId, branchId)
     private val commitLog get() = fileStore.branchPageCommitLogFile(noteId, branchId)
-    private val pageLog get() = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), "101"), "g1"), "strokes.ops")
+    private val pageLog get() = pageLog(page)
+
+    private fun pageLog(of: PageContentData) =
+        File(File(File(fileStore.branchPageShardsDir(noteId, branchId), of.pageId.toString()), "g1"), "strokes.ops")
+
+    /** As the previous version did: a size before each record, no frame. */
+    private fun appendOldRecord(file: File, bytes: ByteArray) = DataOutputStream(FileOutputStream(file, true)).use {
+        it.writeInt(bytes.size)
+        it.write(bytes)
+    }
 
     /**
      * Writes the branch as the previous version left it: stroke 5 from before nonces (sequence 1,
@@ -69,8 +75,8 @@ class BranchPageStoreConversionTest {
      * manifest (sequence 3, a crash before the manifest write), stroke 9 from an attempt that died
      * staged (sequence 4, which the next batch takes again).
      */
-    private fun writeOldBranch() {
-        store().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+    private fun writeOldBranch(pages: List<PageContentData> = listOf(page)) {
+        store().replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0)
         commitLog.delete()
         transaction(1, 0L, listOf(5), committed = true)
         transaction(2, 22L, listOf(1), committed = true)
@@ -79,11 +85,11 @@ class BranchPageStoreConversionTest {
         rewriteManifest(version = 1, lastApplied = 2, next = 3, index = mapOf(5 to 101L, 1 to 101L))
     }
 
-    private fun transaction(sequence: Long, nonce: Long, strokeIds: List<Int>, committed: Boolean) {
+    private fun transaction(sequence: Long, nonce: Long, strokeIds: List<Int>, committed: Boolean, page: PageContentData = this.page) {
         val records = strokeIds.map { id ->
-            OldRecord(transactionSequence = sequence, clearEpoch = 0L, operation = NoteOperation(OpType.ADD, stroke = strokeData(id)), transactionNonce = nonce)
+            OldRecord(transactionSequence = sequence, clearEpoch = 0L, operation = NoteOperation(OpType.ADD, stroke = strokeData(id, page)), transactionNonce = nonce)
         }
-        oldLog.append(pageLog, records)
+        records.forEach { appendOldRecord(pageLog(page), ProtoBuf.encodeToByteArray(OldRecord.serializer(), it)) }
         snapshots.write(
             File(transactionsDir, "$sequence.bin"),
             OldTransaction.serializer(),
@@ -139,6 +145,36 @@ class BranchPageStoreConversionTest {
         assertTrue(store.compact(noteId, branchId).skipped.isEmpty())
         assertEquals(0L, commitLog.length())
         assertEquals(listOf(1, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+    }
+
+    /** The repair starts the missing log anew: the conversion must also say what of it is committed. */
+    @Test
+    fun `damage to a log the conversion wrote is found`() {
+        writeOldBranch()
+        pageLog.delete()
+        rewriteManifest(version = 1, lastApplied = 0, next = 1, index = emptyMap())
+        store().readManifest(noteId, branchId)
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+
+        pageLog.writeBytes(pageLog.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })
+
+        org.junit.Assert.assertThrows(CorruptOperationLogException::class.java) { store().readPageStrokeData(noteId, branchId, page.pageId) }
+    }
+
+    /** Nothing about the other pages depends on a log the conversion did not write. */
+    @Test
+    fun `a damaged page log fails its page alone`() {
+        val other = PageContentData(pageId = 102L, pageIndex = 1)
+        writeOldBranch(listOf(page, other))
+        transaction(5, 55L, listOf(7), committed = true, page = other)
+        rewriteManifest(version = 1, lastApplied = 5, next = 6, index = mapOf(1 to 101L, 2 to 101L, 3 to 101L, 5 to 101L, 7 to 102L))
+        appendOldRecord(pageLog(other), ByteArray(5) { 0x7f })
+
+        store().readManifest(noteId, branchId)
+
+        assertFalse(transactionsDir.exists())
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        org.junit.Assert.assertThrows(CorruptOperationLogException::class.java) { store().readPageStrokeData(noteId, branchId, other.pageId) }
     }
 
     /** A crash after the commits were appended and before the directory went: converting again adds none. */
@@ -209,7 +245,7 @@ class BranchPageStoreConversionTest {
         assertEquals(listOf(page.pageId), store().readAssetSourcesForScan(noteId, branchId).pages.map { it.pageId })
     }
 
-    private fun strokeData(id: Int) = StrokeData(
+    private fun strokeData(id: Int, page: PageContentData) = StrokeData(
         id = id,
         points = listOf(PointData(id.toFloat(), 1f, 1f, 1L), PointData(id.toFloat() + 2f, 3f, 1f, 2L)),
         color = 0xFF000000.toInt(),
