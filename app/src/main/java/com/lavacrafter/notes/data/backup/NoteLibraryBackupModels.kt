@@ -80,6 +80,8 @@ data class NoteLibraryBackupExportResult(
     val noteCount: Int,
     val taskCount: Int = 0,
     val trashedFolderCount: Int = 0,
+    /** Notes with strokes that could not be saved, so the archive does not have them. */
+    val incompleteNoteCount: Int = 0,
 )
 
 data class NoteLibraryBackupImportResult(

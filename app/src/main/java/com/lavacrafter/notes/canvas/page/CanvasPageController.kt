@@ -17,6 +17,8 @@ internal class CanvasPageController(
     private val contentRepository: DocumentSource,
     private val currentBranchId: () -> String,
     private val persistChanges: (String, suspend () -> Unit) -> Job,
+    /** For changes that need no strokes on disk; [persistChanges] refuses while some are not. */
+    private val persistDespiteUnsavedStrokes: (String, suspend () -> Unit) -> Job,
     private val refreshPreview: suspend (String) -> Unit,
     /**
      * Whether a page session served this pane's last load. Then a page operation applies its result
@@ -101,7 +103,7 @@ internal class CanvasPageController(
     }
 
     fun deletePage(pageId: Long, clearSelectionUi: () -> Unit): Job {
-        return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi, removedPageId = pageId) {
+        return performPageOperationAndReload("deletePage pageId=$pageId", clearSelectionUi, removedPageId = pageId, persist = persistDespiteUnsavedStrokes) {
             contentRepository.deletePage(noteId, currentBranchId(), pageId)
         }
     }
@@ -116,9 +118,10 @@ internal class CanvasPageController(
         }
     }
 
-    fun updatePageDefaults(defaults: NotePageDefaults): Job {
-        return persistChanges("updatePageDefaults noteId=$noteId") {
+    fun updatePageDefaults(defaults: NotePageDefaults, onSaved: () -> Unit): Job {
+        return persistDespiteUnsavedStrokes("updatePageDefaults noteId=$noteId") {
             contentRepository.updatePageDefaults(noteId, defaults)
+            onSaved()
         }
     }
 
@@ -126,10 +129,11 @@ internal class CanvasPageController(
         label: String,
         clearSelectionUi: () -> Unit,
         removedPageId: Long? = null,
+        persist: (String, suspend () -> Unit) -> Job = persistChanges,
         operation: suspend () -> PageOperationResult?,
     ): Job {
-        return persistChanges("$label noteId=$noteId") {
-            val result = operation() ?: return@persistChanges
+        return persist("$label noteId=$noteId") {
+            val result = operation() ?: return@persist
             if (pageSessionActive()) {
                 documentState.applyPageOperation(result.pageContents, removedPageId)
             } else {

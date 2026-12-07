@@ -12,6 +12,7 @@ import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.canvas.input.AndroidxInkCompletionTracker
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -120,15 +121,22 @@ internal class CanvasPersistenceController(
         return job
     }
 
-    fun persistChangesAfterAndroidxInkCompletion(label: String, block: suspend () -> Unit): Job {
+    fun persistChangesAfterAndroidxInkCompletion(label: String, block: suspend () -> Unit): Job =
+        persistAfterAndroidxInkCompletion(label, needsSavedStrokes = true, block)
+
+    /** For a change that is right without the strokes not saved yet: it copies and moves none. */
+    fun persistChangesDespiteUnsavedStrokes(label: String, block: suspend () -> Unit): Job =
+        persistAfterAndroidxInkCompletion(label, needsSavedStrokes = false, block)
+
+    private fun persistAfterAndroidxInkCompletion(label: String, needsSavedStrokes: Boolean, block: suspend () -> Unit): Job {
         return persistenceScope.launch {
             documentMutationMutex.withLock {
                 completionTracker.awaitMutationSafe()
                 flushPendingAppendMutations()
                 persistenceQueue.flush().join()
                 persistChanges(label) {
-                    // A page copied, moved or deleted without strokes the user sees on it would be wrong for good.
-                    contentRepository.retryUnsavedStrokes(noteId)
+                    // A page copied or moved without strokes the user sees on it would be wrong for good.
+                    if (needsSavedStrokes) contentRepository.retryUnsavedStrokes(noteId, currentBranchId())
                     block()
                 }.join()
             }
@@ -203,13 +211,29 @@ internal class CanvasPersistenceController(
         pendingAppendMutations.isNotEmpty() || !persistenceQueue.isIdle() || contentRepository.hasUnsavedStrokes(noteId)
     }
 
-    /** Throws, before the caller changes the branch, when strokes cannot be saved. */
-    suspend fun flushForBranchMutation() {
+    /** Throws, before the caller copies or changes [branchId], when strokes of it cannot be saved. */
+    suspend fun flushForBranchMutation(branchId: String = currentBranchId()) = flushBranch {
+        contentRepository.retryUnsavedStrokes(noteId, branchId)
+        true
+    }
+
+    /** As [flushForBranchMutation], but strokes that cannot be saved hold nobody in a branch: they stay queued. */
+    suspend fun flushForLeavingBranch() = flushBranch {
+        try {
+            contentRepository.retryUnsavedStrokes(noteId, currentBranchId())
+            true
+        } catch (failure: IOException) {
+            android.util.Log.w("CanvasScreen", "leaving a branch with unsaved strokes noteId=$noteId", failure)
+            false
+        }
+    }
+
+    private suspend fun flushBranch(strokesSaved: suspend () -> Boolean) {
         documentMutationMutex.withLock {
             completionTracker.awaitMutationSafe()
             flushPendingAppendMutations()
             persistenceQueue.flush().join()
-            contentRepository.retryUnsavedStrokes(noteId)
+            if (!strokesSaved()) return
             compactInternal()?.join()
             persistenceQueue.flush().join()
         }

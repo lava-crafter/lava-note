@@ -3751,7 +3751,7 @@ internal fun CanvasScreen(
                     CanvasDialogsChrome(canvasController, dialogsUiState)
                 }
                 when {
-                    noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading))
+                    noteLoading -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_note_loading), Modifier.automationTag("canvas-note-loading"))
                     pdfImport.inFlight -> CanvasBlockingStatusOverlay(stringResource(R.string.canvas_pdf_importing))
                 }
             }
@@ -3806,9 +3806,9 @@ internal fun CanvasScreen(
 }
 
 @Composable
-private fun BoxScope.CanvasBlockingStatusOverlay(message: String) {
+private fun BoxScope.CanvasBlockingStatusOverlay(message: String, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .matchParentSize()
             .background(ComposeColor.Black.copy(alpha = 0.18f)),
         contentAlignment = Alignment.Center,

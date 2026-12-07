@@ -125,7 +125,7 @@ internal class PageBackedDocumentSession(
     /** Moves on every possible write to this note; without it each demand re-reads the manifest. */
     private val writeGeneration: (() -> Long)? = null,
     /** Stroke changes of this branch that are not on disk yet; what a demand returns includes them. */
-    private val unsavedStrokes: () -> List<BranchNoteMutation> = { emptyList() },
+    private val readUnsavedStrokes: () -> UnsavedStrokes.Read? = { null },
 ) : DocumentSession {
     private val mutex = Mutex()
     // close() is synchronous and may race a suspending loader holding mutex.
@@ -156,17 +156,23 @@ internal class PageBackedDocumentSession(
         val probe = currentCoroutineContext()[PageDemandProbe]
         probe?.stage("session-locked")
         checkOpen()
-        val unsaved = unsavedStrokes()
+        readUnsavedStrokes().use { unsavedRead ->
+            val materialized = materializeDemandLocked(demand, probe)
+            val unsaved = unsavedRead?.changes().orEmpty()
+            if (unsaved.isEmpty()) materialized
+            else materialized.copy(readyPages = materialized.readyPages.map { it.withUnsaved(unsaved) })
+        }
+    } }
+
+    private suspend fun materializeDemandLocked(demand: DocumentPageDemand, probe: PageDemandProbe?): DocumentMaterialization {
         publishIfOpen { demands[demand.ownerId] = demand }
         demandRevision += 1L
         // Only a write changes the manifest, so navigation keeps the one already read.
         val unwritten = manifestGeneration != null && writeGeneration?.invoke() == manifestGeneration
         val manifest = loadManifestLocked(refresh = !unwritten)
         probe?.stage(if (unwritten) "manifest-cached" else "manifest-loaded")
-        val materialized = materializeLocked(manifest)
-        if (unsaved.isEmpty()) materialized
-        else materialized.copy(readyPages = materialized.readyPages.map { it.withUnsaved(unsaved) })
-    } }
+        return materializeLocked(manifest)
+    }
 
     override suspend fun removeDemand(ownerId: String): DocumentMaterialization = whileOpen { mutex.withLock {
         checkOpen()

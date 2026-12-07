@@ -96,11 +96,13 @@ class UnsavedStrokesTest {
         val unsaved = unsaved(retryMillis = 60_000)
         failingBranches = setOf("damaged")
         assertNotSaved { unsaved.save(1, remove(1, "damaged")) }
-        assertNotSaved { unsaved.save(1, remove(2, "main")) }
-        assertNotSaved { unsaved.retry(1) }
+        unsaved.save(1, remove(2, "main"))
         assertEquals(listOf(2), written)
-        assertEquals(remove(1, "damaged"), unsaved.of(1, "damaged"))
-        assertTrue(unsaved.of(1, "main").isEmpty())
+        assertNotSaved { unsaved.retry(1) }
+        unsaved.retry(1, "main")
+        assertEquals(remove(1, "damaged"), unsaved.startRead(1, "damaged").use { it.changes() })
+        assertTrue(unsaved.startRead(1, "main").use { it.changes() }.isEmpty())
+        assertEquals(setOf(1L), unsaved.failingNotes.value)
     }
 
     @Test
@@ -144,6 +146,66 @@ class UnsavedStrokesTest {
     }
 
     @Test
+    fun savedLaterAtOnceThoughAnEarlierFailureLeftALongDelay() = runBlocking {
+        val unsaved = unsaved(retryMillis = 60_000)
+        failingBranches = setOf("main")
+        assertNotSaved { unsaved.save(1, remove(1)) }
+        failingBranches = emptySet()
+        unsaved.retry(1)
+
+        unsaved.saveLater(1, remove(2))
+
+        withTimeout(10_000) { while (unsaved.hasUnsaved(1)) kotlinx.coroutines.delay(5) }
+        assertEquals(listOf(1, 2), written)
+    }
+
+    @Test
+    fun aNewFailureAfterAManualRetryIsRetriedSoon() = runBlocking {
+        val unsaved = UnsavedStrokes(scope, { _, _ -> true }, firstRetryMillis = 300, lastRetryMillis = 60_000) { _, _ ->
+            attempts++
+            if (failingBranches.isNotEmpty()) throw IOException("no space")
+        }
+        failingBranches = setOf("main")
+        assertNotSaved { unsaved.save(1, remove(1)) }
+        // Past a few retries the timer waits for seconds.
+        withTimeout(20_000) { while (attempts < 5) kotlinx.coroutines.delay(5) }
+        failingBranches = emptySet()
+        unsaved.retry(1)
+        failingBranches = setOf("main")
+        assertNotSaved { unsaved.save(1, remove(2)) }
+        failingBranches = emptySet()
+        withTimeout(2_000) { unsaved.failingNotes.first { it.isEmpty() } }
+        Unit
+    }
+
+    @Test
+    fun aReadDoesNotBringBackAStrokeErasedMeanwhile() = runBlocking {
+        val unsaved = unsaved(retryMillis = 60_000)
+        val stroke = StorageLab.stroke(1, pageId = 7, pageIndex = 0)
+        failingBranches = setOf("main")
+        val add = listOf(BranchNoteMutation("main", OpType.ADD, stroke = stroke))
+        assertNotSaved { unsaved.save(1, add) }
+        unsaved.startRead(1, "main").use { read ->
+            failingBranches = emptySet()
+            unsaved.retry(1)
+            unsaved.save(1, remove(1))
+            assertFalse(unsaved.hasUnsaved(1))
+            // The disk was read after both were saved, or between them.
+            assertTrue(emptyList<com.lavacrafter.notes.manager.Stroke>().withUnsaved(read.changes()).isEmpty())
+            assertTrue(listOf(stroke).withUnsaved(read.changes()).isEmpty())
+        }
+        assertTrue(unsaved.startRead(1, "main").use { it.changes() }.isEmpty())
+    }
+
+    @Test
+    fun strokesOfADeletedPageAreNotPartOfTheBranch() {
+        val strokes = listOf(7L, 8L).map { StorageLab.stroke(it.toInt(), pageId = it, pageIndex = 0) }
+        val unsaved = strokes.map { BranchNoteMutation("main", OpType.ADD, stroke = it) }
+        val shown = emptyList<com.lavacrafter.notes.manager.Stroke>().withUnsaved(unsaved, listOf(PageContentData(pageId = 8, pageIndex = 0)))
+        assertEquals(listOf(8), shown.map { it.id })
+    }
+
+    @Test
     fun aPageShowsItsUnsavedStrokes() {
         val kept = StorageLab.stroke(1, pageId = 7, pageIndex = 0)
         val erased = StorageLab.stroke(2, pageId = 7, pageIndex = 0)
@@ -163,16 +225,23 @@ class UnsavedStrokesTest {
     @Test
     fun aDemandKeepsStrokesThatAreSavedWhileItReads() = runBlocking {
         val stroke = StorageLab.stroke(1, pageId = 7, pageIndex = 0)
-        var pending = listOf(BranchNoteMutation("main", OpType.ADD, stroke = stroke))
+        val unsaved = UnsavedStrokes(scope, { _, _ -> true }, firstRetryMillis = 60_000) { _, _ ->
+            if (failingBranches.isNotEmpty()) throw IOException("no space")
+        }
+        failingBranches = setOf("main")
+        assertNotSaved { unsaved.save(1, listOf(BranchNoteMutation("main", OpType.ADD, stroke = stroke))) }
         val session = PageBackedDocumentSession(
             noteId = 1,
             branchId = "main",
             manifestLoader = { NoteManifest(1, "main", 1, listOf(PageContentData(pageId = 7, pageIndex = 0)), emptyList(), 0) },
             pageLoader = { _, pageId ->
                 // Read before the retry wrote the stroke; saved by the time the demand returns.
-                DocumentPageSnapshot(pageIndex = 0, pageId = pageId).also { pending = emptyList() }
+                DocumentPageSnapshot(pageIndex = 0, pageId = pageId).also {
+                    failingBranches = emptySet()
+                    unsaved.retry(1)
+                }
             },
-            unsavedStrokes = { pending },
+            readUnsavedStrokes = { unsaved.startRead(1, "main") },
         )
         val shown = session.updateDemand(DocumentPageDemand("pane", setOf(7L)))
         assertEquals(listOf(stroke), shown.readyPages.single().strokes)

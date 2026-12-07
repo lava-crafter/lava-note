@@ -32,7 +32,8 @@ class BackupViewModel(
         }
         runBackupOperation("Export") {
             val result = backupService.exportTo(uri)
-            "Exported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)."
+            "Exported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)." +
+                if (result.incompleteNoteCount == 0) "" else " INCOMPLETE: strokes of ${result.incompleteNoteCount} notes are not saved yet and not in this backup."
         }
     }
 

@@ -288,7 +288,15 @@ internal fun WorkspacePaneHost(
                         onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
                         onDocumentInteractionStart = {
                             workspaceViewModel.focusPane(paneId)
-                            scope.launch { contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId) }
+                            scope.launch {
+                                try {
+                                    contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId)
+                                } catch (failure: Exception) {
+                                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                                    // Uncaught it would end the process, and with it any strokes not saved yet.
+                                    Log.e("WorkspacePaneHost", "active branch not saved noteId=$noteId", failure)
+                                }
+                            }
                         },
                         initialReadingViewports = viewState.readingViewports,
                         readingModeActive = readingTabId == tabId,

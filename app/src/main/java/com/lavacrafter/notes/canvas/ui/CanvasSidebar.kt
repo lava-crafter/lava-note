@@ -27,6 +27,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
 
@@ -101,6 +102,7 @@ internal fun CanvasSidebar(
                         selected = mode,
                         onSelectionChange = onModeChange,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        optionModifier = { Modifier.automationTag("canvas-sidebar-action-show-${it.name.lowercase()}") },
                     )
                 }
             }

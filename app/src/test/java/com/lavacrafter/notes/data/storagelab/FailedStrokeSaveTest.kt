@@ -121,4 +121,76 @@ class FailedStrokeSaveTest {
         assertFalse(lab.fileStore.noteDir(lab.noteId).exists())
         assertFalse(repository.hasUnsavedStrokes(lab.noteId))
     }
+
+    private fun failSaving(branchId: String = lab.branchId) {
+        val dir = lab.fileStore.branchDir(lab.noteId, branchId).canonicalFile
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.APPEND && event.file.canonicalFile.startsWith(dir)) throw IOException("no space")
+        }
+    }
+
+    private fun saveAndFail(mutations: List<BranchNoteMutation>) = runBlocking {
+        failSaving(mutations.first().branchId)
+        try {
+            repository.saveStrokes(lab.noteId, mutations)
+            fail("the save must fail")
+        } catch (_: UnsavedStrokesException) {
+        }
+    }
+
+    @Test
+    fun aNoteIsNotCopiedWithoutItsUnsavedStrokes() = runBlocking {
+        val copyId = lab.noteId - 1
+        saveAndFail(listOf(add(3)))
+        assertFalse(repository.trySaveStrokes(lab.noteId))
+        try {
+            repository.copyNoteFiles(lab.noteId, copyId)
+            fail("the copy must fail")
+        } catch (_: UnsavedStrokesException) {
+        }
+        assertFalse(lab.fileStore.noteDir(copyId).exists())
+
+        StorageWriteProbe.observer = null
+        try {
+            repository.copyNoteFiles(lab.noteId, copyId)
+            assertEquals(
+                listOf(1, 2, 3),
+                BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf).readPageStrokeData(copyId, lab.branchId, pageId).map { it.id },
+            )
+            assertTrue(repository.trySaveStrokes(lab.noteId))
+        } finally {
+            lab.fileStore.deleteNoteFiles(copyId)
+        }
+    }
+
+    @Test
+    fun aDeletedBranchTakesItsUnsavedStrokesAlong() = runBlocking {
+        val other = repository.createEmptyNoteBranch(lab.noteId, "other").branchId
+        saveAndFail(listOf(BranchNoteMutation(other, OpType.ADD, stroke = StorageLab.stroke(9, 0, 0))))
+        // The other branch is not held up.
+        repository.saveStrokes(lab.noteId, listOf(add(3)))
+        assertEquals(listOf(1, 2, 3), storedIds())
+
+        repository.deleteNoteBranch(lab.noteId, other)
+
+        assertFalse(repository.hasUnsavedStrokes(lab.noteId))
+        assertTrue(repository.notesWithUnsavedStrokes.value.isEmpty())
+        StorageWriteProbe.observer = null
+        repository.retryUnsavedStrokes(lab.noteId)
+        assertFalse(lab.fileStore.branchDir(lab.noteId, other).exists())
+    }
+
+    @Test
+    fun aDeletedPageTakesItsUnsavedStrokesAlong() = runBlocking {
+        val second = repository.addStandardPage(lab.noteId, lab.branchId)!!.affectedPageId
+        saveAndFail(listOf(add(3), BranchNoteMutation(lab.branchId, OpType.ADD, stroke = StorageLab.stroke(4, second, 1))))
+        StorageWriteProbe.observer = null
+
+        repository.deletePage(lab.noteId, lab.branchId, pageId)
+        repository.retryUnsavedStrokes(lab.noteId)
+
+        pageId = second
+        assertEquals(listOf(4), storedIds())
+        lab.assertPageStoreMatchesLegacy()
+    }
 }

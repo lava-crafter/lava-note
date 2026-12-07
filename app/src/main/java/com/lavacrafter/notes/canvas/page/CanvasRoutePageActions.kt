@@ -103,8 +103,7 @@ internal class CanvasRoutePageActions(
 
     fun updatePageDefaults(defaults: NotePageDefaults) {
         runPageOperation {
-            onPageDefaultsChanged(defaults)
-            pageController.updatePageDefaults(defaults)
+            pageController.updatePageDefaults(defaults, onSaved = { onPageDefaultsChanged(defaults) })
         }
     }
 

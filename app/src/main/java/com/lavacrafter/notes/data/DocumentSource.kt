@@ -67,8 +67,11 @@ interface StrokeMutationStore {
     /** True while strokes passed to [saveStrokes] are not on disk. */
     fun hasUnsavedStrokes(noteId: Long): Boolean = false
 
-    /** Tries now to write what [saveStrokes] could not; throws when some of it still is not saved. */
-    suspend fun retryUnsavedStrokes(noteId: Long) = Unit
+    /**
+     * Tries now to write what [saveStrokes] could not, for one branch or, without [branchId], for the whole
+     * note; throws when some of that still is not saved.
+     */
+    suspend fun retryUnsavedStrokes(noteId: Long, branchId: String? = null) = Unit
 
     suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) = appendAdd(noteId, stroke)
 

@@ -10,12 +10,8 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -24,7 +20,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.LavaNoteApplication
-import com.lavacrafter.notes.R
 import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.DocumentPageDemand
@@ -76,9 +71,9 @@ class MainActivityFailedStrokeSaveE2eTest {
         writeWhileSavingFails("FAILED-STROKE-SAVE-E2E-01")
         screenshot("notice")
 
-        composeRule.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionToggleSidebar).performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodesWithText(text(R.string.canvas_sidebar_pages)).let { tabs ->
+        composeRule.onAllNodesWithTag("canvas-sidebar-action-show-pages").let { tabs ->
             if (tabs.fetchSemanticsNodes().isNotEmpty()) tabs[0].performClick()
         }
         val pages = fixture.pageIds(noteId)
@@ -180,9 +175,7 @@ class MainActivityFailedStrokeSaveE2eTest {
 
     private fun duplicatePage(pageId: Long) {
         scrollTo(pageId)
-        composeRule.onNode(
-            hasContentDescription(text(R.string.canvas_page_actions)) and hasAnyAncestor(hasTestTag("page-thumbnail:$pageId")),
-        ).performClick()
+        composeRule.onNodeWithTag("page-thumbnail-actions:$pageId").performClick()
         composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithTag("lava-menu-item:duplicate").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("lava-menu-item:duplicate").performClick()
     }
@@ -204,7 +197,7 @@ class MainActivityFailedStrokeSaveE2eTest {
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
+                composeRule.onAllNodesWithTag("canvas-note-loading").fetchSemanticsNodes().isEmpty()
         }
     }
 
@@ -247,8 +240,6 @@ class MainActivityFailedStrokeSaveE2eTest {
             .outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
     }
-
-    private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)
 
     private companion object {
         const val NOTICE = "unsaved-strokes-notice"

@@ -638,7 +638,13 @@ class CanvasPersistenceControllerTest {
         assertFalse(ran)
         assertEquals(1, notSaved.size)
         assertTrue(runCatching { controller.flushForBranchMutation() }.exceptionOrNull() is java.io.IOException)
+        // Leaving the branch, and changes that copy and move no strokes, go ahead.
+        controller.flushForLeavingBranch()
         assertTrue(repository.compactCalls.isEmpty())
+        var deleted = false
+        controller.persistChangesDespiteUnsavedStrokes("delete page") { deleted = true }.join()
+        assertTrue(deleted)
+        assertEquals(1, notSaved.size)
 
         repository.unsaved = false
         controller.persistChangesAfterAndroidxInkCompletion("page") { ran = true }.join()
@@ -722,7 +728,7 @@ class CanvasPersistenceControllerTest {
 
         override fun hasUnsavedStrokes(noteId: Long): Boolean = unsaved
 
-        override suspend fun retryUnsavedStrokes(noteId: Long) {
+        override suspend fun retryUnsavedStrokes(noteId: Long, branchId: String?) {
             if (unsaved) throw java.io.IOException("not saved")
         }
 
