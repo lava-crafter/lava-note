@@ -322,10 +322,12 @@ internal class BranchPageStore(
         // Already applied: only the commit proof is needed, not the index updates.
         if (missing.isNotEmpty()) {
             val commits = missing.map { PageStoreCommit(sequence = it.sequence, nonce = it.nonce, resultingClearEpoch = it.resultingClearEpoch) }
-            // The repair may have started a log, and nothing else says what of it is committed.
+            // The repair may have started a log, and nothing else says what of it is committed. The
+            // logs it did not start have no frames; a damaged one of those must fail only its page.
             val logs = committed.flatMap { it.records.map(RoutedPageOperation::pageId) }.distinct().mapNotNull { pageId ->
-                operationFile(noteId, branchId, manifest.storageGeneration, pageId).takeIf(File::isFile)?.let(operationLog::read)
-                    ?.takeIf { it.run != 0L }?.let { CommittedLog(pageId, it.run, it.validEnd) }
+                operationFile(noteId, branchId, manifest.storageGeneration, pageId)
+                    .takeIf { it.isFile && operationLog.startsWithFrame(it) }
+                    ?.let(operationLog::read)?.let { CommittedLog(pageId, it.run, it.validEnd) }
             }
             appendCommits(noteId, branchId, commits.dropLast(1) + commits.last().copy(logs = logs))
         }

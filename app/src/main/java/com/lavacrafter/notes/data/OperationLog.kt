@@ -448,6 +448,9 @@ internal class OperationLog<T>(
             null
         }
 
+    /** False for an empty log and for one of the older format. */
+    fun startsWithFrame(file: File): Boolean = runOfFirstFrame(file) != 0L
+
     /** Zero when the log does not start with a frame. */
     private fun runOfFirstFrame(file: File): Long = RandomAccessFile(file, "r").use { raf ->
         if (raf.length() < FRAME_HEADER_BYTES) return 0L
