@@ -136,7 +136,7 @@
     <string name="canvas_insert_page_after">在此页后插入页面</string>
     <string name="canvas_duplicate">复制</string>
     <string name="canvas_page_label">第 %1$d 页</string>
-    <string name="canvas_new_page_defaults_description">只有之后新建的标准页面会使用这些值。现有页面不会改变。</string>
+    <string name="canvas_new_page_defaults_description">只有之后新建的标准页面会使用这些值。新页面的尺寸和它前一页相同，这里的尺寸只用于新建的第一页。现有页面不会改变。</string>
     <string name="canvas_size">尺寸</string>
     <string name="canvas_selected_option">✓ %1$s</string>
     <string name="canvas_custom">自定义</string>

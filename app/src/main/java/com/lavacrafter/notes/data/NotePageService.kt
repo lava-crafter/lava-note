@@ -41,11 +41,16 @@ internal class NotePageService(
         val pages = branchPageContentStore.loadPageContents(noteId, branchId)
         val defaults = sharedContentStore.readPageDefaults(noteId)
         val index = (insertAtPageIndex ?: pages.size).coerceIn(0, pages.size)
+        // The note is as wide as its widest page, and narrower pages are centred in that width, so a
+        // page wider than its neighbours (a default page after PDF pages) lets scrolling drift
+        // sideways. A new page therefore takes the size of the page before it; only a first page
+        // uses the default size.
+        val pageSize = pages.getOrNull(index - 1)?.pageSize ?: defaults.defaultPageSize
         val now = System.currentTimeMillis()
         val page = PageContentData(
             pageId = pageMetadataStore.allocatePageIds(noteId, 1).single(),
             pageKind = NotePageKind.STANDARD,
-            pageSize = defaults.defaultPageSize.copy(),
+            pageSize = pageSize.copy(),
             background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
             createdAt = now,
             updatedAt = now,

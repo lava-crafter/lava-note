@@ -136,7 +136,7 @@
     <string name="canvas_insert_page_after">Insert page after</string>
     <string name="canvas_duplicate">Duplicate</string>
     <string name="canvas_page_label">Page %1$d</string>
-    <string name="canvas_new_page_defaults_description">Only future standard pages use these values. Existing pages are unchanged.</string>
+    <string name="canvas_new_page_defaults_description">Only future standard pages use these values. A new page takes the size of the page before it; this size is only for a new first page. Existing pages are unchanged.</string>
     <string name="canvas_size">Size</string>
     <string name="canvas_selected_option">✓ %1$s</string>
     <string name="canvas_custom">Custom</string>

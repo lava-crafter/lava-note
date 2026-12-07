@@ -149,6 +149,10 @@ backup reports the notes it has incompletely. `appendMutations` is the plain wri
 `NotePageService`, `MathWorkspaceService`, and `StrokeMutationService` own page,
 math-workspace, and stroke-mutation behavior behind focused `DocumentSource`
 interfaces. The repository remains the IO/locking/preview facade.
+A new standard page takes the size of the page before it, so pages added after PDF
+pages match them: the document is as wide as its widest page. Only a page inserted
+first, or the page of an empty note, uses the note's default page size. Its
+background always comes from the note's page defaults.
 
 `NotePreviewGenerator` owns preview bounds, bitmap rendering, and `preview.png`
 writing. `NoteContentRepository` only decides when a document mutation should
