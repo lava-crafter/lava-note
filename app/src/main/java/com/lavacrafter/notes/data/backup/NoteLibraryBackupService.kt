@@ -121,6 +121,7 @@ class NoteLibraryBackupService(
             )
         }
 
+        var incompleteNoteCount = 0
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zipOutputStream ->
             zipOutputStream.putNextEntry(ZipEntry(NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY))
             zipOutputStream.write(ProtoBuf.encodeToByteArray(NoteLibraryBackupManifest.serializer(), manifest))
@@ -129,6 +130,8 @@ class NoteLibraryBackupService(
             // Each note is captured under its lock, then packed without holding it. Notes are
             // independent, so one at a time keeps the scratch space to a single note.
             manifest.notes.forEach { note ->
+                // Still archived: when the disk fails, a backup elsewhere matters most.
+                if (!noteFiles.trySaveStrokes(note.id)) incompleteNoteCount += 1
                 noteFiles.readFrozenNoteFiles(note.id) { frozen ->
                     addFrozenNoteToZip(
                         zipOutputStream = zipOutputStream,
@@ -144,6 +147,7 @@ class NoteLibraryBackupService(
             noteCount = manifest.notes.size,
             taskCount = requireNotNull(manifest.taskLibrary).tasks.size,
             trashedFolderCount = manifest.folders.count { it.deletedAt != null },
+            incompleteNoteCount = incompleteNoteCount,
         )
     }
 

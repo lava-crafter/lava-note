@@ -123,6 +123,19 @@ class NoteLibraryBackupServiceTest {
         assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
     }
 
+    @Test
+    fun aBackupReportsNotesWithUnsavedStrokes() = runBlocking {
+        val files = NoteContentFileStore(context, sourceNotesRoot)
+        val ids = List(2) { sourceDatabase.noteDao().insertNote(NoteEntity(title = "Note $it", folderId = null)) }
+        val guarded = com.lavacrafter.notes.data.NoteFileSnapshots.unguarded(files)
+        val noteFiles = object : com.lavacrafter.notes.data.NoteFileSnapshots by guarded {
+            override suspend fun trySaveStrokes(noteId: Long) = noteId != ids.first()
+        }
+        val result = NoteLibraryBackupService(context, sourceDatabase, files, noteFiles = noteFiles).exportTo(ByteArrayOutputStream())
+        assertEquals(2, result.noteCount)
+        assertEquals(1, result.incompleteNoteCount)
+    }
+
     /** A math source left only as its recovery copy (a process death mid-write) is still backed up. */
     @Test
     fun aMathSourceLeftOnlyAsItsRecoveryCopyIsBackedUp() = runBlocking {

@@ -27,6 +27,10 @@
     <string name="lava_menu_submenu_collapsed">Collapsed</string>
     <string name="canvas_pull_to_add_page">Pull up to add a page</string>
     <string name="canvas_release_to_add_page">Release to add a page</string>
+    <string name="unsaved_strokes_notice">Some strokes are not saved yet. Check the free storage space and keep the app open.</string>
+    <string name="unsaved_strokes_retry">Retry now</string>
+    <string name="canvas_change_not_saved">The last change could not be saved.</string>
+    <string name="canvas_change_waits_for_strokes">Not done: some strokes are not saved yet.</string>
     <string name="canvas_page_unreadable">This page could not be read. Writing on it is disabled; the damaged files were kept in the note\'s quarantine folder.</string>
     <string name="trash_restore_to">Restore to…</string>
     <string name="trash_delete_folder_title">Delete folder permanently?</string>

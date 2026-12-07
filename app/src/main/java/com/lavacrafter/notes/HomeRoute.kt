@@ -121,6 +121,7 @@ fun HomeRoute(
     val cleanupFailureMessage = stringResource(R.string.home_cleanup_committed_failure)
     val retryCleanupLabel = stringResource(R.string.home_retry_cleanup)
     val operationFailureMessage = stringResource(R.string.home_operation_failed)
+    val unsavedStrokesMessage = stringResource(R.string.canvas_change_waits_for_strokes)
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
         viewModel.operationErrors.collect { failure ->
@@ -133,6 +134,8 @@ fun HomeRoute(
                 if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
                     viewModel.retryCleanup(failure.failuresByNoteId.keys.toList())
                 }
+            } else if (failure is com.lavacrafter.notes.data.UnsavedStrokesException) {
+                snackbarHostState.showSnackbar(unsavedStrokesMessage)
             } else snackbarHostState.showSnackbar(failure.message ?: operationFailureMessage)
         }
     }

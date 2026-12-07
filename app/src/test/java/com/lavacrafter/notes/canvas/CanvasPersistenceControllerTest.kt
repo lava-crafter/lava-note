@@ -501,8 +501,7 @@ class CanvasPersistenceControllerTest {
         controller.retire().join()
         assertEquals(1, failures)
         assertFalse(controller.hasUnflushedChanges())
-        // Existing production recovery policy remains logging/returning, but tests
-        // and Profile can no longer mistake the normal Job completion for success.
+        // The store keeps and retries the strokes; the job only logs, so tests count failures here.
     }
 
     @Test
@@ -606,6 +605,53 @@ class CanvasPersistenceControllerTest {
         assertEquals(2, failures)
     }
 
+    @Test
+    fun strokesOfACancelledScopeAreHandedOver() {
+        val repository = RecordingDocumentSource()
+        val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+        val release = CompletableDeferred<Unit>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(), scope = scope)
+        controller.persistChanges("earlier") { release.await() }
+        controller.persistStrokesRemoved("main", listOf(1))
+        controller.flush()
+        controller.persistStrokesRemoved("main", listOf(2))
+
+        scope.cancel()
+        controller.retire()
+
+        // Cancelling may still let the queued batch run; whichever way, neither is lost.
+        val saved = repository.appendMutationCalls + repository.savedLater
+        assertEquals(listOf(listOf(1), listOf(2)), saved.map { it.single().targetIds })
+        assertTrue(repository.savedLater.isNotEmpty())
+    }
+
+    @Test
+    fun pageAndBranchChangesWaitForUnsavedStrokes() = runBlocking {
+        val repository = RecordingDocumentSource().apply { unsaved = true }
+        val notSaved = mutableListOf<Throwable>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(), onChangeNotSaved = notSaved::add)
+        controller.setPendingOperationCount(1)
+        var ran = false
+        assertTrue(controller.hasUnflushedChanges())
+
+        controller.persistChangesAfterAndroidxInkCompletion("page") { ran = true }.join()
+        assertFalse(ran)
+        assertEquals(1, notSaved.size)
+        assertTrue(runCatching { controller.flushForBranchMutation() }.exceptionOrNull() is java.io.IOException)
+        // Leaving the branch, and changes that copy and move no strokes, go ahead.
+        controller.flushForLeavingBranch()
+        assertTrue(repository.compactCalls.isEmpty())
+        var deleted = false
+        controller.persistChangesDespiteUnsavedStrokes("delete page") { deleted = true }.join()
+        assertTrue(deleted)
+        assertEquals(1, notSaved.size)
+
+        repository.unsaved = false
+        controller.persistChangesAfterAndroidxInkCompletion("page") { ran = true }.join()
+        assertTrue(ran)
+        assertEquals(1, notSaved.size)
+    }
+
     private fun controller(
         contentRepository: DocumentSource,
         callbackDispatcher: FakePersistenceCallbackDispatcher,
@@ -614,10 +660,12 @@ class CanvasPersistenceControllerTest {
         onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit = {},
         snapshotCurrentStrokes: () -> List<Stroke> = { emptyList() },
         onPersistenceFailure: () -> Unit = {},
+        onChangeNotSaved: (Throwable) -> Unit = {},
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined + Job()),
     ): CanvasPersistenceController {
         return CanvasPersistenceController(
             noteId = 1L,
-            persistenceScope = CoroutineScope(Dispatchers.Unconfined + Job()),
+            persistenceScope = scope,
             contentRepository = contentRepository,
             onPreviewPathUpdated = onPreviewPathUpdated,
             currentBranchId = currentBranchId,
@@ -627,6 +675,7 @@ class CanvasPersistenceControllerTest {
             callbackDispatcher = callbackDispatcher,
             clock = callbackDispatcher::currentTimeMillis,
             onPersistenceFailure = onPersistenceFailure,
+            onChangeNotSaved = onChangeNotSaved,
         )
     }
 
@@ -645,6 +694,8 @@ class CanvasPersistenceControllerTest {
         val compactCalls = mutableListOf<Pair<String, List<Stroke>>>()
         val refreshPreviewCalls = mutableListOf<String>()
         val events = mutableListOf<String>()
+        val savedLater = mutableListOf<List<BranchNoteMutation>>()
+        var unsaved = false
         var previewResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         var compactResult: NotePreviewGenerationResult = NotePreviewGenerationResult.Empty
         var compactStartedBarrier: CompletableDeferred<Unit>? = null
@@ -669,6 +720,16 @@ class CanvasPersistenceControllerTest {
             appendFailure?.let { throw it }
             appendMutationCalls += mutations
             events += "append:${mutations.size}"
+        }
+
+        override fun saveStrokesLater(noteId: Long, mutations: List<BranchNoteMutation>) {
+            savedLater += mutations
+        }
+
+        override fun hasUnsavedStrokes(noteId: Long): Boolean = unsaved
+
+        override suspend fun retryUnsavedStrokes(noteId: Long, branchId: String?) {
+            if (unsaved) throw java.io.IOException("not saved")
         }
 
         override suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>) = Unit

@@ -139,6 +139,13 @@ Ownership rules:
 should be added to a focused store or service rather than directly expanding the
 repository.
 
+Canvas strokes are saved through `saveStrokes`. A batch that cannot be written (no space, an
+I/O error) stays in `UnsavedStrokes`, owned by the repository, and is retried in order per branch
+until it is on disk or the process ends. Meanwhile loads and page demands include those strokes,
+and the app shows a notice. Operations that would copy or move them (page and branch copies, page moves, imports,
+copying the note) are refused; deleting a page or branch drops its unsaved strokes, and a library
+backup reports the notes it has incompletely. `appendMutations` is the plain write without any of this.
+
 `NotePageService`, `MathWorkspaceService`, and `StrokeMutationService` own page,
 math-workspace, and stroke-mutation behavior behind focused `DocumentSource`
 interfaces. The repository remains the IO/locking/preview facade.

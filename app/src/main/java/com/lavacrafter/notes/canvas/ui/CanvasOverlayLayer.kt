@@ -1116,6 +1116,7 @@ private fun PageThumbnailItem(
                 LavaIconButton(
                     onClick = { menuExpanded = true },
                     enabled = !pageActionInFlight && !isDragged,
+                    modifier = Modifier.automationTag("page-thumbnail-actions:${spec.pageId}"),
                     contentDescription = stringResource(R.string.canvas_page_actions),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {

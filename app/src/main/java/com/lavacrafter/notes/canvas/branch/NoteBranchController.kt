@@ -66,7 +66,7 @@ internal class NoteBranchController(
             if (branchId == documentState.activeNoteBranchId) {
                 return@withLock null
             }
-            persistenceController.flushForBranchMutation()
+            persistenceController.flushForLeavingBranch()
             loadAndApply(branchId)
         }
     }
@@ -91,7 +91,7 @@ internal class NoteBranchController(
 
     suspend fun duplicate(branchId: String, name: String): NoteBranchSwitchResult {
         return switchMutex.withLock {
-            persistenceController.flushForBranchMutation()
+            persistenceController.flushForBranchMutation(branchId)
             val created = contentRepository.duplicateNoteBranch(noteId, branchId, name)
             loadAndApply(created.branchId)
         }
@@ -104,7 +104,8 @@ internal class NoteBranchController(
                 return@withLock null
             }
             val deletingActive = branchId == documentState.activeNoteBranchId
-            persistenceController.flushForBranchMutation()
+            // Its own unsaved strokes go with it.
+            persistenceController.flushForLeavingBranch()
             val updatedBranches = contentRepository.deleteNoteBranch(noteId, branchId)
             if (updatedBranches.size == currentBranches.size) {
                 return@withLock null

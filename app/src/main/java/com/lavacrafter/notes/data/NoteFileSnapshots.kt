@@ -24,6 +24,7 @@ interface NoteFileSnapshots {
      * Copies [sourceNoteId]'s files into [targetNoteId]'s directory. The copy owns all its files
      * except the immutable PDF and image assets, which may be hard links where the platform allows
      * them. `quarantine/` is not copied: it records the source note's damage, not content of the copy.
+     * Throws when strokes of the source cannot be saved: the copy would lack them for good.
      */
     suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long)
 
@@ -33,6 +34,9 @@ interface NoteFileSnapshots {
      * capture is released when [read] returns.
      */
     suspend fun <T> readFrozenNoteFiles(noteId: Long, read: suspend (FrozenNoteFiles) -> T): T?
+
+    /** Tries to write strokes that are only in memory. False when some still are: a capture would not have them. */
+    suspend fun trySaveStrokes(noteId: Long): Boolean = true
 
     companion object {
         /**

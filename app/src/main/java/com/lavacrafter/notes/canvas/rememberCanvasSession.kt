@@ -6,7 +6,13 @@ package com.lavacrafter.notes.canvas
 import android.widget.OverScroller
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.res.stringResource
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.UnsavedStrokesException
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import com.lavacrafter.notes.NotePdfExporter
 import com.lavacrafter.notes.SelectionController
@@ -63,6 +69,7 @@ internal fun rememberCanvasSession(
     historyCanvasViewProvider: () -> com.lavacrafter.notes.HistoryCanvasView?,
     completionTracker: AndroidxInkCompletionTracker,
     onPreviewPathUpdated: (NotePreviewGenerationResult) -> Unit,
+    onChangeNotSaved: (Throwable) -> Unit,
     scope: CoroutineScope,
     persistenceScope: CoroutineScope,
     historyRuntimeId: Any,
@@ -162,18 +169,30 @@ internal fun rememberCanvasSession(
             currentActiveStrokeId = { canvasUiState.inProgressStrokeId },
             snapshotCurrentStrokes = documentState::snapshotCurrentStrokes,
             completionTracker = completionTracker,
+            onChangeNotSaved = onChangeNotSaved,
         )
     }
     DisposableEffect(persistenceController) {
         onDispose { persistenceController.retire() }
     }
 
+    val waitsForStrokesMessage by rememberUpdatedState(stringResource(R.string.canvas_change_waits_for_strokes))
+    val flushForImport: suspend () -> Unit = remember(persistenceController) {
+        {
+            try {
+                persistenceController.flushForBranchMutation()
+            } catch (failure: UnsavedStrokesException) {
+                // The imports show the message of what they catch.
+                throw IOException(waitsForStrokesMessage, failure)
+            }
+        }
+    }
     val pdfImportController = remember(noteId, contentRepository, persistenceController, scope) {
         CanvasPdfImportController(
             noteId = noteId,
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
-            flushPersistence = { persistenceController.flushForBranchMutation() },
+            flushPersistence = flushForImport,
             refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
             scope = scope,
         )
@@ -239,6 +258,7 @@ internal fun rememberCanvasSession(
             contentRepository = contentRepository,
             currentBranchId = { documentState.activeNoteBranchId },
             persistChanges = persistenceController::persistChangesAfterAndroidxInkCompletion,
+            persistDespiteUnsavedStrokes = persistenceController::persistChangesDespiteUnsavedStrokes,
             refreshPreview = persistenceController::refreshPreviewForCurrentBranch,
             pageSessionActive = { loadController.pageSessionServedLastLoad },
         )
@@ -272,7 +292,7 @@ internal fun rememberCanvasSession(
             historyCanvasViewProvider = historyCanvasViewProvider,
             historyRedrawScheduler = historyRedrawScheduler,
             currentBranchIdProvider = { documentState.activeNoteBranchId },
-            flushPersistence = { persistenceController.flushForBranchMutation() },
+            flushPersistence = flushForImport,
             scope = scope,
         )
     }

@@ -54,6 +54,25 @@ interface StrokeMutationStore {
         }
     }
 
+    /**
+     * Saves strokes the user has made. Unlike [appendMutations], a store that can keeps them after a failed
+     * write and tries again by itself: the exception says they are not saved yet, and the caller must
+     * not pass them again.
+     */
+    suspend fun saveStrokes(noteId: Long, mutations: List<BranchNoteMutation>) = appendMutations(noteId, mutations)
+
+    /** [saveStrokes] for a caller that is being torn down and cannot wait. */
+    fun saveStrokesLater(noteId: Long, mutations: List<BranchNoteMutation>) = Unit
+
+    /** True while strokes passed to [saveStrokes] are not on disk. */
+    fun hasUnsavedStrokes(noteId: Long): Boolean = false
+
+    /**
+     * Tries now to write what [saveStrokes] could not, for one branch or, without [branchId], for the whole
+     * note; throws when some of that still is not saved.
+     */
+    suspend fun retryUnsavedStrokes(noteId: Long, branchId: String? = null) = Unit
+
     suspend fun appendAdd(noteId: Long, branchId: String, stroke: Stroke) = appendAdd(noteId, stroke)
 
     suspend fun appendRemoveMany(noteId: Long, targetIds: List<Int>)

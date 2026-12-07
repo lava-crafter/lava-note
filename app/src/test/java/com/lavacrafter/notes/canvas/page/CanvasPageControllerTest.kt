@@ -50,12 +50,15 @@ class CanvasPageControllerTest {
     private val calls = mutableListOf<String>()
     private var nextResult: PageOperationResult? = null
     private val documentState = CanvasDocumentState()
+    private var strokesUnsaved = false
+    private var notSaved = 0
 
     /** Records calls; page operations return [nextResult], loadNote the original note. */
     private val source = Proxy.newProxyInstance(DocumentSource::class.java.classLoader, arrayOf(DocumentSource::class.java)) { _, method, _ ->
         calls += method.name
         when (method.name) {
             "addStandardPage", "movePage", "deletePage", "copyPage" -> nextResult
+            "updatePageDefaults" -> Unit
             "loadNote" -> NoteLoadResult(strokes = emptyList(), pageContents = pages, pendingOperationCount = 0)
             // The note counter after a copy took image IDs 7 and 8.
             "imageObjectIdFloor" -> 9L
@@ -88,10 +91,31 @@ class CanvasPageControllerTest {
             viewportController = viewport,
             contentRepository = source,
             currentBranchId = { "main" },
-            persistChanges = { _, block -> runBlocking { block() }; Job().apply { complete() } },
+            persistChanges = { _, block ->
+                if (strokesUnsaved) notSaved++ else runBlocking { block() }
+                Job().apply { complete() }
+            },
+            persistDespiteUnsavedStrokes = { _, block -> runBlocking { block() }; Job().apply { complete() } },
             refreshPreview = {},
             pageSessionActive = { pageSessionActive },
         )
+    }
+
+    @Test
+    fun unsavedStrokesHoldUpOnlyWhatCopiesOrMovesThem() {
+        strokesUnsaved = true
+        nextResult = PageOperationResult(pages.drop(1), 1L)
+        val controller = controller(pageSessionActive = true)
+        controller.copyPage(1L) {}
+        controller.movePage(1L, 2) {}
+        assertEquals(2, notSaved)
+        assertEquals(emptyList<String>(), calls)
+
+        controller.deletePage(1L) {}
+        var defaultsShown = false
+        controller.updatePageDefaults(com.lavacrafter.notes.data.NotePageDefaults()) { defaultsShown = true }
+        assertEquals(listOf("deletePage", "updatePageDefaults"), calls)
+        assertEquals(true, defaultsShown)
     }
 
     /** Every page loaded with one stroke (id = page), one image (10 x page) and one widget (100 x page). */
