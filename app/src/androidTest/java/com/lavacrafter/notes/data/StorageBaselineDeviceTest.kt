@@ -337,9 +337,12 @@ class StorageBaselineDeviceTest {
         allPageIds: List<Long>,
         probePage: PageContentData,
         repeats: Int = 1,
+        /** Runs before each round and is not measured. */
+        prepare: suspend (Int) -> Unit = {},
         operation: suspend (Int) -> Unit,
     ) {
         repeat(repeats) { round ->
+            prepare(round)
             val probeThreads = ProbeThreads()
             val recorder = Recorder(probeWriting, probeThreads)
             val lockRecorder = LockRecorder(probeWriting, probeThreads)
@@ -375,9 +378,9 @@ class StorageBaselineDeviceTest {
                 NoteLockProbe.observer = null
             }
             val done = recorder.events.toList().filter { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
-            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
+            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && it.kind.writesFile }
             val untouched = done.count { e ->
-                allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
+                e.kind.writesFile && allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
             }
             emit(
                 "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
@@ -475,11 +478,13 @@ class StorageBaselineDeviceTest {
         for (pageCount in listOf(10, 40)) {
             val (noteId, pages) = inkNote(pageCount)
             val ids = pages.map { it.pageId }
-            repeat(COMPACTION_ROUNDS) { round ->
-                pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 501 + index * 1000 + round * 5, count = 5) }
-                measure("compact-all-pages", noteId, pageCount, emptySet(), ids, pages.first()) {
-                    repository.compact(noteId, branch, emptyList())
-                }
+            measure(
+                "compact-all-pages", noteId, pageCount, ids.toSet(), ids, pages.first(), repeats = COMPACTION_ROUNDS,
+                prepare = { round ->
+                    pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 501 + index * 1000 + round * 5, count = 5) }
+                },
+            ) {
+                repository.compact(noteId, branch, emptyList())
             }
         }
     }
