@@ -13,7 +13,6 @@ import androidx.annotation.VisibleForTesting
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -42,6 +41,7 @@ internal class ImageImportService(
     private val branchPageContentStore: BranchPageContentStore,
     /** (noteId, floor): one new image ID, see [PageMetadataStore.allocateImageObjectIds]. */
     private val allocateImageObjectId: (Long, Long) -> Long,
+    private val quarantine: NoteQuarantine = NoteQuarantine(fileStore),
 ) {
     private val applicationContext = context.applicationContext
 
@@ -78,7 +78,8 @@ internal class ImageImportService(
     }
 
     /**
-     * Publishes [staged] and adds its placement to [branchId]. The caller holds the note lock and
+     * Publishes [staged] as `images/<sha256>.<extension>`, or reuses that file when the note already
+     * has it, and adds its placement to [branchId]. The caller holds the note lock and
      * has ensured the branch registry. Nothing here suspends: the caller runs it after writing the
      * pending-sync marker, and a cancellation in between would leave that marker set. Null, with
      * the asset discarded by the caller's [StagedImage.close], when the target page is gone:
@@ -105,7 +106,7 @@ internal class ImageImportService(
         val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
         val nextId = allocateImageObjectId(noteId, (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L)
         val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
-        val targetFileName = imageAssetsDir.uniqueFileName("image_${UUID.randomUUID()}.${staged.extension}")
+        val targetFileName = staged.asset.assetName(staged.extension)
         val target = File(imageAssetsDir, targetFileName)
         val targetSize = sharedContentStore.fitImageSize(
             intrinsicWidth = staged.intrinsicWidth,
@@ -140,20 +141,21 @@ internal class ImageImportService(
         )
         try {
             // Inside the try: publish can fail after its rename (the directory fsync), and the
-            // published file is then the one to delete; StagedImage.close keeps a published file.
-            staged.asset.publish(target)
+            // file it created is then the one to delete; StagedImage.close only deletes the staging file.
+            staged.asset.publish(target) { quarantine.keepReplacedAsset(noteId, it) }
             imageBranchStore.writeImageObjects(
                 noteId,
                 branchId,
                 (existingObjects + centeredImageObject).normalizedImageObjects(),
             )
         } catch (error: Throwable) {
-            if (staged.asset.published != null) {
+            // A file that was there before stays: other placements use it.
+            staged.asset.created?.let { created ->
                 // The snapshot write can fail after its own rename; only then is the asset referenced.
                 val referenced = runCatching {
                     imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
                 }.getOrDefault(true)
-                if (!referenced) target.delete()
+                if (!referenced) created.delete()
             }
             throw error
         }

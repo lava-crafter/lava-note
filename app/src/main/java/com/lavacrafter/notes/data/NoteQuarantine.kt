@@ -83,6 +83,22 @@ internal class NoteQuarantine(
         syncDirectory(entry)
     }
 
+    /**
+     * Keeps a copy of a content-named [asset] whose bytes are wrong, before an import replaces it.
+     * Unlike other entries only an attempt: the import holds the right bytes, so a damaged file that
+     * cannot be copied (unreadable, no space) must not stop it. A partial copy is removed.
+     */
+    fun keepReplacedAsset(noteId: Long, asset: File) {
+        var entry: File? = null
+        try {
+            entry = newEntry(noteId, "asset", "replaced ${asset.path} length=${asset.length()}")
+            copyFile(entry, asset)
+        } catch (failure: IOException) {
+            Log.w(TAG, "cannot keep damaged asset noteId=$noteId ${asset.path}", failure)
+            entry?.deleteRecursively()
+        }
+    }
+
     fun writeBytes(entry: File, name: String, bytes: ByteArray) {
         FileOutputStream(File(entry, name.sanitize())).use { output ->
             output.write(bytes)

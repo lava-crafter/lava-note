@@ -36,6 +36,8 @@ class NoteContentRepository internal constructor(
     pdfSourceInspector: PdfSourceInspector?,
     /** The page store's largest commit record; host tests lower it to reach the rebuild a larger one takes. */
     maxPageCommitBytes: Int = OperationLog.MAX_RECORD_BYTES,
+    /** The app's record of each note's active branch; null uses the one in `branches.bin`. */
+    localActiveBranches: LocalActiveBranches? = null,
     /** Null draws previews with the real painter; host tests pass their own. */
     previewGeneratorFactory: ((NoteContentFileStore) -> NotePreviewGenerator)? = null,
 ) : DocumentSource, NoteFileSnapshots {
@@ -55,7 +57,7 @@ class NoteContentRepository internal constructor(
 
     private val proto = ProtoBuf
     private val fileStore = NoteContentFileStore(context)
-    private val branchStore = NoteBranchStore(fileStore, proto)
+    private val branchStore = NoteBranchStore(fileStore, proto, localActiveBranches)
     private val quarantine = NoteQuarantine(fileStore)
     private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto, quarantine)
     private val imageBranchStore = ImageBranchStore(fileStore, proto)
@@ -127,6 +129,7 @@ class NoteContentRepository internal constructor(
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
         allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
+        quarantine = quarantine,
     )
     private val pdfImportService = PdfImportService(
         context = context,
@@ -134,6 +137,7 @@ class NoteContentRepository internal constructor(
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
         sourceInspector = pdfSourceInspector ?: PdfiumSourceInspector(context),
+        quarantine = quarantine,
     )
     private val notePageService = NotePageService(
         branchStore = branchStore,

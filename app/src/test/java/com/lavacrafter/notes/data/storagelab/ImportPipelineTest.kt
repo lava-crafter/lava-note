@@ -18,6 +18,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -106,6 +107,9 @@ class ImportPipelineTest {
     }
 
     private fun pdfBytes(pages: Int) = "pages=$pages".toByteArray()
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun pngBytes(): ByteArray = File(requireNotNull(lab.imageSource().path)).readBytes()
 
@@ -330,7 +334,7 @@ class ImportPipelineTest {
     }
 
     @Test
-    fun twoImportsOfTheSamePdfAtOnceGetDistinctFiles() {
+    fun twoPdfsOfTheSameNameImportedAtOnceGetDistinctFiles() {
         val repository = lab.newRepository()
         val first = Gate()
         val second = Gate()
@@ -345,7 +349,7 @@ class ImportPipelineTest {
             one.await() to two.await()
         }
         assertNotEquals(requireNotNull(a).sourcePath, requireNotNull(b).sourcePath)
-        assertEquals(listOf("same-1.pdf", "same.pdf"), assetFiles("pdf"))
+        assertEquals(listOf(1, 2).map { "${sha256(pdfBytes(it))}.pdf" }.sorted(), assetFiles("pdf"))
         assertEquals(state.pages.size + 3, lab.observe().pages.size)
         lab.assertPageStoreMatchesLegacy()
     }
@@ -390,7 +394,7 @@ class ImportPipelineTest {
             }
             requireNotNull(import.await())
         }
-        assertEquals(listOf("live.pdf"), assetFiles("pdf"))
+        assertEquals(listOf("${sha256(pdfBytes(1))}.pdf"), assetFiles("pdf"))
     }
 
     /** A backup or a note copy taken while an import stages neither fails nor carries the staging file. */

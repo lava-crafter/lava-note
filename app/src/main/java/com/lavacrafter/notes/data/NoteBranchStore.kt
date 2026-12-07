@@ -15,10 +15,18 @@ import java.io.IOException
 import java.util.LinkedHashMap
 import java.util.UUID
 
+/**
+ * The branch registry, `branches.bin`. Which branch is active is a property of the device: every
+ * list this returns takes it from [localActiveBranches] when that names an existing branch. The
+ * registry's own `activeBranchId` is still written, as the default for a note without a local entry
+ * (a restored backup, a copied note) and for older versions.
+ */
 @OptIn(ExperimentalSerializationApi::class)
 class NoteBranchStore(
     private val fileStore: NoteContentFileStore,
     private val proto: ProtoBuf,
+    /** Null: the registry's active branch is the only one. */
+    private val localActiveBranches: LocalActiveBranches? = null,
 ) {
     private companion object {
         const val TAG = "NoteBranchStore"
@@ -32,13 +40,13 @@ class NoteBranchStore(
 
     suspend fun ensureBranches(noteId: Long): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            ensureBranchesLocked(noteId)
+            withLocalActiveBranch(noteId, ensureBranchesLocked(noteId))
         }
     }
 
     suspend fun activeBranchId(noteId: Long): String = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            ensureBranchesLocked(noteId).firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
+            withLocalActiveBranch(noteId, ensureBranchesLocked(noteId)).firstOrNull { it.isActive }?.branchId ?: DEFAULT_NOTE_BRANCH_ID
         }
     }
 
@@ -46,9 +54,11 @@ class NoteBranchStore(
         mutexFor(noteId).withLock {
             val existingBranches = ensureBranchesLocked(noteId)
             if (existingBranches.none { it.branchId == branchId }) {
-                return@withLock existingBranches
+                return@withLock withLocalActiveBranch(noteId, existingBranches)
             }
+            // Panes call this on every interaction start: neither file is written when it already agrees.
             if (existingBranches.firstOrNull { it.isActive }?.branchId == branchId) {
+                localActiveBranches?.set(noteId, branchId)
                 return@withLock existingBranches
             }
             val now = System.currentTimeMillis()
@@ -66,6 +76,7 @@ class NoteBranchStore(
                 branchesFile = fileStore.branchesFile(noteId),
                 snapshot = NoteBranchSnapshot(activeBranchId = branchId, branches = updatedBranches),
             )
+            localActiveBranches?.set(noteId, branchId)
             updatedBranches
         }
     }
@@ -87,7 +98,7 @@ class NoteBranchStore(
             val existingBranches = ensureBranchesLocked(noteId)
             val updatedBranches = renameNoteBranches(existingBranches, branchId, displayName, System.currentTimeMillis())
             if (updatedBranches == existingBranches) {
-                return@withLock existingBranches
+                return@withLock withLocalActiveBranch(noteId, existingBranches)
             }
             writeNoteBranchSnapshotAtomically(
                 branchesFile = fileStore.branchesFile(noteId),
@@ -96,13 +107,14 @@ class NoteBranchStore(
                     branches = updatedBranches,
                 ),
             )
-            updatedBranches
+            withLocalActiveBranch(noteId, updatedBranches)
         }
     }
 
     suspend fun deleteBranch(noteId: Long, branchId: String): NoteBranchDeleteResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            val existingBranches = ensureBranchesLocked(noteId)
+            // The local active branch decides whether the deleted one was active.
+            val existingBranches = withLocalActiveBranch(noteId, ensureBranchesLocked(noteId))
             val deleteResult = deleteNoteBranches(existingBranches, branchId, System.currentTimeMillis())
             if (deleteResult.deletedBranchId == null) {
                 return@withLock deleteResult
@@ -114,6 +126,7 @@ class NoteBranchStore(
                     branches = deleteResult.branches,
                 ),
             )
+            localActiveBranches?.set(noteId, deleteResult.activeBranchId)
             deleteResult
         }
     }
@@ -134,7 +147,7 @@ class NoteBranchStore(
         return created
     }
 
-    private fun commitCreatedBranchLocked(noteId: Long, created: NoteBranchMeta): NoteBranchMeta {
+    private suspend fun commitCreatedBranchLocked(noteId: Long, created: NoteBranchMeta): NoteBranchMeta {
         val existingBranches = ensureBranchesLocked(noteId)
         val now = System.currentTimeMillis()
         val updatedBranches = normalizeNoteBranches(
@@ -145,6 +158,7 @@ class NoteBranchStore(
             branchesFile = fileStore.branchesFile(noteId),
             snapshot = NoteBranchSnapshot(activeBranchId = created.branchId, branches = updatedBranches),
         )
+        localActiveBranches?.set(noteId, created.branchId)
         return updatedBranches.first { it.branchId == created.branchId }
     }
 
@@ -153,7 +167,7 @@ class NoteBranchStore(
      * would write: no registry, one that needs normalizing, a missing branch directory, or one it
      * cannot read (then [ensureBranches] reports it).
      */
-    fun readBranchesWithoutWrite(noteId: Long): List<NoteBranchMeta>? {
+    suspend fun readBranchesWithoutWrite(noteId: Long): List<NoteBranchMeta>? {
         if (!fileStore.branchesFile(noteId).exists()) return null
         val loaded = try {
             readNoteBranchSnapshot(noteId)
@@ -163,7 +177,14 @@ class NoteBranchStore(
         val normalized = normalizeNoteBranches(loaded.branches, System.currentTimeMillis(), loaded.activeBranchId)
         if (loaded.branches != normalized) return null
         if (normalized.any { !fileStore.branchDir(noteId, it.branchId).isDirectory }) return null
-        return normalized
+        return withLocalActiveBranch(noteId, normalized)
+    }
+
+    /** Applied to what the registry holds, after normalizing, so it never causes a registry write. */
+    private suspend fun withLocalActiveBranch(noteId: Long, branches: List<NoteBranchMeta>): List<NoteBranchMeta> {
+        val local = localActiveBranches?.get(noteId) ?: return branches
+        if (branches.none { it.branchId == local }) return branches
+        return branches.map { it.copy(isActive = it.branchId == local) }
     }
 
     private fun ensureBranchesLocked(noteId: Long): List<NoteBranchMeta> {

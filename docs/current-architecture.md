@@ -169,17 +169,18 @@ selection waits for workspace content persistence before returning to Canvas.
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory
 cleanup. `NoteBranchStore` remains responsible only for the `branches.bin`
-registry.
+registry, and reports as active the branch `LocalActiveBranches` records for the
+note on this device.
 
 `ImageImportService` validates image sources, copies immutable assets into the
-note, computes fitted placement size, allocates an object ID across branches,
+note under content-hash names (reusing one the note already has), computes fitted placement size, allocates an object ID across branches,
 and writes the branch-local image placement. The repository retains locking and
 IO dispatch around the import.
 
 `PdfImportService` copies immutable PDF assets, delegates page inspection to a
 `PdfSourceInspector`, allocates stable page IDs, and commits branch-local PDF
-page metadata. The copied asset is retained only after the page-list visibility
-commit succeeds.
+page metadata. A newly copied asset is retained only after the page-list
+visibility commit succeeds; a reused one always stays.
 
 ## Rendering
 

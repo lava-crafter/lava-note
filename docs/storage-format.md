@@ -143,10 +143,42 @@ Rules:
 - Once `manifest.bin` has been atomically published, it is the page-demand read authority. The
   legacy aggregate files remain compatibility mirrors for operations that still require aggregate
   branch semantics.
-- `pdf/` holds imported PDF assets.
-- `images/` is a shared asset pool for imported images.
+- `pdf/` holds imported PDF assets, `images/` imported images; see
+  [Imported assets](#imported-assets).
+- `branches.bin` holds the branch list and a default active branch; the one in use is recorded on
+  the device, see [Active branch](#active-branch).
 - strokes, page ordering, image placement, and note-page math embeds are branch-local.
 - page defaults and math workspace source data are note-owned and shared across branches.
+
+## Imported assets
+
+An import writes its asset to `import-<uuid>.tmp` in `pdf/` or `images/` without the note lock,
+computing the SHA-256 of the stored bytes on the way. Under the lock it becomes
+`pdf/<sha256>.pdf` or `images/<sha256>.<extension>` (lower-case hex). Pages and image placements
+refer to it by that path.
+
+- If the note already has a file of that name with the same bytes (length and SHA-256 are checked),
+  the import uses it and deletes its staging file. The directory is fsynced either way. Notes do not
+  share assets with each other.
+- If the existing file has other bytes it is damaged: it is copied to `quarantine/` if possible, then
+  replaced.
+- An import that fails deletes only a file it created itself under a free name. A file that was
+  already there may be in use by other pages or branches.
+
+Assets imported by older versions keep their names (`pdf/<source name>.pdf`,
+`images/image_<uuid>.<extension>`). Nothing depends on the form of a name, so older versions read
+the new ones too. Asset garbage collection goes by the references of every branch.
+
+## Active branch
+
+`no_backup/active_branches.bin` (gzip/protobuf, all notes in one file) maps a note's UUID to the
+branch the note is on, on this device. It is not part of a backup or a note copy, and a note's entry
+is removed when the note is permanently deleted.
+
+A note with no entry, or with an entry naming a branch that no longer exists, uses `activeBranchId` in
+its `branches.bin`. Switching, creating and deleting branches write both, so older versions, restored
+backups and copied notes open on that branch. If the device file cannot be written it is deleted, so
+that an old entry never overrides a newer `branches.bin`.
 
 ## Page content payload
 
