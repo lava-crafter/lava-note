@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.data
 
+import android.util.AtomicFile
 import android.util.Log
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
@@ -26,8 +27,9 @@ internal data class LocalActiveBranchSnapshot(
  * and note copies. A note without an entry uses the `activeBranchId` in its `branches.bin`.
  *
  * Losing an entry only changes which branch a note opens on, so a file that cannot be read counts as
- * empty and a failed write is logged; the value still holds until the process ends. One instance per
- * [file], because it keeps the entries in memory. Does file I/O on the calling thread.
+ * empty. A failed write is logged and deletes the file, whose old entries would override the newer
+ * registries after a restart; the values still hold until the process ends. One instance per [file],
+ * because it keeps the entries in memory. Does file I/O on the calling thread.
  */
 @OptIn(ExperimentalSerializationApi::class)
 class LocalActiveBranches(
@@ -55,10 +57,14 @@ class LocalActiveBranches(
     }
 
     /** Drops a permanently deleted note's entry: a backup restored later can bring the same UUID back. */
-    override suspend fun invalidate(target: ObjectIdentity) {
-        if (target.kind != ObjectKinds.NOTE) return
-        uuids.values.remove(target.id)
-        synchronized(lock) { if (target.id in loaded()) save(loaded() - target.id) }
+    override suspend fun invalidate(target: ObjectIdentity) = invalidateAll(listOf(target))
+
+    /** At most one write, however many [targets]. */
+    override suspend fun invalidateAll(targets: List<ObjectIdentity>) {
+        val removed = targets.filter { it.kind == ObjectKinds.NOTE }.mapTo(HashSet()) { it.id }
+        if (removed.isEmpty()) return
+        uuids.values.removeAll(removed)
+        synchronized(lock) { if (loaded().keys.any { it in removed }) save(loaded() - removed) }
     }
 
     /** A note's UUID never changes, so each is looked up once. */
@@ -87,6 +93,7 @@ class LocalActiveBranches(
             unsaved = false
         } catch (failure: IOException) {
             Log.w(TAG, "Cannot write ${file.name}", failure)
+            AtomicFile(file).delete()
         }
     }
 

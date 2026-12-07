@@ -76,9 +76,13 @@ interface ReverseReferenceQuery {
 /** Permanent deletion invalidates identities; it never guesses a replacement by name or ID. */
 interface TargetLifecycle {
     suspend fun invalidate(target: ObjectIdentity)
+
+    /** For stores that can handle many targets more cheaply than one by one. */
+    suspend fun invalidateAll(targets: List<ObjectIdentity>) { targets.forEach { invalidate(it) } }
 }
 
 /** Relation stores register adapters here; callers never need to know source kinds or table layouts. */
 class TargetLifecycles(private val stores: List<TargetLifecycle>) : TargetLifecycle {
     override suspend fun invalidate(target: ObjectIdentity) { stores.forEach { it.invalidate(target) } }
+    override suspend fun invalidateAll(targets: List<ObjectIdentity>) { stores.forEach { it.invalidateAll(targets) } }
 }

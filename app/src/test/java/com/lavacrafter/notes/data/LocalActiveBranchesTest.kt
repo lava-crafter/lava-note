@@ -12,6 +12,7 @@ import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
 import com.lavacrafter.notes.references.TargetLifecycles
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -182,11 +183,61 @@ class LocalActiveBranchesTest {
         assertActive(other)
     }
 
+    /** A record that could not be updated must not override the registry, which was, after a restart. */
     @Test
-    fun permanentlyDeletingANoteClearsItsRecord() = runBlocking {
-        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(object : androidx.room.RoomDatabase.Callback() {
+    fun aFailedWriteLeavesNoStaleRecord() = runBlocking {
+        val other = create("Other")
+        StorageWriteProbe.observer = StorageWriteObserver { if (it.file == file) throw IOException("injected") }
+        try {
+            store.setActiveBranch(noteId, main)
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+        assertActive(main)
+        restart()
+        assertActive(main)
+        store.setActiveBranch(noteId, other)
+        restart()
+        assertEquals(other, local.get(noteId))
+    }
+
+    @Test
+    fun permanentlyDeletingAFolderWritesTheFileOnce() = runBlocking {
+        val db = database()
+        try {
+            val dao = db.noteDao()
+            val records = LocalActiveBranches(file, dao::getNoteUuid)
+            val library = LibraryRepository(
+                dao, fileStore, AppPreferences(context), db, TargetLifecycles(listOf(TaskTargetLifecycle(db), records)),
+            )
+            val folderId = dao.insertFolder(FolderEntity(name = "Gone", deletedAt = 1L))
+            val ids = List(3) { dao.insertNote(NoteEntity(title = "Note $it", folderId = folderId, deletedAt = 1L)) }
+            val keptId = dao.insertNote(NoteEntity(title = "Kept", folderId = null))
+            (ids + keptId).forEach { records.set(it, "b") }
+            var writes = 0
+            StorageWriteProbe.observer = StorageWriteObserver {
+                if (it.file == file && it.phase == StorageWritePhase.AFTER) writes++
+            }
+            try {
+                library.permanentlyDeleteFolderSubtree(folderId)
+            } finally {
+                StorageWriteProbe.observer = null
+            }
+            assertEquals(1, writes)
+            assertEquals(listOf(null, null, null, "b"), (ids + keptId).map { records.get(it) })
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun database(): AppDatabase =
+        Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(object : androidx.room.RoomDatabase.Callback() {
             override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { TaskSchema.initialize(db) }
         }).allowMainThreadQueries().build()
+
+    @Test
+    fun permanentlyDeletingANoteClearsItsRecord() = runBlocking {
+        val db = database()
         try {
             val dao = db.noteDao()
             val records = LocalActiveBranches(file, dao::getNoteUuid)

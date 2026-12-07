@@ -272,7 +272,7 @@ class LibraryRepository(
             val notes = folderIds.chunked(SQL_VARIABLE_BATCH).flatMap { noteDao.getNotesInFolders(it) }
             require(expiredBefore != null || notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
             if (!notes.all { expired(it.deletedAt) }) return@withTransaction none
-            notes.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, it.uuid)) }
+            targetLifecycle.invalidateAll(notes.map { ObjectIdentity(ObjectKinds.NOTE, it.uuid) })
             subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.uuid)) }
             notes.forEach { database.workspaceDao().deleteNoteLastSession(it.id) }
             notes.map { it.id }.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteNotesByIds(it) }
