@@ -5,6 +5,8 @@ package com.lavacrafter.notes.math
 
 import android.graphics.RectF
 import com.lavacrafter.notes.data.MathSnapshot
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.data.READABLE_MATH_SNAPSHOT_VERSIONS
 import com.lavacrafter.notes.data.requiredMathWidgetFileVersion
 import com.lavacrafter.notes.data.toMathWidget
@@ -97,5 +99,32 @@ class MathPagePlacementTest {
         assertEquals(110f, untied.bounds.left)
         assertEquals(7, requiredMathWidgetFileVersion(listOf(untied)))
         assertNull(untied.toMathWidget().pagePlacement)
+    }
+
+    /**
+     * Older math is tied to its page in the layout it was drawn in: page 1 centered on the wider
+     * page 2, an 18 px gap. Math already tied to a page, and math whose page is gone, stay as they are.
+     */
+    @Test
+    fun olderMathIsPlacedOnItsPageInTheLayoutItWasDrawnIn() {
+        val pages = listOf(
+            PageContentData(pageId = 7L, pageIndex = 0, pageSize = PageSizeData(794f, 1123f)),
+            PageContentData(pageId = 8L, pageIndex = 1, pageSize = PageSizeData(1123f, 794f)),
+        )
+        val tied = embedOnPage(RectF(10f, 20f, 110f, 70f))
+        val shift = (1123f - 794f) / 2f
+        val older = tied.copy(id = 2L, bounds = RectF(shift + 10f, 20f, shift + 110f, 70f), pagePlacement = null)
+        val onSecond = older.copy(id = 3L, notePageId = 8L, pageIndex = notePageIndexToStoredMathPageIndex(1),
+            bounds = RectF(10f, 1123f + 18f + 5f, 110f, 1123f + 18f + 55f))
+        val pageGone = older.copy(id = 4L, notePageId = 99L)
+
+        assertNull("nothing to place", mathPlacedOnPagesIfSavedInDocumentCoordinates(listOf(tied, pageGone), pages, 18f))
+        val placed = requireNotNull(mathPlacedOnPagesIfSavedInDocumentCoordinates(listOf(tied, older, onSecond, pageGone), pages, 18f))
+
+        assertSame(tied, placed[0])
+        assertEquals(RectF(10f, 20f, 110f, 70f), placed[1].boundsOnPageOrNull())
+        assertEquals(older.bounds, placed[1].bounds)
+        assertEquals(RectF(10f, 5f, 110f, 55f), placed[2].boundsOnPageOrNull())
+        assertSame(pageGone, placed[3])
     }
 }

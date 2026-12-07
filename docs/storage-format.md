@@ -221,9 +221,10 @@ Math widgets on note pages (embeds and widgets drawn on a page) are written with
 relative to their page's top-left corner, as ink and image placements are, and the file
 (`note_math_embeds.bin`, and a page's `math.bin`) is labelled version **13** (`boundsOnPage`, the
 last widget field). Versions up to 12 held these bounds in document coordinates, which depend on the
-page gap and on how narrower pages are centered; those are still read, kept where they are shown
-and written again relative to their page. A version 12 app refuses a version 13 file instead of
-drawing page bounds as document coordinates. Math workspace widgets keep their own coordinates.
+page gap and on how narrower pages are centered; those are still read. When the canvas opens a
+branch, all of that branch's math in document coordinates is written again relative to its page, in
+the layout the pages have then, before a page operation can move them. A version 12 app refuses a
+version 13 file instead of drawing page bounds as document coordinates. Math workspace widgets keep their own coordinates.
 
 The page-demand format adds:
 

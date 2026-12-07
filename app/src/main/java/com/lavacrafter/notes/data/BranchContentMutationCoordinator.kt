@@ -153,7 +153,10 @@ internal class BranchContentMutationCoordinator(
         if (orphanMath.isNotEmpty()) {
             quarantine.writeBytes(
                 entry, "math.bin",
-                proto.encodeToByteArray(MathSnapshot.serializer(), MathSnapshot(widgets = orphanMath.map(MathWidget::toSnapshot))),
+                proto.encodeToByteArray(
+                    MathSnapshot.serializer(),
+                    orphanMath.map(MathWidget::toSnapshot).let { data -> MathSnapshot(version = requiredMathWidgetFileVersion(data), widgets = data) },
+                ),
             )
         }
     }

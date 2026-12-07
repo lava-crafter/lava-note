@@ -120,7 +120,6 @@ class CanvasDocumentMathSaveTest {
         val shift = (1123f - 794f) / 2f
         assertEquals(RectF(100f + shift, 200f, 300f + shift, 350f), state.mathWidgets.single().bounds)
         assertTrue("moving with its page is not an edit", state.changedMathPageIds().isEmpty())
-        assertEquals(0, state.mathBoundsMigrationRequests)
     }
 
     @Test
@@ -149,7 +148,6 @@ class CanvasDocumentMathSaveTest {
         state.materialize(pages, DocumentPageSnapshot(pageId = 2L, pageIndex = 1, pageContent = pages[1], mathWidgets = listOf(legacy)))
 
         assertEquals(RectF(100f, 1341f, 300f, 1491f), state.mathWidgets.single().bounds)
-        assertEquals(1, state.mathBoundsMigrationRequests)
         assertEquals("written again, relative to its page", setOf(2L), state.changedMathPageIds())
         val written = state.mathWidgets.single().toSnapshot()
         assertTrue(written.boundsOnPage)

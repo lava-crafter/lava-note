@@ -28,8 +28,8 @@ import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
-import com.lavacrafter.notes.math.notePageIndexForCanvas
-import com.lavacrafter.notes.math.placedAt
+import com.lavacrafter.notes.math.pageOriginsOf
+import com.lavacrafter.notes.math.placedOnPageOrNull
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.CanvasConfig
@@ -111,13 +111,6 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
             placeMathWidgets()
         }
 
-    /**
-     * Counts loads that brought math saved in document coordinates (by an older version). Such math
-     * is written again, relative to its page, so it no longer depends on the page layout.
-     */
-    var mathBoundsMigrationRequests by mutableIntStateOf(0)
-        private set
-
     private var pageOriginsKey: Pair<List<Triple<Long, Float, Float>>, Float>? = null
     private var pageOrigins: Map<Long, Pair<Float, Float>> = emptyMap()
 
@@ -125,30 +118,15 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     private fun pageOriginsFor(pages: List<PageContentData>): Map<Long, Pair<Float, Float>> {
         val key = pages.map { Triple(it.pageId, it.pageSize.width, it.pageSize.height) } to pageGapPx
         if (key == pageOriginsKey) return pageOrigins
-        val layout = PageLayout.build(
-            pageContents = pages,
-            defaultPageWidthPx = 1f,
-            defaultPageHeightPx = 1f,
-            pageGapPx = pageGapPx,
-            minimumPageCount = 0,
-        )
-        return layout.orderedPageSpecs().associate { spec -> spec.pageId to (layout.pageLeft(spec) to spec.topPx) }
-            .also {
-                pageOriginsKey = key
-                pageOrigins = it
-            }
-    }
-
-    private fun MathWidget.placedOn(pages: List<PageContentData>, origins: Map<Long, Pair<Float, Float>>): MathWidget {
-        if (!isRenderableOnMainNote()) return this
-        val pageId = notePageId ?: notePageIndexForCanvas()?.let { pages.getOrNull(it)?.pageId } ?: return this
-        val (originX, originY) = origins[pageId] ?: return this
-        return placedAt(originX, originY)
+        return pageOriginsOf(pages, pageGapPx).also {
+            pageOriginsKey = key
+            pageOrigins = it
+        }
     }
 
     private fun placedOn(widgets: List<MathWidget>, pages: List<PageContentData>): List<MathWidget> {
         val origins = pageOriginsFor(pages)
-        return widgets.map { it.placedOn(pages, origins) }
+        return widgets.map { it.placedOnPageOrNull(pages, origins) ?: it }
     }
 
     /** Puts every math widget at its page's place in the current layout. */
@@ -157,13 +135,9 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         val origins = pageOriginsFor(pages)
         for (index in mathWidgets.indices) {
             val widget = mathWidgets[index]
-            val placed = widget.placedOn(pages, origins)
+            val placed = widget.placedOnPageOrNull(pages, origins) ?: continue
             if (placed !== widget) mathWidgets[index] = placed
         }
-    }
-
-    private fun requestMathBoundsMigrationIfNeeded(loaded: List<MathWidget>) {
-        if (loaded.any { it.pagePlacement == null && it.isRenderableOnMainNote() }) mathBoundsMigrationRequests += 1
     }
 
     private fun invalidateMaterializationFingerprint() {
@@ -204,7 +178,6 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(result.strokes)
         }
-        requestMathBoundsMigrationIfNeeded(result.mathWidgets)
         mathWidgets.clear()
         mathWidgets.addAll(result.mathWidgets)
         pageContents.clear()
@@ -280,7 +253,6 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(content.strokes)
         }
-        requestMathBoundsMigrationIfNeeded(content.mathWidgets)
         mathWidgets.clear()
         mathWidgets.addAll(content.mathWidgets)
         pageContents.clear()
@@ -350,7 +322,6 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         synchronized(drawingData.lock) {
             drawingData.strokes.replaceAll(nextStrokes)
         }
-        requestMathBoundsMigrationIfNeeded(loadedMath)
         mathWidgets.clear()
         mathWidgets.addAll(nextMath)
         imageObjects.clear()
@@ -527,7 +498,6 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
     }
 
     fun replaceMathWidgets(newWidgets: List<MathWidget>) {
-        requestMathBoundsMigrationIfNeeded(newWidgets)
         mathWidgets.clear()
         mathWidgets.addAll(newWidgets)
         bumpLayoutRevision("replace-math-widgets")

@@ -559,8 +559,8 @@ internal fun resolveRenderableMathWidgetsForPage(
     pageId: Long,
     pageIndex: Int,
     pageRect: RectF,
-    /** Places math of other pages (an embed overhanging this one) on its own page; without it, only this page's math is placed. */
-    pageLayout: PageLayout? = null,
+    /** Where math of other pages (an embed overhanging this one) is placed: on its own page in this layout. */
+    pageLayout: PageLayout,
 ): List<MathWidget> {
     // Page-backed snapshots already contain resolved embeds but not their source workspace.
     // Re-resolving that partial list would replace the live points with a missing-source stub.
@@ -575,16 +575,20 @@ internal fun resolveRenderableMathWidgetsForPage(
     }
     val ownPageRect: (MathWidget) -> RectF? = { widget ->
         if (onPage(widget)) pageRect
-        else pageLayout?.let { layout ->
-            (widget.notePageId?.let(layout::pageSpecById) ?: widget.notePageIndexForCanvas()?.let(layout::pageSpec))
-                ?.let(layout::pageRect)
-        }
+        else (widget.notePageId?.let(pageLayout::pageSpecById) ?: widget.notePageIndexForCanvas()?.let(pageLayout::pageSpec))
+            ?.let(pageLayout::pageRect)
     }
     return resolved.mapNotNull { widget ->
         if (!widget.isRenderableOnMainNote()) return@mapNotNull null
-        // Math is placed on its page in this layout; math saved in document coordinates by an older
-        // version (no placement) keeps its bounds.
-        val placed = ownPageRect(widget)?.let { widget.placedAt(it.left, it.top) } ?: widget
+        // Math is placed on its page in this layout. Math saved in document coordinates by an older
+        // version (no placement) keeps its bounds; math saved on a page this layout lacks is not drawn,
+        // as its page coordinates would land on the wrong page.
+        val pageRectOfWidget = ownPageRect(widget)
+        val placed = when {
+            pageRectOfWidget != null -> widget.placedAt(pageRectOfWidget.left, pageRectOfWidget.top)
+            widget.pagePlacement == null -> widget
+            else -> return@mapNotNull null
+        }
         placed.takeIf {
             if (it.isEmbedWidget()) rectsIntersect(it.documentBounds(), pageRect) else onPage(it)
         }

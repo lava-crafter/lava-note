@@ -10,6 +10,7 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
+import com.lavacrafter.notes.model.PageLayout
 import com.lavacrafter.notes.resolveRenderableMathWidgetsForPage
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -70,7 +71,10 @@ class StalePageIndexPreviewTest {
         val drawing = DrawingData().apply { strokes.addAll(legacyStrokes.map { StorageLab.stroke(it.id, it.pageId, it.pageIndex) }) }
         val pageRect = RectF(0f, 0f, 1000f, 1000f)
         fun math(pageId: Long, pageIndex: Int) =
-            resolveRenderableMathWidgetsForPage(legacyMath, pageId, pageIndex, pageRect).map(StorageLab::mathLabel)
+            resolveRenderableMathWidgetsForPage(
+                legacyMath, pageId, pageIndex, pageRect,
+                PageLayout.build(emptyList(), 1f, 1f, pageGapPx = 0f, minimumPageCount = 0),
+            ).map(StorageLab::mathLabel)
 
         assertEquals(emptyList<Int>(), drawing.strokesInPage(inserted, 0).map { it.id })
         assertEquals(listOf("b"), math(inserted, 0))

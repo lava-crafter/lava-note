@@ -10,6 +10,7 @@ import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
+import com.lavacrafter.notes.math.mathPlacedOnPagesIfSavedInDocumentCoordinates
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
@@ -540,6 +541,29 @@ class NoteContentRepository internal constructor(
             capturePreviewLocked(noteId, branchId, "materialized math pages save", previewContent)
         }
         renderAndPublishPreview(capture)
+    }
+
+    override suspend fun placeMathOnPages(noteId: Long, branchId: String, pageGapPx: Float): Boolean = withContext(Dispatchers.IO) {
+        // Most notes have nothing to place: find out with a plain read first. A page list that needs
+        // writing (a new note) is left to the load that writes it: math in it is placed on a later open.
+        val needsPlacing = mutexFor(noteId).readLocked {
+            branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)?.let { pages ->
+                mathPlacedOnPagesIfSavedInDocumentCoordinates(documentLoader.loadResolvedMathWidgets(noteId, branchId, pages), pages, pageGapPx) != null
+            }
+        }
+        if (needsPlacing != true) return@withContext false
+        mutexFor(noteId).withLock {
+            // Read again under the write lock, in one step with the write: a page operation in between
+            // would move the pages the old coordinates belong to.
+            val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+            val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(mathWorkspaceService.loadMathWidgets(noteId, branchId), pages, pageGapPx)
+                ?: return@withLock false
+            withMathMirrorLocked(noteId, listOf(branchId)) {
+                mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pages.mapTo(hashSetOf(), PageContentData::pageId), placed)
+            }
+            android.util.Log.i(TAG, "Placed older math on its pages noteId=$noteId branchId=$branchId")
+            true
+        }
     }
 
     override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> =
