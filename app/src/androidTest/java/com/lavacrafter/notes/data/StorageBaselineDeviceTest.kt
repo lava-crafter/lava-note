@@ -469,6 +469,21 @@ class StorageBaselineDeviceTest {
         }
     }
 
+    /** Compaction with new strokes on every page, so that each round folds every page's log. */
+    @Test
+    fun measureCompaction() = runBlocking {
+        for (pageCount in listOf(10, 40)) {
+            val (noteId, pages) = inkNote(pageCount)
+            val ids = pages.map { it.pageId }
+            repeat(COMPACTION_ROUNDS) { round ->
+                pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 501 + index * 1000 + round * 5, count = 5) }
+                measure("compact-all-pages", noteId, pageCount, emptySet(), ids, pages.first()) {
+                    repository.compact(noteId, branch, emptyList())
+                }
+            }
+        }
+    }
+
     @Test
     fun measureBaseline() = runBlocking {
         for (pageCount in listOf(10, 40)) {
@@ -626,5 +641,6 @@ class StorageBaselineDeviceTest {
 
         /** Rounds per item in [measurePreviewContention]: three left one normal round in three on a test device. */
         const val CONTENTION_ROUNDS = 10
+        const val COMPACTION_ROUNDS = 10
     }
 }
