@@ -88,14 +88,14 @@ internal class StagedAsset(
      * page list or image placement committed after this never references a file a power cut could
      * lose. The caller holds the note lock.
      *
-     * A [target] that already has the asset's length is reused. Its directory is fsynced all the
-     * same: the import that renamed it may have died before its own fsync. One of another length is
-     * damaged; [setAside] keeps a copy before the rename replaces it.
+     * A [target] that already holds the asset's bytes is reused. Its directory is fsynced all the
+     * same: the import that renamed it may have died before its own fsync. One that holds anything
+     * else, or cannot be read, is damaged; [setAside] keeps a copy before the rename replaces it.
      */
     fun publish(target: File, setAside: (File) -> Unit) {
         check(file.isFile) { "no staging file ${file.path}" }
         val existed = target.exists()
-        val reuse = existed && target.length() == file.length()
+        val reuse = existed && target.length() == file.length() && sha256OrNull(target) == sha256
         if (existed && !reuse) setAside(target)
         StorageWriteProbe.bracket(StorageWriteKind.ASSET_PUBLISH, target, fsyncs = 1) {
             if (!reuse) {
@@ -104,6 +104,22 @@ internal class StagedAsset(
             }
             fsyncDirectory(requireNotNull(target.parentFile))
         }
+    }
+
+    private fun sha256OrNull(stored: File): String? = try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        stored.inputStream().use { input ->
+            val buffer = ByteArray(STAGING_COPY_BUFFER)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        digest.toHex()
+    } catch (failure: IOException) {
+        Log.w("ImportStaging", "cannot read ${stored.path}", failure)
+        null
     }
 
     override fun close() {
@@ -138,8 +154,7 @@ internal suspend fun stageAsset(directory: File, write: suspend (OutputStream) -
         StorageWriteProbe.emit {
             StorageWriteEvent(StorageWriteKind.ASSET_STAGE, StorageWritePhase.AFTER, file, file.length(), fsyncs = 1)
         }
-        val sha256 = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
-        return StagedAsset(file, sha256).also { staged = it }
+        return StagedAsset(file, digest.toHex()).also { staged = it }
     } finally {
         if (staged == null) {
             file.delete()
@@ -180,6 +195,8 @@ internal suspend fun stageCopy(context: Context, sourceUri: Uri, directory: File
         null
     }
 }
+
+private fun MessageDigest.toHex(): String = digest().joinToString("") { "%02x".format(Locale.ROOT, it) }
 
 internal const val STAGING_COPY_BUFFER = 64 * 1024
 

@@ -157,9 +157,11 @@ computing the SHA-256 of the stored bytes on the way. Under the lock it becomes
 `pdf/<sha256>.pdf` or `images/<sha256>.<extension>` (lower-case hex). Pages and image placements
 refer to it by that path.
 
-- If the note already has a file of that name and length, the import uses it and deletes its staging
-  file. The directory is fsynced either way. Notes do not share assets with each other.
-- If the existing file has another length it is damaged: it is copied to `quarantine/`, then replaced.
+- If the note already has a file of that name with the same bytes (length and SHA-256 are checked),
+  the import uses it and deletes its staging file. The directory is fsynced either way. Notes do not
+  share assets with each other.
+- If the existing file has other bytes it is damaged: it is copied to `quarantine/` if possible, then
+  replaced.
 - An import that fails deletes only a file it created itself under a free name. A file that was
   already there may be in use by other pages or branches.
 
@@ -175,7 +177,8 @@ is removed when the note is permanently deleted.
 
 A note with no entry, or with an entry naming a branch that no longer exists, uses `activeBranchId` in
 its `branches.bin`. Switching, creating and deleting branches write both, so older versions, restored
-backups and copied notes open on that branch.
+backups and copied notes open on that branch. If the device file cannot be written it is deleted, so
+that an old entry never overrides a newer `branches.bin`.
 
 ## Page content payload
 

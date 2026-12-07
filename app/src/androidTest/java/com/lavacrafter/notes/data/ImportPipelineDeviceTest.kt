@@ -230,7 +230,9 @@ class ImportPipelineDeviceTest {
             assertEquals(HELD_STROKES, landed)
             assertEquals(BASELINE_STROKES, after.strokes.count { it.pageId == target.pageId && it.id in BASELINE_STROKE_ID until BASELINE_STROKE_ID + BASELINE_STROKES })
             assertEquals("the control stroke was cancelled before it took the lock", 0, after.strokes.count { it.id == CONTROL_STROKE_ID })
-            val sha256 = MessageDigest.getInstance("SHA-256").digest(large.readBytes()).joinToString("") { "%02x".format(it) }
+            val digest = MessageDigest.getInstance("SHA-256")
+            large.forEachBlock { buffer, count -> digest.update(buffer, 0, count) }
+            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
             assertEquals(listOf("$sha256.pdf"), pdfFiles)
         } finally {
             source.close()

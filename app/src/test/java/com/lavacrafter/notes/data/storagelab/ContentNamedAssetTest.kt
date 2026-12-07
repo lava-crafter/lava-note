@@ -183,6 +183,26 @@ class ContentNamedAssetTest {
     }
 
     @Test
+    fun aDamagedAssetOfTheSameLengthIsReplacedToo() {
+        val good = bytes(lab.pdfSource(1))
+        val used = File(lab.noteDir, requireNotNull(importPdf()).sourcePath).apply { writeBytes(ByteArray(good.size)) }
+        requireNotNull(importPdf())
+        assertArrayEquals(good, used.readBytes())
+        val entry = File(lab.noteDir, "quarantine").listFiles().orEmpty().single { it.name.endsWith("-asset") }
+        assertArrayEquals(ByteArray(good.size), File(entry, used.name).readBytes())
+    }
+
+    @Test
+    fun aDamagedAssetThatCannotBeSetAsideIsStillReplaced() {
+        val used = File(lab.noteDir, requireNotNull(importPdf()).sourcePath).apply { writeText("cut") }
+        // A file where the quarantine directory goes: no entry can be created.
+        val quarantine = File(lab.noteDir, "quarantine").apply { writeText("in the way") }
+        requireNotNull(importPdf())
+        assertArrayEquals(bytes(lab.pdfSource(1)), used.readBytes())
+        assertEquals("in the way", quarantine.readText())
+    }
+
+    @Test
     fun anotherNoteStoresItsOwnCopy() {
         val other = StorageLab(context, lab.noteId xor 0x5A5AL)
         try {
