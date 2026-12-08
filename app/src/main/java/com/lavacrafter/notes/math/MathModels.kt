@@ -498,6 +498,13 @@ data class MathWidget(
     val undefinedReason: MathUndefinedReason? = null,
     /** The last rebuild timed out or the plugin was unreachable; the last result is shown faded (not saved). */
     val outdated: Boolean = false,
+    /**
+     * Where [bounds] stand relative to the widget's note page. Saved as page coordinates, so a page
+     * that moves (centered on a wider document, pages inserted before it) takes the widget along.
+     * Null: [bounds] are document coordinates of the current layout, not yet tied to the page
+     * (a widget the editor just made or moved to another page, or one read from an older file).
+     */
+    val pagePlacement: MathPagePlacement? = null,
 ) {
     val isDefined: Boolean get() = undefinedReason == null
 

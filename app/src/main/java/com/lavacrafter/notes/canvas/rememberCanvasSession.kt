@@ -6,6 +6,7 @@ package com.lavacrafter.notes.canvas
 import android.widget.OverScroller
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -90,6 +91,9 @@ internal fun rememberCanvasSession(
 ): CanvasSession {
     val rememberedDocumentState = rememberCanvasDocumentState(noteId)
     val documentState = retainedDocumentState ?: rememberedDocumentState
+    // After composition, as the setter places math (writes state), but before any effect loads a page:
+    // math is placed on pages laid out with this gap.
+    SideEffect { documentState.pageGapPx = canvasPageGapPx }
     val sceneCoordinator = remember(noteId, documentState) { CanvasSceneCoordinator() }
     val brushState = brushController.state
     val selectionController = remember(noteId) { SelectionController() }
@@ -274,7 +278,9 @@ internal fun rememberCanvasSession(
             strokeSelectionState = strokeSelectionState,
             persistenceController = persistenceController,
             historyCanvasViewProvider = historyCanvasViewProvider,
-            branchDocumentStateProvider = branchDocumentStateProvider ?: { documentState },
+            branchDocumentStateProvider = branchDocumentStateProvider
+                ?.let { provider -> { branchId: String -> provider(branchId).also { it.pageGapPx = canvasPageGapPx } } }
+                ?: { documentState },
             branchDocumentSessionProvider = branchDocumentSessionProvider ?: { null },
             documentDemandOwnerId = documentDemandOwnerId,
             onBranchActivated = onBranchActivated,

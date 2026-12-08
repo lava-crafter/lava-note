@@ -448,15 +448,14 @@ internal class CanvasPersistentLayerHost(
         )
         // Only new ownership can supersede a terminal sample. A delayed Compose viewport can
         // differ too (notably the last spring frame); that is not a new accepted navigation.
-        // Contact, animation and realtime-ink admission explicitly release this latch.
+        // Contact, animation, realtime-ink admission and a resize of this host explicitly release this latch.
         val stoppedMotion = lastMotionInput?.takeIf {
             lastStoppedMotionSignature != null &&
                 !admittedContactActive &&
                 !navigationAnimationActive &&
                 !it.realtimeInk
         }?.let { stopped ->
-            // A host resize changes the actual visible document extent, not navigation ownership.
-            // Keep the terminal origin/scale, but never freeze an old window's viewport size.
+            // Never freeze an old window's viewport size (a resize also releases the latch, see onSizeChanged).
             val rect = lastStoppedViewport?.transform?.let(::viewportRectFor)
             if (rect == null) stopped else stopped.copy(viewportRect = rect)
         }
@@ -519,6 +518,20 @@ internal class CanvasPersistentLayerHost(
         val scene = lastDispatchedScene ?: return
         val motionInput = lastMotionInput ?: return
         renderCoordinator.dispatch(CanvasRenderEvent.ContentInvalidated(scene), motionInput)
+    }
+
+    /**
+     * A resize (the device turning, split screen) makes the viewport controller fit the viewport to the new
+     * size, which moves its origin. A latched stop still holds the old origin: background and ink would stay
+     * there while images and math, which follow the controller, move. From a resize on, the controller's
+     * viewport is the one both layers show, until the next stop latches again.
+     */
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (oldw > 0 && oldh > 0 && (w != oldw || h != oldh)) {
+            lastStoppedMotionSignature = null
+            lastStoppedViewport = null
+        }
     }
 
     override fun onDetachedFromWindow() {

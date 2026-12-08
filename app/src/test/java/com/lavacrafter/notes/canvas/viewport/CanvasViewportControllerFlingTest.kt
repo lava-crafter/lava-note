@@ -238,6 +238,41 @@ class CanvasViewportControllerFlingTest {
         }
     }
 
+    /**
+     * The device turning during a fling stops it. The stop is published at the viewport fitted to the new
+     * size: published before the fit, the layers would keep the old origin while images and math move.
+     */
+    @Test
+    fun aResizeDuringAFlingPublishesTheStopAtTheViewportFittedToTheNewSize() {
+        val state = preparedState()
+        var stoppedAt: PreciseViewportPosition? = null
+        val controller = controller(state, FakeViewportFlingScroller(listOf(0 to 0)), onFlingFinished = {},
+            onViewportMotionCancelled = { stoppedAt = state.preciseViewportPosition() },
+            awaitFrameNanos = { suspendCancellableCoroutine<Long> { } })
+        controller.applyStableGeometry()
+        state.updateViewport(PreciseViewportPosition(1f, 0.0, 1000.0))
+        controller.startFling(0f, -1000f, VIEWPORT_WIDTH, VIEWPORT_HEIGHT, TOOLBAR_HEIGHT, 0f)
+        assertTrue(state.viewportFlingJob != null)
+        val before = state.preciseViewportPosition()
+
+        controller.handleViewportSizeChanged(
+            canvasDimensions = Size(DOCUMENT_WIDTH.toInt(), DOCUMENT_HEIGHT.toInt()),
+            isRealPageLayout = true,
+            documentWidthPx = DOCUMENT_WIDTH,
+            documentHeightPx = DOCUMENT_HEIGHT,
+            viewportWidth = 2_000f,
+            viewportHeight = 600f,
+            minCanvasScale = 1f,
+            toolbarHeightPx = TOOLBAR_HEIGHT,
+            canvasTopGapPx = 0f,
+        )
+
+        val fitted = state.preciseViewportPosition()
+        assertTrue("the resize fits the viewport anew: $before -> $fitted", before != fitted)
+        assertEquals(fitted, stoppedAt)
+        assertFalse(state.isTransforming)
+    }
+
     @Test
     fun replacementSuppressesOldCompletionAndEqualTargetCancellationPublishesStop() {
         val state = preparedState()

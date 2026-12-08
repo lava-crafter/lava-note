@@ -23,6 +23,7 @@ import com.lavacrafter.notes.data.PageOperationResult
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathPagePlacement
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
@@ -214,9 +215,11 @@ class CanvasPageControllerTest {
         xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f,
     )
 
+    /** As storage hands it over: bounds relative to the page. */
     private fun widget(id: Long, pageId: Long, pageIndex: Int) = MathWidget(
         id = id, bounds = RectF(0f, 0f, 10f, 10f), storageRole = MathWidgetStorageRole.NOTE_PAGE,
         notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex),
+        pagePlacement = MathPagePlacement(0f, 0f, RectF(0f, 0f, 10f, 10f)),
     )
 
     @Suppress("UNCHECKED_CAST")

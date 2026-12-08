@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.data
 
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -11,7 +12,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.automation.DebugTestDiagnostics
 import com.lavacrafter.notes.automation.DeviceTestFixture
 import com.lavacrafter.notes.automation.TestRun
+import com.lavacrafter.notes.canvas.CanvasDocumentState
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -99,6 +104,66 @@ class PdfImportDeviceIntegrationTest {
             mapOf("noteId" to noteId, "pageSizes" to pages.joinToString(",") { "${it.pageSize.width}x${it.pageSize.height}" }),
         )
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-add-page")
+    }
+
+    /** Issue: math placed before a wider PDF was imported stayed put while its page moved to the center. */
+    @Test
+    fun mathStaysOnItsPageWhenAWiderPdfIsImported() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = DeviceTestFixture(context)
+        val testId = "PDF-DEVICE-MATH-PLACE-01"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "PDF math placement note")
+        val source = File(context.cacheDir, "generated-device-test-landscape.pdf")
+        generatePdf(source, listOf(1123 to 794))
+        val repository = NoteContentRepository(context, StrokeManager())
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+        val pageGapPx = 18f * context.resources.displayMetrics.density
+        val onPage = RectF(100f, 200f, 300f, 350f)
+
+        val (before, after) = runBlocking {
+            val page = repository.loadPageContents(noteId, branchId).single()
+            val widget = MathWidget(
+                id = 900L, bounds = RectF(onPage), storageRole = MathWidgetStorageRole.NOTE_PAGE,
+                notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(0),
+            )
+            // Placed on the canvas as a new widget is: document bounds of the page at the document's left edge.
+            val shown = CanvasDocumentState().apply {
+                this.pageGapPx = pageGapPx
+                applyLoadResult(repository.loadNote(noteId, branchId))
+                mathWidgets.add(widget)
+                placeMathWidgets()
+            }
+            repository.saveMathWidgets(noteId, branchId, shown.mathWidgets.toList())
+            val beforeBounds = RectF(shown.mathWidgets.single().bounds)
+
+            requireNotNull(repository.importPdf(noteId, branchId, Uri.fromFile(source), insertAtPageIndex = 1))
+            val reloaded = CanvasDocumentState().apply {
+                this.pageGapPx = pageGapPx
+                applyLoadResult(repository.loadNote(noteId, branchId))
+            }
+            beforeBounds to RectF(reloaded.mathWidgets.single().bounds)
+        }
+
+        val pages = runBlocking { repository.loadPageContents(noteId, branchId) }
+        val shift = (pages.maxOf { it.pageSize.width } - pages.first().pageSize.width) / 2f
+        assertTrue("the PDF page is wider than the note page", shift > 0f)
+        assertEquals(onPage, before)
+        assertEquals(RectF(onPage.left + shift, onPage.top, onPage.right + shift, onPage.bottom), after)
+        DebugTestDiagnostics.record(
+            context,
+            TestRun.runId,
+            testId,
+            "pdf",
+            "math-moves-with-its-page",
+            mapOf(
+                "noteId" to noteId,
+                "pageSizes" to pages.joinToString(",") { "${it.pageSize.width}x${it.pageSize.height}" },
+                "before" to before.toShortString(),
+                "after" to after.toShortString(),
+            ),
+        )
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-math-place")
     }
 
     private fun generatePdf(destination: File, sizes: List<Pair<Int, Int>> = listOf(612 to 792, 842 to 595)) {

@@ -194,6 +194,35 @@ class CanvasPersistentLayerHostTest {
         }
     }
 
+    /**
+     * Turning the device resizes the host and the viewport controller fits the viewport to it, moving its
+     * origin. Background and ink take that viewport, as images and math do, not the origin of the last stop.
+     */
+    @Test
+    fun aResizeHandsTheFittedViewportToBackgroundAndInkInsteadOfTheLastStop() {
+        val host = preparedHost()
+        host.dispatchNavigationStarted(CanvasMotionSource.ManualPan, CanvasMotionPhase.Contact, contact = true)
+        host.dispatchNavigationContactEnded()
+        host.dispatchFinalStoppedMotion("touch_stop", CanvasViewportTransform(1f, 0f, -20f))
+        host.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY))
+        host.layout(0, 0, 200, 100)
+        val fitted = CanvasViewportTransform(1f, 30f, -50f)
+        val rect = RectF(-30f, 50f, 170f, 150f)
+        // As the surface update applies its inputs before dispatching.
+        listOf(host.backgroundView, host.historyView).forEach {
+            it.setViewportTransform(fitted)
+            it.viewportRect = rect
+        }
+        host.dispatchRenderState(testScene(fitted, rect), CanvasLiveViewport(fitted, rect),
+            false, false, CanvasRuntimeState.VisibleFocused)
+        listOf(host.backgroundView, host.historyView).forEach {
+            assertEquals(fitted, it.snapshotRenderState()!!.viewportTransform)
+            assertEquals(rect, it.snapshotRenderState()!!.viewportRect)
+            assertEquals(listOf(-30.0, 50.0, 170.0, 150.0), it.measurementMotionState()["viewport"])
+        }
+    }
+
     @Test
     fun stoppedMotionSignatureOnlyMatchesTheLatchedViewportAndScales() {
         val signature = CanvasPersistentLayerHost.StoppedMotionSignature(

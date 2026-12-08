@@ -176,6 +176,13 @@ page's embeds as if those absent source widgets meant that the source was delete
 On return from the math workspace, resolved embeds are refreshed in retained
 page snapshots without replacing their ink or image data. Confirming an embed
 selection waits for workspace content persistence before returning to Canvas.
+Note-page math is stored relative to its page. `CanvasDocumentState` keeps it in
+document coordinates of the current page layout (`MathWidget.pagePlacement`
+records the page origin it was placed at) and moves it with its page whenever
+the layout changes; PDF export and previews place it on their own layout.
+Math an older version saved in document coordinates is rewritten for the whole
+branch when the canvas opens it (`placeMathOnPages`), not page by page as pages
+load, because pages that load after a layout change would be placed wrongly.
 
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory

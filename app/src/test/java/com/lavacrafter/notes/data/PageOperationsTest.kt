@@ -4,14 +4,17 @@
 package com.lavacrafter.notes.data
 
 import android.content.Context
+import android.graphics.RectF
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathPagePlacement
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_PAGE_ID
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
+import com.lavacrafter.notes.math.placedAt
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.ToolType
@@ -479,6 +482,28 @@ class PageOperationsTest {
         val loaded = repository.loadNote(noteId)
 
         assertTrue(loaded.imageObjects.isEmpty())
+    }
+
+    /** Math is saved relative to its page, so a copied page carries it to the same place on the copy. */
+    @Test
+    fun aCopiedPageKeepsItsMathAtTheSamePlaceOnThePage() = runBlocking {
+        val source = repository.loadPageContents(noteId).single()
+        val onPage = RectF(10f, 20f, 110f, 70f)
+        val widget = MathWidget(
+            id = 50L, bounds = RectF(onPage), storageRole = MathWidgetStorageRole.NOTE_PAGE,
+            notePageId = source.pageId, pageIndex = notePageIndexToStoredMathPageIndex(source.pageIndex),
+            // Placed on a page centered 164.5 px into a wider document.
+            pagePlacement = MathPagePlacement(0f, 0f, RectF(onPage)),
+        ).placedAt(164.5f, 0f)
+        repository.saveMathWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(widget))
+
+        val copiedPageId = requireNotNull(repository.copyPage(noteId, source.pageId)).affectedPageId
+        val loaded = repository.loadNote(noteId).mathWidgets
+        assertEquals(setOf(source.pageId, copiedPageId), loaded.map { it.notePageId }.toSet())
+        loaded.forEach { stored ->
+            assertEquals(onPage, stored.bounds)
+            assertEquals(MathPagePlacement(0f, 0f, onPage), stored.pagePlacement)
+        }
     }
 
     @Test

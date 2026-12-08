@@ -794,7 +794,11 @@ internal class CanvasViewportController(
 
         val previousGeometry = state.lastViewportGeometry
         if (state.initialViewportSet && previousGeometry != null && geometry != null && previousGeometry != geometry) {
-            cancelFling()
+            // A fling or spring stopped by the resize (the device turning) publishes its stop only once the
+            // viewport fits the new size: the layers keep the stopped viewport, and a stop published before
+            // the fit would hold them at the old origin while images and math move to the new one.
+            val hadMotion = state.viewportFlingJob != null || springBackJob != null
+            cancelFling(publishTermination = false)
             state.updateViewport(
                 CanvasViewportGeometryCalculator.reconcile(
                     current = state.preciseViewportPosition(),
@@ -802,6 +806,7 @@ internal class CanvasViewportController(
                     newGeometry = geometry,
                 )
             )
+            if (hadMotion) onViewportMotionCancelled()
         }
         state.lastViewportSize = currentViewportSize
         if (geometry != null) {
