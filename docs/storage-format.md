@@ -240,7 +240,8 @@ stay dead even when the next attempt reuses the sequence with a new nonce. An ap
 also fsyncs the log's directory, because nothing else holds a copy of a committed record. Reading the
 manifest applies, in memory, every commit with a sequence above the last one it names; each counts as
 one content revision. Everything else that writes the manifest (page operations, image and math
-saves, compaction, a rebuild) writes it with those commits applied.
+saves, compaction, a rebuild) writes it with those commits applied. Page operations, image and math saves
+then fsync the branch directory, so that no later commit outlives the manifest it builds on.
 
 The commit record names, for each shard log it wrote, the log's run (see [Log records](#log-records))
 and its length after the append. Anything missing from a log of that run before that length is
@@ -307,7 +308,9 @@ only the last append can be incomplete. The first frame that is not whole ends t
 - In `strokes.ops`, the commit records decide, as described above.
 - In `operation.bin` and `commit.log` it is damage if a whole frame of a later append follows
   it. Otherwise it is an interrupted append, which the next append or compaction drops after copying
-  it to `quarantine/`. Damage within the last append is not told apart from that.
+  it to `quarantine/`. Damage within the last append of `operation.bin` is not told apart from that.
+  In `commit.log` it is when no write was pending: then that append had finished, and the page store
+  is rebuilt from the legacy files.
 - A whole frame whose record cannot be decoded is damage.
 
 A log that is missing or empty although it had records is not detected.

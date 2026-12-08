@@ -196,8 +196,9 @@ internal data class PageStoreAggregate(
 )
 
 /**
- * Stable-page-ID storage. The manifest is the publication point; generation directories let a
- * migration/compaction install every shard before atomically publishing the new generation.
+ * Stable-page-ID storage. A record in `commit.log` publishes a stroke batch, the manifest everything
+ * else; generation directories let a migration install every shard before the manifest publishes
+ * the new generation.
  */
 @OptIn(ExperimentalSerializationApi::class)
 internal class BranchPageStore(
@@ -230,7 +231,7 @@ internal class BranchPageStore(
     }
 
     /** `commit.log` as last read or written, by path; reused while its length and mtime are unchanged. */
-    private class CommitLogState(val length: Long, val lastModified: Long, val commits: List<PageStoreCommit>) {
+    private class CommitLogState(val length: Long, val lastModified: Long, val commits: List<PageStoreCommit>, val torn: Boolean = false) {
         val nonces: Map<Long, Long> = commits.associate { it.sequence to it.nonce }
         private val committedEnds: Map<Long, OperationLog.CommittedEnds> by lazy {
             commits.flatMap(PageStoreCommit::logs).groupBy(CommittedLog::pageId).mapValues { (_, logs) ->
@@ -270,6 +271,16 @@ internal class BranchPageStore(
 
     fun isActive(noteId: Long, branchId: String): Boolean =
         fileStore.branchPageManifestFile(noteId, branchId).isFile
+
+    /**
+     * Whether the commit log ends in a record that is not whole: an append that was cut short, or
+     * a damaged last commit. A log that cannot be read at all is left to whoever reads it.
+     */
+    fun hasTornCommit(noteId: Long, branchId: String): Boolean = try {
+        commitLogState(noteId, branchId).torn
+    } catch (_: IOException) {
+        false
+    }
 
     /**
      * The manifest with every committed transaction applied. The stored one can lack any number of
@@ -731,7 +742,8 @@ internal class BranchPageStore(
 
     /**
      * Writes empty shard files for an unwritten page, [images] or [math] in place of the empty
-     * ones when given. The page stays unwritten until a manifest without it is published.
+     * ones when given. The page stays unwritten until a commit names it or a manifest without it is
+     * published.
      */
     private fun materializePage(
         noteId: Long,
@@ -767,7 +779,7 @@ internal class BranchPageStore(
                 writeImages(pageGenerationDir(noteId, branchId, pageId, manifest.storageGeneration), images)
             }
         }
-        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - written.toSet()))
+        publishManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - written.toSet()))
     }
 
     fun replaceMathPage(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>) {
@@ -777,7 +789,7 @@ internal class BranchPageStore(
             noteId, branchId, manifest, page.pageId,
             widgets.map { it.copy(notePageId = page.pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex)) },
         )
-        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - page.pageId))
+        publishManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - page.pageId))
     }
 
     private fun writePageMath(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageId: Long, widgets: List<MathWidget>) {
@@ -816,7 +828,7 @@ internal class BranchPageStore(
             )
             next = applyTransaction(next, committed)
         }
-        writeManifest(
+        publishManifest(
             noteId,
             branchId,
             next.withContentChange().copy(
@@ -886,7 +898,7 @@ internal class BranchPageStore(
             )
             next = applyTransaction(next, committed)
         }
-        writeManifest(
+        publishManifest(
             noteId,
             branchId,
             next.withContentChange().copy(
@@ -922,7 +934,7 @@ internal class BranchPageStore(
         val pages = widgetsByPage.filterKeys(validIds::contains)
         if (pages.isEmpty()) return
         pages.forEach { (pageId, widgets) -> writePageMath(noteId, branchId, manifest, pageId, widgets) }
-        writeManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - pages.keys))
+        publishManifest(noteId, branchId, manifest.withContentChange().copy(unwrittenPageIds = manifest.unwrittenPageIds - pages.keys))
     }
 
     /**
@@ -1150,8 +1162,8 @@ internal class BranchPageStore(
         val lastModified = file.lastModified()
         commitLogs[file.absolutePath]?.takeIf { it.length == length && it.lastModified == lastModified }?.let { return it }
         onFileRead?.invoke(file)
-        val commits = if (file.isFile) commitLog.read(file).records else emptyList()
-        return CommitLogState(length, lastModified, commits).also { commitLogs[file.absolutePath] = it }
+        val contents = if (file.isFile) commitLog.read(file) else null
+        return CommitLogState(length, lastModified, contents?.records.orEmpty(), torn = contents != null && contents.tornBytes > 0L).also { commitLogs[file.absolutePath] = it }
     }
 
     private fun appendCommits(noteId: Long, branchId: String, commits: List<PageStoreCommit>) {
@@ -1275,6 +1287,16 @@ internal class BranchPageStore(
         revisionsSeen.merge(file.absolutePath, manifest.revision, ::maxOf)
     }
 
+    /**
+     * [writeManifest] for a content change, durable when it returns. Stroke batches do not write the
+     * manifest again: if a power cut took this one and kept later commits, their pages could be missing from
+     * it or still unwritten.
+     */
+    private fun publishManifest(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
+        writeManifest(noteId, branchId, manifest)
+        syncManifest(noteId, branchId)
+    }
+
     private fun writeStrokeSnapshot(directory: File, clearEpoch: Long, strokes: List<StrokeData>) {
         installStrokeSnapshot(directory, clearEpoch, strokes)
         emptyStrokeLog(directory)
@@ -1295,7 +1317,7 @@ internal class BranchPageStore(
      */
     private fun emptyStrokeLog(directory: File) = operationLog.reset(File(directory, "strokes.ops"), sync = false)
 
-    /** Makes the last manifest write durable, before the commits it has applied are dropped. */
+    /** Makes the last manifest write durable. */
     private fun syncManifest(noteId: Long, branchId: String) =
         syncInstalledSnapshots(requireNotNull(fileStore.branchPageManifestFile(noteId, branchId).parentFile))
 

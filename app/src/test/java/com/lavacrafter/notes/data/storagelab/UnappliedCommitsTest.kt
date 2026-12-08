@@ -11,6 +11,8 @@ import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageStoreManifestSnapshot
 import com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore
 import com.lavacrafter.notes.data.SnapshotReadResult
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.manager.StrokeManager
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -177,5 +179,57 @@ class UnappliedCommitsTest {
 
         assertEquals(index, manifest().strokePageIndex)
         assertEquals(listOf(2, 4, 60), store.readPageStrokeData(lab.noteId, lab.branchId, page.pageId).map { it.id })
+    }
+
+    /**
+     * Only the commit log says what the last batch changed. When its record is damaged and the batch was
+     * acknowledged (no pending marker), the legacy strokes still have it: nothing may be lost, come
+     * back, or have its ID given to a new stroke.
+     */
+    @Test
+    fun aDamagedLastCommitIsRecoveredFromTheLegacyStrokes() {
+        val start = lab.capture()
+        val before = state
+        listOf(AddStrokes(0, listOf(57)), RemoveStrokes(listOf(2)), ClearStrokes).forEach { op ->
+            lab.restore(start)
+            state = before
+            apply(op)
+            val log = lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId)
+            log.writeBytes(log.readBytes().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 0x55).toByte() })
+
+            newStrokesGetIdsAboveTheirs()
+            assertMatchesAfterRestart(op.label)
+            apply(AddStrokes(0, listOf(100)))
+            assertMatchesAfterRestart("${op.label}, then strokes")
+        }
+        start.dispose()
+    }
+
+    /**
+     * Later batches do not write the manifest again, so one that lists a page or makes it written must
+     * be durable before the marker goes: a power cut may keep the deletion and lose the rename.
+     */
+    @Test
+    fun aManifestIsDurableBeforeThePendingMarkerGoes() {
+        val start = lab.capture()
+        val before = state
+        val manifestFile = lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId)
+        listOf(
+            AddPage(1), MovePage(0, 2), DeletePage(0), CopyPage(0), ImportPdf(1, pageCount = 2),
+            ImportImage(0), SaveMath(0, listOf("a")), SaveMath(0, listOf("b"), full = true),
+        ).forEach { op ->
+            lab.restore(start)
+            state = before
+            val (_, stats) = lab.recording { apply(op) }
+            val done = stats.events.filter { it.phase == StorageWritePhase.AFTER }
+            val written = done.indexOfLast { it.kind == StorageWriteKind.SNAPSHOT && it.file == manifestFile }
+            val cleared = done.indexOfLast { it.kind == StorageWriteKind.MARKER_CLEAR }
+            assertTrue("${op.label}: $done", written in 0 until cleared)
+            assertTrue(
+                "${op.label}: the manifest's directory is not fsynced: $done",
+                done.subList(written, cleared).any { it.kind == StorageWriteKind.DIRECTORY_SYNC && it.file == manifestFile.parentFile },
+            )
+        }
+        start.dispose()
     }
 }
