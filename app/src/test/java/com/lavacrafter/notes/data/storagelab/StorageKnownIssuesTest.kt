@@ -6,11 +6,15 @@ package com.lavacrafter.notes.data.storagelab
 import android.content.Context
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.BranchPageStore
+import com.lavacrafter.notes.data.StorageCorruptionException
+import com.lavacrafter.notes.data.PageStoreCommitTooLargeException
+import com.lavacrafter.notes.data.CorruptOperationLogException
 import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteOperation
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.data.OperationLog
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StorageWriteKind
@@ -28,6 +32,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -74,14 +79,15 @@ class StorageKnownIssuesTest {
     private fun add(id: Int, page: PageContentData) =
         BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(id, page.pageId, page.pageIndex))
 
-    /** Offsets at which each length-prefixed record in [file] ends. */
+    /** Offsets at which each record in [file] ends. */
     private fun recordEnds(file: File): List<Long> {
         val ends = mutableListOf<Long>()
         RandomAccessFile(file, "r").use { raf ->
             var offset = 0L
-            while (offset + 4 <= raf.length()) {
+            while (offset + OperationLog.FRAME_HEADER_BYTES <= raf.length()) {
                 raf.seek(offset)
-                offset += 4 + raf.readInt()
+                assertEquals(OperationLog.FRAME_MAGIC, raf.readInt())
+                offset += OperationLog.FRAME_HEADER_BYTES + raf.readInt()
                 ends += offset
             }
         }
@@ -92,37 +98,95 @@ class StorageKnownIssuesTest {
 
     // --- A1 ------------------------------------------------------------------------------------
 
+    /** Strokes 1 and 2 are committed, stroke 3's batch died before its commit. */
     @Test
     fun a1_pageLogTornTailDoesNotSwallowLaterRecords() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
         val store = pageStore()
         store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
-        (1..3).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
-        val manifest = store.readManifest(noteId, branchId)
-        val log = File(File(lab.fileStore.branchPageShardsDir(noteId, branchId), "101"), "g${manifest.storageGeneration}/strokes.ops")
+        (1..2).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
+        val committed = lab.capture()
+        val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(3, page))) }
+        val commitEvent = stats.events.indexOfLast {
+            it.kind == StorageWriteKind.APPEND && it.phase == StorageWritePhase.BEFORE && it.file.name == "commit.log"
+        }
+        lab.restore(committed)
+        lab.restore(lab.runWithCrash(CrashPlan(commitEvent, CrashKind.PROCESS_DEATH)) {
+            pageStore().appendMutations(noteId, branchId, listOf(add(3, page)))
+        }.crashImage!!)
+        val log = File(lab.pageDir(101L), "strokes.ops")
         val ends = recordEnds(log)
         assertEquals(3, ends.size)
         val pristine = lab.capture()
 
         val failures = mutableListOf<String>()
-        var prefixViolations = 0
-        for (cut in 0..ends.last()) {
+        for (cut in ends[1]..ends[2]) {
             lab.restore(pristine)
             truncate(log, cut)
-            val survivors = ends.count { it <= cut }
             val read = runCatching { pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id } }
-            // Reading a torn log must expose exactly the complete records before the tear.
-            if (read.getOrNull() != (1..survivors).toList()) prefixViolations++
+            if (read.getOrNull() != listOf(1, 2)) failures += "cut=$cut reads $read"
             val afterWrite = runCatching {
                 pageStore().appendMutations(noteId, branchId, listOf(add(99, page)))
                 pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id }
             }
-            if (afterWrite.getOrNull() != (1..survivors).toList() + 99) failures += "cut=$cut -> ${afterWrite.getOrNull() ?: afterWrite.exceptionOrNull()}"
+            if (afterWrite.getOrNull() != listOf(1, 2, 99)) failures += "cut=$cut -> $afterWrite"
+        }
+        // Cut or damaged before that, committed strokes are missing: never just read without them.
+        fun expectRefused(what: String) {
+            val read = runCatching { pageStore().readPageStrokeData(noteId, branchId, 101L) }.exceptionOrNull()
+            if (read !is StorageCorruptionException) failures += "$what: read $read"
+            val append = runCatching { pageStore().appendMutations(noteId, branchId, listOf(add(99, page))) }.exceptionOrNull()
+            if (append !is CorruptOperationLogException) failures += "$what: append $append"
+        }
+        lab.restore(pristine)
+        val bytes = log.readBytes()
+        for (at in 1 until ends[1].toInt()) {
+            log.writeBytes(bytes.copyOf(at))
+            expectRefused("cut=$at")
+            log.writeBytes(bytes.copyOf().also { it[at] = (it[at] + 1).toByte() })
+            expectRefused("byte=$at")
         }
         pristine.dispose()
-        assertEquals("a torn tail must read as exactly the complete records before it", 0, prefixViolations)
-        println("A1 page log: ${failures.size} of ${ends.last() + 1} cut points lose or break later writes, e.g. ${failures.take(3)}")
+        committed.dispose()
         expectInvariant("A1", failures.isEmpty()) { "page log: ${failures.take(3)}" }
+    }
+
+    /** Logs left from before a compaction end wherever they ended: their commits say nothing about new logs. */
+    @Test
+    fun a1_commitsOfAnEmptiedPageLogDoNotApplyToItsNextRun() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        val store = pageStore()
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        (1..3).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
+        val commits = lab.fileStore.branchPageCommitLogFile(noteId, branchId)
+        val oldCommits = commits.readBytes()
+        store.compact(noteId, branchId)
+        commits.writeBytes(oldCommits) // a power cut undoes the unsynced reset
+
+        pageStore().appendMutations(noteId, branchId, listOf(add(4, page)))
+
+        assertEquals(listOf(1, 2, 3, 4), pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id })
+    }
+
+    /** The size of a commit is checked before the page logs are written, and then is what gets written. */
+    @Test
+    fun aCommitExactlyAtTheLimitIsWrittenAndOneByteMoreWritesNothing() {
+        val page = PageContentData(pageId = 101L, pageIndex = 0)
+        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val start = lab.capture()
+        pageStore().appendMutations(noteId, branchId, listOf(add(1, page)))
+        val size = (lab.fileStore.branchPageCommitLogFile(noteId, branchId).length() - OperationLog.FRAME_HEADER_BYTES).toInt()
+
+        lab.restore(start)
+        BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, maxCommitBytes = size).appendMutations(noteId, branchId, listOf(add(1, page)))
+        assertEquals(listOf(1), pageStore().readPageStrokeData(noteId, branchId, 101L).map { it.id })
+
+        lab.restore(start)
+        assertThrows(PageStoreCommitTooLargeException::class.java) {
+            BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, maxCommitBytes = size - 1).appendMutations(noteId, branchId, listOf(add(1, page)))
+        }
+        assertEquals(0L, File(lab.pageDir(101L), "strokes.ops").length())
+        start.dispose()
     }
 
     @Test

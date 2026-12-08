@@ -337,9 +337,12 @@ class StorageBaselineDeviceTest {
         allPageIds: List<Long>,
         probePage: PageContentData,
         repeats: Int = 1,
+        /** Runs before each round and is not measured. */
+        prepare: suspend (Int) -> Unit = {},
         operation: suspend (Int) -> Unit,
     ) {
         repeat(repeats) { round ->
+            prepare(round)
             val probeThreads = ProbeThreads()
             val recorder = Recorder(probeWriting, probeThreads)
             val lockRecorder = LockRecorder(probeWriting, probeThreads)
@@ -375,13 +378,13 @@ class StorageBaselineDeviceTest {
                 NoteLockProbe.observer = null
             }
             val done = recorder.events.toList().filter { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
-            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && !it.kind.isDeletion }
+            val probeWrites = recorder.probeEvents.toList().count { it.phase == StorageWritePhase.AFTER && it.kind.writesFile }
             val untouched = done.count { e ->
-                allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
+                e.kind.writesFile && allPageIds.filter { it !in touchedPageIds }.any { "/pages/$it/" in e.file.path }
             }
             emit(
                 "op", "op" to label, "pages" to pages, "round" to round, "ms" to opMs, "concurrentStrokeStallMs" to stallMs,
-                "writes" to done.size, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
+                "writes" to done.count { it.kind.writesFile }, "bytes" to done.sumOf { it.bytes }, "fsyncs" to done.sumOf { it.fsyncs },
                 "untouchedPageShardWrites" to untouched, "probeStrokeWritesExcluded" to probeWrites,
                 *lockFields(lockRecorder.holds.toList()),
                 *probeLockFields(lockRecorder.probeHolds.toList(), probeThreads.seen.toList()),
@@ -465,6 +468,23 @@ class StorageBaselineDeviceTest {
             repository.importPdf(noteId, branch, Uri.fromFile(pdf(20)), insertAtPageIndex = 0)
             measure("refresh-preview-pdf", noteId, pageCount, emptySet(), ids, probePage, repeats = CONTENTION_ROUNDS) {
                 refreshPreview(noteId, "PDF")
+            }
+        }
+    }
+
+    /** Compaction with new strokes on every page, so that each round folds every page's log. */
+    @Test
+    fun measureCompaction() = runBlocking {
+        for (pageCount in listOf(10, 40)) {
+            val (noteId, pages) = inkNote(pageCount)
+            val ids = pages.map { it.pageId }
+            measure(
+                "compact-all-pages", noteId, pageCount, ids.toSet(), ids, pages.first(), repeats = COMPACTION_ROUNDS,
+                prepare = { round ->
+                    pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 501 + index * 1000 + round * 5, count = 5) }
+                },
+            ) {
+                repository.compact(noteId, branch, emptyList())
             }
         }
     }
@@ -626,5 +646,6 @@ class StorageBaselineDeviceTest {
 
         /** Rounds per item in [measurePreviewContention]: three left one normal round in three on a test device. */
         const val CONTENTION_ROUNDS = 10
+        const val COMPACTION_ROUNDS = 10
     }
 }

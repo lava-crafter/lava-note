@@ -234,7 +234,7 @@ The page-demand format adds:
 - `global/g<generation>/` → legacy document-global strokes.
 - `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
   index changes, the resulting clear epoch, the pending-count change and the shards it wrote.
-  It holds no strokes.
+  It also says where each of those shards' logs ended, and holds no strokes.
 
 The generation is published only after every new shard has been written and aggregate equivalence
 has been checked. If migration fails before manifest publication, readers continue using the
@@ -248,6 +248,10 @@ stay dead even when the next attempt reuses the sequence with a new nonce. An ap
 also fsyncs the log's directory, because nothing else holds a copy of a committed record. Opening the
 manifest applies a commit whose manifest write was interrupted.
 
+The commit record names, for each shard log it wrote, the log's run (see [Log records](#log-records))
+and its length after the append. Anything missing from a log of that run before that length is
+damage; anything after it was never committed and is dropped by the next append.
+
 A clear starts a new epoch; its commit record carries no per-stroke removals, since the new epoch
 starts the index empty.
 
@@ -259,8 +263,12 @@ directory; every step can be redone after a crash. Old backups contain such bran
 conversion stays. A reader that predates version 2 refuses the manifest and rebuilds the page store
 from the legacy files.
 
-Page-store compaction consumes one shard at a time. Snapshot publication precedes operation-log
-truncation, so replay after interruption remains idempotent. When no shard was skipped, `commit.log`
+Page-store compaction consumes one shard at a time. No log is emptied before the files that replace
+it are durable: all new shard snapshots are installed and their directories fsynced, then the
+manifest is written and the branch directory fsynced, and only then are the shard logs emptied.
+Replay after interruption remains idempotent. The legacy snapshot's directory is likewise fsynced
+before `operation.bin` is emptied, and a rebuild's new generation and manifest before the old
+generation's commits and files go. When no shard was skipped, `commit.log`
 is truncated last; a power cut that undoes some of these truncations leaves records that read
 either as already in their snapshot or as uncommitted. A shard that cannot be read is skipped; its
 log and `commit.log` stay until the shard is rebuilt. A rebuild from the legacy files publishes a
@@ -282,6 +290,36 @@ manifest are removed by compaction. Each page's images are stored in ID order.
 
 A reader older than `unwrittenPageIds` ignores the field, finds an unwritten page's files missing,
 treats that as damage and rebuilds from the legacy files.
+
+## Log records
+
+`operation.bin`, `strokes.ops` and `commit.log` are append-only logs of protobuf records. Each record
+is a frame; integers are big-endian:
+
+| Field | Bytes | |
+| --- | --- | --- |
+| magic | 4 | `CB 4C 4F 01`; the last byte is the version of this format |
+| size | 4 | of the record, 1 byte to 2 MiB |
+| batch offset | 4 | this frame's position minus that of the first frame of the same append |
+| run | 8 | random, nonzero, the same in all frames of the log; a new one each time it is started empty |
+| record CRC | 4 | CRC-32 |
+| header CRC | 4 | CRC-32 of the fields above, then the frame's position in the file as 8 bytes |
+| record | size | |
+
+An emptied log is a file of length zero. Every append is fsynced before the next one starts, so
+only the last append can be incomplete. The first frame that is not whole ends the readable log:
+
+- In `strokes.ops`, the commit records decide, as described above.
+- In `operation.bin` and `commit.log` it is damage if a whole frame of a later append follows
+  it. Otherwise it is an interrupted append, which the next append or compaction drops after copying
+  it to `quarantine/`. Damage within the last append is not told apart from that.
+- A whole frame whose record cannot be decoded is damage.
+
+A log that is missing or empty although it had records is not detected.
+
+Logs of older versions have only a 4-byte size before each record. A log that does not start with a
+frame is read that way and appended to that way until it is emptied. Versions that predate frames
+read the magic as a negative size and refuse the log.
 
 ## Damage and quarantine
 
