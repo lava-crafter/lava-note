@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -64,14 +65,33 @@ class MainActivityRotationAlignmentE2eTest {
         capture("0b-portrait-scrolled")
     }
 
-    private fun runRotation(testId: String, before: (AndroidRect, (String) -> Unit) -> Unit) {
+    /**
+     * Reported by hand: at the smallest zoom, fling and turn the device while the canvas still moves; images
+     * showed outside the page. Several pages, so the smallest zoom still scrolls.
+     */
+    @Test
+    fun imagesAndMathStayWithTheInkWhenTheDeviceTurnsDuringAFling() =
+        runRotation("ROTATE-FLING", pageCount = 6, turnDuringFling = true) { area, capture ->
+            pinch(Offset(area.exactCenterX(), area.exactCenterY()), fromHalf = 400f, toHalf = 40f)
+            SystemClock.sleep(2_000L)
+            capture("0b-portrait-smallest-zoom")
+        }
+
+    private fun runRotation(
+        testId: String,
+        pageCount: Int = 1,
+        /** Fling just before each turn, so the device turns while the canvas still moves. */
+        turnDuringFling: Boolean = false,
+        before: (AndroidRect, (String) -> Unit) -> Unit,
+    ) {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         val preferences = AppPreferences(fixture.context)
         originalStylusOnly = runBlocking { preferences.isStylusOnly.first() }
         // A finger pans instead of drawing.
         runBlocking { preferences.setStylusOnly(true) }
-        val noteId = fixture.seedNote(TestRun.runId, testId, "Rotation $testId")
+        val noteId = if (pageCount > 1) fixture.seedMultiPageNote(TestRun.runId, testId, "Rotation $testId", pageCount)
+            else fixture.seedNote(TestRun.runId, testId, "Rotation $testId")
         fixture.seedCheckerboardImages(noteId, listOf(0), imageSizePx = 1_024, checkerSizePx = 32, xOnPage = INK_LEFT + 30f, yOnPage = INK_Y + 30f, width = 300f, height = 300f)
         fixture.seedStrokes(noteId, listOf((0..20).map { Offset(INK_LEFT + it * 20f, INK_Y) }), width = 10f)
         fixture.seedMathEmbed(noteId, RectF(INK_LEFT, INK_Y + 400f, INK_LEFT + 300f, INK_Y + 580f))
@@ -95,11 +115,13 @@ class MainActivityRotationAlignmentE2eTest {
 
         capture("0-portrait")
         before(contentArea(), ::capture)
+        if (turnDuringFling) fling(contentArea(), dy = -500f)
         turn(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
         capture("1-landscape")
         pan(contentArea(), dy = -120f)
         SystemClock.sleep(2_000L)
         capture("1b-landscape-scrolled")
+        if (turnDuringFling) fling(contentArea(), dy = 500f)
         turn(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
         capture("2-portrait-again")
         pan(contentArea(), dy = 120f)
@@ -142,7 +164,10 @@ class MainActivityRotationAlignmentE2eTest {
         composeRule.waitForIdle()
     }
 
-    private fun pinchOut(center: Offset) {
+    private fun pinchOut(center: Offset) = pinch(center, fromHalf = 100f, toHalf = 220f)
+
+    /** Two fingers [fromHalf] px either side of [center], moved to [toHalf]: apart zooms in, together zooms out. */
+    private fun pinch(center: Offset, fromHalf: Float, toHalf: Float) {
         val downTime = SystemClock.uptimeMillis()
         fun send(action: Int, half: Float, count: Int) {
             SystemClock.sleep(16L)
@@ -151,21 +176,42 @@ class MainActivityRotationAlignmentE2eTest {
             val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, count, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
             try { assertTrue(InstrumentationRegistry.getInstrumentation().uiAutomation.injectInputEvent(e, true)) } finally { e.recycle() }
         }
-        send(MotionEvent.ACTION_DOWN, 100f, 1)
-        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 100f, 2)
-        for (step in 1..10) send(MotionEvent.ACTION_MOVE, 100f + step * 12f, 2)
-        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 220f, 2)
-        send(MotionEvent.ACTION_UP, 220f, 1)
+        send(MotionEvent.ACTION_DOWN, fromHalf, 1)
+        send(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), fromHalf, 2)
+        for (step in 1..10) send(MotionEvent.ACTION_MOVE, fromHalf + (toHalf - fromHalf) * step / 10f, 2)
+        send(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), toHalf, 2)
+        send(MotionEvent.ACTION_UP, toHalf, 1)
         composeRule.waitForIdle()
+    }
+
+    /** A quick swipe released while moving: the canvas keeps moving (fling) after the finger lifts. Does not wait for it. */
+    private fun fling(area: AndroidRect, dy: Float) {
+        val x = area.left + area.width() * 0.7f
+        val startY = area.exactCenterY() - dy / 2f
+        val downTime = SystemClock.uptimeMillis()
+        fun send(action: Int, y: Float) {
+            val props = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+            val coords = MotionEvent.PointerCoords().apply { this.x = x; this.y = y; pressure = 0.7f; size = 0.1f }
+            val e = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, arrayOf(props), arrayOf(coords), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { assertTrue(InstrumentationRegistry.getInstrumentation().uiAutomation.injectInputEvent(e, true)) } finally { e.recycle() }
+        }
+        send(MotionEvent.ACTION_DOWN, startY)
+        for (step in 1..6) { SystemClock.sleep(8L); send(MotionEvent.ACTION_MOVE, startY + dy * step / 6f) }
+        send(MotionEvent.ACTION_UP, startY + dy)
     }
 
     private fun turn(orientation: Int) {
         composeRule.runOnUiThread { composeRule.activity.requestedOrientation = orientation }
         val wantLandscape = orientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        composeRule.waitUntil(10_000L) {
-            val view = composeRule.activity.window.decorView
-            (view.width > view.height) == wantLandscape
-        }
+        val turned = runCatching {
+            composeRule.waitUntil(10_000L) {
+                val view = composeRule.activity.window.decorView
+                (view.width > view.height) == wantLandscape
+            }
+        }.isSuccess
+        // Android 16 ignores an app's orientation request on large screens (ignoreOrientationRequest); the
+        // app cannot turn itself there, so there is nothing to measure.
+        assumeTrue("the system did not turn the app (orientation requests ignored on this screen)", turned)
         composeRule.waitForIdle()
         SystemClock.sleep(3_000L)
     }

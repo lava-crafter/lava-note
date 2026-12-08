@@ -2225,6 +2225,8 @@ internal fun CanvasScreen(
             toolbarBoundsPx,
             topAnchorY,
         ) {
+            val wasFitted = initialViewportSet
+            val positionBefore = canvasUiState.preciseViewportPosition()
             viewportController.handleViewportSizeChanged(
                 canvasDimensions = canvasDimensions,
                 isRealPageLayout = !noteLoading && pageLayout != null,
@@ -2252,6 +2254,16 @@ internal fun CanvasScreen(
                 ) {
                     canvasUiState.updateViewport(normalizedPosition)
                 }
+            }
+            // Fitting to a new size or layout moves a resting viewport without any motion, and possibly
+            // more than once while the window settles (the device turning: new size, then new toolbar
+            // bounds). Background and ink keep the last stopped viewport while images and math follow
+            // this one, so the fitted viewport is published as the new stop.
+            if (
+                wasFitted && !isTransforming && !viewportController.isNavigationAnimationActive() &&
+                canvasUiState.preciseViewportPosition() != positionBefore
+            ) {
+                publishFinalViewportMotion("viewport_refitted")
             }
         }
         
