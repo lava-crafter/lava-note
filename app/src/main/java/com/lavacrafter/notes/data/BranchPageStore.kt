@@ -272,20 +272,21 @@ internal class BranchPageStore(
         fileStore.branchPageManifestFile(noteId, branchId).isFile
 
     /**
-     * The manifest with every committed transaction applied. A crash between a commit and the
-     * manifest write leaves the commit unapplied; this applies it and writes the manifest. A branch
-     * still in the older format (transaction files, version 1) is converted first.
+     * The manifest with every committed transaction applied. The stored one can lack any number of
+     * them; they are applied here, in memory only. A branch still in the older format (transaction
+     * files, version 1) is converted first, which does write.
      */
     fun readManifest(noteId: Long, branchId: String): PageStoreManifestSnapshot {
         var manifest = readManifestWithoutRecovery(noteId, branchId)
         if (manifest.version < MANIFEST_VERSION || fileStore.branchPageTransactionsDir(noteId, branchId).exists()) {
             manifest = convertTransactionFiles(noteId, branchId, manifest)
         }
-        val unapplied = commitsAfter(noteId, branchId, manifest.lastAppliedTransactionSequence)
-        if (unapplied.isNotEmpty()) {
-            unapplied.forEach { manifest = applyTransaction(manifest, it) }
-            writeManifest(noteId, branchId, manifest)
-        }
+        return withCommitsApplied(noteId, branchId, manifest)
+    }
+
+    private fun withCommitsApplied(noteId: Long, branchId: String, stored: PageStoreManifestSnapshot): PageStoreManifestSnapshot {
+        val manifest = applyTransactions(stored, commitsAfter(noteId, branchId, stored.lastAppliedTransactionSequence))
+        revisionsSeen.merge(fileStore.branchPageManifestFile(noteId, branchId).absolutePath, manifest.revision, ::maxOf)
         return manifest
     }
 
@@ -548,16 +549,17 @@ internal class BranchPageStore(
      * without ink, math, recovery or repair. Throws when any of it cannot be read.
      */
     internal fun readAssetSourcesForScan(noteId: Long, branchId: String): PageStoreAssetSources {
-        val manifest = readManifestWithoutRecovery(noteId, branchId)
-        // A committed transaction the manifest has not applied yet (a crash between the two writes)
-        // can hold the only reference to an asset; the scan does not repair, so it gives up instead.
-        // The same holds for the transaction files of a branch not yet converted.
-        val after = manifest.lastAppliedTransactionSequence
+        val stored = readManifestWithoutRecovery(noteId, branchId)
+        // A committed transaction the manifest has not applied can make an unwritten page a written
+        // one, whose images count. Applying one of a branch not yet converted takes a repair, and
+        // commits beside a version 1 manifest are not its own; the scan gives up on both instead.
+        val after = stored.lastAppliedTransactionSequence
         if (readTransactionFiles(fileStore.branchPageTransactionsDir(noteId, branchId), after).any { it.committed } ||
-            commitsAfter(noteId, branchId, after).isNotEmpty()
+            (stored.version < MANIFEST_VERSION && commitsAfter(noteId, branchId, after).isNotEmpty())
         ) {
-            throw IOException("Page store has unapplied committed transactions noteId=$noteId branchId=$branchId")
+            throw IOException("Page store has unconverted committed transactions noteId=$noteId branchId=$branchId")
         }
+        val manifest = withCommitsApplied(noteId, branchId, stored)
         val images = manifest.pages
             .filter { it.pageId !in manifest.unwrittenPageIds }
             .flatMap { page -> readImages(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration)) }
@@ -601,6 +603,10 @@ internal class BranchPageStore(
         )
     }
 
+    /**
+     * Commits one transaction and leaves the manifest as it is: [readManifest] applies the commit,
+     * and the next write that needs the manifest stores the result.
+     */
     fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
         if (mutations.isEmpty()) return
         val manifest = readManifest(noteId, branchId)
@@ -665,17 +671,16 @@ internal class BranchPageStore(
             }
         }
 
-        val committed = commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, mutations.size) {
+        commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, mutations.size) {
             // First content of an unwritten page: its shard files go first, the transaction that
-            // makes it written (applyTransaction) after them.
+            // makes it written (applyTransactions) after them.
             records.mapTo(linkedSetOf(), RoutedPageOperation::pageId).filter { it in manifest.unwrittenPageIds }
                 .forEach { pageId -> materializePage(noteId, branchId, manifest, pageId) }
         }
-        writeManifest(noteId, branchId, applyTransaction(manifest, committed))
     }
 
     /**
-     * Logs and commits one transaction; the caller publishes it with a manifest write. Each page
+     * Logs and commits one transaction; [applyTransaction] then gives the manifest with it. Each page
      * log is durable (and, when new, its directory entry) before the commit is appended: the
      * commit is the only thing that makes its records count, and nothing else holds a copy of them.
      * A commit record over [maxCommitBytes] throws [PageStoreCommitTooLargeException] before
@@ -1084,26 +1089,38 @@ internal class BranchPageStore(
         while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
     }
 
-    private fun applyTransaction(
-        manifest: PageStoreManifestSnapshot,
-        commit: PageStoreCommit,
-    ): PageStoreManifestSnapshot {
-        val index = if (commit.resultingClearEpoch != manifest.clearEpoch) {
-            mutableMapOf()
-        } else {
-            manifest.strokePageIndex.toMutableMap()
-        }
-        commit.indexUpdates.forEach { update ->
-            if (update.pageId == null) index.remove(update.strokeId) else index[update.strokeId] = update.pageId
-        }
-        return manifest.withContentChange().copy(
-            clearEpoch = commit.resultingClearEpoch,
-            strokePageIndex = index,
+    private fun applyTransaction(manifest: PageStoreManifestSnapshot, commit: PageStoreCommit): PageStoreManifestSnapshot =
+        applyTransactions(manifest, listOf(commit))
+
+    /** Applies [commits] in order, with one copy of the index: thousands can be waiting between compactions. */
+    private fun applyTransactions(manifest: PageStoreManifestSnapshot, commits: List<PageStoreCommit>): PageStoreManifestSnapshot {
+        if (commits.isEmpty()) return manifest
+        val index = manifest.strokePageIndex.toMutableMap()
+        val unwritten = manifest.unwrittenPageIds.toMutableSet()
+        var clearEpoch = manifest.clearEpoch
+        commits.forEach { commit ->
+            if (commit.resultingClearEpoch != clearEpoch) {
+                index.clear()
+                clearEpoch = commit.resultingClearEpoch
+            }
+            commit.indexUpdates.forEach { update ->
+                if (update.pageId == null) index.remove(update.strokeId) else index[update.strokeId] = update.pageId
+            }
             // The transaction's pages were materialized before it was logged.
-            unwrittenPageIds = manifest.unwrittenPageIds - commit.pageIds.toSet(),
-            pendingOperationCount = manifest.pendingOperationCount + commit.pendingOperationDelta,
-            nextTransactionSequence = maxOf(manifest.nextTransactionSequence, commit.sequence + 1L),
-            lastAppliedTransactionSequence = maxOf(manifest.lastAppliedTransactionSequence, commit.sequence),
+            unwritten -= commit.pageIds.toSet()
+        }
+        val lastSequence = commits.maxOf(PageStoreCommit::sequence)
+        // Each commit is a content change of its own, whether or not a manifest was written for it.
+        val revision = manifest.revision + commits.size
+        return manifest.copy(
+            revision = revision,
+            contentRevision = revision,
+            clearEpoch = clearEpoch,
+            strokePageIndex = index,
+            unwrittenPageIds = unwritten,
+            pendingOperationCount = manifest.pendingOperationCount + commits.sumOf(PageStoreCommit::pendingOperationDelta),
+            nextTransactionSequence = maxOf(manifest.nextTransactionSequence, lastSequence + 1L),
+            lastAppliedTransactionSequence = maxOf(manifest.lastAppliedTransactionSequence, lastSequence),
         )
     }
 
@@ -1118,7 +1135,7 @@ internal class BranchPageStore(
 
     private fun encodeCommit(commit: PageStoreCommit): ByteArray = proto.encodeToByteArray(PageStoreCommit.serializer(), commit)
 
-    /** Commits the manifest has not applied, in order: at most one, after a crash before its manifest write. */
+    /** Commits a manifest that has applied those up to [sequence] lacks, in order. */
     private fun commitsAfter(noteId: Long, branchId: String, sequence: Long): List<PageStoreCommit> =
         commitLogState(noteId, branchId).commits.filter { it.sequence > sequence }.sortedBy(PageStoreCommit::sequence)
 
@@ -1174,9 +1191,9 @@ internal class BranchPageStore(
 
     /**
      * Higher than any sequence a commit or transaction file on disk names, for a rebuild that has
-     * no readable manifest watermark. An unreadable commit log names none it can show; the stored
-     * manifest's next sequence bounds them (a commit is applied before the next one is made), and
-     * without that the wall clock does: sequences advance by one per write.
+     * no readable manifest watermark. An unreadable commit log names none it can show; a bound is the
+     * stored manifest's next sequence plus the commits it may lack: sequences advance by one per
+     * commit, and the log has fewer commits than bytes. Without a manifest the wall clock bounds them.
      */
     private fun highestCommittedSequenceOnDisk(noteId: Long, branchId: String): Long {
         val fromLog = try {
@@ -1188,7 +1205,8 @@ internal class BranchPageStore(
             } catch (_: IOException) {
                 null
             }
-            stored?.nextTransactionSequence ?: maxOf(unknownRevisionFloor(), 1L)
+            stored?.let { it.nextTransactionSequence + fileStore.branchPageCommitLogFile(noteId, branchId).length() }
+                ?: maxOf(unknownRevisionFloor(), 1L)
         }
         return maxOf(fromLog, highestTransactionSequenceOnDisk(noteId, branchId))
     }
