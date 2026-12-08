@@ -32,6 +32,7 @@ import org.junit.runner.RunWith
  * Storage baseline on a real device (real Ink, real Pdfium, real filesystem):
  *  - [reproduceIssue129] replays the reported sequence and logs what happens.
  *  - [measureBaseline] times each page/import operation and counts what it writes.
+ *  - [measureStrokeBatches] times stroke batches and page loads on a note with 10 000 strokes.
  *
  * Both are measurements, not pass/fail checks. Results are `STORAGE_BASELINE {json}` lines in
  * logcat; tools/device-test/run_storage_baseline.sh collects them. Debug/profile packages only.
@@ -489,6 +490,32 @@ class StorageBaselineDeviceTest {
         }
     }
 
+    /**
+     * What a stroke batch costs on a note with 10 000 strokes (all in the manifest's stroke index),
+     * and what loading a page costs with no commits since the last compaction and with 1000.
+     */
+    @Test
+    fun measureStrokeBatches() = runBlocking {
+        val (noteId, pages) = inkNote(10)
+        pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 101 + index * 1000, count = 900, dy = 1f) }
+        val ids = pages.map { it.pageId }
+        val last = pages.last()
+        fun strokes(firstId: Int, count: Int) = (0 until count).map {
+            BranchNoteMutation(branch, OpType.ADD, strokeAt(firstId + it, last, 60f + it))
+        }
+        suspend fun loadPages(label: String) =
+            measure(label, noteId, pages.size, emptySet(), ids, last, repeats = pages.size - 1) { r -> loadOnePage(noteId, pages[r]) }
+
+        repository.compact(noteId, branch, emptyList())
+        loadPages("session-page-load-0-commits")
+        measure("stroke-batch-10-of-10000", noteId, pages.size, setOf(last.pageId), ids, last, repeats = STROKE_BATCH_ROUNDS) { r ->
+            repository.appendMutations(noteId, strokes(500_000 + r * 100, 10))
+        }
+        repository.compact(noteId, branch, emptyList())
+        repeat(1000) { repository.appendMutations(noteId, strokes(600_000 + it, 1)) }
+        loadPages("session-page-load-1000-commits")
+    }
+
     @Test
     fun measureBaseline() = runBlocking {
         for (pageCount in listOf(10, 40)) {
@@ -647,5 +674,6 @@ class StorageBaselineDeviceTest {
         /** Rounds per item in [measurePreviewContention]: three left one normal round in three on a test device. */
         const val CONTENTION_ROUNDS = 10
         const val COMPACTION_ROUNDS = 10
+        const val STROKE_BATCH_ROUNDS = 20
     }
 }

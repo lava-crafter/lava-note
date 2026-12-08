@@ -6,7 +6,8 @@
 # the STORAGE_BASELINE logcat lines. Debug package only; never touches a Release install.
 #
 #   tools/device-test/run_storage_baseline.sh [TestMethod] [output.jsonl]
-#   TestMethod: measureBaseline | reproduceIssue129 | reproduceIssue129Variants (default: all)
+#   TestMethod: measureBaseline | measureStrokeBatches | measureCompaction | measurePreviewContention |
+#     reproduceIssue129 | reproduceIssue129Variants (default: all)
 #
 # The logcat lines are collected even when the test run fails, so measurements emitted before the
 # failure are kept; the script then exits with Gradle's status. Lines longer than logcat's ~4 KB
