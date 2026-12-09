@@ -58,6 +58,10 @@ internal data class CanvasRouteMetrics(
             ?.coerceAtLeast(0.1f)
             ?: 1f
 
+        /**
+         * The part of the document on screen. Empty while the viewport has no scale yet (it is negative until
+         * the canvas has been measured): taking that for a tiny scale would make every page visible.
+         */
         fun viewportRect(
             viewportWidth: Float,
             viewportHeight: Float,
@@ -65,6 +69,7 @@ internal data class CanvasRouteMetrics(
             screenOriginDocumentY: Double,
             viewportScale: Float,
         ): RectF {
+            if (viewportScale <= 0f) return RectF()
             val safeScale = viewportScale.coerceAtLeast(0.001f)
             val visibleWidth = viewportWidth / safeScale
             val visibleHeight = viewportHeight / safeScale

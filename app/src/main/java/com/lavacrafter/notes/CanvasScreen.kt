@@ -388,6 +388,9 @@ internal fun CanvasScreen(
         if (reason == "fling_finished" || reason == "motion_cancelled" || reason == "rebound_finished") {
             persistentLayerHostRef.value?.dispatchNavigationAnimationEnded()
         }
+        // Background and ink hold a published stop until the next touch. A viewport that is not set yet is no
+        // stop: held, it would keep them at its placeholder scale, with every page on screen.
+        if (!canvasUiState.initialViewportSet) return
         val position = canvasUiState.preciseViewportPosition()
         persistentLayerHostRef.value?.dispatchFinalStoppedMotion(
             reason = reason,
@@ -1055,8 +1058,9 @@ internal fun CanvasScreen(
         },
         onLoadingChanged = { noteLoading = it },
     )
-    LaunchedEffect(noteId, activeBranchId, noteLoading) {
-        if (!noteLoading) {
+    // The viewport is set once the note has loaded and the toolbar is measured, in either order.
+    LaunchedEffect(noteId, activeBranchId, noteLoading, initialViewportSet) {
+        if (!noteLoading && initialViewportSet) {
             scheduleHistoryPrefetch()
         }
     }
@@ -2302,6 +2306,8 @@ internal fun CanvasScreen(
                     .map { it.pageId }
                     .toSet()
             }
+            // Nothing is on screen before the viewport has a scale: no pages to ask for, none to let go.
+            val viewportKnown = !viewportRect.isEmpty
             val historyPinnedPageIds = historyController.referencedPageIds()
             val materializedPageIds = documentState.materializedPageIds()
             val pageMotionTracker = remember(noteId, documentDemandOwnerId) { DocumentPageMotionTracker() }
@@ -2331,9 +2337,10 @@ internal fun CanvasScreen(
                 materializedPageIds,
                 documentMotion,
                 noteLoading,
+                viewportKnown,
             ) {
                 val pageSession = retainedDocumentSession ?: return@LaunchedEffect
-                if (noteLoading) return@LaunchedEffect
+                if (noteLoading || !viewportKnown) return@LaunchedEffect
                 // Profile-only slice: what building this map costs on every demand.
                 val demandProbe = com.lavacrafter.notes.performance.MeasurementTrace.section("p9b:page-demand-evidence") {
                     PageDemandProbe.start(mapOf(
