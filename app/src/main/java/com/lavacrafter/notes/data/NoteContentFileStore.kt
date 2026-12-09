@@ -112,6 +112,18 @@ class NoteContentFileStore(
         return directory
     }
 
+    /**
+     * PDFs copied for the import page-selection screen before a note owns them. `noBackupFilesDir`
+     * keeps them out of Android Auto Backup; with an overridden root (tests) it sits beside that root,
+     * named after it, so test roots do not share it. It is on the same file system as the notes, so
+     * adopting a copy is a rename.
+     */
+    fun pdfImportPreviewDir(): File =
+        if (notesRootOverride == null) File(context.noBackupFilesDir, "pdf-import-preview")
+        else notesRoot.absoluteFile.let { root -> File(root.parentFile, "${root.name}-pdf-import-preview") }
+
+    fun ensurePdfImportPreviewDir(): File = pdfImportPreviewDir().also { it.mkdirs() }
+
     fun ensureImageAssetsDir(noteId: Long): File {
         val directory = imageAssetsDir(noteId)
         directory.mkdirs()

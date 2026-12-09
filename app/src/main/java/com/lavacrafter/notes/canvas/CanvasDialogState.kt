@@ -12,9 +12,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 import com.lavacrafter.notes.canvas.math.CanvasMathState
 import com.lavacrafter.notes.canvas.pdf.defaultPdfExportFileName
 import com.lavacrafter.notes.canvas.ui.CanvasDialogsUiState
+import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -33,6 +35,8 @@ internal class PdfImportDialogState(
     refreshTokenState: androidx.compose.runtime.MutableIntState,
     anchorPageIndexState: androidx.compose.runtime.MutableIntState,
     anchorPageCountState: androidx.compose.runtime.MutableIntState,
+    /** The page-selection screen shown after a PDF is picked. */
+    val preview: PdfImportPreviewViewModel,
 ) {
     var showDialog by showDialogState
     var insertionPoint by insertionPointState
@@ -108,6 +112,8 @@ internal class CanvasDialogState(
             showPdfImportDialog = pdfImport.showDialog,
             showPdfExportScreen = pdfExport.showExportScreen,
             pdfImportErrorMessage = pdfImport.errorMessage,
+            pdfImportPreview = pdfImport.preview,
+            pdfImportInFlight = pdfImport.inFlight,
             imageImportErrorMessage = imageImport.errorMessage,
             pdfExportErrorMessage = pdfExport.errorMessage,
         )
@@ -115,7 +121,11 @@ internal class CanvasDialogState(
 }
 
 @Composable
-internal fun rememberCanvasDialogState(noteId: Long): CanvasDialogState {
+internal fun rememberCanvasDialogState(noteId: Long, contentRepository: DocumentSource): CanvasDialogState {
+    val pdfImportPreview: PdfImportPreviewViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+        key = "pdf-import-preview-note-$noteId",
+        factory = PdfImportPreviewViewModel.factory { uri -> contentRepository.stagePdfImportPreview(uri) },
+    )
     val showPdfImportDialogState = rememberSaveable(noteId) { mutableStateOf(false) }
     val pdfImportInsertionPointState = rememberSaveable(noteId) {
         mutableStateOf(PdfImportInsertionPoint.AFTER_CURRENT_PAGE)
@@ -137,7 +147,7 @@ internal fun rememberCanvasDialogState(noteId: Long): CanvasDialogState {
         mutableStateOf(defaultPdfExportFileName(null))
     }
 
-    return remember(noteId) {
+    return remember(noteId, pdfImportPreview) {
         CanvasDialogState(
             pdfImport = PdfImportDialogState(
                 showDialogState = showPdfImportDialogState,
@@ -147,6 +157,7 @@ internal fun rememberCanvasDialogState(noteId: Long): CanvasDialogState {
                 refreshTokenState = pdfImportRefreshTokenState,
                 anchorPageIndexState = pdfImportAnchorPageIndexState,
                 anchorPageCountState = pdfImportAnchorPageCountState,
+                preview = pdfImportPreview,
             ),
             imageImport = ImageImportDialogState(
                 errorMessageState = imageImportErrorMessageState,

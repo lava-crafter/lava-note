@@ -139,7 +139,7 @@ internal fun rememberCanvasSession(
     DisposableEffect(historyRedrawBridge) {
         onDispose { historyRedrawBridge.close() }
     }
-    val dialogState = rememberCanvasDialogState(noteId)
+    val dialogState = rememberCanvasDialogState(noteId, contentRepository)
     val mathState = rememberCanvasMathState(noteId = noteId)
     val imageSelectionController = remember(noteId, documentState.imageObjects) {
         ImageSelectionController(imageObjects = documentState.imageObjects)

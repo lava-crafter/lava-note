@@ -199,6 +199,9 @@ IO dispatch around the import.
 `PdfSourceInspector`, allocates stable page IDs, and commits branch-local PDF
 page metadata. A newly copied asset is retained only after the page-list
 visibility commit succeeds; a reused one always stays.
+The app's PDF imports go through a page-selection step: `stagePreview` copies the PDF
+outside any note for `PdfImportPreviewScreen`, and `adopt` moves that copy into the note
+before the commit, which then takes only the chosen source pages.
 
 ## Rendering
 

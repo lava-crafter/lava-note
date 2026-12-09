@@ -18,6 +18,7 @@ Ink branch storage is a breaking on-disk change. Before testing the current bran
 | `math/math_snapshot.bin` | Note-owned math workspace source data shared by branches. |
 | `noteDir/pdf/` | Default home for imported PDF assets. Files here are sandbox-local copies owned by the note. |
 | `noteDir/images/` | Shared binary asset pool for imported images. Placement remains branch-local. |
+| `no_backup/pdf-import-preview/` | App-wide copies of PDFs whose pages the user is choosing; none belongs to a note yet. |
 | Snapshot / operation / math / preview files | Derived note sidecars managed by `NoteContentFileStore`. They are not the source of truth for document binding. |
 
 ## PDF import flow
@@ -32,6 +33,17 @@ Default behavior:
 5. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
 
 The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.
+
+### Choosing pages
+
+The app's import entry points (the PDF button in a note, PDF import on Home, and a PDF opened from
+another app) show every page of the PDF first, all checked, and import only the pages left checked:
+
+1. `stagePdfImportPreview(sourceUri)` copies the PDF to `no_backup/pdf-import-preview/` and reads its page sizes into a `PdfImportPreview`, which the page-selection screen renders from.
+2. `importPdfPages(...)` (into an existing note) or `importPdfPagesReplacingPage(...)` (a new note's blank page) moves that copy into `noteDir/pdf/` and commits the chosen source pages, in PDF order.
+3. The whole PDF is kept; only the chosen pages enter `page_content.bin`. Cancelling deletes the copy and changes no note.
+
+`PdfImportPreviewViewModel` keeps the copies across activity recreation and closes any not handed over to an import.
 
 ### Page dimensions
 

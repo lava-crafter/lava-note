@@ -48,6 +48,7 @@ class HomeNoteSelectionDeviceTest {
         try {
             compose.setContent { LavaNoteTheme(SettingsUiState(isDarkMode = dark)) {
                 HomeRoute({ opened++ }, {}, LavaWindowClass.Compact, library, container.libraryPdfImportCoordinator,
+                    container.noteContentRepository::stagePdfImportPreview,
                     workspace, {}, initialFolderId = source)
             } }
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("library-entry:note:${ids[0]}").fetchSemanticsNodes().isNotEmpty() }

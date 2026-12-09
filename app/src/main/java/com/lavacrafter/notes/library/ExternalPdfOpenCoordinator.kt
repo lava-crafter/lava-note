@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.library
 
 import android.net.Uri
+import com.lavacrafter.notes.data.PdfImportPreview
 import kotlinx.coroutines.CancellationException
 
 const val LOST_AND_FOUND_FOLDER_NAME = "Lost+found"
@@ -24,13 +25,21 @@ class ExternalPdfOpenCoordinator(
     private val libraryRepository: LibraryRepository,
     private val pdfImportCoordinator: LibraryPdfImportCoordinator,
 ) {
-    suspend fun importToLostAndFound(uri: Uri): ExternalPdfOpenResult {
+    suspend fun importToLostAndFound(uri: Uri): ExternalPdfOpenResult = intoLostAndFound { folderId ->
+        pdfImportCoordinator.importPdfs(targetFolderId = folderId, uris = listOf(uri))
+    }
+
+    /** [importToLostAndFound] for the [sourcePageIndexes] of [preview], which this uses up. */
+    suspend fun importToLostAndFound(preview: PdfImportPreview, sourcePageIndexes: List<Int>): ExternalPdfOpenResult =
+        preview.use {
+            intoLostAndFound { folderId ->
+                pdfImportCoordinator.importPreviewedPdf(folderId, preview, sourcePageIndexes)
+            }
+        }
+
+    private suspend fun intoLostAndFound(import: suspend (folderId: Long) -> LibraryPdfImportSummary): ExternalPdfOpenResult {
         return try {
-            val lostAndFoundId = libraryRepository.ensureRootFolder(LOST_AND_FOUND_FOLDER_NAME)
-            val summary = pdfImportCoordinator.importPdfs(
-                targetFolderId = lostAndFoundId,
-                uris = listOf(uri),
-            )
+            val summary = import(libraryRepository.ensureRootFolder(LOST_AND_FOUND_FOLDER_NAME))
             summary.importedNoteIds.singleOrNull()?.let(ExternalPdfOpenResult::Success)
                 ?: ExternalPdfOpenResult.Failure(
                     summary.failures.singleOrNull()?.cause

@@ -48,6 +48,7 @@ class PdfImportServiceTest {
 
     @After
     fun tearDown() {
+        fileStore.pdfImportPreviewDir().deleteRecursively()
         notesRoot.deleteRecursively()
         sourceRoot.deleteRecursively()
     }
@@ -175,6 +176,34 @@ class PdfImportServiceTest {
         assertEquals(listOf(2, 0), pages.take(2).map { it.background.pdfSourcePageIndex })
         assertEquals(listOf(602f, 600f), pages.take(2).map { it.pageSize.width })
         assertEquals(NotePageKind.STANDARD, pages[2].pageKind)
+    }
+
+    /** The preview copy moves into the note's `pdf/` as a staging file, once; a closed one cannot be adopted. */
+    @Test
+    fun aPreviewIsAdoptedIntoTheNoteOnce() = runBlocking {
+        val sourceBytes = byteArrayOf(5, 4, 3, 2, 1)
+        val source = File(sourceRoot, "preview.pdf").apply { writeBytes(sourceBytes) }
+        val service = serviceWithInspector { List(3) { PdfSourcePageSize(612f, 792f) } }
+
+        val preview = requireNotNull(service.stagePreview(Uri.fromFile(source), "preview.pdf"))
+        assertEquals(fileStore.pdfImportPreviewDir().absolutePath, preview.file.parentFile?.absolutePath)
+        assertEquals("preview.pdf", preview.displayName)
+        val previewFile = preview.file
+
+        val staged = requireNotNull(service.adopt(preview, noteId))
+        staged.use {
+            assertEquals(fileStore.pdfAssetsDir(noteId).absolutePath, staged.asset.file.parentFile?.absolutePath)
+            assertTrue(ImportStaging.isStagingFileName(staged.asset.file.name))
+            assertArrayEquals(sourceBytes, staged.asset.file.readBytes())
+            assertFalse(previewFile.exists())
+            assertEquals(null, service.adopt(preview, noteId))
+        }
+        assertFalse(staged.asset.file.exists())
+
+        val closed = requireNotNull(service.stagePreview(Uri.fromFile(source), null))
+        closed.close()
+        assertFalse(closed.file.exists())
+        assertEquals(null, service.adopt(closed, noteId))
     }
 
     private fun libraryGateway(

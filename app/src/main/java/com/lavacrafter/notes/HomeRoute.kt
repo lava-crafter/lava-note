@@ -34,6 +34,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,6 +90,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.app.PdfImportPreviewUiState
+import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -98,6 +101,7 @@ fun HomeRoute(
     windowClass: LavaWindowClass,
     viewModel: LibraryViewModel,
     pdfImportCoordinator: LibraryPdfImportCoordinator,
+    stagePdfImportPreview: suspend (android.net.Uri) -> com.lavacrafter.notes.data.PdfImportPreview?,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
     onNavigateToTasks: () -> Unit = {},
@@ -201,12 +205,27 @@ fun HomeRoute(
 
     BackHandler(enabled = selectingNotes) { viewModel.exitNoteSelection() }
 
+    // Each picked PDF opens on the page-selection screen; the chosen pages of each become a note.
+    val pdfImportPreview: PdfImportPreviewViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+        key = "pdf-import-preview-home",
+        factory = PdfImportPreviewViewModel.factory(stagePdfImportPreview),
+    )
+    val pdfImportPreviewState by pdfImportPreview.state.collectAsState()
+    var pdfImportsRunning by remember { mutableIntStateOf(0) }
+    var pdfBatchImported by rememberSaveable { mutableIntStateOf(0) }
+    var pdfBatchFailed by rememberSaveable { mutableIntStateOf(0) }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            scope.launch {
-                val summary = pdfImportCoordinator.importPdfs(
+        if (uris.isNotEmpty()) pdfImportPreview.open(uris)
+    }
+    fun importChosenPdfPages() {
+        val choice = pdfImportPreview.take() ?: return
+        pdfImportsRunning += 1
+        scope.launch {
+            try {
+                val summary = pdfImportCoordinator.importPreviewedPdf(
                     targetFolderId = selectedFolderId?.takeIf { it >= 0L },
-                    uris = uris,
+                    preview = choice.preview,
+                    sourcePageIndexes = choice.sourcePageIndexes,
                     onNoteCreated = { noteId ->
                         withContext(Dispatchers.Main.immediate) {
                             importingNoteIds = importingNoteIds + noteId
@@ -218,15 +237,28 @@ fun HomeRoute(
                         }
                     },
                 )
-                snackbarHostState.showSnackbar(
-                    String.format(
-                        Locale.getDefault(),
-                        importSummaryTemplate,
-                        summary.importedCount,
-                        summary.failedCount,
-                    )
-                )
+                pdfBatchImported += summary.importedCount
+                pdfBatchFailed += summary.failedCount
+            } finally {
+                pdfImportsRunning -= 1
             }
+        }
+    }
+    // A file that could not be read counts as failed when the user moves past it.
+    fun countUnreadablePdf() {
+        if (pdfImportPreviewState is PdfImportPreviewUiState.Failed) pdfBatchFailed += 1
+    }
+    LaunchedEffect(pdfImportPreviewState, pdfImportsRunning) {
+        if (pdfImportPreviewState == PdfImportPreviewUiState.Idle && pdfImportsRunning == 0 &&
+            pdfBatchImported + pdfBatchFailed > 0
+        ) {
+            val imported = pdfBatchImported
+            val failed = pdfBatchFailed
+            pdfBatchImported = 0
+            pdfBatchFailed = 0
+            snackbarHostState.showSnackbar(
+                String.format(Locale.getDefault(), importSummaryTemplate, imported, failed)
+            )
         }
     }
 
@@ -638,6 +670,18 @@ fun HomeRoute(
                 workspaceViewModel.renameWorkspace(workspace.workspaceId, name)
                 workspaceForRename = null
             },
+        )
+    }
+    if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) {
+        PdfImportPreviewScreen(
+            state = pdfImportPreviewState,
+            importing = false,
+            onTogglePage = pdfImportPreview::toggle,
+            onSelectAll = pdfImportPreview::selectAll,
+            onSelectNone = pdfImportPreview::selectNone,
+            onImport = ::importChosenPdfPages,
+            onSkip = { countUnreadablePdf(); pdfImportPreview.skip() },
+            onCancel = { countUnreadablePdf(); pdfImportPreview.cancelAll() },
         )
     }
 }

@@ -166,12 +166,78 @@ class PdfImportDeviceIntegrationTest {
         fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-math-place")
     }
 
-    private fun generatePdf(destination: File, sizes: List<Pair<Int, Int>> = listOf(612 to 792, 842 to 595)) {
+    /** The page-selection path with real Pdfium: preview copy, a thumbnail, then only the chosen pages. */
+    @Test
+    fun onlyThePagesChosenOnThePreviewAreImported() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fixture = DeviceTestFixture(context)
+        val testId = "PDF-DEVICE-PAGE-SELECT-01"
+        fixture.reset(TestRun.runId, testId)
+        val noteId = fixture.seedNote(TestRun.runId, testId, "PDF page selection note")
+        val source = File(context.cacheDir, "generated-device-test-select.pdf")
+        generatePdf(source, listOf(612 to 792, 842 to 595, 595 to 842), markPages = true)
+        val repository = NoteContentRepository(context, StrokeManager())
+        val branchId = DEFAULT_NOTE_BRANCH_ID
+
+        val preview = requireNotNull(runBlocking { repository.stagePdfImportPreview(Uri.fromFile(source)) })
+        assertEquals(listOf(612f to 792f, 842f to 595f, 595f to 842f), preview.pageSizes.map { it.width to it.height })
+        val darkPixels = darkPixelsOfThumbnail(context, preview.file, pageIndex = 1, size = preview.pageSizes[1])
+        assertTrue("the thumbnail shows the page's mark: $darkPixels dark pixels", darkPixels > 100)
+
+        val result = requireNotNull(
+            runBlocking { repository.importPdfPages(noteId, branchId, preview, insertAtPageIndex = 1, sourcePageIndexes = listOf(0, 2)) },
+        )
+        val pages = runBlocking { repository.loadPageContents(noteId, branchId) }
+        assertEquals(2, result.insertedPageCount)
+        assertEquals(listOf(NotePageKind.STANDARD, NotePageKind.PDF, NotePageKind.PDF), pages.map { it.pageKind })
+        assertEquals(listOf(0, 2), pages.drop(1).map { it.background.pdfSourcePageIndex })
+        assertEquals(listOf(PageSizeData(612f, 792f), PageSizeData(595f, 842f)), pages.drop(1).map { it.pageSize })
+        assertEquals(source.length(), File(fixture.fileStore.noteDir(noteId), result.sourcePath).length())
+        assertTrue(fixture.fileStore.pdfImportPreviewDir().listFiles().orEmpty().isEmpty())
+        DebugTestDiagnostics.record(
+            context,
+            TestRun.runId,
+            testId,
+            "pdf",
+            "imported-chosen-pages",
+            mapOf("noteId" to noteId, "darkPixels" to darkPixels, "sourcePages" to "0,2"),
+        )
+        fixture.writeStateSnapshot(TestRun.runId, testId, "pdf-device-page-select")
+    }
+
+    private fun darkPixelsOfThumbnail(context: android.content.Context, file: File, pageIndex: Int, size: PdfSourcePageSize): Int {
+        val backend = com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend(context)
+        val handle = requireNotNull(backend.openDocument(file))
+        try {
+            val widthPx = 300
+            val scale = widthPx / size.width
+            val rendered = backend.renderPage(handle, pageIndex, widthPx, (size.height * scale).toInt(), renderScale = scale)
+            val bitmap = (rendered as com.lavacrafter.notes.ink.pdf.PdfBackendRenderResult.Success).bitmap
+            try {
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                return pixels.count { android.graphics.Color.alpha(it) > 0 && android.graphics.Color.red(it) < 64 }
+            } finally {
+                bitmap.recycle()
+            }
+        } finally {
+            handle.close()
+        }
+    }
+
+    private fun generatePdf(
+        destination: File,
+        sizes: List<Pair<Int, Int>> = listOf(612 to 792, 842 to 595),
+        markPages: Boolean = false,
+    ) {
         val document = PdfDocument()
         try {
             sizes.forEachIndexed { index, (width, height) ->
                 val page = document.startPage(PdfDocument.PageInfo.Builder(width, height, index + 1).create())
                 page.canvas.drawColor(android.graphics.Color.WHITE)
+                if (markPages) {
+                    page.canvas.drawRect(40f, 40f, width / 2f, height / 2f, android.graphics.Paint().apply { color = android.graphics.Color.BLACK })
+                }
                 document.finishPage(page)
             }
             destination.outputStream().use(document::writeTo)

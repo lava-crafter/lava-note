@@ -133,6 +133,8 @@ internal data class CanvasDialogsUiState(
     val showPdfImportDialog: Boolean,
     val showPdfExportScreen: Boolean,
     val pdfImportErrorMessage: String?,
+    val pdfImportPreview: com.lavacrafter.notes.app.PdfImportPreviewViewModel,
+    val pdfImportInFlight: Boolean,
     val imageImportErrorMessage: String?,
     val pdfExportErrorMessage: String?,
 )
@@ -312,6 +314,9 @@ internal fun BoxScope.CanvasDialogsChrome(
         onConfirmPdfExport = controller.importExportActions.onConfirmPdfExport,
         pdfImportErrorMessage = dialogsUiState.pdfImportErrorMessage,
         onDismissPdfImportError = controller.dialogActions.onDismissPdfImportError,
+        pdfImportPreview = dialogsUiState.pdfImportPreview,
+        pdfImportInFlight = dialogsUiState.pdfImportInFlight,
+        onImportPdfPages = controller.importExportActions.onImportPdfPages,
         imageImportErrorMessage = dialogsUiState.imageImportErrorMessage,
         onDismissImageImportError = controller.dialogActions.onDismissImageImportError,
         pdfExportErrorMessage = dialogsUiState.pdfExportErrorMessage,

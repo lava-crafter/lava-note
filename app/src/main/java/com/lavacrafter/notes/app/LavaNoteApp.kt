@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
+import com.lavacrafter.notes.PdfImportPreviewScreen
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.data.UnsavedStrokesException
@@ -73,13 +74,29 @@ fun LavaNoteApp(
         }
     }
 
-    LaunchedEffect(externalPdfOpenRequests, appContainer, workspaceViewModel, navController) {
+    // A PDF opened from another app goes to the page-selection screen first; its chosen pages
+    // become a note in Lost+found. Cancelling there creates nothing.
+    val externalPdfPreview: PdfImportPreviewViewModel = viewModel(
+        key = "pdf-import-preview-external",
+        factory = PdfImportPreviewViewModel.factory(appContainer.noteContentRepository::stagePdfImportPreview),
+    )
+    val externalPdfPreviewState by externalPdfPreview.state.collectAsState()
+    LaunchedEffect(externalPdfOpenRequests, externalPdfPreview) {
         externalPdfOpenRequests.collect { request ->
-            externalPdfImportInProgress = true
+            externalPdfPreview.open(listOf(request.uri))
+            // The preview screen shows its own progress from here.
+            externalPdfImportInProgress = false
+        }
+    }
+    fun importExternalPdfPages() {
+        val choice = externalPdfPreview.take() ?: return
+        externalPdfImportInProgress = true
+        scope.launch {
             val outcome = try {
                 handleExternalPdfOpenRequest(
-                    request = request,
-                    importToLostAndFound = appContainer.externalPdfOpenCoordinator::importToLostAndFound,
+                    importToLostAndFound = {
+                        appContainer.externalPdfOpenCoordinator.importToLostAndFound(choice.preview, choice.sourcePageIndexes)
+                    },
                     openStandaloneNote = { noteId ->
                         workspaceViewModel.openStandaloneNote(
                             noteId = noteId,
@@ -91,6 +108,7 @@ fun LavaNoteApp(
                     },
                 )
             } finally {
+                choice.preview.close()
                 externalPdfImportInProgress = false
             }
             when (outcome) {
@@ -135,6 +153,18 @@ fun LavaNoteApp(
                     scope.launch { appContainer.publishPreview(noteId, previewResult) }
                 },
             )
+            if (externalPdfPreviewState != PdfImportPreviewUiState.Idle) {
+                PdfImportPreviewScreen(
+                    state = externalPdfPreviewState,
+                    importing = externalPdfImportInProgress,
+                    onTogglePage = externalPdfPreview::toggle,
+                    onSelectAll = externalPdfPreview::selectAll,
+                    onSelectNone = externalPdfPreview::selectNone,
+                    onImport = ::importExternalPdfPages,
+                    onSkip = externalPdfPreview::skip,
+                    onCancel = externalPdfPreview::cancelAll,
+                )
+            }
             if (externalPdfImportInProgress) {
                 Surface(
                     modifier = Modifier

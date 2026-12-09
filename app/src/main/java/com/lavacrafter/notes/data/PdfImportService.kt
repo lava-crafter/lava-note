@@ -10,10 +10,11 @@ import androidx.annotation.VisibleForTesting
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumBackend
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
 
-internal data class PdfSourcePageSize(val width: Float, val height: Float)
+data class PdfSourcePageSize(val width: Float, val height: Float)
 
 internal fun interface PdfSourceInspector {
     fun inspect(file: File): List<PdfSourcePageSize>?
@@ -35,6 +36,34 @@ internal class PdfiumSourceInspector(context: Context) : PdfSourceInspector {
         } finally {
             handle.close()
         }
+    }
+}
+
+/**
+ * A PDF copied to the app's import-preview directory and inspected before any note owns it, so the
+ * user can pick its pages. [PdfImportService.adopt] moves the copy into a note's `pdf/`; [close]
+ * deletes it unless it was adopted. Only one adopt succeeds.
+ */
+class PdfImportPreview internal constructor(
+    private val asset: StagedAsset,
+    val pageSizes: List<PdfSourcePageSize>,
+    /** Where the copy came from; only for reporting. */
+    val sourceUri: Uri,
+    /** The source's display name, when the provider gave one. */
+    val displayName: String?,
+) : Closeable {
+    private val released = AtomicBoolean(false)
+
+    /** The copy to render thumbnails from; gone once adopted or closed. */
+    val file: File get() = asset.file
+
+    val pageCount: Int get() = pageSizes.size
+
+    /** Hands the copy over once; null when it was already adopted or closed. */
+    internal fun take(): StagedAsset? = if (released.compareAndSet(false, true)) asset else null
+
+    override fun close() {
+        take()?.close()
     }
 }
 
@@ -95,6 +124,55 @@ internal class PdfImportService(
      */
     suspend fun stage(noteId: Long, sourceUri: Uri): StagedPdf? {
         val asset = stageCopy(applicationContext, sourceUri, fileStore.ensurePdfAssetsDir(noteId), TAG) ?: return null
+        val sizes = inspectOrClose(asset, "noteId=$noteId") ?: return null
+        return StagedPdf(noteId, asset, sizes)
+    }
+
+    /**
+     * Copies [sourceUri] into the import-preview directory and reads its page sizes, for the page
+     * selection screen. Null, leaving nothing behind, when the source cannot be read or is not a PDF
+     * with at least one page. Copies a dead process left there are removed first. Cancellation propagates.
+     */
+    suspend fun stagePreview(sourceUri: Uri, displayName: String?): PdfImportPreview? {
+        val directory = fileStore.ensurePdfImportPreviewDir()
+        ImportStaging.removeLeftovers(listOf(directory))
+        val asset = stageCopy(applicationContext, sourceUri, directory, TAG) ?: return null
+        val sizes = inspectOrClose(asset, "preview") ?: return null
+        return PdfImportPreview(asset, sizes, sourceUri, displayName)
+    }
+
+    /**
+     * Moves [preview]'s copy into a staging file of [noteId]'s `pdf/`, as [stage] would have written
+     * it, so [commitLocked] treats it the same. Copies when the rename fails. Null when the preview
+     * was already adopted or closed, or the copy failed; the preview's file is gone either way.
+     * Must not be called with the note lock held.
+     */
+    suspend fun adopt(preview: PdfImportPreview, noteId: Long): StagedPdf? {
+        val asset = preview.take() ?: return null
+        try {
+            val directory = fileStore.ensurePdfAssetsDir(noteId)
+            val target = ImportStaging.newFile(directory)
+            val adopted = if (asset.file.renameTo(target)) {
+                StagedAsset(target, asset.sha256)
+            } else {
+                ImportStaging.release(target)
+                Log.w(TAG, "cannot move preview into noteId=$noteId; copying")
+                stageAsset(directory) { output ->
+                    asset.file.inputStream().use { input -> input.copyTo(output, STAGING_COPY_BUFFER) }
+                    true
+                }?.takeIf { copy ->
+                    (copy.sha256 == asset.sha256).also { same -> if (!same) copy.close() }
+                }
+            } ?: return null
+            return StagedPdf(noteId, adopted, preview.pageSizes)
+        } finally {
+            // Deletes what is left at the preview path (nothing after a rename) and releases it.
+            asset.close()
+        }
+    }
+
+    /** Pdfium page sizes of [asset]'s file; on any failure null, with [asset] closed. */
+    private suspend fun inspectOrClose(asset: StagedAsset, label: String): List<PdfSourcePageSize>? {
         try {
             coroutineContext.ensureActive()
             // PdfiumBackend.getPageDimensions reads every page size in one native call whatever
@@ -104,7 +182,7 @@ internal class PdfImportService(
             val sizes = try {
                 sourceInspector.inspect(asset.file)
             } catch (error: Throwable) {
-                Log.e(TAG, "cannot inspect pdf noteId=$noteId", error)
+                Log.e(TAG, "cannot inspect pdf $label", error)
                 null
             }
             coroutineContext.ensureActive()
@@ -112,7 +190,7 @@ internal class PdfImportService(
                 asset.close()
                 return null
             }
-            return StagedPdf(noteId, asset, sizes)
+            return sizes
         } catch (failure: Throwable) {
             asset.close()
             throw failure

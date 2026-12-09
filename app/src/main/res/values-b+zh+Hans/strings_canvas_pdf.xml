@@ -198,4 +198,15 @@
     <string name="canvas_new_pen_type">选择笔类型</string>
     <string name="canvas_pen_name">笔名称</string>
     <string name="canvas_pen_name_length">1–10 个字符，修改后自动保存。</string>
+    <string name="pdf_import_preview_title">选择要导入的页面</string>
+    <string name="pdf_import_preview_file_progress">第 %1$d 个文件，共 %2$d 个</string>
+    <string name="pdf_import_preview_selected_count">已选 %1$d / %2$d 页</string>
+    <string name="pdf_import_preview_select_all">全选</string>
+    <string name="pdf_import_preview_select_none">全不选</string>
+    <string name="pdf_import_preview_import">导入（%1$d）</string>
+    <string name="pdf_import_preview_skip">跳过</string>
+    <string name="pdf_import_preview_back">取消导入</string>
+    <string name="pdf_import_preview_loading">正在读取 PDF…</string>
+    <string name="pdf_import_preview_failed">无法将此文件作为 PDF 读取。</string>
+    <string name="pdf_import_preview_page_description">PDF 第 %1$d 页预览</string>
 </resources>

@@ -100,21 +100,7 @@ class AppContainer(context: Context) {
             pageOperations = noteContentRepository,
             previewOperations = noteContentRepository,
         ),
-        displayNameForUri = { uri ->
-            runCatching {
-                applicationContext.contentResolver.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    val displayNameColumn = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    cursor.takeIf { displayNameColumn >= 0 && it.moveToFirst() }
-                        ?.getString(displayNameColumn)
-                }
-            }.getOrNull()
-        },
+        displayNameForUri = { uri -> com.lavacrafter.notes.data.queryDisplayName(applicationContext, uri) },
     )
     val externalPdfOpenCoordinator = ExternalPdfOpenCoordinator(
         libraryRepository = libraryRepository,

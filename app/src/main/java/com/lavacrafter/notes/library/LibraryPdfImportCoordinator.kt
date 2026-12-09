@@ -11,6 +11,8 @@ import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.NotePageOperations
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NotePreviewOperations
+import com.lavacrafter.notes.data.PdfImportPreview
+import com.lavacrafter.notes.data.PdfImportResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,14 @@ interface LibraryPdfImportStore {
 interface LibraryPdfImportGateway {
     suspend fun activeBranchId(noteId: Long): String?
     suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult?
+
+    /** [importPdf] for the [sourcePageIndexes] of [preview], which it uses up. */
+    suspend fun importPdfPages(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        sourcePageIndexes: List<Int>,
+    ): LibraryPdfImportResult? = preview.use { null }
 }
 
 class DocumentLibraryPdfImportGateway(
@@ -38,15 +48,35 @@ class DocumentLibraryPdfImportGateway(
     override suspend fun activeBranchId(noteId: Long): String? =
         branchGateway.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
 
-    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult? {
+    override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri): LibraryPdfImportResult? =
+        replacePlaceholder(noteId, branchId) { placeholderId ->
+            assetImportService.importPdfReplacingPage(noteId, branchId, sourceUri, placeholderId)
+        }
+
+    override suspend fun importPdfPages(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        sourcePageIndexes: List<Int>,
+    ): LibraryPdfImportResult? = preview.use {
+        replacePlaceholder(noteId, branchId) { placeholderId ->
+            assetImportService.importPdfPagesReplacingPage(noteId, branchId, preview, placeholderId, sourcePageIndexes)
+        }
+    }
+
+    private suspend fun replacePlaceholder(
+        noteId: Long,
+        branchId: String,
+        import: suspend (placeholderPageId: Long) -> PdfImportResult?,
+    ): LibraryPdfImportResult? {
         // Library creates a note before importing, so initialization has supplied one blank page 0.
-        // This flow, unlike a regular import into an existing note, gives source page 0 ownership of
-        // note page 0: the PDF's pages replace that page in one commit, so no state
-        // with both the PDF and the blank page is ever written.
+        // This flow, unlike a regular import into an existing note, gives the PDF's first imported
+        // page ownership of note page 0: the PDF's pages replace that page in one commit, so no
+        // state with both the PDF and the blank page is ever written.
         val placeholder = pageOperations.loadPageContents(noteId, branchId).singleOrNull()
             ?.takeIf { it.pageIndex == 0 && it.pageKind == NotePageKind.STANDARD }
             ?: return null
-        if (assetImportService.importPdfReplacingPage(noteId, branchId, sourceUri, placeholder.pageId) == null) return null
+        if (import(placeholder.pageId) == null) return null
 
         val previewResult = try {
             previewOperations.refreshPreview(noteId, branchId)
@@ -91,61 +121,111 @@ class LibraryPdfImportCoordinator(
         onNoteFinished: suspend (Long) -> Unit = {},
     ): LibraryPdfImportSummary =
         withContext(ioDispatcher) {
-            val importedNoteIds = mutableListOf<Long>()
-            val failures = mutableListOf<LibraryPdfImportFailure>()
+            val summary = SummaryBuilder()
             uris.forEach { uri ->
-                var noteId: Long? = null
+                importOne(
+                    targetFolderId = targetFolderId,
+                    uri = uri,
+                    title = { defaultPdfNoteTitle(displayNameForUri(uri)) },
+                    summary = summary,
+                    onNoteCreated = onNoteCreated,
+                    onNoteFinished = onNoteFinished,
+                ) { noteId, branchId -> gateway.importPdf(noteId, branchId, uri) }
+            }
+            summary.build()
+        }
+
+    /**
+     * Creates one note holding the [sourcePageIndexes] of [preview], which this uses up, as
+     * [importPdfs] does for a whole PDF: the note is discarded again when the import fails.
+     */
+    suspend fun importPreviewedPdf(
+        targetFolderId: Long?,
+        preview: PdfImportPreview,
+        sourcePageIndexes: List<Int>,
+        onNoteCreated: suspend (Long) -> Unit = {},
+        onNoteFinished: suspend (Long) -> Unit = {},
+    ): LibraryPdfImportSummary =
+        withContext(ioDispatcher) {
+            preview.use {
+                val summary = SummaryBuilder()
+                importOne(
+                    targetFolderId = targetFolderId,
+                    uri = preview.sourceUri,
+                    title = { defaultPdfNoteTitle(preview.displayName) },
+                    summary = summary,
+                    onNoteCreated = onNoteCreated,
+                    onNoteFinished = onNoteFinished,
+                ) { noteId, branchId -> gateway.importPdfPages(noteId, branchId, preview, sourcePageIndexes) }
+                summary.build()
+            }
+        }
+
+    private class SummaryBuilder {
+        val importedNoteIds = mutableListOf<Long>()
+        val failures = mutableListOf<LibraryPdfImportFailure>()
+        fun build() = LibraryPdfImportSummary(importedNoteIds.toList(), failures.toList())
+    }
+
+    /** Adds the created note or the failure to [summary]. Rethrows cancellation after discarding the note. */
+    private suspend fun importOne(
+        targetFolderId: Long?,
+        uri: Uri,
+        title: () -> String,
+        summary: SummaryBuilder,
+        onNoteCreated: suspend (Long) -> Unit,
+        onNoteFinished: suspend (Long) -> Unit,
+        import: suspend (noteId: Long, branchId: String) -> LibraryPdfImportResult?,
+    ) {
+        var noteId: Long? = null
+        try {
+            noteId = store.createNote(title(), targetFolderId)
+            onNoteCreated(noteId)
+            val branchId = requireNotNull(gateway.activeBranchId(noteId)) {
+                "New note $noteId has no active branch."
+            }
+            val importResult = requireNotNull(import(noteId, branchId)) {
+                "Unable to import PDF into note $noteId."
+            }
+            when (val previewResult = importResult.previewResult) {
+                is NotePreviewGenerationResult.Generated,
+                NotePreviewGenerationResult.Empty -> {
+                    try {
+                        store.publishPreview(noteId, previewResult)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Throwable) {
+                        Log.e("LavaNote", "Failed to publish PDF preview for noteId=$noteId", failure)
+                    }
+                }
+                is NotePreviewGenerationResult.Failed -> Unit
+            }
+            summary.importedNoteIds += noteId
+        } catch (cancellation: CancellationException) {
+            val createdNoteId = noteId
+            if (createdNoteId != null) {
                 try {
-                    val title = defaultPdfNoteTitle(displayNameForUri(uri))
-                    noteId = store.createNote(title, targetFolderId)
-                    onNoteCreated(noteId)
-                    val branchId = requireNotNull(gateway.activeBranchId(noteId)) {
-                        "New note $noteId has no active branch."
-                    }
-                    val importResult = requireNotNull(gateway.importPdf(noteId, branchId, uri)) {
-                        "Unable to import PDF into note $noteId."
-                    }
-                    when (val previewResult = importResult.previewResult) {
-                        is NotePreviewGenerationResult.Generated,
-                        NotePreviewGenerationResult.Empty -> {
-                            try {
-                                store.publishPreview(noteId, previewResult)
-                            } catch (cancellation: CancellationException) {
-                                throw cancellation
-                            } catch (failure: Throwable) {
-                                Log.e("LavaNote", "Failed to publish PDF preview for noteId=$noteId", failure)
-                            }
-                        }
-                        is NotePreviewGenerationResult.Failed -> Unit
-                    }
-                    importedNoteIds += noteId
-                } catch (cancellation: CancellationException) {
-                    val createdNoteId = noteId
-                    if (createdNoteId != null) {
-                        try {
-                            store.discardCreatedNote(createdNoteId)
-                        } catch (cleanupFailure: Throwable) {
-                            cancellation.addSuppressed(cleanupFailure)
-                        }
-                    }
-                    throw cancellation
-                } catch (failure: Throwable) {
-                    val createdNoteId = noteId
-                    if (createdNoteId != null) {
-                        try {
-                            store.discardCreatedNote(createdNoteId)
-                        } catch (cleanupFailure: Throwable) {
-                            failure.addSuppressed(cleanupFailure)
-                        }
-                    }
-                    failures += LibraryPdfImportFailure(uri, failure)
-                } finally {
-                    val finishedNoteId = noteId
-                    if (finishedNoteId != null) onNoteFinished(finishedNoteId)
+                    store.discardCreatedNote(createdNoteId)
+                } catch (cleanupFailure: Throwable) {
+                    cancellation.addSuppressed(cleanupFailure)
                 }
             }
-            LibraryPdfImportSummary(importedNoteIds, failures)
+            throw cancellation
+        } catch (failure: Throwable) {
+            val createdNoteId = noteId
+            if (createdNoteId != null) {
+                try {
+                    store.discardCreatedNote(createdNoteId)
+                } catch (cleanupFailure: Throwable) {
+                    failure.addSuppressed(cleanupFailure)
+                }
+            }
+            summary.failures += LibraryPdfImportFailure(uri, failure)
+        } finally {
+            val finishedNoteId = noteId
+            if (finishedNoteId != null) onNoteFinished(finishedNoteId)
         }
+    }
 }
 
 internal fun defaultPdfNoteTitle(displayName: String?): String {
