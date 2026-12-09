@@ -62,6 +62,7 @@ internal object AutomationTags {
     const val canvasActionTwoFingerScroll = "canvas-action-two-finger-scroll"
     const val canvasActionMore = "canvas-action-more"
     const val canvasActionToggleSidebar = "canvas-action-toggle-sidebar"
+    const val canvasPageDefaultsApply = "canvas-page-defaults-action-apply"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"
     const val workspaceSaveExternalPdf = "workspace-action-save-external-pdf"
@@ -86,4 +87,5 @@ internal object AutomationTags {
     fun workspacePane(id: String): String = "workspace-pane:$id"
     fun workspaceTabDuplicate(id: String): String = "workspace-tab-duplicate:$id"
     fun homeFolderCard(id: Long): String = "home-folder-card:$id"
+    fun canvasPageDefaultsTemplate(kind: String): String = "canvas-page-defaults-template:$kind"
 }

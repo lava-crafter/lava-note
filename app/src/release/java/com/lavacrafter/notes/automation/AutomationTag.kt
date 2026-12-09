@@ -63,6 +63,7 @@ internal object AutomationTags {
     inline val canvasActionTwoFingerScroll: String? get() = null
     inline val canvasActionMore: String? get() = null
     inline val canvasActionToggleSidebar: String? get() = null
+    inline val canvasPageDefaultsApply: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null
     inline val workspaceSaveExternalPdf: String? get() = null
@@ -87,4 +88,5 @@ internal object AutomationTags {
     inline fun workspacePane(id: String): String? = null
     inline fun workspaceTabDuplicate(id: String): String? = null
     inline fun homeFolderCard(id: Long): String? = null
+    inline fun canvasPageDefaultsTemplate(kind: String): String? = null
 }

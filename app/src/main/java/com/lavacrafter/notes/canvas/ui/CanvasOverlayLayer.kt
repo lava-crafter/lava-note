@@ -98,7 +98,6 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
-import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
@@ -1187,7 +1186,7 @@ internal fun resolvePageThumbnailSize(
 }
 
 @Composable
-private fun PageDefaultsDialog(
+internal fun PageDefaultsDialog(
     visible: Boolean,
     defaults: NotePageDefaults,
     enabled: Boolean,
@@ -1204,12 +1203,9 @@ private fun PageDefaultsDialog(
             },
         )
     }
-    var selectedKind by remember(defaults) {
-        mutableStateOf(
-            defaults.defaultBackground.kind.takeIf { it in AllowedDefaultPageTemplates }
-                ?: PageBackgroundKind.DOT,
-        )
-    }
+    // Starts from the note's own template, even one the picker does not offer, so that
+    // applying a size change never replaces it.
+    var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
     val width = widthText.toFloatOrNull()
     val height = heightText.toFloatOrNull()
     val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
@@ -1278,11 +1274,12 @@ private fun PageDefaultsDialog(
         },
         confirmButton = {
             TextButton(
+                modifier = Modifier.automationTag(AutomationTags.canvasPageDefaultsApply),
                 onClick = {
                     onConfirm(
                         NotePageDefaults(
                             defaultPageSize = PageSizeData(width = requireNotNull(width), height = requireNotNull(height)),
-                            defaultBackground = PageBackgroundData(kind = selectedKind),
+                            defaultBackground = defaults.defaultBackground.copy(kind = selectedKind),
                         ),
                     )
                 },
@@ -1306,12 +1303,19 @@ private fun PageTemplatePicker(
     Column {
         Text(stringResource(R.string.canvas_template), style = MaterialTheme.typography.labelLarge)
         listOf(
-            PageBackgroundKind.DOT to R.string.canvas_template_dots,
+            PageBackgroundKind.BLANK to R.string.canvas_template_blank,
             PageBackgroundKind.LINED to R.string.canvas_template_lined,
             PageBackgroundKind.GRID to R.string.canvas_template_graph,
+            PageBackgroundKind.DOT to R.string.canvas_template_dots,
         ).forEach { (kind, labelResId) ->
             val label = stringResource(labelResId)
-            TextButton(onClick = { onSelected(kind) }, enabled = enabled) {
+            TextButton(
+                onClick = { onSelected(kind) },
+                enabled = enabled,
+                modifier = Modifier
+                    .automationTag(AutomationTags.canvasPageDefaultsTemplate(kind.name.lowercase()))
+                    .semantics { selected = kind == selectedKind },
+            ) {
                 Text(
                     if (kind == selectedKind) {
                         stringResource(R.string.canvas_selected_option, label)
@@ -1337,10 +1341,4 @@ private val PageSizePresets = listOf(
     PageSizePreset(R.string.canvas_size_us_letter_landscape, 1056f, 816f),
     PageSizePreset(R.string.canvas_size_us_legal_portrait, 816f, 1344f),
     PageSizePreset(R.string.canvas_size_us_legal_landscape, 1344f, 816f),
-)
-
-private val AllowedDefaultPageTemplates = setOf(
-    PageBackgroundKind.DOT,
-    PageBackgroundKind.LINED,
-    PageBackgroundKind.GRID,
 )

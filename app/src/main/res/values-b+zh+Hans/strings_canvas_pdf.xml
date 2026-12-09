@@ -144,6 +144,7 @@
     <string name="canvas_default_height">默认高度（画布像素）</string>
     <string name="canvas_apply">应用</string>
     <string name="canvas_template">模板</string>
+    <string name="canvas_template_blank">空白</string>
     <string name="canvas_template_dots">点阵</string>
     <string name="canvas_template_lined">横线</string>
     <string name="canvas_template_graph">方格</string>
