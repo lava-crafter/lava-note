@@ -5,6 +5,8 @@ package com.lavacrafter.notes.canvas.ui
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -13,6 +15,9 @@ import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfExportScreen
 import com.lavacrafter.notes.PdfImportDialog
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.PdfImportPreviewScreen
+import com.lavacrafter.notes.app.PdfImportPreviewUiState
+import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -47,6 +52,9 @@ internal fun BoxScope.CanvasDialogs(
     onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
     pdfImportErrorMessage: String?,
     onDismissPdfImportError: () -> Unit,
+    pdfImportPreview: PdfImportPreviewViewModel,
+    pdfImportInFlight: Boolean,
+    onImportPdfPages: () -> Unit,
     imageImportErrorMessage: String?,
     onDismissImageImportError: () -> Unit,
     pdfExportErrorMessage: String?,
@@ -82,6 +90,20 @@ internal fun BoxScope.CanvasDialogs(
                 onConfirm = onConfirmPdfExport,
             )
         }
+    }
+
+    val pdfImportPreviewState by pdfImportPreview.state.collectAsState()
+    if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) {
+        PdfImportPreviewScreen(
+            state = pdfImportPreviewState,
+            importing = pdfImportInFlight,
+            onTogglePage = pdfImportPreview::toggle,
+            onSelectAll = pdfImportPreview::selectAll,
+            onSelectNone = pdfImportPreview::selectNone,
+            onImport = onImportPdfPages,
+            onSkip = pdfImportPreview::skip,
+            onCancel = pdfImportPreview::cancelAll,
+        )
     }
 
     if (pdfImportErrorMessage != null) {

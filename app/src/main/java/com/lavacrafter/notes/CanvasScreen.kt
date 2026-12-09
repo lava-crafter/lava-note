@@ -3676,6 +3676,7 @@ internal fun CanvasScreen(
                     imageImport = imageImport,
                     pdfExport = pdfExport,
                     pdfImportLauncher = { mimeTypes -> pdfImportLauncher.launch(mimeTypes) },
+                    importPdfPages = importExportLaunchActions.onPdfPagesChosen,
                     imageImportLauncher = { mimeTypes -> imageImportLauncher.launch(mimeTypes) },
                     pdfExportController = pdfExportController,
                     setPendingPdfExportOptions = { pendingPdfExportOptions = it },

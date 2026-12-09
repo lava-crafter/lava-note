@@ -1130,6 +1130,7 @@ class HomeComposeUiTest {
                         windowClass = LavaWindowClass.Compact,
                         viewModel = libraryViewModel,
                         pdfImportCoordinator = container.libraryPdfImportCoordinator,
+                        stagePdfImportPreview = container.noteContentRepository::stagePdfImportPreview,
                         workspaceViewModel = workspaceViewModel,
                         onNavigateToWorkspace = {},
                     )
@@ -1183,6 +1184,7 @@ class HomeComposeUiTest {
                         windowClass = LavaWindowClass.Compact,
                         viewModel = libraryViewModel,
                         pdfImportCoordinator = container.libraryPdfImportCoordinator,
+                        stagePdfImportPreview = container.noteContentRepository::stagePdfImportPreview,
                         workspaceViewModel = workspaceViewModel,
                         onNavigateToWorkspace = {},
                     )

@@ -10,13 +10,19 @@ import com.lavacrafter.notes.data.DocumentPageSnapshot
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.PdfImportPreview
 import com.lavacrafter.notes.data.PdfImportResult
+import com.lavacrafter.notes.data.PdfSourcePageSize
+import com.lavacrafter.notes.data.StagedAsset
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +53,32 @@ class CanvasPdfImportControllerTest {
         assertTrue(fixture.refreshReasons.isEmpty())
         assertEquals(1, fixture.importedMessages.size)
         assertTrue(fixture.errors.isEmpty())
+    }
+
+    @Test
+    fun theChosenPagesAndInsertionIndexReachTheRepositoryAndTheCopyIsReleased() {
+        val fixture = fixture(PdfImportResult(insertedPageStart = 3, insertedPageCount = 2, sourcePath = "pdf/a.pdf"))
+
+        runBlocking { fixture.import(pages = listOf(1, 4), insertAt = 3).join() }
+
+        assertEquals(listOf(Triple(3, listOf(1, 4), true)), fixture.repository.calls)
+        assertFalse(fixture.preview.file.exists())
+    }
+
+    @Test
+    fun aSecondImportWhileOneRunsIsRefusedAndItsCopyReleased() {
+        val fixture = fixture(PdfImportResult(insertedPageStart = 1, insertedPageCount = 1, sourcePath = "pdf/a.pdf"))
+        fixture.repository.gate = kotlinx.coroutines.CompletableDeferred()
+        val running = fixture.import()
+        val second = fixture.newPreview()
+
+        runBlocking { fixture.import(preview = second).join() }
+        fixture.repository.gate?.complete(Unit)
+        runBlocking { running.join() }
+
+        assertEquals(listOf("PDF import is already in progress."), fixture.errors)
+        assertFalse(second.file.exists())
+        assertEquals(1, fixture.repository.calls.size)
     }
 
     @Test
@@ -97,21 +129,30 @@ class CanvasPdfImportControllerTest {
             },
             scope = CoroutineScope(Dispatchers.Unconfined + Job()),
         )
-        return Fixture(controller, refreshReasons, importedMessages, errors)
+        return Fixture(controller, repository, refreshReasons, importedMessages, errors)
     }
 
-    private data class Fixture(
+    private class Fixture(
         val controller: CanvasPdfImportController,
+        val repository: RecordingDocumentSource,
         val refreshReasons: MutableList<String>,
         val importedMessages: MutableList<String>,
         val errors: MutableList<String>,
     ) {
-        fun import(): Job = controller.importPdf(
-            sourceUri = Uri.parse("content://test/a.pdf"),
+        val preview: PdfImportPreview = newPreview()
+
+        fun newPreview(): PdfImportPreview {
+            val file = File(Files.createTempDirectory("canvas-preview").toFile(), "copy.tmp").apply { writeText("pdf") }
+            return PdfImportPreview(StagedAsset(file, "sha"), List(5) { PdfSourcePageSize(600f, 800f) }, Uri.parse("content://test/a.pdf"), "a.pdf")
+        }
+
+        fun import(pages: List<Int> = listOf(0), insertAt: Int = 0, preview: PdfImportPreview = this.preview): Job = controller.importPdf(
+            preview = preview,
+            sourcePageIndexes = pages,
             insertionPoint = PdfImportInsertionPoint.BEFORE_CURRENT_PAGE,
             currentPageIndex = 0,
             pageCount = 1,
-            resolveInsertAtPageIndex = { _, _, _ -> 0 },
+            resolveInsertAtPageIndex = { _, _, _ -> insertAt },
             onStarted = {},
             onImported = importedMessages::add,
             onError = errors::add,
@@ -123,12 +164,19 @@ class CanvasPdfImportControllerTest {
         private val result: PdfImportResult?,
         private val importFailure: Throwable?,
     ) : DocumentSource {
-        override suspend fun importPdf(
+        /** (insertion index, pages, whether the copy was still there). */
+        val calls = mutableListOf<Triple<Int?, List<Int>, Boolean>>()
+        var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+        override suspend fun importPdfPages(
             noteId: Long,
             branchId: String,
-            sourceUri: Uri,
+            preview: PdfImportPreview,
             insertAtPageIndex: Int?,
+            sourcePageIndexes: List<Int>,
         ): PdfImportResult? {
+            calls += Triple(insertAtPageIndex, sourcePageIndexes, preview.file.exists())
+            gate?.await()
             importFailure?.let { throw it }
             return result
         }

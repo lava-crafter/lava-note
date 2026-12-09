@@ -198,4 +198,15 @@
     <string name="canvas_new_pen_type">Choose pen type</string>
     <string name="canvas_pen_name">Pen name</string>
     <string name="canvas_pen_name_length">1–10 characters; changes save automatically.</string>
+    <string name="pdf_import_preview_title">Choose pages to import</string>
+    <string name="pdf_import_preview_file_progress">File %1$d of %2$d</string>
+    <string name="pdf_import_preview_selected_count">%1$d of %2$d pages selected</string>
+    <string name="pdf_import_preview_select_all">Select all</string>
+    <string name="pdf_import_preview_select_none">Select none</string>
+    <string name="pdf_import_preview_import">Import (%1$d)</string>
+    <string name="pdf_import_preview_skip">Skip</string>
+    <string name="pdf_import_preview_back">Cancel import</string>
+    <string name="pdf_import_preview_loading">Reading PDF…</string>
+    <string name="pdf_import_preview_failed">This file could not be read as a PDF.</string>
+    <string name="pdf_import_preview_page_description">Preview of PDF page %1$d</string>
 </resources>

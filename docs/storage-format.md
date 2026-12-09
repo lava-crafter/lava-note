@@ -165,6 +165,12 @@ refer to it by that path.
 - An import that fails deletes only a file it created itself under a free name. A file that was
   already there may be in use by other pages or branches.
 
+A PDF picked for import is first copied to `no_backup/pdf-import-preview/import-<uuid>.tmp`, so
+the user can choose its pages before any note owns it. On import that copy is renamed into the
+note's `pdf/` as its staging file and goes on as above; a cancelled choice deletes it. A copy no
+process owns is a leftover and is removed when the next one is made. The whole PDF is stored either
+way: a page list may reference only some of its pages, each by `pdfSourcePageIndex`.
+
 Assets imported by older versions keep their names (`pdf/<source name>.pdf`,
 `images/image_<uuid>.<extension>`). Nothing depends on the form of a name, so older versions read
 the new ones too. Asset garbage collection goes by the references of every branch.

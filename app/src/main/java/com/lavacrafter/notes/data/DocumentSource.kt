@@ -304,6 +304,34 @@ interface AssetImportService {
      */
     suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? = null
 
+    /**
+     * Copies [sourceUri] for the import page-selection screen and reads its page sizes. Null when it
+     * is not a readable PDF with at least one page. The caller owns the preview and closes it.
+     */
+    suspend fun stagePdfImportPreview(sourceUri: Uri): PdfImportPreview? = null
+
+    /**
+     * [importPdf] for the [sourcePageIndexes] of [preview] (non-empty, distinct, in range), in that
+     * order. The whole PDF is stored; only the selected pages enter the page list. The preview's copy
+     * is moved into the note, so the preview is used up whatever the result.
+     */
+    suspend fun importPdfPages(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        insertAtPageIndex: Int?,
+        sourcePageIndexes: List<Int>,
+    ): PdfImportResult? = null
+
+    /** [importPdfReplacingPage] for the [sourcePageIndexes] of [preview], as [importPdfPages]. */
+    suspend fun importPdfPagesReplacingPage(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        replacePageId: Long,
+        sourcePageIndexes: List<Int>,
+    ): PdfImportResult? = null
+
     suspend fun importImage(
         noteId: Long,
         branchId: String,

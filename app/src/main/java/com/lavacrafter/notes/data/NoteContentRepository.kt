@@ -968,8 +968,25 @@ class NoteContentRepository internal constructor(
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? {
         val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
-        return importPdfStaged(noteId, branchId, sourceUri, canCommit = { true }) { staged ->
+        return importPdfStaged(noteId, branchId, stage = { pdfImportService.stage(noteId, sourceUri) }, canCommit = { true }) { staged ->
             pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, insertionAnchor = anchor)
+        }
+    }
+
+    override suspend fun stagePdfImportPreview(sourceUri: Uri): PdfImportPreview? = withContext(Dispatchers.IO) {
+        pdfImportService.stagePreview(sourceUri, queryDisplayName(context, sourceUri))
+    }
+
+    override suspend fun importPdfPages(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        insertAtPageIndex: Int?,
+        sourcePageIndexes: List<Int>,
+    ): PdfImportResult? = preview.use {
+        val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
+        importPdfStaged(noteId, branchId, stage = { pdfImportService.adopt(preview, noteId) }, canCommit = { true }) { staged ->
+            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, sourcePageIndexes, insertionAnchor = anchor)
         }
     }
 
@@ -993,22 +1010,45 @@ class NoteContentRepository internal constructor(
         // One page-list write. The replaced page holds nothing, so the legacy strokes, images and
         // math are not rewritten and no asset loses a reference (no GC mark); the page store drops
         // the page as it drops any page leaving the list.
-        importPdfStaged(noteId, branchId, sourceUri, canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) }) { staged ->
+        importPdfStaged(
+            noteId, branchId,
+            stage = { pdfImportService.stage(noteId, sourceUri) },
+            canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) },
+        ) { staged ->
             pdfImportService.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
         }
 
+    override suspend fun importPdfPagesReplacingPage(
+        noteId: Long,
+        branchId: String,
+        preview: PdfImportPreview,
+        replacePageId: Long,
+        sourcePageIndexes: List<Int>,
+    ): PdfImportResult? = preview.use {
+        importPdfStaged(
+            noteId, branchId,
+            stage = { pdfImportService.adopt(preview, noteId) },
+            canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) },
+        ) { staged ->
+            pdfImportService.commitLocked(
+                staged, branchId, insertAtPageIndex = null, sourcePageIndexes = sourcePageIndexes, replacePageId = replacePageId,
+            )
+        }
+    }
+
     /**
-     * The copy and the Pdfium inspection run without the note lock; under it,
-     * [commit] publishes the asset and changes only the page list, unless [canCommit] says no.
+     * [stage] (the copy and the Pdfium inspection, or adopting a preview's copy) runs without the
+     * note lock; under it, [commit] publishes the asset and changes only the page list, unless
+     * [canCommit] says no.
      */
     private suspend fun importPdfStaged(
         noteId: Long,
         branchId: String,
-        sourceUri: Uri,
+        stage: suspend () -> StagedPdf?,
         canCommit: () -> Boolean,
         commit: (StagedPdf) -> PdfImportResult?,
     ): PdfImportResult? = withContext(Dispatchers.IO) {
-        val staged = pdfImportService.stage(noteId, sourceUri) ?: return@withContext null
+        val staged = stage() ?: return@withContext null
         commitStagedImportLocked(noteId, staged) {
             if (!canCommit()) return@commitStagedImportLocked null
             // The service also reports a page-list write that failed after its rename as null, so

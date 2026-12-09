@@ -3,7 +3,6 @@
 
 package com.lavacrafter.notes.app
 
-import android.net.Uri
 import com.lavacrafter.notes.library.ExternalPdfOpenResult
 import com.lavacrafter.notes.workspace.OpenNoteResult
 import kotlinx.coroutines.runBlocking
@@ -17,16 +16,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ExternalPdfOpenOrchestrationTest {
-    private val request = ExternalPdfOpenRequest(Uri.parse("content://documents/external.pdf"))
-
     @Test
     fun successfulImportOpensNoteThenNavigatesToWorkspace() = runBlocking {
         val calls = mutableListOf<String>()
 
         val outcome = handleExternalPdfOpenRequest(
-            request = request,
             importToLostAndFound = {
-                calls += "import:$it"
+                calls += "import"
                 ExternalPdfOpenResult.Success(noteId = 42L)
             },
             openStandaloneNote = {
@@ -38,7 +34,7 @@ class ExternalPdfOpenOrchestrationTest {
 
         assertEquals(ExternalPdfOpenOutcome.Opened(42L), outcome)
         assertEquals(
-            listOf("import:${request.uri}", "open:42", "navigate:42"),
+            listOf("import", "open:42", "navigate:42"),
             calls,
         )
     }
@@ -50,7 +46,6 @@ class ExternalPdfOpenOrchestrationTest {
         val failure = IllegalStateException("broken PDF")
 
         val outcome = handleExternalPdfOpenRequest(
-            request = request,
             importToLostAndFound = { ExternalPdfOpenResult.Failure(failure) },
             openStandaloneNote = {
                 opened = true
@@ -69,7 +64,6 @@ class ExternalPdfOpenOrchestrationTest {
         var navigated = false
 
         val outcome = handleExternalPdfOpenRequest(
-            request = request,
             importToLostAndFound = { ExternalPdfOpenResult.Success(noteId = 73L) },
             openStandaloneNote = { OpenNoteResult.MaxDocuments },
             navigateToWorkspace = { navigated = true },

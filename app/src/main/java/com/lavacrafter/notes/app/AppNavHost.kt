@@ -73,6 +73,7 @@ internal fun AppNavHost(
                 windowClass = windowClass,
                 viewModel = libraryViewModel,
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
+                stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = { workspaceId ->
                     workspaceViewModel.activateWorkspace(workspaceId)
@@ -106,7 +107,9 @@ internal fun AppNavHost(
                 windowClass = windowClass, viewModel = libraryViewModel,
                 initialFolderId = entry.arguments?.getLong("folderId"),
                 onInitialFolderBack = { navController.popBackStack() },
-                pdfImportCoordinator = appContainer.libraryPdfImportCoordinator, workspaceViewModel = workspaceViewModel,
+                pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
+                stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
+                workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = { workspaceId ->
                     workspaceViewModel.activateWorkspace(workspaceId)
                     navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }

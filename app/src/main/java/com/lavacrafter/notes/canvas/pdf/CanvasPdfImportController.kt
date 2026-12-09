@@ -3,9 +3,9 @@
 
 package com.lavacrafter.notes.canvas.pdf
 
-import android.net.Uri
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.PdfImportPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,8 +23,10 @@ internal class CanvasPdfImportController(
 ) {
     private val importInFlight = AtomicBoolean(false)
 
+    /** Imports the [sourcePageIndexes] of [preview], which this takes over and closes whatever happens. */
     fun importPdf(
-        sourceUri: Uri,
+        preview: PdfImportPreview,
+        sourcePageIndexes: List<Int>,
         insertionPoint: PdfImportInsertionPoint,
         currentPageIndex: Int,
         pageCount: Int,
@@ -40,6 +42,7 @@ internal class CanvasPdfImportController(
             pageCount,
         )
         if (!importInFlight.compareAndSet(false, true)) {
+            preview.close()
             return scope.launch {
                 onError("PDF import is already in progress.")
             }
@@ -49,11 +52,12 @@ internal class CanvasPdfImportController(
             try {
                 flushPersistence()
                 val result = withContext(Dispatchers.IO) {
-                    contentRepository.importPdf(
+                    contentRepository.importPdfPages(
                         noteId = noteId,
                         branchId = currentBranchId(),
-                        sourceUri = sourceUri,
+                        preview = preview,
                         insertAtPageIndex = insertionPageIndex,
+                        sourcePageIndexes = sourcePageIndexes,
                     )
                 }
                 if (result != null && result.insertedPageCount > 0 && result.insertedPageStart == 0) {
@@ -74,7 +78,7 @@ internal class CanvasPdfImportController(
                 importInFlight.set(false)
                 onFinished()
             }
-        }
+        }.also { job -> job.invokeOnCompletion { preview.close() } }
     }
 
     private suspend fun refreshPreviewSafely(reason: String) {

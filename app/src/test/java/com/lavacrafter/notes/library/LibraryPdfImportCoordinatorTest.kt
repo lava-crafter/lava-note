@@ -5,8 +5,14 @@ package com.lavacrafter.notes.library
 
 import android.net.Uri
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.PdfImportPreview
+import com.lavacrafter.notes.data.PdfSourcePageSize
+import com.lavacrafter.notes.data.StagedAsset
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -86,6 +92,43 @@ class LibraryPdfImportCoordinatorTest {
         assertTrue(store.discardedNoteIds.isEmpty())
     }
 
+    @Test
+    fun aPreviewedPdfBecomesANoteOfItsChosenPagesNamedAfterTheFile() = runBlocking {
+        val store = FakeStore()
+        val gateway = FakeGateway()
+        val coordinator = LibraryPdfImportCoordinator(store, gateway, displayNameForUri = { error("not asked") })
+        val preview = preview(Uri.parse("content://documents/x"), displayName = "Lecture 3.pdf")
+
+        val summary = coordinator.importPreviewedPdf(targetFolderId = 7L, preview = preview, sourcePageIndexes = listOf(1, 3))
+
+        assertEquals(listOf(1L), summary.importedNoteIds)
+        assertEquals(listOf("Lecture 3"), store.createdTitles)
+        assertEquals(listOf(7L), store.targetFolderIds)
+        assertEquals(listOf(listOf(1, 3)), gateway.chosenPages)
+        assertFalse("the copy is used up", preview.file.exists())
+    }
+
+    @Test
+    fun aFailedPreviewedImportDiscardsTheNoteAndTheCopy() = runBlocking {
+        val uri = Uri.parse("content://documents/broken.pdf")
+        val store = FakeStore()
+        val coordinator = LibraryPdfImportCoordinator(store, FakeGateway(failedUris = setOf(uri)), displayNameForUri = { null })
+        val preview = preview(uri, displayName = null)
+
+        val summary = coordinator.importPreviewedPdf(targetFolderId = null, preview = preview, sourcePageIndexes = listOf(0))
+
+        assertEquals(1, summary.failedCount)
+        assertEquals(uri, summary.failures.single().uri)
+        assertEquals(listOf("Imported PDF"), store.createdTitles)
+        assertEquals(listOf(1L), store.discardedNoteIds)
+        assertFalse(preview.file.exists())
+    }
+
+    private fun preview(uri: Uri, displayName: String?): PdfImportPreview {
+        val file = File(Files.createTempDirectory("library-preview").toFile(), "copy.tmp").apply { writeText("pdf") }
+        return PdfImportPreview(StagedAsset(file, "sha"), List(4) { PdfSourcePageSize(600f, 800f) }, uri, displayName)
+    }
+
     private class FakeStore(
         private val publishFailure: Throwable? = null,
     ) : LibraryPdfImportStore {
@@ -118,6 +161,7 @@ class LibraryPdfImportCoordinatorTest {
         private val previewResults: Map<Uri, NotePreviewGenerationResult> = emptyMap(),
     ) : LibraryPdfImportGateway {
         val attemptedUris = mutableListOf<Uri>()
+        val chosenPages = mutableListOf<List<Int>>()
 
         override suspend fun activeBranchId(noteId: Long): String = "main"
 
@@ -131,6 +175,17 @@ class LibraryPdfImportCoordinatorTest {
             return LibraryPdfImportResult(
                 previewResults[sourceUri] ?: NotePreviewGenerationResult.Generated("/notes/$noteId/preview.png"),
             )
+        }
+
+        override suspend fun importPdfPages(
+            noteId: Long,
+            branchId: String,
+            preview: PdfImportPreview,
+            sourcePageIndexes: List<Int>,
+        ): LibraryPdfImportResult? = preview.use {
+            chosenPages += sourcePageIndexes
+            if (preview.sourceUri in failedUris) return null
+            LibraryPdfImportResult(NotePreviewGenerationResult.Empty)
         }
     }
 }

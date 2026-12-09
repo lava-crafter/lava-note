@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Rect
 import com.lavacrafter.notes.NotePdfExportOptions
 import com.lavacrafter.notes.PdfImportInsertionPoint
+import com.lavacrafter.notes.app.PdfImportPageChoice
 import com.lavacrafter.notes.canvas.input.CanvasStrokeSession
 import com.lavacrafter.notes.canvas.ImageImportDialogState
 import com.lavacrafter.notes.canvas.PdfExportDialogState
@@ -56,10 +57,14 @@ internal data class CanvasImportExportActions(
     val onImportImageError: (String) -> Unit,
     val onOpenPdfExport: () -> Unit,
     val onConfirmPdfExport: (String, NotePdfExportOptions) -> Unit,
+    /** Imports the pages checked on the PDF page-selection screen. */
+    val onImportPdfPages: () -> Unit,
 )
 
 internal data class CanvasImportExportLaunchActions(
+    /** Opens the page-selection screen for the picked PDF. */
     val onPdfImportResult: (Uri?) -> Unit,
+    val onPdfPagesChosen: (PdfImportPageChoice) -> Unit,
     val onImageImportResult: (Uri?) -> Unit,
     val onPdfExportResult: (Uri?) -> Unit,
 )
@@ -153,8 +158,17 @@ internal fun rememberCanvasImportExportLaunchActions(
                     showToast(text.pdfImportAlreadyInProgress)
                     return@CanvasImportExportLaunchActions
                 }
+                pdfImport.preview.open(listOf(selectedUri))
+            },
+            onPdfPagesChosen = { choice ->
+                if (pdfImport.inFlight) {
+                    choice.preview.close()
+                    showToast(text.pdfImportAlreadyInProgress)
+                    return@CanvasImportExportLaunchActions
+                }
                 pdfImportController.importPdf(
-                    sourceUri = selectedUri,
+                    preview = choice.preview,
+                    sourcePageIndexes = choice.sourcePageIndexes,
                     insertionPoint = pdfImport.insertionPoint,
                     currentPageIndex = pdfImport.anchorPageIndex,
                     pageCount = pdfImport.anchorPageCount,
@@ -240,6 +254,7 @@ internal data class CanvasImportExportUiState(
     val imageImport: ImageImportDialogState,
     val pdfExport: PdfExportDialogState,
     val pdfImportLauncher: (Array<String>) -> Unit,
+    val importPdfPages: (PdfImportPageChoice) -> Unit,
     val imageImportLauncher: (Array<String>) -> Unit,
     val pdfExportController: CanvasPdfExportController,
     val setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
@@ -258,6 +273,7 @@ internal data class CanvasImportExportUiState(
             imageImport: ImageImportDialogState,
             pdfExport: PdfExportDialogState,
             pdfImportLauncher: (Array<String>) -> Unit,
+            importPdfPages: (PdfImportPageChoice) -> Unit,
             imageImportLauncher: (Array<String>) -> Unit,
             pdfExportController: CanvasPdfExportController,
             setPendingPdfExportOptions: (NotePdfExportOptions?) -> Unit,
@@ -275,6 +291,7 @@ internal data class CanvasImportExportUiState(
                 imageImport = imageImport,
                 pdfExport = pdfExport,
                 pdfImportLauncher = pdfImportLauncher,
+                importPdfPages = importPdfPages,
                 imageImportLauncher = imageImportLauncher,
                 pdfExportController = pdfExportController,
                 setPendingPdfExportOptions = setPendingPdfExportOptions,
@@ -422,6 +439,10 @@ internal fun rememberCanvasImportExportActions(
             uiState.pdfImport.showDialog = false
             uiState.pdfImport.errorMessage = null
             uiState.pdfImportLauncher(arrayOf("application/pdf"))
+        },
+        onImportPdfPages = {
+            if (blockIfNeeded()) return@CanvasImportExportActions
+            uiState.pdfImport.preview.take()?.let(uiState.importPdfPages)
         },
         onImportImage = {
             if (blockIfNeeded()) return@CanvasImportExportActions
