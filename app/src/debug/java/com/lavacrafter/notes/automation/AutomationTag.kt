@@ -62,7 +62,7 @@ internal object AutomationTags {
     const val canvasActionTwoFingerScroll = "canvas-action-two-finger-scroll"
     const val canvasActionMore = "canvas-action-more"
     const val canvasActionToggleSidebar = "canvas-action-toggle-sidebar"
-    const val canvasPageDefaultsApply = "canvas-page-defaults-action-apply"
+    const val canvasActionApplyPageDefaults = "canvas-action-apply-page-defaults"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"
     const val workspaceSaveExternalPdf = "workspace-action-save-external-pdf"

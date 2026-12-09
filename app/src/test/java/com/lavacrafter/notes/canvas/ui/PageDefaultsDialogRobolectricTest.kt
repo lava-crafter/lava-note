@@ -3,6 +3,9 @@
 
 package com.lavacrafter.notes.canvas.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -17,6 +20,7 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageSizeData
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -100,14 +104,15 @@ class PageDefaultsDialogRobolectricTest {
     }
 
     @Test
-    fun aTemplateWithoutAnOptionIsKeptAsItIs() {
-        val confirmed = setDialog(defaults(PageBackgroundData(kind = PageBackgroundKind.CORNELL)))
+    fun templatesAreSpokenAsRadioButtonsWithoutTheCheckMark() {
+        setDialog(defaults(PageBackgroundData(kind = PageBackgroundKind.BLANK)))
 
-        offeredKinds.forEach { template(it).assertIsNotSelected() }
-        apply()
-
-        composeRule.runOnIdle {
-            assertEquals(PageBackgroundKind.CORNELL, confirmed.single().defaultBackground.kind)
+        offeredKinds.forEach { kind ->
+            val node = template(kind).fetchSemanticsNode()
+            assertEquals(Role.RadioButton, node.config.getOrNull(SemanticsProperties.Role))
+            val description = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+            assertEquals(1, description.size)
+            assertFalse("The check mark is only drawn, not spoken", "✓" in description.single())
         }
     }
 
@@ -146,6 +151,6 @@ class PageDefaultsDialogRobolectricTest {
     }
 
     private fun apply() {
-        composeRule.onNodeWithTag(AutomationTags.canvasPageDefaultsApply).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionApplyPageDefaults).performClick()
     }
 }

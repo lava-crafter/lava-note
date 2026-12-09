@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
@@ -78,7 +79,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntSize
@@ -1203,8 +1209,6 @@ internal fun PageDefaultsDialog(
             },
         )
     }
-    // Starts from the note's own template, even one the picker does not offer, so that
-    // applying a size change never replaces it.
     var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
     val width = widthText.toFloatOrNull()
     val height = heightText.toFloatOrNull()
@@ -1274,7 +1278,7 @@ internal fun PageDefaultsDialog(
         },
         confirmButton = {
             TextButton(
-                modifier = Modifier.automationTag(AutomationTags.canvasPageDefaultsApply),
+                modifier = Modifier.automationTag(AutomationTags.canvasActionApplyPageDefaults),
                 onClick = {
                     onConfirm(
                         NotePageDefaults(
@@ -1300,7 +1304,7 @@ private fun PageTemplatePicker(
     enabled: Boolean,
     onSelected: (PageBackgroundKind) -> Unit,
 ) {
-    Column {
+    Column(modifier = Modifier.selectableGroup()) {
         Text(stringResource(R.string.canvas_template), style = MaterialTheme.typography.labelLarge)
         listOf(
             PageBackgroundKind.BLANK to R.string.canvas_template_blank,
@@ -1312,9 +1316,20 @@ private fun PageTemplatePicker(
             TextButton(
                 onClick = { onSelected(kind) },
                 enabled = enabled,
+                // Spoken as a radio button named by the label alone: the "✓" prefix only shows
+                // the selection on screen.
                 modifier = Modifier
                     .automationTag(AutomationTags.canvasPageDefaultsTemplate(kind.name.lowercase()))
-                    .semantics { selected = kind == selectedKind },
+                    .clearAndSetSemantics {
+                        contentDescription = label
+                        role = Role.RadioButton
+                        selected = kind == selectedKind
+                        onClick(label = label) {
+                            onSelected(kind)
+                            true
+                        }
+                        if (!enabled) disabled()
+                    },
             ) {
                 Text(
                     if (kind == selectedKind) {
