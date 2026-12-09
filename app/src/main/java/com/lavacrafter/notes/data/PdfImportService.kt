@@ -89,8 +89,9 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
 
     companion object {
         /**
-         * [pages] is the stored list as read, while [resolve] gets the canonical one the commit
-         * loads. Canonicalisation keeps order and count but gives a page with no ID or a repeated
+         * [pages] is the list as read before staging, while [resolve] gets the one the commit
+         * starts from; without a page store that is the stored legacy list canonicalised.
+         * Canonicalisation keeps order and count but gives a page with no ID or a repeated
          * ID a new one, and fills an empty list with one page. So [index] is kept as given (the
          * commit coerces it to the list it sees) and only IDs canonicalisation keeps anchor.
          */
@@ -107,6 +108,14 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
  * Imports a PDF in two steps: [stage] copies and inspects it without the note lock;
  * [commitLocked] publishes the copy and commits the page list while the caller holds the lock.
  */
+/**
+ * An import's page-list write failed and may still have replaced the file, so whether the legacy
+ * list holds the imported pages is not known. The import is not reported; the page store is not
+ * written, and the pending marker the caller set leaves it to a rebuild from the legacy files.
+ */
+internal class UncertainPageListWriteException(noteId: Long, branchId: String, cause: Throwable) :
+    java.io.IOException("Page-list write of an import may have landed noteId=$noteId branchId=$branchId", cause)
+
 internal class PdfImportService(
     context: Context,
     private val fileStore: NoteContentFileStore,
@@ -202,19 +211,24 @@ internal class PdfImportService(
      * commits its pages into [branchId]'s page list. The caller holds the note lock. Nothing here suspends, so a commit that started is not
      * cut short by cancellation between the rename and the page list.
      *
-     * [insertAtPageIndex]: where the pages go (null: the end); [insertionAnchor], when given, takes
-     * its place. [replacePageId]: a page the PDF's pages replace, taking its position (the caller
-     * checked it holds nothing; null when it is gone). [sourcePageIndexes]: the source pages to
+     * [pages]: the branch's current page list, which the caller read. [insertAtPageIndex]: where
+     * the pages go (null: the end); [insertionAnchor], when given, takes its place.
+     * [replacePageId]: a page the PDF's pages replace, taking its position (the caller checked it
+     * holds nothing; a null result when it is gone). [sourcePageIndexes]: the source pages to
      * commit, in order (null: all).
+     *
+     * A failure before the page-list write gives a null result and writes nothing. A failed
+     * page-list write may still have replaced the file, so it throws [UncertainPageListWriteException].
      */
     fun commitLocked(
         staged: StagedPdf,
         branchId: String,
+        pages: List<PageContentData>,
         insertAtPageIndex: Int?,
         sourcePageIndexes: List<Int>? = null,
         replacePageId: Long? = null,
         insertionAnchor: PageInsertionAnchor? = null,
-    ): PdfImportResult? {
+    ): PageListChange<PdfImportResult?> {
         val noteId = staged.noteId
         val selected = sourcePageIndexes ?: staged.pageSizes.indices.toList()
         require(selected.isNotEmpty() && selected.distinct().size == selected.size && selected.all { it in staged.pageSizes.indices }) {
@@ -224,11 +238,11 @@ internal class PdfImportService(
         val targetFileName = staged.asset.assetName("pdf")
         val target = File(pdfAssetsDir, targetFileName)
         val relativePath = "pdf/$targetFileName"
+        var writingPageList = false
         return try {
-            val loadedPages = branchPageContentStore.loadPageContents(noteId, branchId)
-            val replacedIndex = replacePageId?.let { id -> loadedPages.indexOfFirst { it.pageId == id } }
-            if (replacedIndex != null && replacedIndex < 0) return null
-            val existingPages = if (replacedIndex == null) loadedPages else loadedPages.filterIndexed { index, _ -> index != replacedIndex }
+            val replacedIndex = replacePageId?.let { id -> pages.indexOfFirst { it.pageId == id } }
+            if (replacedIndex != null && replacedIndex < 0) return PageListChange(null, null)
+            val existingPages = if (replacedIndex == null) pages else pages.filterIndexed { index, _ -> index != replacedIndex }
             val insertedPageStart = replacedIndex
                 ?: insertionAnchor?.resolve(existingPages)
                 ?: (insertAtPageIndex ?: existingPages.size).coerceIn(0, existingPages.size)
@@ -259,8 +273,9 @@ internal class PdfImportService(
                     importedPages +
                     existingPages.drop(insertedPageStart)
             ).mapIndexed { index, page -> page.copy(pageIndex = index) }
-            branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
-            PdfImportResult(insertedPageStart, selected.size, relativePath)
+            writingPageList = true
+            val written = branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
+            PageListChange(PdfImportResult(insertedPageStart, selected.size, relativePath), written)
         } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
             // The page-list write can fail after its own rename; only then is the asset referenced.
@@ -268,7 +283,8 @@ internal class PdfImportService(
             // left behind; it is then rethrown. A file that was there before stays: other pages use it.
             staged.asset.created?.let { created -> if (!isAssetCommitted(noteId, branchId, relativePath)) created.delete() }
             if (error !is Exception) throw error
-            null
+            if (writingPageList) throw UncertainPageListWriteException(noteId, branchId, error)
+            PageListChange(null, null)
         }
     }
 
@@ -278,7 +294,13 @@ internal class PdfImportService(
      */
     @VisibleForTesting
     suspend fun import(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
-        stage(noteId, sourceUri)?.use { staged -> commitLocked(staged, branchId, insertAtPageIndex) }
+        stage(noteId, sourceUri)?.use { staged ->
+            try {
+                commitLocked(staged, branchId, branchPageContentStore.loadPageContents(noteId, branchId), insertAtPageIndex).result
+            } catch (_: UncertainPageListWriteException) {
+                null
+            }
+        }
 
     private fun isAssetCommitted(noteId: Long, branchId: String, relativePath: String): Boolean =
         branchPageContentStore.readPageContentsForAssetScan(noteId, branchId)

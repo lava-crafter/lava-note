@@ -1,6 +1,6 @@
 # Storage and PDF lifecycle
 
-This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). Each branch's `branches/<branchId>/page_content.bin` is the source of truth for that branch's ordered page metadata; renderers and import code must not infer page ownership from previews or PDF cache state.
+This app keeps note data in a private note directory owned by `NoteContentFileStore` (`noteDir(noteId)` and `pdfAssetsDir(noteId)`). Each branch's ordered page metadata is in `branches/<branchId>/page_content.bin` and, once the branch has a page store, in its `manifest.bin`, which page-list changes then start from (see [storage-format.md](storage-format.md)); renderers and import code must not infer page ownership from previews or PDF cache state.
 
 Ink branch storage is a breaking on-disk change. Before testing the current branch implementation, clear app data instead of expecting legacy note data to migrate.
 
@@ -29,7 +29,7 @@ Default behavior:
 1. Read the source PDF from `sourceUri`.
 2. Extract page dimensions in PDF points (72 DPI) using `PdfiumBackend.getPageDimensions()`.
 3. Copy the file into `noteDir/pdf/`.
-4. Create the corresponding entries in the target branch's `page_content.bin`, with `sourcePageWidth` and `sourcePageHeight` stored in points.
+4. Create the corresponding entries in the target branch's page list (`page_content.bin`, then the page store's `manifest.bin`), with `sourcePageWidth` and `sourcePageHeight` stored in points.
 5. Return `PdfImportResult` with `insertedPageStart`, `insertedPageCount`, and `sourcePath`.
 
 The default strategy is a sandbox copy so the imported PDF remains available even if the original URI changes, is revoked, or lives outside the app's lifetime.

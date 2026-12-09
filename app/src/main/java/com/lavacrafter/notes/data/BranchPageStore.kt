@@ -295,6 +295,17 @@ internal class BranchPageStore(
         return withCommitsApplied(noteId, branchId, manifest)
     }
 
+    /**
+     * The page list as [readManifest] returns it, when that takes no write: null when the branch
+     * has no page store or is still in the older format, which converting would rewrite.
+     */
+    fun readPagesWithoutWrite(noteId: Long, branchId: String): List<PageContentData>? {
+        if (!isActive(noteId, branchId) || fileStore.branchPageTransactionsDir(noteId, branchId).exists()) return null
+        val stored = readManifestWithoutRecovery(noteId, branchId)
+        if (stored.version < MANIFEST_VERSION) return null
+        return withCommitsApplied(noteId, branchId, stored).pages
+    }
+
     private fun withCommitsApplied(noteId: Long, branchId: String, stored: PageStoreManifestSnapshot): PageStoreManifestSnapshot {
         val manifest = applyTransactions(stored, commitsAfter(noteId, branchId, stored.lastAppliedTransactionSequence))
         revisionsSeen.merge(fileStore.branchPageManifestFile(noteId, branchId).absolutePath, manifest.revision, ::maxOf)
@@ -908,6 +919,22 @@ internal class BranchPageStore(
             ),
         )
         return true
+    }
+
+    /**
+     * True when [pageId] is listed and holds nothing: no strokes, whether in its own shard or in
+     * the global shard by its page, no images and no math. The global shard is read only when the
+     * stroke index points into it.
+     */
+    fun pageHoldsNothing(noteId: Long, branchId: String, pageId: Long): Boolean {
+        val manifest = readManifest(noteId, branchId)
+        if (manifest.pages.none { it.pageId == pageId }) return false
+        if (pageId in manifest.strokePageIndex.values) return false
+        if (globalStrokeIdsOf(noteId, branchId, manifest, setOf(pageId)).isNotEmpty()) return false
+        if (pageId in manifest.unwrittenPageIds) return true
+        return readMergedStrokeData(noteId, branchId, pageId, manifest).isEmpty() &&
+            readPageImages(noteId, branchId, manifest, pageId).isEmpty() &&
+            readPageMathWidgets(noteId, branchId, manifest, pageId).isEmpty()
     }
 
     private fun requireValidPageList(ordered: List<PageContentData>) {

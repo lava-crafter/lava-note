@@ -218,8 +218,16 @@ internal class ImportImage(private val pageIndex: Int, val unreadable: Boolean =
  * Imports a [pageCount]-page PDF at [at] (null: the end); [unreadable] makes it fail after it
  * started. The pages it adds have no content.
  */
-internal class ImportPdf(private val at: Int?, val pageCount: Int, val unreadable: Boolean = false) : Op {
-    override val label get() = "import $pageCount-page pdf at $at" + if (unreadable) " (unreadable)" else ""
+internal class ImportPdf(
+    private val at: Int?,
+    val pageCount: Int,
+    val unreadable: Boolean = false,
+    /** Source pages to import through the page-selection preview; null: all, directly. */
+    private val selection: List<Int>? = null,
+) : Op {
+    val importedPageCount: Int get() = selection?.size ?: pageCount
+    override val label get() = "import $pageCount-page pdf at $at" +
+        (selection?.let { " pages $it" } ?: "") + if (unreadable) " (unreadable)" else ""
     override fun expected(before: ModelState, result: OpResult): ModelState {
         if (result.addedPageIds.isEmpty()) return before
         val index = (at ?: before.pages.size).coerceIn(0, before.pages.size)
@@ -228,11 +236,86 @@ internal class ImportPdf(private val at: Int?, val pageCount: Int, val unreadabl
 
     override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
         val source = if (unreadable) lab.unreadableSource("pdf") else lab.pdfSource(pageCount)
-        val result = repository.importPdf(lab.noteId, lab.branchId, source, at)
+        val result = if (selection == null) {
+            repository.importPdf(lab.noteId, lab.branchId, source, at)
+        } else {
+            repository.stagePdfImportPreview(source)?.let { preview ->
+                repository.importPdfPages(lab.noteId, lab.branchId, preview, at, selection)
+            }
+        }
         check(unreadable == (result == null)) { "$label returned $result" }
         result ?: return OpResult()
         val pages = repository.loadPageContents(lab.noteId, lab.branchId)
         return OpResult(addedPageIds = pages.drop(result.insertedPageStart).take(result.insertedPageCount).map { it.pageId })
+    }
+}
+
+/**
+ * Imports a [pageCount]-page PDF in place of the page at [pageIndex], or with [selection] those
+ * source pages through the page-selection preview. The import is refused, changing nothing,
+ * unless the page is a blank standard page holding nothing; the model does not track page kinds,
+ * so only an accepted import is checked against it.
+ */
+internal class ReplacePageWithPdf(
+    private val pageIndex: Int,
+    val pageCount: Int,
+    private val selection: List<Int>? = null,
+    /** When known, whether the import must be accepted. */
+    private val replaces: Boolean? = null,
+) : Op {
+    val importedPageCount: Int get() = selection?.size ?: pageCount
+    override val label get() = "replace page $pageIndex with $pageCount-page pdf" + (selection?.let { " pages $it" } ?: "")
+    override fun expected(before: ModelState, result: OpResult): ModelState {
+        if (result.addedPageIds.isEmpty()) return before
+        val page = before.pageAt(pageIndex)
+        val index = before.indexOf(page)
+        return before.copy(pages = before.pages.take(index) + result.addedPageIds + before.pages.drop(index + 1))
+    }
+
+    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
+        val page = before.pageAt(pageIndex)
+        val source = lab.pdfSource(pageCount)
+        val result = if (selection == null) {
+            repository.importPdfReplacingPage(lab.noteId, lab.branchId, source, page)
+        } else {
+            val preview = requireNotNull(repository.stagePdfImportPreview(source))
+            repository.importPdfPagesReplacingPage(lab.noteId, lab.branchId, preview, page, selection)
+        }
+        replaces?.let { check(it == (result != null)) { "$label returned $result" } }
+        result ?: return OpResult()
+        check(before.strokesOn(page).isEmpty() && before.imagesOn(page).isEmpty() && page !in before.math) {
+            "$label replaced a page with content: $before"
+        }
+        val pages = repository.loadPageContents(lab.noteId, lab.branchId)
+        return OpResult(addedPageIds = pages.drop(result.insertedPageStart).take(result.insertedPageCount).map { it.pageId })
+    }
+}
+
+/**
+ * Saves the whole page list as loaded, [reversed] and without the page at [dropIndex] (null: none),
+ * as the profile workloads do. A dropped page's content goes with it.
+ */
+internal class SavePageList(private val reversed: Boolean, private val dropIndex: Int? = null) : Op {
+    override val label get() = "save page list" + (if (reversed) " reversed" else "") + (dropIndex?.let { " without page $it" } ?: "")
+    private fun dropped(before: ModelState): Long? = dropIndex?.let(before::pageAt)?.takeIf { before.pages.size > 1 }
+
+    override fun expected(before: ModelState, result: OpResult): ModelState {
+        val dropped = dropped(before)
+        val kept = before.pages.filterNot { it == dropped }
+        return ModelState(
+            if (reversed) kept.reversed() else kept,
+            before.strokes.filterValues { it != dropped },
+            before.images.filterValues { it != dropped },
+            before.math - setOfNotNull(dropped),
+        )
+    }
+
+    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
+        val dropped = dropped(before)
+        val kept = repository.loadPageContents(lab.noteId, lab.branchId).filterNot { it.pageId == dropped }
+        val ordered = if (reversed) kept.reversed() else kept
+        repository.savePageContents(lab.noteId, lab.branchId, ordered.mapIndexed { index, page -> page.copy(pageIndex = index) })
+        return OpResult()
     }
 }
 

@@ -70,7 +70,8 @@ class BranchPageContentStore(
 
     private class PageIdNeeded : RuntimeException(null, null, false, false)
 
-    fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
+    /** Writes [pageContents] in canonical form (see [PageLayout.canonicalPageContents]) and returns what it wrote. */
+    fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>): List<PageContentData> {
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         val normalized = PageLayout.canonicalPageContents(
             pageContents = normalizeLegacyCornell(pageContents),
@@ -79,6 +80,7 @@ class BranchPageContentStore(
             allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
         )
         writePageContents(noteId, branchId, normalized)
+        return normalized
     }
 
     fun initializeEmptyBranch(noteId: Long, branchId: String): List<PageContentData> {

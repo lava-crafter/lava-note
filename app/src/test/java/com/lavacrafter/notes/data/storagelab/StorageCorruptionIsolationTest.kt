@@ -5,6 +5,7 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import com.lavacrafter.notes.data.BranchNoteMutation
+import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.CorruptOperationLogException
 import com.lavacrafter.notes.data.DocumentPageDemand
@@ -15,6 +16,7 @@ import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.OperationLog
+import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageCorruptionException
 import com.lavacrafter.notes.data.StorageWriteKind
@@ -54,13 +56,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 @OptIn(ExperimentalSerializationApi::class)
 class StorageCorruptionIsolationTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
     private lateinit var lab: StorageLab
     private val noteId get() = lab.noteId
     private val branchId get() = lab.branchId
 
     @Before
     fun setUp() {
-        val context: Context = RuntimeEnvironment.getApplication()
         lab = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
         lab.initializeNote()
         lab.activatePageStore()
@@ -79,6 +81,11 @@ class StorageCorruptionIsolationTest {
         pageStore().replaceMathPage(noteId, branchId, 1, emptyList())
         val pages = pageStore().readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }
         pages[0] to pages[1]
+    }
+
+    /** Leaves the pending-sync marker an interrupted write would: the next open rebuilds from the legacy files. */
+    private fun markPendingSync() {
+        lab.fileStore.branchPageLegacySyncFile(noteId, branchId).apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(1))
     }
 
     private fun shardFile(pageId: Long, name: String): File {
@@ -518,11 +525,11 @@ class StorageCorruptionIsolationTest {
         val quarantineRoot = lab.fileStore.quarantineDir(noteId)
         assertTrue(quarantineRoot.mkdirs() || quarantineRoot.isDirectory)
         assertTrue(quarantineRoot.setWritable(false))
-        // Saving the page list rebuilds the page store: a new generation, and the old one cleaned up.
-        // (Page operations no longer rebuild.)
-        fun republish() = runBlocking {
-            val repository = lab.newRepository()
-            repository.savePageContents(noteId, branchId, repository.loadPageContents(noteId, branchId))
+        // A rebuild from the legacy files writes a new generation and cleans up the old one. A
+        // pending marker makes the next open rebuild. (Page operations no longer rebuild.)
+        fun republish() {
+            markPendingSync()
+            lab.activatePageStore()
         }
         try {
             republish()
@@ -587,8 +594,11 @@ class StorageCorruptionIsolationTest {
         val (first, second) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first), add(2, second))) }
 
-        // A page list that lost a page, e.g. cut short by damage or a bad merge.
-        runBlocking { lab.newRepository().savePageContents(noteId, branchId, listOf(first)) }
+        // A legacy page list that lost a page, e.g. cut short by damage or a bad merge, and a
+        // rebuild from it. (Saving a page list through the repository no longer rebuilds.)
+        BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
+            .savePageContents(noteId, branchId, listOf(first))
+        markPendingSync()
 
         assertEquals(mapOf(1 to first.pageId), lab.observe().strokes)
         val entry = quarantineEntries("orphans").single()
