@@ -324,6 +324,39 @@ internal class CanvasViewportController(
         )
     }
 
+    /**
+     * Keeps a resting viewport inside the document after the window, toolbar or page layout changed.
+     *
+     * Not while the note loads: until its pages are read the layout has a single page, and a tab keeps
+     * its viewport while its document is unloaded (memory pressure in the background unloads the
+     * documents of inactive tabs). Fitting to that layout would move the tab to the end of page one.
+     */
+    fun keepRestingViewportInDocument(
+        isRealPageLayout: Boolean,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        toolbarHeightPx: Float,
+        canvasTopGapPx: Float,
+    ) {
+        if (!isRealPageLayout || state.toolbarBoundsPx == null || !state.initialViewportSet) return
+        val current = state.preciseViewportPosition()
+        val normalized = normalizedViewportPosition(
+            proposedScreenOriginDocumentX = current.screenOriginDocumentX,
+            proposedScreenOriginDocumentY = current.screenOriginDocumentY,
+            currentScale = currentCanvasScale(),
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            toolbarHeightPx = toolbarHeightPx,
+            canvasTopGapPx = canvasTopGapPx,
+        )
+        if (
+            normalized.screenOriginDocumentX != current.screenOriginDocumentX ||
+            normalized.screenOriginDocumentY != current.screenOriginDocumentY
+        ) {
+            state.updateViewport(normalized)
+        }
+    }
+
     fun normalizedViewportOffsets(
         proposedOffsetX: Float,
         proposedOffsetY: Float,

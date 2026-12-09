@@ -2242,23 +2242,13 @@ internal fun CanvasScreen(
                 toolbarHeightPx = toolbarHeightPx,
                 canvasTopGapPx = canvasTopGapPx,
             )
-            if (toolbarBoundsPx != null && initialViewportSet && canvasDimensions != null) {
-                val normalizedPosition = viewportController.normalizedViewportPosition(
-                    proposedScreenOriginDocumentX = preciseScreenOriginDocumentX,
-                    proposedScreenOriginDocumentY = preciseScreenOriginDocumentY,
-                    currentScale = currentCanvasScale(),
-                    viewportWidth = maxWidth,
-                    viewportHeight = maxHeight,
-                    toolbarHeightPx = toolbarHeightPx,
-                    canvasTopGapPx = canvasTopGapPx,
-                )
-                if (
-                    normalizedPosition.screenOriginDocumentX != preciseScreenOriginDocumentX ||
-                        normalizedPosition.screenOriginDocumentY != preciseScreenOriginDocumentY
-                ) {
-                    canvasUiState.updateViewport(normalizedPosition)
-                }
-            }
+            viewportController.keepRestingViewportInDocument(
+                isRealPageLayout = !noteLoading && pageLayout != null,
+                viewportWidth = maxWidth,
+                viewportHeight = maxHeight,
+                toolbarHeightPx = toolbarHeightPx,
+                canvasTopGapPx = canvasTopGapPx,
+            )
             // Fitting to a new size or layout moves a resting viewport without any motion, and possibly
             // more than once while the window settles (the device turning: new size, then new toolbar
             // bounds). Background and ink keep the last stopped viewport while images and math follow
