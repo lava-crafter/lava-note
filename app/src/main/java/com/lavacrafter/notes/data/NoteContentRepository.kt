@@ -984,7 +984,7 @@ class NoteContentRepository internal constructor(
 
     /**
      * The pages around [index] as the caller saw them, read before staging, from the list the
-     * commit starts from (see [currentPagesLocked]). A plain read: no counter, conversion or repair
+     * commit starts from (see [currentManifestLocked]). A plain read: no counter, conversion or repair
      * write. Null, so the commit uses [index], when the list is unreadable.
      */
     private suspend fun pageInsertionAnchor(noteId: Long, branchId: String, index: Int): PageInsertionAnchor? =
@@ -1801,7 +1801,7 @@ class NoteContentRepository internal constructor(
 
     /**
      * A change to [branchId]'s page list, computed from the page store. [mutation] gets the
-     * current list from [currentPagesLocked], writes the legacy page list and returns the list it
+     * current list from [currentManifestLocked], writes the legacy page list and returns the list it
      * wrote; the page store then takes that list. New pages have no shard files until written, and
      * a deleted page's strokes, index entries and directory go. The marker brackets both writes, as
      * in [withMirroredLegacyMutationLocked]: any exception leaves it, so the next open rebuilds
@@ -1812,13 +1812,15 @@ class NoteContentRepository internal constructor(
         branchId: String,
         mutation: suspend (pages: List<PageContentData>) -> PageListChange<T>,
     ): T {
-        val mirrored = pageStoreReadyLocked(noteId, branchId)
-        val pages = currentPagesLocked(noteId, branchId, mirrored)
-        if (mirrored) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
+        // Read once: the manifest carries the whole stroke index, and only the legacy files and
+        // assets are written before applyPageList takes it.
+        val manifest = if (pageStoreReadyLocked(noteId, branchId)) currentManifestLocked(noteId, branchId) else null
+        val pages = manifest?.pages ?: branchPageContentStore.loadPageContents(noteId, branchId)
+        if (manifest != null) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
         val change = mutation(pages)
-        if (mirrored) {
+        if (manifest != null) {
             change.written?.let { written ->
-                mirrorOrRebuildLocked(noteId, branchId) { branchPageStore.applyPageList(noteId, branchId, written) }
+                mirrorOrRebuildLocked(noteId, branchId) { branchPageStore.applyPageList(noteId, branchId, written, manifest) }
             }
             clearPendingPageSyncLocked(noteId, branchId)
         }
@@ -1826,15 +1828,13 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * [branchId]'s page list as a page operation starts from: the page store's when [fromPageStore]
-     * (rebuilt from the legacy files if damaged), else the legacy one. The page ID counter is moved
-     * past every listed page, as reading the legacy list does.
+     * [branchId]'s manifest as a page operation starts from (rebuilt from the legacy files if
+     * damaged). The page ID counter is moved past every listed page, as reading the legacy list does.
      */
-    private fun currentPagesLocked(noteId: Long, branchId: String, fromPageStore: Boolean): List<PageContentData> {
-        if (!fromPageStore) return branchPageContentStore.loadPageContents(noteId, branchId)
-        val pages = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId).pages }
-        pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
-        return pages
+    private fun currentManifestLocked(noteId: Long, branchId: String): PageStoreManifestSnapshot {
+        val manifest = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
+        pageMetadataStore.ensureNextPageIdAtLeast(noteId, (manifest.pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+        return manifest
     }
 
     /**

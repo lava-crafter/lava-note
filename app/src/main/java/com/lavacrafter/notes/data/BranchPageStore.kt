@@ -812,16 +812,24 @@ internal class BranchPageStore(
     }
 
     /**
-     * Publishes [pages], the page list a legacy page operation produced, with one manifest
+     * Publishes [pages], the page list a page operation produced, with one manifest
      * write. Pages new to the list have no content and become unwritten. Pages that left it
      * are deleted: their strokes in the global shard by one transaction before the manifest,
      * their page-local strokes from the stroke index in the manifest, their directory after it.
+     *
+     * [manifest]: the current manifest, when the caller has read it and nothing has written this
+     * page store since (it holds the note lock throughout). It carries the whole stroke index, so
+     * reading it twice is not free.
      */
-    fun applyPageList(noteId: Long, branchId: String, pages: List<PageContentData>) {
+    fun applyPageList(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
+    ) {
         val ordered = pages.sortedBy(PageContentData::pageIndex)
         val ids = ordered.map(PageContentData::pageId).toSet()
         requireValidPageList(ordered)
-        val manifest = readManifest(noteId, branchId)
         if (ordered == manifest.pages) return
         val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
         val removed = previous - ids
