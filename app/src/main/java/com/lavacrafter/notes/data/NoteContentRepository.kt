@@ -1691,6 +1691,14 @@ class NoteContentRepository internal constructor(
             clearDurableMarker(legacyCompaction)
         }
         val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
+        if (!marker.exists() && branchPageStore.hasTornCommit(noteId, branchId)) {
+            // An append cut short leaves its marker, so this is an acknowledged commit, damaged later. The
+            // legacy files have what it changed, as they have what an interrupted write changed.
+            android.util.Log.w(TAG, "Last page commit is damaged; rebuilding from legacy noteId=$noteId branchId=$branchId")
+            writeDurableMarker(marker)
+            // This may be a reader holding the note lock with readLocked.
+            mutexFor(noteId).markWritten()
+        }
         if (marker.exists()) {
             val key = marker.absolutePath
             val stamp = marker.lastModified()

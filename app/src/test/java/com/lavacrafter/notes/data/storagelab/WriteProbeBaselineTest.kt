@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
+import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.storagelab.KnownStorageIssues.expectInvariant
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -63,15 +64,16 @@ class WriteProbeBaselineTest {
         stats.files.filter { "/pages/$pageId/" in it }.mapTo(sortedSetOf()) { it.substringAfterLast('/') }
 
     @Test
-    fun strokeBatchWritesOnlyItsPageAndFiveFsyncs() {
+    fun strokeBatchWritesOnlyItsPageAndFourFsyncs() {
         val (lab, repository, state) = noteWithPages(8)
         val op = AddStrokes(3, listOf(777))
         val (_, stats) = lab.recording { runBlocking { op.run(repository, lab, state) } }
         println("BASELINE stroke-batch pages=8: $stats")
         val others = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         assertEquals("a stroke batch must not touch other pages' shards", 0, others)
-        // Sync marker, legacy log, page log, commit log, manifest.
-        assertEquals(5, stats.fsyncs)
+        // Sync marker, legacy log, page log, commit log. Not the manifest.
+        assertEquals(4, stats.fsyncs)
+        assertEquals(0, stats.count(StorageWriteKind.SNAPSHOT))
     }
 
     @Test fun insertPageInMiddle() = measure("insert-page", "P1-insert", 8, emptySet()) { AddPage(4) }

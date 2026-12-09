@@ -75,6 +75,9 @@ class PageStoreCommitLogDeviceTest {
 
     private fun transactionsDir(noteId: Long) = fileStore.branchPageTransactionsDir(noteId, branch)
 
+    /** The manifest with every commit applied; [storedManifest] lacks those of later stroke batches. */
+    private fun manifest(noteId: Long) = BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branch)
+
     private fun storedManifest(noteId: Long): PageStoreManifestSnapshot {
         val result = snapshots.read(fileStore.branchPageManifestFile(noteId, branch), PageStoreManifestSnapshot.serializer())
         return (result as SnapshotReadResult.Present).value
@@ -177,7 +180,7 @@ class PageStoreCommitLogDeviceTest {
         assertEquals(2, commits.size)
         assertEquals(commits.map(TestCommit::sequence).distinct().size, commits.size)
         assertTrue("new commits carry a nonce: $commits", commits.all { it.nonce != 0L })
-        val manifest = storedManifest(noteId)
+        val manifest = manifest(noteId)
         assertEquals(2, manifest.version)
         assertEquals(commits.maxOf(TestCommit::sequence), manifest.lastAppliedTransactionSequence)
         assertEquals(
@@ -254,30 +257,26 @@ class PageStoreCommitLogDeviceTest {
         )
     }
 
-    /**
-     * A power cut after the commit was appended and before the manifest write landed leaves the
-     * previous manifest. Restoring it gives that image (the legacy files already hold the batch);
-     * opening applies the commit without a rebuild.
-     */
+    /** A batch leaves the stored manifest alone; opening applies its commit in memory, without a rebuild. */
     @Test
-    fun aCommitWhoseManifestWriteWasLostIsAppliedOnOpen() = runBlocking {
+    fun aCommitTheStoredManifestLacksIsAppliedOnOpen() = runBlocking {
         val (noteId, first, second) = noteWithInk()
         val before = storedManifest(noteId)
 
         repository().appendMutations(noteId, listOf(add(9, first), remove(101)))
         val lastCommit = commits(noteId).maxOf(TestCommit::sequence)
-        writeManifest(noteId, before)
-        assertEquals(lastCommit - 1L, storedManifest(noteId).lastAppliedTransactionSequence)
+        assertTrue("$before", before.lastAppliedTransactionSequence < lastCommit)
 
         assertEquals(
             mapOf(first.pageId to (1..9).toList(), second.pageId to (102..108).toList()),
             open(noteId, first.pageId, second.pageId),
         )
-        val repaired = storedManifest(noteId)
-        assertEquals(lastCommit, repaired.lastAppliedTransactionSequence)
-        assertEquals("applied, not rebuilt", before.storageGeneration, repaired.storageGeneration)
-        assertEquals(first.pageId, repaired.strokePageIndex[9])
-        assertFalse(101 in repaired.strokePageIndex)
+        assertEquals("neither the batch nor opening wrote it", before, storedManifest(noteId))
+        val applied = manifest(noteId)
+        assertEquals(lastCommit, applied.lastAppliedTransactionSequence)
+        assertEquals("applied, not rebuilt", before.storageGeneration, applied.storageGeneration)
+        assertEquals(first.pageId, applied.strokePageIndex[9])
+        assertFalse(101 in applied.strokePageIndex)
         assertEquals(emptyList<String>(), quarantineReasons(noteId))
     }
 
@@ -292,7 +291,7 @@ class PageStoreCommitLogDeviceTest {
     fun aBranchInTheOlderFormatIsConvertedWhenOpened() = runBlocking {
         val (noteId, first, second) = noteWithInk()
         repository().appendMutations(noteId, listOf(add(9, first)))
-        val beforeLast = storedManifest(noteId)
+        val beforeLast = manifest(noteId)
         repository().appendMutations(noteId, listOf(remove(101)))
         val converted = rewriteAsOlderFormat(noteId, beforeLast, deadStroke = strokeData(555, first), deadPage = first.pageId)
         val generation = storedManifest(noteId).storageGeneration
@@ -314,7 +313,7 @@ class PageStoreCommitLogDeviceTest {
 
         // The next batch takes the dead attempt's sequence with a new nonce; 555 stays dead.
         repository().appendMutations(noteId, listOf(add(10, first)))
-        assertEquals(converted.last().sequence + 1L, storedManifest(noteId).lastAppliedTransactionSequence)
+        assertEquals(converted.last().sequence + 1L, manifest(noteId).lastAppliedTransactionSequence)
         assertEquals(mapOf(first.pageId to (1..10).toList()), open(noteId, first.pageId))
 
         repository().compact(noteId, branch, emptyList())
@@ -338,7 +337,7 @@ class PageStoreCommitLogDeviceTest {
         deadStroke: StrokeData,
         deadPage: Long,
     ): List<OldTransaction> {
-        val manifest = storedManifest(noteId)
+        val manifest = manifest(noteId)
         val commits = commits(noteId).sortedBy(TestCommit::sequence)
         assertTrue("needs at least two commits: $commits", commits.size >= 2)
         val shardIds = (commits.flatMap(TestCommit::pageIds) + 0L).distinct()

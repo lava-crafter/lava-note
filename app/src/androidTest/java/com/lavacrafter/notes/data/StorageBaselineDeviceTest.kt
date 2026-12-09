@@ -32,8 +32,9 @@ import org.junit.runner.RunWith
  * Storage baseline on a real device (real Ink, real Pdfium, real filesystem):
  *  - [reproduceIssue129] replays the reported sequence and logs what happens.
  *  - [measureBaseline] times each page/import operation and counts what it writes.
+ *  - [measureStrokeBatches] times stroke batches and page loads on a note with 10 000 strokes.
  *
- * Both are measurements, not pass/fail checks. Results are `STORAGE_BASELINE {json}` lines in
+ * These are measurements, not pass/fail checks. Results are `STORAGE_BASELINE {json}` lines in
  * logcat; tools/device-test/run_storage_baseline.sh collects them. Debug/profile packages only.
  */
 @LargeTest
@@ -337,6 +338,8 @@ class StorageBaselineDeviceTest {
         allPageIds: List<Long>,
         probePage: PageContentData,
         repeats: Int = 1,
+        /** Also writes a stroke while the operation runs, if it runs for more than 8 ms. */
+        probeStroke: Boolean = true,
         /** Runs before each round and is not measured. */
         prepare: suspend (Int) -> Unit = {},
         operation: suspend (Int) -> Unit,
@@ -359,8 +362,8 @@ class StorageBaselineDeviceTest {
                         opMs = (System.nanoTime() - t0) / 1e6
                     }
                     // A stroke written while the operation runs shows how long the note lock blocks ink.
-                    delay(8)
-                    if (job.isActive) {
+                    if (probeStroke) delay(8)
+                    if (probeStroke && job.isActive) {
                         val t0 = System.nanoTime()
                         val probe = strokeAt(nextProbeStrokeId++, probePage, 30f)
                         // The context element follows the call onto whichever IO thread does the write.
@@ -428,8 +431,8 @@ class StorageBaselineDeviceTest {
     }
 
     /** Opens a session, loads [target] and closes it again. */
-    private suspend fun loadOnePage(noteId: Long, target: PageContentData) {
-        val session = repository.openDocumentSession(noteId, branch)
+    private suspend fun loadOnePage(noteId: Long, target: PageContentData, from: NoteContentRepository = repository) {
+        val session = from.openDocumentSession(noteId, branch)
         try {
             val loaded = session.updateDemand(
                 DocumentPageDemand("baseline", setOf(target.pageId), motion = DocumentViewportMotion.PowerSaver),
@@ -487,6 +490,38 @@ class StorageBaselineDeviceTest {
                 repository.compact(noteId, branch, emptyList())
             }
         }
+    }
+
+    /**
+     * What a stroke batch costs on a note with 10 000 strokes (all in the manifest's stroke index),
+     * and what loading a page costs with no commits since the last compaction and with 1000. Each load
+     * opens the note in a new repository, which has read nothing yet, and no probe stroke adds a commit.
+     */
+    @Test
+    fun measureStrokeBatches() = runBlocking {
+        val (noteId, pages) = inkNote(10)
+        pages.forEachIndexed { index, page -> draw(noteId, page, firstId = 101 + index * 1000, count = 900, dy = 1f) }
+        val ids = pages.map { it.pageId }
+        val last = pages.last()
+        fun strokes(firstId: Int, count: Int) = (0 until count).map {
+            BranchNoteMutation(branch, OpType.ADD, strokeAt(firstId + it, last, 60f + it))
+        }
+        suspend fun loadPages(label: String) {
+            lateinit var opened: NoteContentRepository
+            measure(
+                label, noteId, pages.size, emptySet(), ids, last, repeats = pages.size - 1, probeStroke = false,
+                prepare = { opened = NoteContentRepository(context, StrokeManager()) },
+            ) { r -> loadOnePage(noteId, pages[r], opened) }
+        }
+
+        repository.compact(noteId, branch, emptyList())
+        loadPages("cold-page-load-0-commits")
+        measure("stroke-batch-10-of-10000", noteId, pages.size, setOf(last.pageId), ids, last, repeats = STROKE_BATCH_ROUNDS) { r ->
+            repository.appendMutations(noteId, strokes(500_000 + r * 100, 10))
+        }
+        repository.compact(noteId, branch, emptyList())
+        repeat(1000) { repository.appendMutations(noteId, strokes(600_000 + it, 1)) }
+        loadPages("cold-page-load-1000-commits")
     }
 
     @Test
@@ -647,5 +682,6 @@ class StorageBaselineDeviceTest {
         /** Rounds per item in [measurePreviewContention]: three left one normal round in three on a test device. */
         const val CONTENTION_ROUNDS = 10
         const val COMPACTION_ROUNDS = 10
+        const val STROKE_BATCH_ROUNDS = 20
     }
 }

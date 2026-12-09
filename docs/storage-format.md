@@ -229,7 +229,8 @@ version 13 file instead of drawing page bounds as document coordinates. Math wor
 The page-demand format adds:
 
 - `manifest.bin` (version 2) → stable page IDs, current order, generation, clear epoch, stroke-to-page
-  index, pending operation count, transaction sequence, and the pages never written.
+  index, pending operation count, transaction sequence, and the pages never written. It is as of the
+  last transaction it names; later commits are applied to it when it is read.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
@@ -241,12 +242,15 @@ has been checked. If migration fails before manifest publication, readers contin
 legacy aggregate files and never mix the incomplete generation with legacy data.
 
 A stroke batch appends its routed records to each affected shard's `strokes.ops`, each append
-fsynced, then appends one record to `commit.log` (fsynced), then writes the manifest. The commit
+fsynced, then appends one record to `commit.log` (fsynced). It does not write the manifest. The commit
 record is the only commit point: a shard record counts only when `commit.log` holds its
 transaction's sequence with the same nonce, so the records of an attempt that died before its commit
 stay dead even when the next attempt reuses the sequence with a new nonce. An append to an empty log
-also fsyncs the log's directory, because nothing else holds a copy of a committed record. Opening the
-manifest applies a commit whose manifest write was interrupted.
+also fsyncs the log's directory, because nothing else holds a copy of a committed record. Reading the
+manifest applies, in memory, every commit with a sequence above the last one it names; each counts as
+one content revision. Everything else that writes the manifest (page operations, image and math
+saves, compaction, a rebuild) writes it with those commits applied. Page operations, image and math saves
+then fsync the branch directory, so that no later commit outlives the manifest it builds on.
 
 The commit record names, for each shard log it wrote, the log's run (see [Log records](#log-records))
 and its length after the append. Anything missing from a log of that run before that length is
@@ -278,9 +282,10 @@ Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current g
 the pages in the manifest's `unwrittenPageIds`: pages that never had content of their own,
 such as inserted blank pages and imported PDF pages. Their directory is not read, and files an
 interrupted first write left there are ignored; their strokes in `global/` still count. The first
-write to such a page writes all three files, then its transaction (if any), then a manifest
-without it. A missing file of any other page is damage, not an empty page. `strokes.ops` exists
-only once something was appended. An operation log with a corrupt record refuses appends.
+write to such a page writes all three files, then a transaction (strokes) or a manifest without
+the page (images, math); a page that a commit names is no longer unwritten. A missing file of any
+other page is damage, not an empty page. `strokes.ops` exists only once something was appended. An
+operation log with a corrupt record refuses appends.
 
 Page operations do not rebuild a generation: inserting, moving and importing PDF
 pages write only the manifest; deleting a page removes its global strokes by a transaction,
@@ -312,7 +317,9 @@ only the last append can be incomplete. The first frame that is not whole ends t
 - In `strokes.ops`, the commit records decide, as described above.
 - In `operation.bin` and `commit.log` it is damage if a whole frame of a later append follows
   it. Otherwise it is an interrupted append, which the next append or compaction drops after copying
-  it to `quarantine/`. Damage within the last append is not told apart from that.
+  it to `quarantine/`. Damage within the last append of `operation.bin` is not told apart from that.
+  In `commit.log` it is when no write was pending: then that append had finished, and the page store
+  is rebuilt from the legacy files.
 - A whole frame whose record cannot be decoded is damage.
 
 A log that is missing or empty although it had records is not detected.

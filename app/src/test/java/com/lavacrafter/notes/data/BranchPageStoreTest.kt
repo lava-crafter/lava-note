@@ -354,25 +354,106 @@ class BranchPageStoreTest {
     }
 
     @Test
-    fun `asset scan gives up while a committed transaction is not in the manifest`() {
+    fun `asset scan reads what commits not in the manifest made written`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
+        store.replaceFromLegacy(noteId, branchId, pages.take(1), emptyList(), emptyList(), emptyList(), 0)
+        store.applyPageList(noteId, branchId, pages)
         val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
-        val beforeTransaction = manifestFile.readBytes()
-        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
-        // A crash after the transaction committed and before the manifest was rewritten.
-        manifestFile.writeBytes(beforeTransaction)
+        val unwritten = manifestFile.readBytes()
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1, pages[1]))))
+        val image = ImageObjectData(
+            id = 5L, pageIndex = 1, pageId = pages[1].pageId, sourcePath = "images/a.png",
+            xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f,
+        )
+        store.replaceImagePages(noteId, branchId, setOf(pages[1].pageId), listOf(image))
+        // A power cut took the rename of the manifest the image save wrote.
+        manifestFile.writeBytes(unwritten)
 
-        val reopened = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        try {
-            reopened.readAssetSourcesForScan(noteId, branchId)
-            throw AssertionError("Expected the scan to give up")
-        } catch (_: IOException) {
+        val scanned = BranchPageStore(fileStore, strokeManager, ProtoBuf).readAssetSourcesForScan(noteId, branchId)
+
+        assertEquals(pages.map { it.pageId }, scanned.pages.map { it.pageId })
+        assertEquals(listOf("images/a.png"), scanned.images.map { it.sourcePath })
+    }
+
+    /** The second note's manifest is stored after each batch, as versions before this did. */
+    @Test
+    fun `commits applied together give the manifest they give one by one`() {
+        val pages = pages()
+        val unwritten = PageContentData(pageId = 303L, pageIndex = 2)
+        val each = noteId + 1L
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        listOf(noteId, each).forEach { note ->
+            store.replaceFromLegacy(note, branchId, pages, listOf(strokeData(1, pages[0]), strokeData(2, pages[1])), emptyList(), emptyList(), 3)
+            store.applyPageList(note, branchId, pages + unwritten)
         }
-        // Opening the branch applies the transaction; the scan then reads it.
-        reopened.readManifest(noteId, branchId)
-        assertEquals(pages.map { it.pageId }, reopened.readAssetSourcesForScan(noteId, branchId).pages.map { it.pageId })
+        fun add(id: Int, page: PageContentData) = BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
+        fun remove(vararg ids: Int) = BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = ids.toList())
+        val clear = BranchNoteMutation(branchId, OpType.CLEAR)
+        listOf(
+            listOf(add(3, pages[0]), add(4, pages[1])),
+            listOf(add(1, pages[1])),
+            listOf(remove(3), add(5, unwritten)),
+            listOf(remove(5), add(3, pages[0])),
+            listOf(clear),
+            listOf(add(6, pages[0]), add(7, unwritten)),
+            listOf(remove(6), clear, add(8, pages[1])),
+            listOf(add(9, pages[0])),
+        ).forEachIndexed { index, batch ->
+            listOf(noteId, each).forEach { note -> store.appendMutations(note, branchId, batch) }
+            val stored = BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(each, branchId)
+            RecoverableCompressedSnapshotStore(ProtoBuf)
+                .write(fileStore.branchPageManifestFile(each, branchId), PageStoreManifestSnapshot.serializer(), stored)
+            assertEquals("batch $index", stored, BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branchId))
+        }
+        val manifest = store.readManifest(noteId, branchId)
+        assertEquals(mapOf(8 to pages[1].pageId, 9 to pages[0].pageId), manifest.strokePageIndex)
+        assertEquals(2L, manifest.clearEpoch)
+        assertEquals(emptySet<Long>(), manifest.unwrittenPageIds)
+    }
+
+    /**
+     * The commit log cannot be read, so it does not say how high its sequences go, and the manifest
+     * lacks all of them. If the log can be read again after the rebuild, they must not count there.
+     */
+    @Test
+    fun `a rebuild over an unreadable commit log numbers its transactions above the log's`() {
+        val page = pages().first()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        (1..5).forEach { store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)))) }
+        val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
+        val readable = commitLog.readBytes()
+        commitLog.writeBytes(readable.copyOf().also { it[it.size / 2] = (it[it.size / 2] + 1).toByte() })
+        try {
+            BranchPageStore(fileStore, strokeManager, ProtoBuf, afterGenerationPublished = {
+                throw IOException("simulated crash before the commit log is emptied")
+            }).replaceFromLegacy(noteId, branchId, listOf(page), listOf(strokeData(10, page)), emptyList(), emptyList(), 0)
+            throw AssertionError("Expected simulated interruption")
+        } catch (failure: IOException) {
+            assertTrue(failure.toString(), failure.message!!.startsWith("simulated"))
+        }
+        commitLog.writeBytes(readable)
+
+        val recovered = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        assertEquals(mapOf(10 to page.pageId), recovered.readManifest(noteId, branchId).strokePageIndex)
+        recovered.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(11, page))))
+        assertEquals(listOf(10, 11), recovered.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+    }
+
+    /** Sessions hold revisions that no stored manifest ever had. */
+    @Test
+    fun `a rebuild over a damaged manifest goes above the revisions of commits it lacked`() {
+        val page = pages().first()
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, unknownRevisionFloor = { 1L })
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        (1..5).forEach { store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)))) }
+        val seen = store.readManifest(noteId, branchId).revision
+        fileStore.branchPageManifestFile(noteId, branchId).writeText("not a manifest")
+
+        val rebuilt = store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+
+        assertTrue("$seen then ${rebuilt.revision}", rebuilt.revision > seen)
     }
 
     @Test
