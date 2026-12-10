@@ -770,13 +770,18 @@ internal class BranchPageStore(
         writeMath(directory, math)
     }
 
+    /**
+     * Replaces the images of each page in [pageIds] with those of [imageObjects] on it, with one
+     * manifest write. [manifest]: the current manifest, when the caller has read it and nothing
+     * has written this page store since (see [applyPageList]).
+     */
     fun replaceImagePages(
         noteId: Long,
         branchId: String,
         pageIds: Set<Long>,
         imageObjects: List<ImageObjectData>,
+        manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
     ) {
-        val manifest = readManifest(noteId, branchId)
         val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
         val imagePageIds = imageObjects.mapTo(hashSetOf(), ImageObjectData::pageId)
         // An unwritten page already reads as having no images: saving none leaves it unwritten.
@@ -962,9 +967,14 @@ internal class BranchPageStore(
     /**
      * Replaces the math of each page in [widgetsByPage] with its list, written as given, with one
      * manifest write. Pages not in the manifest are skipped; when none is left nothing is written.
+     * [manifest] as for [replaceImagePages].
      */
-    fun replaceMathPages(noteId: Long, branchId: String, widgetsByPage: Map<Long, List<MathWidget>>) {
-        val manifest = readManifest(noteId, branchId)
+    fun replaceMathPages(
+        noteId: Long,
+        branchId: String,
+        widgetsByPage: Map<Long, List<MathWidget>>,
+        manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
+    ) {
         val validIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
         val pages = widgetsByPage.filterKeys(validIds::contains)
         if (pages.isEmpty()) return

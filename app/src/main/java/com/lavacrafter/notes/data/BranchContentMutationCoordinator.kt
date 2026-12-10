@@ -80,6 +80,47 @@ internal class BranchContentMutationCoordinator(
     }
 
     /**
+     * [images] by page of [pageList], as a rebuild hands them to the page store: normalized, each
+     * on the page it resolves to; images on no page are left out.
+     */
+    fun imagesByPage(pageList: List<PageContentData>, images: List<ImageObjectData>): Map<Long, List<ImageObjectData>> {
+        val resolver = PageResolver(pageList)
+        return images.normalizedImageObjects().mapNotNull(resolver::resolve).groupBy(ImageObjectData::pageId)
+    }
+
+    /** As [imagesByPage], for math. Widgets on no page (workspace ones) are left out. */
+    fun mathByPage(pageList: List<PageContentData>, widgets: List<MathWidget>): Map<Long, List<MathWidget>> {
+        val resolver = PageResolver(pageList)
+        return widgets.mapNotNull(resolver::resolve).groupBy { requireNotNull(it.notePageId) }
+    }
+
+    /** [branchId]'s legacy images by page of [pageList]; for a branch without a page store. */
+    fun readLegacyImagesByPage(noteId: Long, branchId: String, pageList: List<PageContentData>): Map<Long, List<ImageObjectData>> =
+        imagesByPage(pageList, images.readImageObjects(noteId, branchId))
+
+    /** As [readLegacyImagesByPage], for math. */
+    fun readLegacyMathByPage(noteId: Long, branchId: String, pageList: List<PageContentData>): Map<Long, List<MathWidget>> =
+        mathByPage(pageList, math.readWidgets(noteId, branchId))
+
+    /**
+     * Writes [branchId]'s legacy images with those on [byPage]'s pages replaced by [byPage]'s.
+     * Which page an image is on is decided by [pageList], the list the change was computed
+     * from; every other image, one on no page included, stays as it is.
+     */
+    fun writeLegacyImagePages(noteId: Long, branchId: String, pageList: List<PageContentData>, byPage: Map<Long, List<ImageObjectData>>) {
+        val resolver = PageResolver(pageList)
+        val kept = images.readImageObjects(noteId, branchId).filterNot { resolver.resolve(it)?.pageId in byPage.keys }
+        images.writeImageObjects(noteId, branchId, kept + byPage.values.flatten())
+    }
+
+    /** As [writeLegacyImagePages], for the branch's math. */
+    fun writeLegacyMathPages(noteId: Long, branchId: String, pageList: List<PageContentData>, byPage: Map<Long, List<MathWidget>>) {
+        val resolver = PageResolver(pageList)
+        val kept = math.readWidgets(noteId, branchId).filterNot { resolver.resolve(it)?.notePageId in byPage.keys }
+        math.writeWidgets(noteId, branchId, kept + byPage.values.flatten())
+    }
+
+    /**
      * True when a stroke, image or math widget of [branchId] belongs to [pageId] as
      * [loadAndReconcile] would assign it. Reads only: no orphan is quarantined and nothing is
      * rewritten, so a caller may ask before it starts a mirrored mutation.

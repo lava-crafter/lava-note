@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.MathWidget
 
 /** Performs branch-local page changes; the repository supplies locking and dispatching. */
 internal class NotePageService(
@@ -186,6 +187,16 @@ private fun assetPathsDropped(before: List<String?>, after: List<String?>): Bool
  * for the page store to take; null when nothing was written.
  */
 internal data class PageListChange<out T>(val result: T, val written: List<PageContentData>?)
+
+/**
+ * An image or math change: its [result], and the new content of each page it changed, by page ID,
+ * for the page store to take; null (or empty) when it wrote nothing there.
+ */
+internal data class PageContentChange<out T>(
+    val result: T,
+    val images: Map<Long, List<ImageObjectData>>? = null,
+    val math: Map<Long, List<MathWidget>>? = null,
+)
 
 /** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */
 internal data class CopiedPage(val result: PageOperationResult, val sourcePageId: Long, val strokeIds: Map<Int, Int>)

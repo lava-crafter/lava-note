@@ -132,7 +132,6 @@ class NoteContentRepository internal constructor(
         branchStore = branchStore,
         imageBranchStore = imageBranchStore,
         branchPageContentStore = branchPageContentStore,
-        allocateImageObjectId = { noteId, floor -> allocateImageObjectIds(noteId, 1, floor).single() },
         quarantine = quarantine,
     )
     private val pdfImportService = PdfImportService(
@@ -941,23 +940,31 @@ class NoteContentRepository internal constructor(
             // Before the pending-sync marker: it suspends, and a cancellation after the marker
             // would leave the marker set. The commit below does not suspend.
             branchStore.ensureBranches(noteId)
-            // A failed import wrote nothing the page store holds; a placement changes one page.
-            withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                shouldMirror = { it != null },
-                mirror = { branch, result -> mirrorImportedImageLocked(noteId, branch, requireNotNull(result)) },
-            ) {
-                imageImportService.commitLocked(
+            // The page and its images come from the page store; only that page is written.
+            withPageContentMutationLocked(
+                noteId, branchId,
+                read = { content -> content.page(pageId, pageIndex)?.let { page -> page to content.images(page.pageId) } },
+            ) { content, target ->
+                if (target == null) {
+                    android.util.Log.w(TAG, "image import target page gone noteId=$noteId branchId=$branchId pageId=$pageId pageIndex=$pageIndex")
+                    return@withPageContentMutationLocked PageContentChange(null)
+                }
+                val (page, pageImages) = target
+                // The counter is above every saved image ID; the page's own are the floor it is checked against.
+                val imageId = allocateImageObjectIds(noteId, 1, (pageImages.maxOfOrNull { it.id } ?: 0L) + 1L).single()
+                val (result, after) = imageImportService.commitLocked(
                     staged = staged,
                     branchId = branchId,
-                    pageIndex = pageIndex,
+                    page = page,
+                    pageImages = pageImages,
+                    imageId = imageId,
                     pageWidthPx = pageWidthPx,
                     pageHeightPx = pageHeightPx,
-                    pageId = pageId,
                     centerXOnPage = centerXOnPage,
                     centerYOnPage = centerYOnPage,
                     placement = placement,
-                )
+                ) { images -> branchContentMutationCoordinator.writeLegacyImagePages(noteId, branchId, content.pages, mapOf(page.pageId to images)) }
+                PageContentChange(result, images = mapOf(page.pageId to after))
             }
         }
     }
@@ -1860,6 +1867,76 @@ class NoteContentRepository internal constructor(
     }
 
     /**
+     * What an image or math change starts from: [branchId]'s page list and, page by page, its
+     * images and math, from the page store when it is ready, else from the legacy files.
+     */
+    private inner class PageContentReader(
+        private val noteId: Long,
+        private val branchId: String,
+        val pages: List<PageContentData>,
+        /** Null when the branch has no page store ready: then the legacy files are read. */
+        val manifest: PageStoreManifestSnapshot?,
+    ) {
+        private val legacyImages by lazy { branchContentMutationCoordinator.readLegacyImagesByPage(noteId, branchId, pages) }
+        private val legacyMath by lazy { branchContentMutationCoordinator.readLegacyMathByPage(noteId, branchId, pages) }
+
+        /** [pageId] when given, else the page at [pageIndex]; null when it is not in the list. */
+        fun page(pageId: Long?, pageIndex: Int): PageContentData? =
+            if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)
+
+        /** The images on [pageId], a page of [pages], as a rebuild would write them. */
+        fun images(pageId: Long): List<ImageObjectData> =
+            if (manifest == null) legacyImages[pageId].orEmpty()
+            else branchContentMutationCoordinator.imagesByPage(pages, branchPageStore.readPageImages(noteId, branchId, manifest, pageId))[pageId].orEmpty()
+
+        /** The math on [pageId], a page of [pages]. */
+        fun math(pageId: Long): List<MathWidget> =
+            if (manifest == null) legacyMath[pageId].orEmpty()
+            else branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId)
+    }
+
+    /**
+     * A change to some pages' images or math on [branchId], computed from the page store. [read]
+     * takes what the change needs through a [PageContentReader]; damage met there rebuilds the page
+     * store from the legacy files and runs it again. [write] then writes the legacy files and returns
+     * the pages' new content, which the page store takes with one manifest write. The marker
+     * brackets both writes, as in [withMirroredLegacyMutationLocked]. Without a page store the legacy
+     * files are the input and the only output.
+     */
+    private suspend fun <I, T> withPageContentMutationLocked(
+        noteId: Long,
+        branchId: String,
+        read: (PageContentReader) -> I,
+        write: suspend (PageContentReader, I) -> PageContentChange<T>,
+    ): T {
+        val (reader, input) = if (pageStoreReadyLocked(noteId, branchId)) {
+            // Rerun after a rebuild, which publishes a new generation: the manifest is read in here.
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                PageContentReader(noteId, branchId, manifest.pages, manifest).let { it to read(it) }
+            }
+        } else {
+            PageContentReader(noteId, branchId, branchPageContentStore.loadPageContents(noteId, branchId), null).let { it to read(it) }
+        }
+        val stored = reader.manifest
+        if (stored != null) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
+        val change = write(reader, input)
+        if (stored != null) {
+            check(change.images == null || change.math == null) { "One kind of content per change" }
+            change.images?.takeIf { it.isNotEmpty() }?.let { byPage ->
+                mirrorOrRebuildLocked(noteId, branchId) {
+                    branchPageStore.replaceImagePages(noteId, branchId, byPage.keys, byPage.values.flatten(), stored)
+                }
+            }
+            change.math?.takeIf { it.isNotEmpty() }?.let { byPage ->
+                mirrorOrRebuildLocked(noteId, branchId) { branchPageStore.replaceMathPages(noteId, branchId, byPage, stored) }
+            }
+            clearPendingPageSyncLocked(noteId, branchId)
+        }
+        return change.result
+    }
+
+    /**
      * The legacy page list for a whole-list save on a branch without a page store. An unreadable
      * list gives none, as before the page store: the save overwrites it, and since the assets it
      * named are unknown, the asset GC is marked pending.
@@ -1944,20 +2021,6 @@ class NoteContentRepository internal constructor(
         if (changed.isEmpty()) return
         mirrorOrRebuildLocked(noteId, branchId) {
             branchPageStore.replaceMathPages(noteId, branchId, changed.associateWith { after[it].orEmpty() })
-        }
-    }
-
-    /**
-     * An import adds one placement, so only its page's images are rewritten, as a rebuild would
-     * write them. The placement's page is the one the legacy side resolved; without one the legacy
-     * write kept nothing it could place, and the whole store is rebuilt as before.
-     */
-    private fun mirrorImportedImageLocked(noteId: Long, branchId: String, result: ImageImportResult) {
-        val pageId = result.imageObject.pageId
-        if (pageId <= 0L) return syncPageStoreFromLegacyLocked(noteId, branchId)
-        mirrorOrRebuildLocked(noteId, branchId) {
-            val images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[pageId].orEmpty()
-            branchPageStore.replaceImagePages(noteId, branchId, setOf(pageId), images)
         }
     }
 
