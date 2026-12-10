@@ -113,10 +113,16 @@ internal class BranchContentMutationCoordinator(
         images.writeImageObjects(noteId, branchId, kept + byPage.values.flatten())
     }
 
-    /** As [writeLegacyImagePages], for the branch's math. */
-    fun writeLegacyMathPages(noteId: Long, branchId: String, pageList: List<PageContentData>, byPage: Map<Long, List<MathWidget>>) {
+    /** As [writeLegacyImagePages], for the branch's math; of the widgets it keeps, those failing [keep] go too. */
+    fun writeLegacyMathPages(
+        noteId: Long,
+        branchId: String,
+        pageList: List<PageContentData>,
+        byPage: Map<Long, List<MathWidget>>,
+        keep: (MathWidget) -> Boolean = { true },
+    ) {
         val resolver = PageResolver(pageList)
-        val kept = math.readWidgets(noteId, branchId).filterNot { resolver.resolve(it)?.notePageId in byPage.keys }
+        val kept = math.readWidgets(noteId, branchId).filter { keep(it) && resolver.resolve(it)?.notePageId !in byPage.keys }
         math.writeWidgets(noteId, branchId, kept + byPage.values.flatten())
     }
 

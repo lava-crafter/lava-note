@@ -253,6 +253,29 @@ class ImageMathFromPageStoreTest {
     }
 
     @Test
+    fun deletingAWorkspaceCountsAndRemovesTheReferencesThePageStoreHas() {
+        val repository = lab.newRepository()
+        val workspace = runBlocking { repository.createMathWorkspace(lab.noteId, "W") }
+        val embed = widget(nextMathWidgetId(), "embed", 1).copy(workspaceId = workspace.workspaceId, workspacePageId = 1L)
+        // Only the page store has the reference.
+        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(embed, widget(nextMathWidgetId(), "plain", 1)))
+
+        val (asked, stats) = lab.recording { runBlocking { repository.deleteMathWorkspace(lab.noteId, workspace.workspaceId, confirmReferencedEmbeds = false) } }
+
+        assertTrue(asked.requiresConfirmation)
+        assertEquals(1, asked.referenceCount)
+        assertEquals("asking writes nothing", 0, stats.writes)
+
+        val deleted = runBlocking { repository.deleteMathWorkspace(lab.noteId, workspace.workspaceId, confirmReferencedEmbeds = true) }
+
+        assertTrue(deleted.deleted)
+        assertEquals(listOf("plain"), pageStoreMath(1))
+        assertEquals(listOf("plain"), legacyMath(1))
+        assertFalse(marker().exists())
+        lab.assertPageStoreMatchesLegacy("workspace delete")
+    }
+
+    @Test
     fun openingABranchReservesTheMathIdsOfPagesNotReadYet() {
         // Far past anything this process has handed out; written without reading, so nothing moved the counter.
         val farAhead = nextMathWidgetId() + 1_000_000L

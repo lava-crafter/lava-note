@@ -5,14 +5,12 @@ package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 
 /** Persists math workspace and embed data; preview policy stays in the repository facade. */
 internal class MathWorkspaceService(
-    private val branchStore: NoteBranchStore,
     private val strokeBranchStore: StrokeBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val branchPageContentStore: BranchPageContentStore,
@@ -106,45 +104,6 @@ internal class MathWorkspaceService(
         beforeWrite: (widgetsChanged: Boolean) -> Unit = {},
     ) {
         sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets, beforeWrite)
-    }
-
-    suspend fun deleteMathWorkspace(
-        noteId: Long,
-        workspaceId: Long,
-        confirmReferencedEmbeds: Boolean,
-    ): MathWorkspaceDeleteResult {
-        val branches = branchStore.ensureBranches(noteId)
-        val referenceCount = branches.sumOf { branch ->
-            branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId).size
-        }
-        if (referenceCount > 0 && !confirmReferencedEmbeds) {
-            return MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
-        }
-        branches.forEach { branch ->
-            branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId)
-        }
-        sharedContentStore.deleteMathWorkspaceSource(noteId, workspaceId)
-        return MathWorkspaceDeleteResult(true, referenceCount)
-    }
-
-    suspend fun deleteMathWorkspacePage(
-        noteId: Long,
-        workspaceId: Long,
-        workspacePageId: Long,
-        confirmReferencedEmbeds: Boolean,
-    ): MathWorkspaceDeleteResult {
-        val branches = branchStore.ensureBranches(noteId)
-        val referenceCount = branches.sumOf { branch ->
-            branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId, workspacePageId).size
-        }
-        if (referenceCount > 0 && !confirmReferencedEmbeds) {
-            return MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
-        }
-        branches.forEach { branch ->
-            branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId, workspacePageId)
-        }
-        sharedContentStore.deleteMathWorkspacePageSource(noteId, workspaceId, workspacePageId)
-        return MathWorkspaceDeleteResult(true, referenceCount)
     }
 
     internal fun previewBuildForBranch(noteId: Long, branchId: String): NotePreviewBuild =

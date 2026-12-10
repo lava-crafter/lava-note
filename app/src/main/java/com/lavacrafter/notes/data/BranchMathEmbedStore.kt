@@ -78,28 +78,6 @@ class BranchMathEmbedStore(
         writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { it.notePageId == pageId })
     }
 
-    fun referencesWorkspacePage(
-        noteId: Long,
-        branchId: String,
-        workspaceId: Long,
-        workspacePageId: Long? = null,
-    ): List<MathWidget> {
-        return readWidgets(noteId, branchId).filter { widget ->
-            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
-        }
-    }
-
-    fun deleteWorkspaceReferences(
-        noteId: Long,
-        branchId: String,
-        workspaceId: Long,
-        workspacePageId: Long? = null,
-    ) {
-        writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { widget ->
-            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
-        })
-    }
-
     fun copyPageElements(
         noteId: Long,
         branchId: String,
