@@ -11,6 +11,7 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
 import com.lavacrafter.notes.math.mathPlacedOnPagesIfSavedInDocumentCoordinates
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
@@ -516,8 +517,12 @@ class NoteContentRepository internal constructor(
 
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         val capture = mutexFor(noteId).withLock {
-            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
-                mathWorkspaceService.saveMathWidgets(noteId, branchId, widgets)
+            // The whole branch: every page's math is read, and only pages whose math changes are written.
+            val previewContent = withPageContentMutationLocked(
+                noteId, branchId,
+                read = { content -> content.pages.associate { it.pageId to content.math(it.pageId) } },
+            ) { content, before ->
+                saveMathPagesLocked(noteId, branchId, content.pages, before, widgets)
             }
             android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId incoming=${widgets.size}")
             capturePreviewLocked(noteId, branchId, "full math save", previewContent)
@@ -533,8 +538,13 @@ class NoteContentRepository internal constructor(
     ): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         if (pageIds.isEmpty()) return@withContext NotePreviewGenerationResult.Empty
         val capture = mutexFor(noteId).withLock {
-            val previewContent = withMathMirrorLocked(noteId, listOf(branchId)) {
-                mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pageIds, widgets)
+            val previewContent = withPageContentMutationLocked(
+                noteId, branchId,
+                // Pages the list no longer has are left alone: their math went with them.
+                read = { content -> content.pages.filter { it.pageId in pageIds }.associate { it.pageId to content.math(it.pageId) } },
+            ) { content, before ->
+                // The canvas has only a subset of the note in memory: only widgets of these pages are taken.
+                saveMathPagesLocked(noteId, branchId, content.pages, before, widgets, withWorkspace = true)
             }
             capturePreviewLocked(noteId, branchId, "materialized math pages save", previewContent)
         }
@@ -553,15 +563,42 @@ class NoteContentRepository internal constructor(
         mutexFor(noteId).withLock {
             // Read again under the write lock, in one step with the write: a page operation in between
             // would move the pages the old coordinates belong to.
-            val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-            val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(mathWorkspaceService.loadMathWidgets(noteId, branchId), pages, pageGapPx)
-                ?: return@withLock false
-            withMathMirrorLocked(noteId, listOf(branchId)) {
-                mathWorkspaceService.saveMathWidgetsForPages(noteId, branchId, pages.mapTo(hashSetOf(), PageContentData::pageId), placed)
+            withPageContentMutationLocked(
+                noteId, branchId,
+                read = { content -> content.pages.associate { it.pageId to content.math(it.pageId) } },
+            ) { content, before ->
+                val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(before.values.flatten(), content.pages, pageGapPx)
+                    ?: return@withPageContentMutationLocked PageContentChange(false)
+                val change = saveMathPagesLocked(noteId, branchId, content.pages, before, placed, withWorkspace = true)
+                android.util.Log.i(TAG, "Placed older math on its pages noteId=$noteId branchId=$branchId")
+                PageContentChange(true, math = change.math)
             }
-            android.util.Log.i(TAG, "Placed older math on its pages noteId=$noteId branchId=$branchId")
-            true
         }
+    }
+
+    /**
+     * Saves [widgets] as the math of [before]'s pages, each a page of [pages]: page identities
+     * from [pages], embeds resolved against the note's workspace, which is written too, as the
+     * legacy save has always written them. [withWorkspace]: [widgets] holds only page widgets, so
+     * the workspace's are added for resolving (and written back as they were). Widgets on other
+     * pages are not taken. The legacy branch file gets every one of [before]'s pages; the page
+     * store gets those whose math changes. The preview reads the branch's math after the write.
+     */
+    private fun saveMathPagesLocked(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        before: Map<Long, List<MathWidget>>,
+        widgets: List<MathWidget>,
+        withWorkspace: Boolean = false,
+    ): PageContentChange<NotePreviewInputReader> = sharedContentStore.mathTransaction(noteId) {
+        // A canvas's copy of the workspace must not replace it: only page widgets are taken from it.
+        val source = if (withWorkspace) sharedContentStore.readMathWorkspaceWidgets(noteId) + widgets.filter(MathWidget::isRenderableOnMainNote) else widgets
+        val after = branchContentMutationCoordinator.mathByPage(pages, mathWorkspaceService.resolveAndWriteWorkspace(noteId, pages, source))
+        val byPage = before.keys.associateWith { pageId -> after[pageId].orEmpty() }
+        branchContentMutationCoordinator.writeLegacyMathPages(noteId, branchId, pages, byPage)
+        val changed = byPage.filter { (pageId, math) -> math.map(MathWidget::toSnapshot) != before[pageId].orEmpty().map(MathWidget::toSnapshot) }
+        PageContentChange({ mathWorkspaceService.previewAfterMathSave(noteId, branchId) }, math = changed)
     }
 
     override suspend fun loadMathWidgets(noteId: Long): List<MathWidget> =
@@ -1171,15 +1208,17 @@ class NoteContentRepository internal constructor(
     override suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult =
         saveMathWidgets(noteId, activeBranchIdForOperation(noteId), pageIndex, widgets)
 
+    /** Not called by the app (the canvas saves by page ID). The widgets are placed on that page. */
     override suspend fun saveMathWidgets(noteId: Long, branchId: String, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult = withContext(Dispatchers.IO) {
         val capture = mutexFor(noteId).withLock {
-            val previewContent = withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                mirror = { branch, _ ->
-                    mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceMathPage(noteId, branch, pageIndex, widgets) }
-                },
-            ) {
-                mathWorkspaceService.saveMathWidgetsForPage(noteId, branchId, pageIndex, widgets)
+            val previewContent = withPageContentMutationLocked(
+                noteId, branchId,
+                read = { content -> content.pages.getOrNull(pageIndex)?.let { page -> mapOf(page.pageId to content.math(page.pageId)) }.orEmpty() },
+            ) { content, before ->
+                val pageId = before.keys.singleOrNull()
+                    ?: return@withPageContentMutationLocked PageContentChange<NotePreviewInputReader>({ mathWorkspaceService.previewAfterMathSave(noteId, branchId) })
+                val onPage = widgets.map { it.copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex)) }
+                saveMathPagesLocked(noteId, branchId, content.pages, before, onPage, withWorkspace = true)
             }
             android.util.Log.d(TAG, "saveMathWidgets noteId=$noteId branchId=$branchId pageIndex=$pageIndex incoming=${widgets.size}")
             capturePreviewLocked(noteId, branchId, "math", previewContent)

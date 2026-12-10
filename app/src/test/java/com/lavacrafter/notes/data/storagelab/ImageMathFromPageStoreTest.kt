@@ -183,6 +183,75 @@ class ImageMathFromPageStoreTest {
         lab.assertPageStoreMatchesLegacy("whole image save")
     }
 
+    private val legacyMathStore get() = BranchMathEmbedStore(lab.fileStore, ProtoBuf)
+
+    private fun widget(id: Long, label: String, pageIndex: Int) = StorageLab.mathWidget(id, label, state.pageAt(pageIndex), pageIndex)
+
+    private fun pageStoreMath(pageIndex: Int): List<String> {
+        val manifest = store.readManifest(lab.noteId, lab.branchId)
+        return store.readPageMathWidgets(lab.noteId, lab.branchId, manifest, state.pageAt(pageIndex)).map(StorageLab::mathLabel).sorted()
+    }
+
+    private fun legacyMath(pageIndex: Int): List<String> =
+        legacyMathStore.readWidgets(lab.noteId, lab.branchId).filter { it.notePageId == state.pageAt(pageIndex) }.map(StorageLab::mathLabel).sorted()
+
+    @Test
+    fun aPageMathSaveComparesWithThePageStore() {
+        // The page store already has what the canvas saves; the legacy file does not.
+        val a = widget(nextMathWidgetId(), "a", 1)
+        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(a))
+        legacyMathStore.writeWidgets(lab.noteId, lab.branchId, listOf(widget(nextMathWidgetId(), "only-legacy", 0)))
+
+        val (_, stats) = lab.recording {
+            runBlocking { lab.newRepository().saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(a)) }
+        }
+
+        assertEquals("nothing changed in the page store", 0, stats.shardWrites(state.pageAt(1)))
+        assertEquals(listOf("a"), legacyMath(1))
+        assertEquals(listOf("only-legacy"), legacyMath(0))
+        assertFalse(marker().exists())
+    }
+
+    @Test
+    fun aPageMathSaveReplacesWhatThePageStoreHasOnThePage() {
+        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(widget(nextMathWidgetId(), "stray", 1)))
+
+        runBlocking {
+            lab.newRepository().saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(widget(nextMathWidgetId(), "b", 1)))
+        }
+
+        assertEquals(listOf("b"), pageStoreMath(1))
+        assertEquals(listOf("b"), legacyMath(1))
+        lab.assertPageStoreMatchesLegacy("page math save over page-store-only math")
+    }
+
+    @Test
+    fun aWholeMathSaveWritesThePagesWhoseMathChangesAndTheLegacyFileWhole() {
+        val a = widget(nextMathWidgetId(), "a", 0)
+        runBlocking { lab.newRepository().saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(0)), listOf(a)) }
+
+        val (_, stats) = lab.recording {
+            runBlocking { lab.newRepository().saveMathWidgets(lab.noteId, lab.branchId, listOf(a, widget(nextMathWidgetId(), "b", 1))) }
+        }
+
+        assertEquals(0, stats.shardWrites(state.pageAt(0)))
+        assertEquals(listOf("a"), pageStoreMath(0))
+        assertEquals(listOf("b"), pageStoreMath(1))
+        assertEquals(listOf("b"), legacyMath(1))
+        lab.assertPageStoreMatchesLegacy("whole math save")
+    }
+
+    @Test
+    fun aMathSaveByPageIndexPutsTheWidgetsOnThatPageOnBothSides() {
+        // Tied to page 0, saved as page 1's.
+        runBlocking { lab.newRepository().saveMathWidgets(lab.noteId, lab.branchId, 1, listOf(widget(nextMathWidgetId(), "moved", 0))) }
+
+        assertEquals(listOf("moved"), pageStoreMath(1))
+        assertEquals(listOf("moved"), legacyMath(1))
+        assertEquals(emptyList<String>(), legacyMath(0))
+        lab.assertPageStoreMatchesLegacy("math save by page index")
+    }
+
     @Test
     fun openingABranchReservesTheMathIdsOfPagesNotReadYet() {
         // Far past anything this process has handed out; written without reading, so nothing moved the counter.
