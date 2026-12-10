@@ -57,7 +57,7 @@ class TaskReminderColdDeviceTest {
     @Serializable private data class Fixture(val taskId: String, val title: String, val message: String, val key: String,
         val atUtcMillis: Long, val shownThroughUtcMillis: Long, val pid: Int)
 
-    @Test fun prepare() = runBlocking {
+    @Test fun prepare(): Unit = runBlocking {
         check(!file.exists()) { "Clean up the previous cold-start reminder fixture before preparing again" }
         val suffix = UUID.randomUUID().toString().take(8)
         val title = "Cold reminder task $suffix"
@@ -128,7 +128,7 @@ class TaskReminderColdDeviceTest {
 
     private companion object {
         const val TAG = "TaskReminderColdDeviceTest"
-        /** Outlasts the prepare half; the force-stop and the new process often take longer. */
-        const val REMINDER_DELAY_MILLIS = 4_000L
+        /** Outlasts the prepare half (about 1.2 s); the force-stop and the new process usually take longer. */
+        const val REMINDER_DELAY_MILLIS = 2_500L
     }
 }

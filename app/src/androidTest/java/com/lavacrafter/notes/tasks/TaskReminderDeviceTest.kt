@@ -12,10 +12,10 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.lavacrafter.notes.LavaNoteApplication
@@ -50,7 +50,17 @@ import org.junit.Test
  * [TaskReminderColdDeviceTest] covers the same after the process was stopped.
  */
 class TaskReminderDeviceTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    // Started in the app's own task, as from the launcher, so a reminder reaches this activity.
+    @get:Rule val compose = run {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val rule = androidx.test.ext.junit.rules.ActivityScenarioRule<MainActivity>(launchIntent(context)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        androidx.compose.ui.test.junit4.v2.AndroidComposeTestRule(rule) { owner ->
+            var activity: MainActivity? = null
+            owner.scenario.onActivity { activity = it }
+            requireNotNull(activity)
+        }
+    }
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
@@ -65,7 +75,15 @@ class TaskReminderDeviceTest {
         Log.i(TAG, "sdk=${Build.VERSION.SDK_INT} exactAlarms=${canScheduleExactReminders(context)}")
     }
 
-    @After fun after() = runBlocking {
+    @After fun after(): Unit = runBlocking {
+        // MainActivity keeps the latest intent it was sent. ActivityScenario follows the activity only
+        // while that intent is the one it started it with, so give that one back before the rule closes it.
+        context.startActivity(launchIntent(context).addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        waitUntil("the activity to take its first intent back", timeoutMillis = 15_000) {
+            var back = false
+            compose.runOnUiThread { back = compose.activity.intent.filterEquals(launchIntent(context)) }
+            back
+        }
         repo.snapshot().tasks.values.filter { it.title.contains(suffix) }.forEach {
             if (it.deletedAtUtcMillis == null) repo.delete(setOf(it.id))
             repo.permanentlyDelete(setOf(it.id))
@@ -74,7 +92,7 @@ class TaskReminderDeviceTest {
         container.taskReminders.sync()
     }
 
-    @Test fun manualReminderShowsItsTextAndOpensTheTaskOnItsBoard() = runBlocking {
+    @Test fun manualReminderShowsItsTextAndOpensTheTaskOnItsBoard(): Unit = runBlocking {
         val title = "Reminder task $suffix"
         val message = "Bring the printed slides $suffix"
         val (id, key) = taskWithReminder(title, message, inMillis = 3_000)
@@ -88,7 +106,7 @@ class TaskReminderDeviceTest {
         Log.i(TAG, "manual reminder $id opened its task")
     }
 
-    @Test fun dueReminderUsesTheDueChannelAndTheTaskTitle() = runBlocking {
+    @Test fun dueReminderUsesTheDueChannelAndTheTaskTitle(): Unit = runBlocking {
         val title = "Due task $suffix"
         val due = System.currentTimeMillis() + 3_000
         val id = save(TaskEditValues(title = title, dueAtUtcMillis = due, dueReminderLeadMinutes = 0))
@@ -97,21 +115,23 @@ class TaskReminderDeviceTest {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) assertEquals(SystemReminderNotifications.DUE_CHANNEL, shown.notification.channelId)
     }
 
-    @Test fun tappingTheReminderInTheNotificationShadeOpensTheTask() = runBlocking {
+    @Test fun tappingTheReminderInTheNotificationShadeOpensTheTask(): Unit = runBlocking {
         val title = "Shade task $suffix"
         val message = "Shade reminder $suffix"
         val (_, key) = taskWithReminder(title, message, inMillis = 3_000)
         waitForReminder(key, syncAfterMillis = 3_000)
         device.pressHome()
         assertTrue(device.openNotification())
-        val entry = device.wait(Until.findObject(By.text(message)), 10_000)
-        assertNotNull("The reminder should be in the notification shade", entry)
-        entry.click()
-        waitUntil("the app to come to the front", timeoutMillis = 15_000) { device.currentPackageName == context.packageName }
+        assertNotNull("The reminder should be in the notification shade", device.wait(Until.findObject(By.text(message)), 10_000))
+        // The shade may still be settling and redraw the entry; find it again until the tap lands.
+        waitUntil("the app to come to the front", timeoutMillis = 15_000) {
+            try { device.findObject(By.text(message))?.click() } catch (_: StaleObjectException) {}
+            device.wait(Until.hasObject(By.pkg(context.packageName).depth(0)), 1_000) && device.currentPackageName == context.packageName
+        }
         assertEditorShows(title)
     }
 
-    @Test fun doneButtonCompletesTheTaskAndHidesTheReminder() = runBlocking {
+    @Test fun doneButtonCompletesTheTaskAndHidesTheReminder(): Unit = runBlocking {
         val (id, key) = taskWithReminder("Done task $suffix", "", inMillis = 3_000)
         val shown = waitForReminder(key, syncAfterMillis = 3_000)
         shown.notification.actions[0].actionIntent.send()
@@ -119,7 +139,7 @@ class TaskReminderDeviceTest {
         waitUntil("the reminder to be hidden") { reminder(key) == null }
     }
 
-    @Test fun snoozeButtonHidesTheReminderAndShowsItAgainLater() = runBlocking {
+    @Test fun snoozeButtonHidesTheReminderAndShowsItAgainLater(): Unit = runBlocking {
         val (_, key) = taskWithReminder("Snooze task $suffix", "", inMillis = 3_000)
         val shown = waitForReminder(key, syncAfterMillis = 3_000)
         val before = System.currentTimeMillis()
@@ -130,7 +150,7 @@ class TaskReminderDeviceTest {
             snooze.atUtcMillis - before in 9 * 60_000L..11 * 60_000L)
     }
 
-    @Test fun alarmShowsTheReminderWithoutTheApp() = runBlocking {
+    @Test fun alarmShowsTheReminderWithoutTheApp(): Unit = runBlocking {
         assumeTrue("Exact alarms are not allowed for this app on this device", canScheduleExactReminders(context))
         val (_, key) = taskWithReminder("Alarm task $suffix", "Alarm reminder $suffix", inMillis = 5_000)
         device.pressHome()
@@ -140,7 +160,7 @@ class TaskReminderDeviceTest {
         Log.i(TAG, "alarm reminder shown ${SystemClock.elapsedRealtime() - started} ms after saving, due after 5000 ms")
     }
 
-    @Test fun reminderOfATaskInTrashOpensOnlyTheBoard() = runBlocking {
+    @Test fun reminderOfATaskInTrashOpensOnlyTheBoard(): Unit = runBlocking {
         val title = "Trashed task $suffix"
         val (id, _) = taskWithReminder(title, "", inMillis = 60 * 60_000)
         repo.delete(setOf(id))
@@ -151,7 +171,7 @@ class TaskReminderDeviceTest {
         assertTrue(compose.onAllNodesWithTag("task-detail-title").fetchSemanticsNodes().isEmpty())
     }
 
-    @Test fun completedTaskLosesItsShownReminder() = runBlocking {
+    @Test fun completedTaskLosesItsShownReminder(): Unit = runBlocking {
         val (id, key) = taskWithReminder("Completed task $suffix", "", inMillis = 3_000)
         waitForReminder(key, syncAfterMillis = 3_000)
         repo.complete(id)
@@ -206,5 +226,9 @@ class TaskReminderDeviceTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("task-board-menu").fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private companion object { const val TAG = "TaskReminderDeviceTest" }
+    private companion object {
+        const val TAG = "TaskReminderDeviceTest"
+        fun launchIntent(context: android.content.Context) = android.content.Intent(context, MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
 }
