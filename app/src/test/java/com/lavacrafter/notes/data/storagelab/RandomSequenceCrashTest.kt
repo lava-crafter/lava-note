@@ -34,7 +34,7 @@ class RandomSequenceCrashTest {
         var nextMath = 1
         val ops = mutableListOf<Op>()
         repeat(length) {
-            val op: Op = when (random.nextInt(14)) {
+            val op: Op = when (random.nextInt(17)) {
                 0, 1, 2, 3 -> AddStrokes(random.nextInt(state.pages.size), (0 until random.nextInt(1, 5)).map { nextStroke++ })
                 4 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else RemoveStrokes(state.strokes.keys.shuffled(random).take(random.nextInt(1, 4)))
                 5 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else {
@@ -56,12 +56,25 @@ class RandomSequenceCrashTest {
                     pageCount = random.nextInt(1, 4),
                     unreadable = random.nextInt(4) == 0,
                 )
+                13 -> if (random.nextBoolean()) {
+                    ReplacePageWithPdf(random.nextInt(state.pages.size), pageCount = 2)
+                } else {
+                    ReplacePageWithPdf(random.nextInt(state.pages.size), pageCount = 3, selection = listOf(2, 0))
+                }
+                14 -> ImportPdf(
+                    if (random.nextBoolean()) null else random.nextInt(state.pages.size + 1),
+                    pageCount = 3,
+                    selection = listOf(random.nextInt(3)),
+                )
+                15 -> SavePageList(reversed = random.nextBoolean(), dropIndex = if (random.nextBoolean()) random.nextInt(state.pages.size) else null)
                 else -> if (random.nextBoolean()) Compact else AddStrokes(random.nextInt(state.pages.size), listOf(nextStroke++), global = true)
             }
             val result = when (op) {
                 is AddPage, is CopyPage -> OpResult(++fakePageId)
                 is ImportImage -> if (op.unreadable) OpResult() else OpResult(imageId = ++fakeImageId)
-                is ImportPdf -> if (op.unreadable) OpResult() else OpResult(addedPageIds = List(op.pageCount) { ++fakePageId })
+                is ImportPdf -> if (op.unreadable) OpResult() else OpResult(addedPageIds = List(op.importedPageCount) { ++fakePageId })
+                // A guess (the page may not be replaceable); later ops only use it to pick page indexes.
+                is ReplacePageWithPdf -> OpResult(addedPageIds = List(op.importedPageCount) { ++fakePageId })
                 else -> OpResult()
             }
             state = op.expected(state, result)

@@ -133,6 +133,9 @@ Ownership rules:
   readable stable-page-ID shards. A generation/manifest publication protocol and
   committed transaction records cover migration, compaction, and cross-page
   crash recovery.
+- Page-list changes (inserting, moving and deleting pages, PDF imports, saving the
+  whole list) start from the page store's list when the branch has one, write the
+  legacy page list, and give the page store the list as written there.
 
 `NoteContentRepository` implements the broad compatibility-facing
 `DocumentSource` API and coordinates the smaller stores. New persistence work

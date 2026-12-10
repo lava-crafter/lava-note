@@ -295,6 +295,17 @@ internal class BranchPageStore(
         return withCommitsApplied(noteId, branchId, manifest)
     }
 
+    /**
+     * The page list as [readManifest] returns it, when that takes no write: null when the branch
+     * has no page store or is still in the older format, which converting would rewrite.
+     */
+    fun readPagesWithoutWrite(noteId: Long, branchId: String): List<PageContentData>? {
+        if (!isActive(noteId, branchId) || fileStore.branchPageTransactionsDir(noteId, branchId).exists()) return null
+        val stored = readManifestWithoutRecovery(noteId, branchId)
+        if (stored.version < MANIFEST_VERSION) return null
+        return withCommitsApplied(noteId, branchId, stored).pages
+    }
+
     private fun withCommitsApplied(noteId: Long, branchId: String, stored: PageStoreManifestSnapshot): PageStoreManifestSnapshot {
         val manifest = applyTransactions(stored, commitsAfter(noteId, branchId, stored.lastAppliedTransactionSequence))
         revisionsSeen.merge(fileStore.branchPageManifestFile(noteId, branchId).absolutePath, manifest.revision, ::maxOf)
@@ -801,16 +812,24 @@ internal class BranchPageStore(
     }
 
     /**
-     * Publishes [pages], the page list a legacy page operation produced, with one manifest
+     * Publishes [pages], the page list a page operation produced, with one manifest
      * write. Pages new to the list have no content and become unwritten. Pages that left it
      * are deleted: their strokes in the global shard by one transaction before the manifest,
      * their page-local strokes from the stroke index in the manifest, their directory after it.
+     *
+     * [manifest]: the current manifest, when the caller has read it and nothing has written this
+     * page store since (it holds the note lock throughout). It carries the whole stroke index, so
+     * reading it twice is not free.
      */
-    fun applyPageList(noteId: Long, branchId: String, pages: List<PageContentData>) {
+    fun applyPageList(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
+    ) {
         val ordered = pages.sortedBy(PageContentData::pageIndex)
         val ids = ordered.map(PageContentData::pageId).toSet()
         requireValidPageList(ordered)
-        val manifest = readManifest(noteId, branchId)
         if (ordered == manifest.pages) return
         val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
         val removed = previous - ids
@@ -908,6 +927,22 @@ internal class BranchPageStore(
             ),
         )
         return true
+    }
+
+    /**
+     * True when [pageId] is listed and holds nothing: no strokes, whether in its own shard or in
+     * the global shard by its page, no images and no math. The global shard is read only when the
+     * stroke index points into it.
+     */
+    fun pageHoldsNothing(noteId: Long, branchId: String, pageId: Long): Boolean {
+        val manifest = readManifest(noteId, branchId)
+        if (manifest.pages.none { it.pageId == pageId }) return false
+        if (pageId in manifest.strokePageIndex.values) return false
+        if (globalStrokeIdsOf(noteId, branchId, manifest, setOf(pageId)).isNotEmpty()) return false
+        if (pageId in manifest.unwrittenPageIds) return true
+        return readMergedStrokeData(noteId, branchId, pageId, manifest).isEmpty() &&
+            readPageImages(noteId, branchId, manifest, pageId).isEmpty() &&
+            readPageMathWidgets(noteId, branchId, manifest, pageId).isEmpty()
     }
 
     private fun requireValidPageList(ordered: List<PageContentData>) {

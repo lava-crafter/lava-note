@@ -198,13 +198,20 @@ internal class BranchContentMutationCoordinator(
         return strokeIds
     }
 
-    fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>) {
+    /**
+     * Writes [remainingPages], the caller's page list without [pageId], and removes [pageId]'s
+     * strokes, images and math. The list is written even when the legacy list lacks [pageId]:
+     * the caller's list is the one the page store takes. Returns the list as written.
+     */
+    fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>): List<PageContentData> {
         val source = loadAndReconcile(noteId, branchId)
-        if (source.pages.none { it.pageId == pageId }) return
         // Cleanup may fail after the visibility commit; a later complete load reconciles it.
-        pages.savePageContents(noteId, branchId, remainingPages)
+        val written = pages.savePageContents(noteId, branchId, remainingPages)
+        // Without the page, reconciliation already moved any content of it to quarantine.
+        if (source.pages.none { it.pageId == pageId }) return written
         strokes.writeSnapshot(noteId, branchId, source.strokes.filterNot { it.pageId == pageId })
         images.writeImageObjects(noteId, branchId, source.images.filterNot { it.pageId == pageId })
         math.writeWidgets(noteId, branchId, source.mathWidgets.filterNot { it.notePageId == pageId })
+        return written
     }
 }

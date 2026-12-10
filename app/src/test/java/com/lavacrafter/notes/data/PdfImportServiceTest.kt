@@ -168,7 +168,10 @@ class PdfImportServiceTest {
         val service = serviceWithInspector { List(4) { PdfSourcePageSize(600f + it, 800f) } }
 
         val result = requireNotNull(service.stage(noteId, Uri.fromFile(source))).use { staged ->
-            service.commitLocked(staged, DEFAULT_NOTE_BRANCH_ID, insertAtPageIndex = 0, sourcePageIndexes = listOf(2, 0))
+            service.commitLocked(
+                staged, DEFAULT_NOTE_BRANCH_ID, pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID),
+                insertAtPageIndex = 0, sourcePageIndexes = listOf(2, 0),
+            ).result
         }
 
         assertEquals(2, requireNotNull(result).insertedPageCount)
@@ -244,7 +247,9 @@ class PdfImportServiceTest {
                     sourceUri: Uri,
                     replacePageId: Long,
                 ): PdfImportResult? = service.stage(noteId, sourceUri)?.use { staged ->
-                    service.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
+                    service.commitLocked(
+                        staged, branchId, pageStore.loadPageContents(noteId, branchId), insertAtPageIndex = null, replacePageId = replacePageId,
+                    ).result
                 }
             },
             pageOperations = object : NotePageOperations {

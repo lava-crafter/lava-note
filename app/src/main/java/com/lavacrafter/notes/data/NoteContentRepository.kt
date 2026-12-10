@@ -704,8 +704,16 @@ class NoteContentRepository internal constructor(
     override suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
-                withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
-                    notePageService.savePageContents(noteId, branchId, pageContents)
+                withPageListMutationLocked(
+                    noteId,
+                    branchId,
+                    // The list is replaced, so an unreadable one is overwritten rather than reported.
+                    legacyPages = { loadPageContentsForReplaceLocked(noteId, branchId) },
+                ) { pages ->
+                    notePageService.savePageContents(
+                        noteId, branchId, pages, pageContents,
+                        quarantineDropped = branchPageStore.isActive(noteId, branchId),
+                    )
                 }
             }
         }
@@ -726,8 +734,8 @@ class NoteContentRepository internal constructor(
 
     override suspend fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(noteId, listOf(branchId), mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) }) {
-                notePageService.addStandardPage(noteId, branchId, insertAtPageIndex)
+            withPageListMutationLocked(noteId, branchId) { pages ->
+                notePageService.addStandardPage(noteId, branchId, pages, insertAtPageIndex)
             }
         }
     }
@@ -737,12 +745,8 @@ class NoteContentRepository internal constructor(
 
     override suspend fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                shouldMirror = { it != null },
-                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
-            ) {
-                notePageService.movePage(noteId, branchId, pageId, targetPageIndex)
+            withPageListMutationLocked(noteId, branchId) { pages ->
+                notePageService.movePage(noteId, branchId, pages, pageId, targetPageIndex)
             }
         }
     }
@@ -752,12 +756,8 @@ class NoteContentRepository internal constructor(
 
     override suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                shouldMirror = { it != null },
-                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
-            ) {
-                notePageService.deletePage(noteId, branchId, pageId)
+            withPageListMutationLocked(noteId, branchId) { pages ->
+                notePageService.deletePage(noteId, branchId, pages, pageId)
             }
         }
     }
@@ -968,8 +968,8 @@ class NoteContentRepository internal constructor(
 
     override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? {
         val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
-        return importPdfStaged(noteId, branchId, stage = { pdfImportService.stage(noteId, sourceUri) }, canCommit = { true }) { staged ->
-            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, insertionAnchor = anchor)
+        return importPdfStaged(noteId, branchId, stage = { pdfImportService.stage(noteId, sourceUri) }, canCommit = { true }) { staged, pages ->
+            pdfImportService.commitLocked(staged, branchId, pages, insertAtPageIndex, insertionAnchor = anchor)
         }
     }
 
@@ -985,26 +985,46 @@ class NoteContentRepository internal constructor(
         sourcePageIndexes: List<Int>,
     ): PdfImportResult? = preview.use {
         val anchor = insertAtPageIndex?.let { index -> pageInsertionAnchor(noteId, branchId, index) }
-        importPdfStaged(noteId, branchId, stage = { pdfImportService.adopt(preview, noteId) }, canCommit = { true }) { staged ->
-            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex, sourcePageIndexes, insertionAnchor = anchor)
+        importPdfStaged(noteId, branchId, stage = { pdfImportService.adopt(preview, noteId) }, canCommit = { true }) { staged, pages ->
+            pdfImportService.commitLocked(staged, branchId, pages, insertAtPageIndex, sourcePageIndexes, insertionAnchor = anchor)
         }
     }
 
     /**
-     * The pages around [index] as the caller saw them, read before staging. A plain
-     * read: no counter or repair write. Null, so the commit uses [index], when the list is unreadable.
+     * The pages around [index] as the caller saw them, read before staging, from the list the
+     * commit starts from (see [currentManifestLocked]). A plain read: no counter, conversion or repair
+     * write. Null, so the commit uses [index], when the list is unreadable.
      */
     private suspend fun pageInsertionAnchor(noteId: Long, branchId: String, index: Int): PageInsertionAnchor? =
         withContext(Dispatchers.IO) {
             mutexFor(noteId).readLocked {
                 try {
-                    PageInsertionAnchor.at(branchPageContentStore.readPageContents(noteId, branchId), index)
+                    val pages = pageStorePagesForAnchorLocked(noteId, branchId)
+                        ?: branchPageContentStore.readPageContents(noteId, branchId)
+                    PageInsertionAnchor.at(pages, index)
                 } catch (failure: IOException) {
                     android.util.Log.w(TAG, "No insertion anchor noteId=$noteId branchId=$branchId", failure)
                     null
                 }
             }
         }
+
+    /**
+     * The page store's list for [pageInsertionAnchor], or null to read the legacy list: when there
+     * is no page store, when the next write would rebuild it from the legacy files (a pending marker
+     * or a torn commit), when it is still in the older format or mid-conversion, or when it is
+     * unreadable.
+     */
+    private fun pageStorePagesForAnchorLocked(noteId: Long, branchId: String): List<PageContentData>? {
+        if (!branchPageStore.isActive(noteId, branchId)) return null
+        if (fileStore.branchPageLegacySyncFile(noteId, branchId).exists() || branchPageStore.hasTornCommit(noteId, branchId)) return null
+        return try {
+            branchPageStore.readPagesWithoutWrite(noteId, branchId)
+        } catch (failure: IOException) {
+            android.util.Log.w(TAG, "Anchoring on the legacy list noteId=$noteId branchId=$branchId", failure)
+            null
+        }
+    }
 
     override suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? =
         // One page-list write. The replaced page holds nothing, so the legacy strokes, images and
@@ -1014,8 +1034,8 @@ class NoteContentRepository internal constructor(
             noteId, branchId,
             stage = { pdfImportService.stage(noteId, sourceUri) },
             canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) },
-        ) { staged ->
-            pdfImportService.commitLocked(staged, branchId, insertAtPageIndex = null, replacePageId = replacePageId)
+        ) { staged, pages ->
+            pdfImportService.commitLocked(staged, branchId, pages, insertAtPageIndex = null, replacePageId = replacePageId)
         }
 
     override suspend fun importPdfPagesReplacingPage(
@@ -1029,60 +1049,60 @@ class NoteContentRepository internal constructor(
             noteId, branchId,
             stage = { pdfImportService.adopt(preview, noteId) },
             canCommit = { pageReplaceableLocked(noteId, branchId, replacePageId) },
-        ) { staged ->
+        ) { staged, pages ->
             pdfImportService.commitLocked(
-                staged, branchId, insertAtPageIndex = null, sourcePageIndexes = sourcePageIndexes, replacePageId = replacePageId,
+                staged, branchId, pages, insertAtPageIndex = null, sourcePageIndexes = sourcePageIndexes, replacePageId = replacePageId,
             )
         }
     }
 
     /**
      * [stage] (the copy and the Pdfium inspection, or adopting a preview's copy) runs without the
-     * note lock; under it, [commit] publishes the asset and changes only the page list, unless
-     * [canCommit] says no.
+     * note lock; under it, [commit] publishes the asset and changes only the page list, starting
+     * from the list [withPageListMutationLocked] reads, unless [canCommit] says no.
      */
     private suspend fun importPdfStaged(
         noteId: Long,
         branchId: String,
         stage: suspend () -> StagedPdf?,
         canCommit: () -> Boolean,
-        commit: (StagedPdf) -> PdfImportResult?,
+        commit: (StagedPdf, List<PageContentData>) -> PageListChange<PdfImportResult?>,
     ): PdfImportResult? = withContext(Dispatchers.IO) {
         val staged = stage() ?: return@withContext null
         commitStagedImportLocked(noteId, staged) {
             if (!canCommit()) return@commitStagedImportLocked null
-            // The service also reports a page-list write that failed after its rename as null, so
-            // that case is checked.
-            var pagesBefore: List<PageContentData>? = null
-            withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                shouldMirror = { result -> result != null || branchPageContentStore.loadPageContents(noteId, branchId) != pagesBefore },
-                mirror = { branch, _ -> mirrorPageListLocked(noteId, branch) },
-            ) {
-                pagesBefore = branchPageContentStore.loadPageContents(noteId, branchId)
-                commit(staged)
+            try {
+                withPageListMutationLocked(noteId, branchId) { pages -> commit(staged, pages) }
+            } catch (uncertain: UncertainPageListWriteException) {
+                // The marker stays, so the page store is rebuilt from whichever list the legacy files hold.
+                android.util.Log.w(TAG, "PDF import not committed noteId=$noteId branchId=$branchId", uncertain)
+                null
             }
         }
     }
 
     /**
      * True when [pageId] is a standard page of [branchId] whose background references no asset and
-     * which holds no strokes, images or math in the legacy files (still authoritative), and
-     * no strokes in the page store's stroke index when the branch has one.
+     * which holds no strokes, images or math, by the page store when the branch has one (see
+     * [BranchPageStore.pageHoldsNothing]), else by the legacy files.
      */
     private fun pageReplaceableLocked(noteId: Long, branchId: String, pageId: Long): Boolean {
-        // Reads only: this runs before the mirrored mutation marks the page store, so a
-        // reconciling read (loadAndReconcile) could rewrite legacy files the page store never sees.
-        val page = branchContentMutationCoordinator.readPages(noteId, branchId).firstOrNull { it.pageId == pageId } ?: return false
-        val empty = page.pageKind == NotePageKind.STANDARD &&
-            page.background.assetPath.isNullOrBlank() &&
-            !branchContentMutationCoordinator.pageHasContent(noteId, branchId, pageId) &&
-            // A migrated branch has shards for every page, so "never written" is too strict; its
-            // stroke index is enough to catch strokes the legacy files lack.
-            (!branchPageStore.isActive(noteId, branchId) || pageId !in branchPageStore.readManifest(noteId, branchId).strokePageIndex.values)
+        val empty = if (pageStoreReadyLocked(noteId, branchId)) {
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                val page = branchPageStore.readManifest(noteId, branchId).pages.firstOrNull { it.pageId == pageId }
+                page != null && page.isBlankStandardPage() && branchPageStore.pageHoldsNothing(noteId, branchId, pageId)
+            }
+        } else {
+            // Reads only: a reconciling read (loadAndReconcile) would rewrite legacy files.
+            val page = branchContentMutationCoordinator.readPages(noteId, branchId).firstOrNull { it.pageId == pageId }
+            page != null && page.isBlankStandardPage() && !branchContentMutationCoordinator.pageHasContent(noteId, branchId, pageId)
+        }
         if (!empty) android.util.Log.w(TAG, "Page not replaceable by an import noteId=$noteId branchId=$branchId pageId=$pageId")
         return empty
     }
+
+    private fun PageContentData.isBlankStandardPage(): Boolean =
+        pageKind == NotePageKind.STANDARD && background.assetPath.isNullOrBlank()
 
     /**
      * Takes the note lock and runs [commit] for an import staged outside it. The last
@@ -1781,7 +1801,8 @@ class NoteContentRepository internal constructor(
     /**
      * Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open.
      * [mirror] gets the mutation's result: the legacy side computes the outcome, the page store
-     * applies it. Any exception leaves the marker, so the next open rebuilds.
+     * applies it. Any exception leaves the marker, so the next open rebuilds. Page-list operations
+     * compute from the page store instead, through [withPageListMutationLocked].
      */
     private suspend fun <T> withMirroredLegacyMutationLocked(
         noteId: Long,
@@ -1801,14 +1822,58 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * An insert, a move, a PDF import or a delete changes only the page list. The
-     * page store takes the legacy list as a rebuild would read it; new pages have no shard files
-     * until written, and a deleted page's strokes, index entries and directory go.
+     * A change to [branchId]'s page list, computed from the page store. [mutation] gets the
+     * current list from [currentManifestLocked], writes the legacy page list and returns the list it
+     * wrote; the page store then takes that list. New pages have no shard files until written, and
+     * a deleted page's strokes, index entries and directory go. The marker brackets both writes, as
+     * in [withMirroredLegacyMutationLocked]: any exception leaves it, so the next open rebuilds
+     * from the legacy files. Without a page store the legacy list, read by [legacyPages], is the
+     * input and the only output. Cornell backgrounds in the page store's list are read as blank, as
+     * the legacy read and write do, so the list the mutation returns is the one written.
      */
-    private fun mirrorPageListLocked(noteId: Long, branchId: String) {
-        mirrorOrRebuildLocked(noteId, branchId) {
-            branchPageStore.applyPageList(noteId, branchId, branchContentMutationCoordinator.readPages(noteId, branchId))
+    private suspend fun <T> withPageListMutationLocked(
+        noteId: Long,
+        branchId: String,
+        legacyPages: () -> List<PageContentData> = { branchPageContentStore.loadPageContents(noteId, branchId) },
+        mutation: suspend (pages: List<PageContentData>) -> PageListChange<T>,
+    ): T {
+        // Read once: the manifest carries the whole stroke index, and only the legacy files and
+        // assets are written before applyPageList takes it.
+        val manifest = if (pageStoreReadyLocked(noteId, branchId)) currentManifestLocked(noteId, branchId) else null
+        val pages = manifest?.pages?.map(PageContentData::withLegacyCornellAsBlank) ?: legacyPages()
+        if (manifest != null) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
+        val change = mutation(pages)
+        if (manifest != null) {
+            change.written?.let { written ->
+                mirrorOrRebuildLocked(noteId, branchId) { branchPageStore.applyPageList(noteId, branchId, written, manifest) }
+            }
+            clearPendingPageSyncLocked(noteId, branchId)
         }
+        return change.result
+    }
+
+    /**
+     * The legacy page list for a whole-list save on a branch without a page store. An unreadable
+     * list gives none, as before the page store: the save overwrites it, and since the assets it
+     * named are unknown, the asset GC is marked pending.
+     */
+    private fun loadPageContentsForReplaceLocked(noteId: Long, branchId: String): List<PageContentData> =
+        try {
+            branchPageContentStore.loadPageContents(noteId, branchId)
+        } catch (failure: IOException) {
+            android.util.Log.w(TAG, "Replacing an unreadable page list noteId=$noteId branchId=$branchId", failure)
+            markAssetGcPending(noteId)
+            emptyList()
+        }
+
+    /**
+     * [branchId]'s manifest as a page operation starts from (rebuilt from the legacy files if
+     * damaged). The page ID counter is moved past every listed page, as reading the legacy list does.
+     */
+    private fun currentManifestLocked(noteId: Long, branchId: String): PageStoreManifestSnapshot {
+        val manifest = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
+        pageMetadataStore.ensureNextPageIdAtLeast(noteId, (manifest.pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+        return manifest
     }
 
     /**

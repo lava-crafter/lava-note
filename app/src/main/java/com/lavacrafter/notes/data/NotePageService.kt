@@ -23,12 +23,25 @@ internal class NotePageService(
     fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
         branchPageContentStore.loadPageContents(noteId, branchId)
 
-    suspend fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>) {
-        val before = runCatching { branchPageContentStore.loadPageContents(noteId, branchId) }.getOrNull()
-        if (before == null || assetPathsDropped(before.backgroundAssetPaths(), pageContents.backgroundAssetPaths())) {
-            markAssetGcPending(noteId)
-        }
-        branchPageContentStore.savePageContents(noteId, branchId, pageContents)
+    /**
+     * [pages]: the branch's current page list, which the caller read; [pageContents] replaces it.
+     * With [quarantineDropped], the legacy strokes, images and math of pages the new list drops
+     * go to quarantine right away, as the page store drops them when it takes the list; otherwise
+     * they wait for the next reconciliation. The page store would otherwise show such a page empty
+     * if a later save listed it again, while the legacy files still held its content.
+     */
+    fun savePageContents(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        pageContents: List<PageContentData>,
+        quarantineDropped: Boolean,
+    ): PageListChange<Unit> {
+        if (assetPathsDropped(pages.backgroundAssetPaths(), pageContents.backgroundAssetPaths())) markAssetGcPending(noteId)
+        val written = branchPageContentStore.savePageContents(noteId, branchId, pageContents)
+        val keptIds = written.mapTo(hashSetOf(), PageContentData::pageId)
+        if (!quarantineDropped || pages.all { it.pageId in keptIds }) return PageListChange(Unit, written)
+        return PageListChange(Unit, branchContentMutationCoordinator.loadAndReconcile(noteId, branchId).pages)
     }
 
     fun loadPageDefaults(noteId: Long): NotePageDefaults = sharedContentStore.readPageDefaults(noteId)
@@ -37,8 +50,13 @@ internal class NotePageService(
         sharedContentStore.writePageDefaults(noteId, defaults)
     }
 
-    fun addStandardPage(noteId: Long, branchId: String, insertAtPageIndex: Int?): PageOperationResult {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+    /** [pages]: the branch's current page list, which the caller read. */
+    fun addStandardPage(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        insertAtPageIndex: Int?,
+    ): PageListChange<PageOperationResult> {
         val defaults = sharedContentStore.readPageDefaults(noteId)
         val index = (insertAtPageIndex ?: pages.size).coerceIn(0, pages.size)
         // The note is as wide as its widest page, and narrower pages are centred in that width, so a
@@ -56,25 +74,36 @@ internal class NotePageService(
             updatedAt = now,
         )
         val updated = (pages.take(index) + page + pages.drop(index)).withDerivedPageIndexes()
-        branchPageContentStore.savePageContents(noteId, branchId, updated)
-        return PageOperationResult(updated, page.pageId)
+        val written = branchPageContentStore.savePageContents(noteId, branchId, updated)
+        return PageListChange(PageOperationResult(updated, page.pageId), written)
     }
 
-    fun movePage(noteId: Long, branchId: String, pageId: Long, targetPageIndex: Int): PageOperationResult? {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+    /** [pages]: the branch's current page list, which the caller read. Null result: [pageId] is not in it. */
+    fun movePage(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        pageId: Long,
+        targetPageIndex: Int,
+    ): PageListChange<PageOperationResult?> {
         val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
-        if (sourceIndex < 0) return null
+        if (sourceIndex < 0) return PageListChange(null, null)
         val reordered = pages.toMutableList()
         val page = reordered.removeAt(sourceIndex)
         reordered.add(targetPageIndex.coerceIn(0, reordered.size), page)
         val updated = reordered.withDerivedPageIndexes()
-        branchPageContentStore.savePageContents(noteId, branchId, updated)
-        return PageOperationResult(updated, pageId)
+        val written = branchPageContentStore.savePageContents(noteId, branchId, updated)
+        return PageListChange(PageOperationResult(updated, pageId), written)
     }
 
-    suspend fun deletePage(noteId: Long, branchId: String, pageId: Long): PageOperationResult? {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        if (pages.none { it.pageId == pageId }) return null
+    /** As [movePage]. */
+    suspend fun deletePage(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        pageId: Long,
+    ): PageListChange<PageOperationResult?> {
+        if (pages.none { it.pageId == pageId }) return PageListChange(null, null)
         val remaining = pages.filterNot { it.pageId == pageId }.toMutableList()
         if (remaining.isEmpty()) {
             val defaults = sharedContentStore.readPageDefaults(noteId)
@@ -90,8 +119,8 @@ internal class NotePageService(
         }
         val updated = remaining.withDerivedPageIndexes()
         markAssetGcPending(noteId)
-        branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
-        return PageOperationResult(updated, pageId)
+        val written = branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
+        return PageListChange(PageOperationResult(updated, pageId), written)
     }
 
     suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): CopiedPage? {
@@ -151,6 +180,12 @@ private fun assetPathsDropped(before: List<String?>, after: List<String?>): Bool
     val remaining = after.filterNotNull().toSet()
     return before.any { !it.isNullOrBlank() && it !in remaining }
 }
+
+/**
+ * A page-list change: its [result], and [written], the page list as the legacy files now hold it,
+ * for the page store to take; null when nothing was written.
+ */
+internal data class PageListChange<out T>(val result: T, val written: List<PageContentData>?)
 
 /** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */
 internal data class CopiedPage(val result: PageOperationResult, val sourcePageId: Long, val strokeIds: Map<Int, Int>)

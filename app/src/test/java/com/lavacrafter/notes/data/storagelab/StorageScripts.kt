@@ -106,5 +106,25 @@ internal object StorageScripts {
         ),
     )
 
-    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content, globalStrokes)
+    /**
+     * PDF imports that replace a page or take selected source pages, and whole page lists saved
+     * reordered or without a page that has ink.
+     */
+    val pageLists = Script(
+        name = "page-lists",
+        setup = seeded(AddPage(null), AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(2, listOf(3))),
+        ops = listOf(
+            ReplacePageWithPdf(1, pageCount = 2, replaces = true),
+            // Refused: the page has ink.
+            ReplacePageWithPdf(0, pageCount = 1, replaces = false),
+            ImportPdf(1, pageCount = 3, selection = listOf(2, 0)),
+            AddPage(null),
+            ReplacePageWithPdf(6, pageCount = 3, selection = listOf(1), replaces = true),
+            SavePageList(reversed = true),
+            SavePageList(reversed = false, dropIndex = 0),
+            AddStrokes(0, listOf(10)),
+        ),
+    )
+
+    val all = listOf(strokeEditing, pageStructure, duplicateThenDelete, compaction, content, globalStrokes, pageLists)
 }

@@ -143,6 +143,10 @@ Rules:
 - Once `manifest.bin` has been atomically published, it is the page-demand read authority. The
   legacy aggregate files remain compatibility mirrors for operations that still require aggregate
   branch semantics.
+- Page-list operations (inserting, moving and deleting a page, PDF imports, saving the whole page
+  list) start from the manifest's page list. They write the legacy page list, then the manifest
+  with the list as written there. If the legacy write fails, the page store is rebuilt from the
+  legacy files at the next access.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
 - `branches.bin` holds the branch list and a default active branch; the one in use is recorded on
@@ -295,7 +299,9 @@ operation log with a corrupt record refuses appends.
 
 Page operations do not rebuild a generation: inserting, moving and importing PDF
 pages write only the manifest; deleting a page removes its global strokes by a transaction,
-publishes the manifest, then deletes `pages/<pageId>/`; copying writes the copy's shard files and,
+publishes the manifest, then deletes `pages/<pageId>/`. Saving the whole page list writes only the
+manifest when it keeps every page, and otherwise treats each page it drops as deleted, after moving
+that page's legacy strokes, images and math to quarantine; copying writes the copy's shard files and,
 for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
 manifest are removed by compaction. Each page's images are stored in ID order.
 
