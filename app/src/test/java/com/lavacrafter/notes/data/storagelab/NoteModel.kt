@@ -150,20 +150,24 @@ internal class MovePage(private val pageIndex: Int, private val target: Int) : O
         OpResult(repository.movePage(lab.noteId, lab.branchId, before.pageAt(pageIndex), target)?.affectedPageId)
 }
 
+/** Deleting the only page leaves a new blank page in its place; [OpResult.addedPageIds] names it. */
 internal class DeletePage(private val pageIndex: Int) : Op {
     override val label get() = "delete page $pageIndex"
     override fun expected(before: ModelState, result: OpResult): ModelState {
         val page = before.pageAt(pageIndex)
         return ModelState(
-            before.pages - page,
+            (before.pages - page).ifEmpty { result.addedPageIds },
             before.strokes.filterValues { it != page },
             before.images.filterValues { it != page },
             before.math - page,
         )
     }
 
-    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState) =
-        OpResult(repository.deletePage(lab.noteId, lab.branchId, before.pageAt(pageIndex))?.affectedPageId)
+    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
+        val result = repository.deletePage(lab.noteId, lab.branchId, before.pageAt(pageIndex))
+        val blank = if (before.pages.size == 1) result?.pageContents?.map { it.pageId }.orEmpty() else emptyList()
+        return OpResult(result?.affectedPageId, addedPageIds = blank)
+    }
 }
 
 internal class CopyPage(private val pageIndex: Int) : Op {
