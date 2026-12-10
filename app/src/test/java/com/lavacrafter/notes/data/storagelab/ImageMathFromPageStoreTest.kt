@@ -4,12 +4,14 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
+import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.ImageImportResult
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.nextMathWidgetId
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -179,6 +181,24 @@ class ImageMathFromPageStoreTest {
         assertEquals(listOf(1L), pageStoreImageIds(0))
         assertEquals(listOf(2L), pageStoreImageIds(1))
         lab.assertPageStoreMatchesLegacy("whole image save")
+    }
+
+    @Test
+    fun openingABranchReservesTheMathIdsOfPagesNotReadYet() {
+        // Far past anything this process has handed out; written without reading, so nothing moved the counter.
+        val farAhead = nextMathWidgetId() + 1_000_000L
+        val widget = StorageLab.mathWidget(farAhead, "far", state.pageAt(1), 1)
+        BranchMathEmbedStore(lab.fileStore, ProtoBuf).writeWidgets(lab.noteId, lab.branchId, listOf(widget))
+        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(widget))
+
+        val session = lab.newRepository().openDocumentSession(lab.noteId, lab.branchId)
+        try {
+            runBlocking { session.manifest(refresh = true) }
+        } finally {
+            session.close()
+        }
+
+        assertTrue(nextMathWidgetId() > farAhead)
     }
 
     @Test

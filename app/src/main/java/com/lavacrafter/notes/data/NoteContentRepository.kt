@@ -2070,7 +2070,7 @@ class NoteContentRepository internal constructor(
         )
     }
 
-    /** Reserve IDs from every branch before a partially loaded document can accept new ink. */
+    /** Reserve stroke and math IDs from every branch before a partially loaded document can accept new content. */
     private fun reservePersistedStrokeIdsLocked(noteId: Long, branches: List<NoteBranchMeta>) {
         val reserved = strokeIdsReservedForBranches.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
         val pending = branches.map(NoteBranchMeta::branchId).filterNot(reserved::contains)
@@ -2086,7 +2086,22 @@ class NoteContentRepository internal constructor(
             }
         }
         strokeManager.ensureNextIdAtLeast((reservations.maxOfOrNull(StrokeIdReservation::maximum) ?: 0) + 1)
+        pending.forEach { branchId -> reservePersistedMathIdsLocked(noteId, branchId) }
         reservations.filter(StrokeIdReservation::complete).forEach { reserved += it.branchId }
+    }
+
+    /**
+     * New math widgets take IDs from a process-wide counter, which reading math moves past what it
+     * read. A document reads its pages one at a time and saves only those, so a widget made before
+     * every page was read could take the ID of one on a page not read yet; read the branch's math
+     * once as it opens. From its legacy file, one read, until reads move to the page store.
+     */
+    private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String) {
+        try {
+            branchMathEmbedStore.readWidgets(noteId, branchId)
+        } catch (failure: IOException) {
+            android.util.Log.e(TAG, "Math IDs of an unreadable branch skipped noteId=$noteId branchId=$branchId", failure)
+        }
     }
 
     /** [complete] is false when IDs may exist above [maximum] that could not be read. */
