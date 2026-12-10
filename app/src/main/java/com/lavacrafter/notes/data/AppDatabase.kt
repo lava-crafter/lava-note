@@ -18,8 +18,9 @@ import com.lavacrafter.notes.references.ObjectKinds
     entities = [FolderEntity::class, NoteEntity::class, WorkspaceEntity::class, NoteLastSessionEntity::class,
         TaskEntity::class, TaskTagGroupEntity::class, TaskTagEntity::class, TaskBoardEntity::class,
         TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
-        TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class],
-    version = 11,
+        TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class,
+        TaskReminderEntity::class],
+    version = 12,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -116,7 +117,7 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_8_9 = object : Migration(8, 9) {
+        internal val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE folders ADD COLUMN deletedAt INTEGER DEFAULT NULL")
                 db.execSQL("ALTER TABLE folders ADD COLUMN deletionBatchId TEXT DEFAULT NULL")
@@ -181,6 +182,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds task reminders: a per-task due reminder lead (NULL follows the app setting) and the
+         * reminders the user sets on a task. Existing tasks keep following the app setting and have none.
+         */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tasks ADD COLUMN dueReminderLeadMinutes INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS task_reminders (id TEXT NOT NULL, taskId TEXT NOT NULL, " +
+                    "atUtcMillis INTEGER NOT NULL, message TEXT NOT NULL, PRIMARY KEY(id))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_task_reminders_taskId ON task_reminders (taskId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_task_reminders_atUtcMillis ON task_reminders (atUtcMillis)")
+            }
+        }
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -207,6 +222,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
+                    MIGRATION_11_12,
                 )
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {

@@ -111,6 +111,9 @@ internal object TaskBackupMerger {
                 TaskOrder(boardIds.getValue(it.boardId), scope(it.scope), requireNotNull(column(it.columnKey)), taskIds.getValue(it.taskId), it.position)
             },
             references = base.references + references,
+            reminders = base.reminders + source.reminders.values.map {
+                TaskReminder(fresh(), taskIds.getValue(it.taskId), it.atUtcMillis, it.message)
+            }.associateBy { it.id },
         )
         // Name reuse can merge formerly separate groups. Reject new single-selection conflicts,
         // never silently discard a source assignment or alter local metadata.
