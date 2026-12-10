@@ -79,7 +79,7 @@ internal class ImageImportService(
      * Publishes [staged] as `images/<sha256>.<extension>`, or reuses that file when the note already
      * has it, and places it on [page] with [imageId]. [writePageImages] writes the page's images,
      * [pageImages] plus the new one, to [branchId]'s legacy files. The caller holds the note lock,
-     * has ensured the branch registry, and has allocated [imageId] above [pageImages]' IDs. Nothing
+     * has ensured the branch registry, and has allocated [imageId] above every image ID of the branch. Nothing
      * here suspends: the caller runs it after writing the pending-sync marker, and a cancellation in
      * between would leave that marker set. Returns the page's images after the import with the result.
      */

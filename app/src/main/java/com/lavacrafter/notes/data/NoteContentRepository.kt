@@ -855,10 +855,26 @@ class NoteContentRepository internal constructor(
                 raiseImageCounterPastLocked(noteId, imageObjects)
                 withPageContentMutationLocked(
                     noteId, branchId,
-                    read = { content -> content.pages.associate { it.pageId to content.images(it.pageId) } },
-                ) { content, before ->
+                    // Without a page store the legacy file is read below, where an unreadable one is allowed.
+                    read = { content -> content.manifest?.let { content.pages.associate { it.pageId to content.images(it.pageId) } } },
+                ) { content, stored ->
+                    // Every page is replaced, so an unreadable or missing legacy file is overwritten, as
+                    // before the page store; the assets it named are unknown, so the asset GC is marked pending.
+                    val legacy = try {
+                        branchContentMutationCoordinator.readLegacyImages(noteId, branchId)
+                    } catch (failure: IOException) {
+                        android.util.Log.w(TAG, "Replacing unreadable images noteId=$noteId branchId=$branchId", failure)
+                        markAssetGcPending(noteId)
+                        null
+                    }
+                    val before = stored ?: branchContentMutationCoordinator.imagesByPage(content.pages, legacy.orEmpty()).let { byPage ->
+                        content.pages.associate { it.pageId to byPage[it.pageId].orEmpty() }
+                    }
                     val after = branchContentMutationCoordinator.imagesByPage(content.pages, imageObjects)
-                    writeImagePagesLocked(noteId, branchId, content.pages, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
+                    writeImagePagesLocked(
+                        noteId, branchId, content.pages, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() },
+                        legacy = legacy.orEmpty(),
+                    )
                 }
             }
         }
@@ -889,6 +905,7 @@ class NoteContentRepository internal constructor(
     /**
      * Writes [after], the new images of [before]'s pages, to the legacy files, and the pages whose
      * images change to the page store. An asset path that leaves those pages can free a file.
+     * [legacy] is the legacy file's content when the caller has it (see [BranchContentMutationCoordinator.writeLegacyImagePages]).
      */
     private fun writeImagePagesLocked(
         noteId: Long,
@@ -896,13 +913,16 @@ class NoteContentRepository internal constructor(
         pages: List<PageContentData>,
         before: Map<Long, List<ImageObjectData>>,
         after: Map<Long, List<ImageObjectData>>,
+        legacy: List<ImageObjectData>? = null,
     ): PageContentChange<Unit> {
         if (after.isEmpty()) return PageContentChange(Unit)
         // Moving, resizing or cropping keeps every source path; only a path that disappears can free an asset.
         if (assetPathsDropped(before.values.flatten().map { it.sourcePath }, after.values.flatten().map { it.sourcePath })) {
             markAssetGcPending(noteId)
         }
-        branchContentMutationCoordinator.writeLegacyImagePages(noteId, branchId, pages, after)
+        branchContentMutationCoordinator.writeLegacyImagePages(
+            noteId, branchId, pages, after, current = legacy ?: branchContentMutationCoordinator.readLegacyImages(noteId, branchId),
+        )
         return PageContentChange(Unit, images = after.filter { (pageId, images) -> images != before[pageId] })
     }
 
@@ -1045,8 +1065,12 @@ class NoteContentRepository internal constructor(
                     return@withPageContentMutationLocked PageContentChange(null)
                 }
                 val (page, pageImages) = target
-                // The counter is above every saved image ID; the page's own are the floor it is checked against.
-                val imageId = allocateImageObjectIds(noteId, 1, (pageImages.maxOfOrNull { it.id } ?: 0L) + 1L).single()
+                // The whole legacy file is read anyway, to keep the other pages' images; its largest ID
+                // is the floor, so a counter that fell behind (a lost rename, a crash in an older
+                // version) cannot hand out an ID another page of the branch already has.
+                val legacyImages = branchContentMutationCoordinator.readLegacyImages(noteId, branchId)
+                val floor = maxOf(legacyImages.maxOfOrNull { it.id } ?: 0L, pageImages.maxOfOrNull { it.id } ?: 0L) + 1L
+                val imageId = allocateImageObjectIds(noteId, 1, floor).single()
                 val (result, after) = imageImportService.commitLocked(
                     staged = staged,
                     branchId = branchId,
@@ -1058,7 +1082,9 @@ class NoteContentRepository internal constructor(
                     centerXOnPage = centerXOnPage,
                     centerYOnPage = centerYOnPage,
                     placement = placement,
-                ) { images -> branchContentMutationCoordinator.writeLegacyImagePages(noteId, branchId, content.pages, mapOf(page.pageId to images)) }
+                ) { images ->
+                    branchContentMutationCoordinator.writeLegacyImagePages(noteId, branchId, content.pages, mapOf(page.pageId to images), current = legacyImages)
+                }
                 PageContentChange(result, images = mapOf(page.pageId to after))
             }
         }
@@ -2129,11 +2155,12 @@ class NoteContentRepository internal constructor(
      * New math widgets take IDs from a process-wide counter, which reading math moves past what it
      * read. A document reads its pages one at a time and saves only those, so a widget made before
      * every page was read could take the ID of one on a page not read yet; read the branch's math
-     * once as it opens. From its legacy file, one read, until reads move to the page store.
+     * once as it opens. From its legacy file, one read, until reads move to the page store. This
+     * runs under the read lock, so an unreadable file is only skipped, never set aside and replaced.
      */
     private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String) {
         try {
-            branchMathEmbedStore.readWidgets(noteId, branchId)
+            branchMathEmbedStore.reserveWidgetIds(noteId, branchId)
         } catch (failure: IOException) {
             android.util.Log.e(TAG, "Math IDs of an unreadable branch skipped noteId=$noteId branchId=$branchId", failure)
         }

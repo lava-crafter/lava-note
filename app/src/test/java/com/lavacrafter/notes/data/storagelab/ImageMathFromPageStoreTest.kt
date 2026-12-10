@@ -10,6 +10,7 @@ import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.ImageImportResult
+import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.nextMathWidgetId
 import java.util.UUID
@@ -101,6 +102,23 @@ class ImageMathFromPageStoreTest {
     }
 
     @Test
+    fun anImportStaysAboveEveryImageOfTheBranchWhenTheCounterLagsBehind() {
+        // The counter stands at 2; image 80 on another page got there without moving it (a lost
+        // rename, an older version that crashed before raising it).
+        assertEquals(listOf(1L), PageMetadataStore(lab.fileStore, ProtoBuf).allocateImageObjectIds(lab.noteId, 1, 1L) { 1L })
+        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(80L, 0)))
+        store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(0)), listOf(image(80L, 0)))
+
+        val imported = requireNotNull(importImage(1)).imageObject.id
+
+        // The canvas keeps one image per ID: a repeated 80 would hide one of the two.
+        assertTrue("imported $imported", imported > 80L)
+        assertEquals(listOf(80L), legacyImageIds(0))
+        assertEquals(listOf(imported), legacyImageIds(1))
+        lab.assertPageStoreMatchesLegacy("import with a lagging counter")
+    }
+
+    @Test
     fun anImageOnlyTheLegacyFilesHaveOnTheTargetPageIsNotKept() {
         legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(7L, 1)))
 
@@ -181,6 +199,56 @@ class ImageMathFromPageStoreTest {
         assertEquals(listOf(1L), pageStoreImageIds(0))
         assertEquals(listOf(2L), pageStoreImageIds(1))
         lab.assertPageStoreMatchesLegacy("whole image save")
+    }
+
+    @Test
+    fun imagesThatNameTheirPageOnlyByIndexAreSavedOnThatPage() {
+        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(5L, 1)))
+        store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(5L, 1)))
+        val byIndex = image(9L, 1).copy(pageId = 0L)
+
+        runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(5L, 1), byIndex)) }
+        assertEquals(listOf(5L, 9L), pageStoreImageIds(1))
+        assertEquals(listOf(5L, 9L), legacyImageIds(1))
+
+        runBlocking { lab.newRepository().saveImageObjects(lab.noteId, lab.branchId, listOf(image(5L, 1), byIndex.copy(id = 10L))) }
+        assertEquals(listOf(5L, 10L), pageStoreImageIds(1))
+        assertEquals(listOf(5L, 10L), legacyImageIds(1))
+        lab.assertPageStoreMatchesLegacy("images saved by page index")
+    }
+
+    @Test
+    fun aWholeSaveOverwritesAnUnreadableLegacyImageFile() {
+        lab.fileStore.branchImageObjectFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
+        lab.fileStore.assetGcPendingFile(lab.noteId).delete()
+
+        runBlocking { lab.newRepository().saveImageObjects(lab.noteId, lab.branchId, listOf(image(4L, 0), image(5L, 1))) }
+
+        assertEquals(listOf(4L), legacyImageIds(0))
+        assertEquals(listOf(5L), legacyImageIds(1))
+        assertEquals(listOf(5L), pageStoreImageIds(1))
+        assertFalse(marker().exists())
+        // The assets the lost file named are unknown.
+        assertTrue(lab.fileStore.assetGcPendingFile(lab.noteId).exists())
+        lab.assertPageStoreMatchesLegacy("whole image save over an unreadable file")
+    }
+
+    @Test
+    fun aWholeSaveWithoutAPageStoreOverwritesAnUnreadableLegacyImageFile() {
+        val fresh = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
+        try {
+            fresh.initializeNote()
+            val page = runBlocking { fresh.newRepository().loadPageContents(fresh.noteId, fresh.branchId) }.first()
+            assertFalse(BranchPageStore(fresh.fileStore, StrokeManager(), ProtoBuf).isActive(fresh.noteId, fresh.branchId))
+            fresh.fileStore.branchImageObjectFile(fresh.noteId, fresh.branchId).writeBytes(byteArrayOf(1, 2, 3))
+
+            runBlocking { fresh.newRepository().saveImageObjects(fresh.noteId, fresh.branchId, listOf(image(4L, 0).copy(pageId = page.pageId))) }
+
+            assertEquals(listOf(4L), ImageBranchStore(fresh.fileStore, ProtoBuf).readImageObjects(fresh.noteId, fresh.branchId).map { it.id })
+            assertTrue(fresh.fileStore.assetGcPendingFile(fresh.noteId).exists())
+        } finally {
+            fresh.close()
+        }
     }
 
     private val legacyMathStore get() = BranchMathEmbedStore(lab.fileStore, ProtoBuf)
@@ -291,6 +359,25 @@ class ImageMathFromPageStoreTest {
         }
 
         assertTrue(nextMathWidgetId() > farAhead)
+    }
+
+    @Test
+    fun openingABranchLeavesAnUnreadableLegacyMathFileAsItIs() {
+        val widget = StorageLab.mathWidget(nextMathWidgetId() + 10L, "kept", state.pageAt(1), 1)
+        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(widget))
+        val legacyFile = lab.fileStore.branchMathEmbedFile(lab.noteId, lab.branchId)
+        legacyFile.writeBytes(byteArrayOf(1, 2, 3))
+
+        val session = lab.newRepository().openDocumentSession(lab.noteId, lab.branchId)
+        try {
+            runBlocking { session.manifest(refresh = true) }
+        } finally {
+            session.close()
+        }
+
+        // Opening holds only the read lock: setting the file aside would write an empty one there.
+        assertTrue(legacyFile.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
+        assertEquals(listOf("kept"), pageStoreMath(1))
     }
 
     @Test

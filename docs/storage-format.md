@@ -154,7 +154,8 @@ Rules:
 - `page_id_allocator.bin` also holds the image ID counter, which is kept above every image ID saved
   in the note: it is written, with its directory fsynced, before an image with a new ID is
   written, whether the ID was allocated or chosen by a canvas, and a rebuild from the legacy files
-  moves it past the images it finds. A new image's ID is also above the other images on its page.
+  moves it past the images it finds. An imported image's ID is also above every image of its
+  branch in the legacy file, so a counter that fell behind cannot repeat one.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
 - `branches.bin` holds the branch list and a default active branch; the one in use is recorded on

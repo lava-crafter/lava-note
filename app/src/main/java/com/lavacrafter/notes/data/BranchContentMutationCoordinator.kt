@@ -80,12 +80,13 @@ internal class BranchContentMutationCoordinator(
     }
 
     /**
-     * [images] by page of [pageList], as a rebuild hands them to the page store: normalized, each
-     * on the page it resolves to; images on no page are left out.
+     * [images] by page of [pageList], as a rebuild hands them to the page store: each on the page
+     * it resolves to, then normalized; images on no page are left out. Resolving comes first, so an
+     * image that names its page only by index keeps it.
      */
     fun imagesByPage(pageList: List<PageContentData>, images: List<ImageObjectData>): Map<Long, List<ImageObjectData>> {
         val resolver = PageResolver(pageList)
-        return images.normalizedImageObjects().mapNotNull(resolver::resolve).groupBy(ImageObjectData::pageId)
+        return images.mapNotNull(resolver::resolve).normalizedImageObjects().groupBy(ImageObjectData::pageId)
     }
 
     /** As [imagesByPage], for math. Widgets on no page (workspace ones) are left out. */
@@ -98,6 +99,9 @@ internal class BranchContentMutationCoordinator(
     fun readLegacyImagesByPage(noteId: Long, branchId: String, pageList: List<PageContentData>): Map<Long, List<ImageObjectData>> =
         imagesByPage(pageList, images.readImageObjects(noteId, branchId))
 
+    /** Every image in [branchId]'s legacy file. */
+    fun readLegacyImages(noteId: Long, branchId: String): List<ImageObjectData> = images.readImageObjects(noteId, branchId)
+
     /** As [readLegacyImagesByPage], for math. */
     fun readLegacyMathByPage(noteId: Long, branchId: String, pageList: List<PageContentData>): Map<Long, List<MathWidget>> =
         mathByPage(pageList, math.readWidgets(noteId, branchId))
@@ -105,11 +109,18 @@ internal class BranchContentMutationCoordinator(
     /**
      * Writes [branchId]'s legacy images with those on [byPage]'s pages replaced by [byPage]'s.
      * Which page an image is on is decided by [pageList], the list the change was computed
-     * from; every other image, one on no page included, stays as it is.
+     * from; every other image, one on no page included, stays as it is. [current] is the legacy
+     * file's content, for a caller that has read it already.
      */
-    fun writeLegacyImagePages(noteId: Long, branchId: String, pageList: List<PageContentData>, byPage: Map<Long, List<ImageObjectData>>) {
+    fun writeLegacyImagePages(
+        noteId: Long,
+        branchId: String,
+        pageList: List<PageContentData>,
+        byPage: Map<Long, List<ImageObjectData>>,
+        current: List<ImageObjectData> = images.readImageObjects(noteId, branchId),
+    ) {
         val resolver = PageResolver(pageList)
-        val kept = images.readImageObjects(noteId, branchId).filterNot { resolver.resolve(it)?.pageId in byPage.keys }
+        val kept = current.filterNot { resolver.resolve(it)?.pageId in byPage.keys }
         images.writeImageObjects(noteId, branchId, kept + byPage.values.flatten())
     }
 
