@@ -1,0 +1,33 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="task_reminder_due_title">到期提醒</string>
+    <string name="task_reminder_due_default">跟随设置</string>
+    <string name="task_reminder_due_default_value">跟随设置（%1$s）</string>
+    <string name="task_reminder_due_off">关闭</string>
+    <string name="task_reminder_lead_at_due">到期时</string>
+    <plurals name="task_reminder_lead_minutes">
+        <item quantity="other">提前 %1$d 分钟</item>
+    </plurals>
+    <plurals name="task_reminder_lead_hours">
+        <item quantity="other">提前 %1$d 小时</item>
+    </plurals>
+    <plurals name="task_reminder_lead_days">
+        <item quantity="other">提前 %1$d 天</item>
+    </plurals>
+    <string name="task_reminder_date_only_hint">只有日期的任务在 9:00 提醒。</string>
+    <string name="task_reminders_title">提醒</string>
+    <string name="task_reminders_add">添加提醒</string>
+    <string name="task_reminder_passed">已过</string>
+    <string name="task_reminder_shows_title">显示任务标题</string>
+    <string name="task_reminder_dialog_add">新提醒</string>
+    <string name="task_reminder_dialog_edit">编辑提醒</string>
+    <string name="task_reminder_message_label">提醒文案（可选）</string>
+    <string name="task_reminder_past_warning">这个时间已经过了，不会提醒。</string>
+    <plurals name="task_reminder_summary_next">
+        <item quantity="other">%1$d 个提醒 · 下一次 %2$s</item>
+    </plurals>
+    <plurals name="task_reminder_summary_passed">
+        <item quantity="other">%1$d 个提醒 · 都已过</item>
+    </plurals>
+</resources>

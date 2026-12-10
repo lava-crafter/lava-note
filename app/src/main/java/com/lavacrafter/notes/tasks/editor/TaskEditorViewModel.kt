@@ -281,7 +281,9 @@ class TaskEditorViewModel(
         flushDraft()
         commits.withLock { commitLatest() }
     }
-    private fun valid(value: TaskEditValues): Boolean = value.title.isNotBlank() && runCatching {
+    private fun valid(value: TaskEditValues): Boolean = value.title.isNotBlank() &&
+        value.reminders.all { it.message.trim().length <= TaskReminder.MAX_MESSAGE_LENGTH } &&
+        value.dueReminderLeadMinutes.let { it == null || it == DueReminder.OFF || DueReminder.isValidLead(it) } && runCatching {
         if (value.dueDateInput != null || value.dueTimeInput != null) {
             val date = value.dueDateInput.orEmpty().trim()
             val clock = value.dueTimeInput.orEmpty().trim()

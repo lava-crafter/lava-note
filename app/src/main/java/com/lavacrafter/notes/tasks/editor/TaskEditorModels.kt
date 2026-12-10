@@ -55,6 +55,15 @@ data class TaskEditValues(
     }
 }
 
+/**
+ * Adds [reminder], or replaces the one with its ID. The list stays in its stored form, so a saved
+ * draft compares equal to the formal value it was saved as.
+ */
+fun TaskEditValues.withReminder(reminder: EditorReminder): TaskEditValues =
+    copy(reminders = EditorReminder.normalized(reminders.filterNot { it.id == reminder.id } + reminder))
+
+fun TaskEditValues.withoutReminder(id: String): TaskEditValues = copy(reminders = reminders.filterNot { it.id == id })
+
 @Serializable
 data class TaskEditorSession(
     val sessionId: String,

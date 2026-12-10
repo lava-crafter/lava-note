@@ -466,4 +466,33 @@ class TaskEditorViewModelTest {
         assertEquals("Other", repo.snapshot().tasks.getValue(id).title)
     }
 
+    @Test fun remindersAddedOutOfOrderSaveCleanlyAndSurviveDraftRecovery() = runBlocking {
+        val id = repo.create(NewTask("Reminded"))
+        val handle = SavedStateHandle(mapOf("taskId" to id))
+        val editor = vm(handle); loaded(editor)
+        editor.beginEditing()
+        editor.edit { it.withReminder(EditorReminder("late", 9_000, "Later")).withReminder(EditorReminder("early", 1_000)) }
+        editor.edit { it.copy(dueReminderLeadMinutes = DueReminder.OFF) }
+        editor.flushDraft()
+        // The draft carries the new fields across a new process.
+        val restored = vm(SavedStateHandle(mapOf("taskId" to id, "editor.sessionId" to handle.get<String>("editor.sessionId"))))
+        loaded(restored)
+        assertEquals(editor.state.value.session!!.value, restored.state.value.session!!.value)
+        restored.abandon()
+        // Saved in stored order, so the editor is clean afterwards and can leave editing.
+        editor.finishEditing()
+        await { !editor.state.value.editing }
+        assertEquals(EditorSaveStatus.SAVED, editor.state.value.saveStatus)
+        assertEquals(listOf("early", "late"), repo.snapshot().remindersFor(id).map { it.id })
+        assertEquals(DueReminder.OFF, repo.snapshot().tasks.getValue(id).dueReminderLeadMinutes)
+        editor.beginEditing()
+        editor.edit { it.withReminder(EditorReminder("late", 9_000, "  ${"x".repeat(TaskReminder.MAX_MESSAGE_LENGTH + 1)}  ")) }
+        editor.finishEditing()
+        await { editor.state.value.saveStatus == EditorSaveStatus.INVALID }
+        assertEquals("Later", repo.snapshot().reminders.getValue("late").message)
+        editor.edit { it.withoutReminder("late") }
+        editor.finishEditing()
+        await { !editor.state.value.editing }
+        assertEquals(listOf("early"), repo.snapshot().remindersFor(id).map { it.id })
+    }
 }
