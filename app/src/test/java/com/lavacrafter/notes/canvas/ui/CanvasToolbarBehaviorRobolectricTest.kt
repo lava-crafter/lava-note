@@ -1,0 +1,273 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.canvas.ui
+
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.canvas.CanvasToolState
+import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.tools.CanvasBrushState
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
+import com.lavacrafter.notes.data.ToolbarDockPolicy
+import com.lavacrafter.notes.model.ToolType
+import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Undo state, leaving lasso, and how the tool panels close. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w1000dp-h800dp")
+class CanvasToolbarBehaviorRobolectricTest {
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private val actionsWithHistory = listOf(
+        ToolbarAction.PEN,
+        ToolbarAction.HIGHLIGHTER,
+        ToolbarAction.ERASER,
+        ToolbarAction.SHAPES,
+        ToolbarAction.LASSO,
+        ToolbarAction.UNDO,
+        ToolbarAction.REDO,
+    )
+
+    @Test
+    fun undoAndRedoAreEnabledOnlyWhenThereIsAStep() {
+        val harness = setToolbar()
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).assertIsNotEnabled()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
+
+        harness.canUndo.value = true
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).assertIsEnabled()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
+
+        harness.canRedo.value = true
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsEnabled()
+
+        harness.historyEditingEnabled.value = false
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).assertIsNotEnabled()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
+    }
+
+    @Test
+    fun undoAndRedoInTheOverflowMenuFollowTheSameState() {
+        val harness = setToolbar(
+            visibleActions = ToolbarLayoutConfig.defaultActions,
+            toolbarWidth = 192.dp,
+        )
+        harness.canUndo.value = true
+
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_more_options),
+        ).performClick()
+
+        composeRule.onNodeWithTag(overflowTag(ToolbarAction.UNDO)).assertIsEnabled()
+        composeRule.onNodeWithTag(overflowTag(ToolbarAction.REDO)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun leavingLassoReturnsToTheToolItWasEnteredFrom() {
+        val harness = setToolbar()
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performClick()
+        composeRule.runOnIdle { assertEquals(ToolType.LASSO, harness.state.selectedToolType) }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performClick()
+
+        composeRule.runOnIdle { assertEquals(ToolType.ERASER, harness.state.selectedToolType) }
+    }
+
+    @Test
+    fun leavingLassoForShapesTurnsShapesModeOn() {
+        val harness = setToolbar()
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionShapes).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performClick()
+        composeRule.runOnIdle { harness.shapesModeCalls.value = 0 }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(ToolType.SHAPES, harness.state.selectedToolType)
+            assertEquals(1, harness.shapesModeCalls.value)
+        }
+    }
+
+    @Test
+    fun leavingLassoWithNoEarlierToolSelectsThePen() {
+        val harness = setToolbar(initialTool = ToolType.LASSO)
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performClick()
+
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.selectedToolType) }
+    }
+
+    @Test
+    fun tappingTheToolWhosePanelIsOpenClosesThePanel() {
+        val harness = setToolbar()
+        val pen = composeRule.onNodeWithTag(AutomationTags.canvasActionPen)
+
+        pen.performClick()
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.activeMenuTool) }
+
+        pen.performClick()
+        composeRule.runOnIdle {
+            assertNull(harness.state.activeMenuTool)
+            assertEquals(ToolType.PEN, harness.state.selectedToolType)
+        }
+    }
+
+    @Test
+    fun anotherToolbarActionClosesTheOpenPanel() {
+        val harness = setToolbar()
+        harness.canUndo.value = true
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.activeMenuTool) }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performClick()
+
+        composeRule.runOnIdle {
+            assertNull(harness.state.activeMenuTool)
+            assertEquals(1, harness.undoCalls.value)
+        }
+    }
+
+    @Test
+    fun backClosesTheOpenPanelAndGoesNoFurther() {
+        val harness = setToolbar()
+
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.activeMenuTool) }
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+
+        composeRule.runOnIdle {
+            assertNull(harness.state.activeMenuTool)
+            assertEquals(0, harness.outerBackCalls.value)
+        }
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.runOnIdle { assertEquals(1, harness.outerBackCalls.value) }
+    }
+
+    @Test
+    fun touchingThePaperClosesTheOpenPanelWithoutChangingTheTool() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        val bindings = CanvasToolbarRouteBindings.from(CanvasToolState(state), CanvasBrushState())
+        bindings.selectedToolType = ToolType.HIGHLIGHTER
+        bindings.activeMenuTool = ToolType.HIGHLIGHTER
+
+        bindings.dismissPanelsOnPaperTouch()
+
+        assertNull(bindings.activeMenuTool)
+        assertEquals(ToolType.HIGHLIGHTER, bindings.selectedToolType)
+    }
+
+    private class Harness(
+        val state: CanvasUiState,
+        val canUndo: androidx.compose.runtime.MutableState<Boolean>,
+        val canRedo: androidx.compose.runtime.MutableState<Boolean>,
+        val historyEditingEnabled: androidx.compose.runtime.MutableState<Boolean>,
+        val undoCalls: androidx.compose.runtime.MutableState<Int>,
+        val shapesModeCalls: androidx.compose.runtime.MutableState<Int>,
+        val outerBackCalls: androidx.compose.runtime.MutableState<Int>,
+    )
+
+    private fun setToolbar(
+        visibleActions: List<ToolbarAction> = actionsWithHistory,
+        toolbarWidth: Dp = 900.dp,
+        initialTool: ToolType = ToolType.PEN,
+    ): Harness {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply { selectedToolType = initialTool }
+        val harness = Harness(
+            state = state,
+            canUndo = mutableStateOf(false),
+            canRedo = mutableStateOf(false),
+            historyEditingEnabled = mutableStateOf(true),
+            undoCalls = mutableStateOf(0),
+            shapesModeCalls = mutableStateOf(0),
+            outerBackCalls = mutableStateOf(0),
+        )
+        val brushState = CanvasBrushState()
+        composeRule.setContent {
+            // Stands for the workspace's own back handling, registered before the toolbar's.
+            BackHandler { harness.outerBackCalls.value += 1 }
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(toolbarWidth).fillMaxHeight()) {
+                    CanvasToolbarLayer(
+                        toolbarConfig = ToolbarLayoutConfig(visibleActions = visibleActions),
+                        toolbarDockPolicy = ToolbarDockPolicy.DISABLED,
+                        onToolbarConfigChanged = {},
+                        onToolbarBoundsChanged = {},
+                        selectedToolType = state.selectedToolType,
+                        lastWritingToolType = state.lastWritingToolType,
+                        activeMenuTool = state.activeMenuTool,
+                        onActiveMenuToolChange = { tool ->
+                            state.activeMenuTool = tool?.takeIf { it == state.selectedToolType }
+                        },
+                        onSelectedToolTypeChange = { tool ->
+                            if (state.selectedToolType != tool) {
+                                state.activeMenuTool = null
+                                state.selectedToolType = tool
+                            }
+                        },
+                        onShapesModeEnabled = { harness.shapesModeCalls.value += 1 },
+                        selectedPenPresetId = brushState.selectedPenPresetId,
+                        onSelectedPenPresetIdChange = { brushState.selectedPenPresetId = it },
+                        selectedHighlighterPresetId = brushState.selectedHighlighterPresetId,
+                        onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
+                        penPresets = brushState.penPresets,
+                        highlighterPresets = brushState.highlighterPresets,
+                        quickColorSettings = QuickColorSettingsSnapshot(),
+                        onQuickColorSelect = { _, _ -> },
+                        onQuickColorUpdate = { _, _, _ -> },
+                        eraserSize = brushState.eraserSize,
+                        onEraserSizeChange = { brushState.eraserSize = it },
+                        pdfImportInFlight = false,
+                        onOpenPdfImport = {},
+                        onNavigateToMathPage = {},
+                        selectedShapeMode = ShapeToolMode.AUTO,
+                        regularShapeEnabled = false,
+                        onSelectedShapeModeChange = {},
+                        onRegularShapeEnabledChange = {},
+                        onFlushPendingShapeStrokesForModeChange = {},
+                        onUndo = { harness.undoCalls.value += 1 },
+                        onRedo = {},
+                        onAddPage = {},
+                        historyEditingEnabled = harness.historyEditingEnabled.value,
+                        canUndo = harness.canUndo.value,
+                        canRedo = harness.canRedo.value,
+                        toolBeforeLasso = state.toolBeforeLasso,
+                    )
+                }
+            }
+        }
+        return harness
+    }
+
+    private fun overflowTag(action: ToolbarAction): String =
+        "lava-menu-item:toolbar-overflow-${action.name.lowercase()}"
+}

@@ -68,6 +68,19 @@ class CanvasHistoryEraseGestureTest {
     }
 
     @Test
+    fun availabilityDuringAGestureMatchesTheFinishedGesture() {
+        controller.beginEraseGesture()
+        erase(3)
+        erase(4)
+
+        assertEquals(HistoryAvailability(canUndo = true, canRedo = false), controller.availability())
+        controller.endEraseGesture()
+        assertEquals(HistoryAvailability(canUndo = true, canRedo = false), controller.availability())
+        controller.performUndo()
+        assertEquals(HistoryAvailability(canUndo = false, canRedo = true), controller.availability())
+    }
+
+    @Test
     fun undoRestoresAGestureInTheOriginalStackingOrderWhateverOrderItErasedIn() {
         controller.beginEraseGesture()
         erase(16, 15)

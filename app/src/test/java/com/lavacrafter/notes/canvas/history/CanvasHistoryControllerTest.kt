@@ -7,6 +7,8 @@ import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.HistoryAction
 import com.lavacrafter.notes.data.ImageObjectData
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -174,6 +176,85 @@ class CanvasHistoryControllerTest {
         assertEquals(before, images)
         assertTrue(controller.performRedo()?.imageObjectsChanged == true)
         assertEquals(after, images)
+    }
+
+    @Test fun `availability follows new operations, undo and redo`() {
+        val drawing = DrawingData()
+        val images = mutableListOf<ImageObjectData>()
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val controller = controller(drawing, images, history, coordinator)
+
+        assertEquals(HistoryAvailability.None, controller.availability())
+
+        images += image(1)
+        controller.addUndoAction(HistoryAction.AddImageObject(image(1)))
+        assertEquals(HistoryAvailability(canUndo = true, canRedo = false), controller.availability())
+
+        controller.performUndo()
+        assertEquals(HistoryAvailability(canUndo = false, canRedo = true), controller.availability())
+
+        controller.performRedo()
+        assertEquals(HistoryAvailability(canUndo = true, canRedo = false), controller.availability())
+
+        controller.performUndo()
+        images += image(2)
+        controller.addUndoAction(HistoryAction.AddImageObject(image(2)))
+        assertEquals(HistoryAvailability(canUndo = true, canRedo = false), controller.availability())
+    }
+
+    @Test fun `availability skips stale entries the way undo does`() {
+        val drawing = DrawingData()
+        val images = mutableListOf(image(1))
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val controller = controller(drawing, images, history, coordinator)
+        history.undoStack += HistoryAction.AddImageObject(image(1))
+        history.undoStack += HistoryAction.AddImageObject(image(404))
+
+        assertTrue(controller.availability().canUndo)
+
+        images.clear()
+        assertFalse(controller.availability().canUndo)
+        assertNull(controller.performUndo())
+    }
+
+    @Test fun `every history change advances the revision`() {
+        val drawing = DrawingData()
+        val images = mutableListOf(image(1), image(2))
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val controller = controller(drawing, images, history, coordinator)
+        fun advances(change: () -> Unit) {
+            val before = controller.revision.value
+            change()
+            assertNotEquals(before, controller.revision.value)
+        }
+
+        advances { controller.addUndoAction(HistoryAction.AddImageObject(image(1))) }
+        advances { controller.performUndo() }
+        advances { controller.performRedo() }
+        controller.performUndo()
+        advances { controller.clearRedo() }
+        advances { controller.addUndoAction(HistoryAction.AddImageObject(image(2))) }
+        advances { controller.clearHistory() }
+        controller.addUndoAction(HistoryAction.AddImageObject(image(2)))
+        advances { coordinator.clearBranch("main") }
+        advances { coordinator.notifyDocumentChanged("main", sourceRuntimeId = Any()) }
+    }
+
+    @Test fun `a change in another pane advances the revision this pane watches`() {
+        val drawing = DrawingData()
+        val images = mutableListOf(image(1))
+        val coordinator = CanvasHistoryCoordinator()
+        val paneA = controller(drawing, images, coordinator.register("main", CanvasHistoryState()), coordinator, Any())
+        val paneB = controller(drawing, images, coordinator.register("main", CanvasHistoryState()), coordinator, Any())
+        val before = paneB.revision.value
+
+        paneA.addUndoAction(HistoryAction.AddImageObject(image(1)))
+
+        assertNotEquals(before, paneB.revision.value)
+        assertFalse(paneB.availability().canUndo)
     }
 
     private fun controller(

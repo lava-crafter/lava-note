@@ -36,6 +36,7 @@ internal data class CanvasToolbarUiState(
     val selectedToolType: ToolType,
     val lastWritingToolType: ToolType,
     val activeMenuTool: ToolType?,
+    val toolBeforeLasso: ToolType = ToolType.PEN,
     val selectedPenPresetId: BrushPresetId,
     val selectedHighlighterPresetId: BrushPresetId,
     val penPresets: List<BrushPresetState>,
@@ -59,6 +60,8 @@ internal data class CanvasToolbarUiState(
     val onMoreBoundsChanged: (Rect?) -> Unit = {},
     val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
     val historyEditingEnabled: Boolean = true,
+    val canUndo: Boolean = true,
+    val canRedo: Boolean = true,
 ) {
     companion object {
         fun from(
@@ -88,6 +91,7 @@ internal data class CanvasToolbarUiState(
                 selectedToolType = routeBindings.selectedToolType,
                 lastWritingToolType = routeBindings.lastWritingToolType,
                 activeMenuTool = routeBindings.activeMenuTool,
+                toolBeforeLasso = routeBindings.toolBeforeLasso,
                 selectedPenPresetId = routeBindings.selectedPenPresetId,
                 selectedHighlighterPresetId = routeBindings.selectedHighlighterPresetId,
                 penPresets = brushState.penPresets,
@@ -188,6 +192,7 @@ internal fun BoxScope.CanvasToolbarChrome(
         selectedToolType = toolbarUiState.selectedToolType,
         activeStylusStroke = toolbarUiState.activeStylusStroke,
         lastWritingToolType = toolbarUiState.lastWritingToolType,
+        toolBeforeLasso = toolbarUiState.toolBeforeLasso,
         activeMenuTool = toolbarUiState.activeMenuTool,
         onActiveMenuToolChange = controller.toolbarActions.onActiveMenuToolChange,
         onSelectedToolTypeChange = controller.toolbarActions.onSelectedToolTypeChange,
@@ -218,6 +223,8 @@ internal fun BoxScope.CanvasToolbarChrome(
         onUndo = controller.toolbarActions.onUndo,
         onRedo = controller.toolbarActions.onRedo,
         historyEditingEnabled = toolbarUiState.historyEditingEnabled,
+        canUndo = toolbarUiState.canUndo,
+        canRedo = toolbarUiState.canRedo,
         onAddPage = controller.toolbarActions.onAddPage,
         twoFingerScrollOnlyEnabled = toolbarUiState.twoFingerScrollOnlyEnabled,
         onTwoFingerScrollOnlyChange = toolbarUiState.onTwoFingerScrollOnlyChange,

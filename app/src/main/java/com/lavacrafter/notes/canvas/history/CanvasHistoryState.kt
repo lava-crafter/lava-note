@@ -4,6 +4,9 @@
 package com.lavacrafter.notes.canvas.history
 
 import com.lavacrafter.notes.data.HistoryAction
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 internal class CanvasHistoryState {
     val mutationLock = Any()
@@ -28,6 +31,17 @@ internal class CanvasHistoryState {
 internal class CanvasHistoryCoordinator {
     private val historiesByBranch = mutableMapOf<String, MutableSet<CanvasHistoryState>>()
     private val runtimesByBranch = mutableMapOf<String, MutableMap<Any, () -> Unit>>()
+    private val revisionFlow = MutableStateFlow(0L)
+
+    /**
+     * Increases whenever a history of this note or the document it guards may have changed, from any pane and any
+     * thread. Panes re-read whether they can undo or redo when it changes; it says nothing about which branch changed.
+     */
+    val revision: StateFlow<Long> = revisionFlow
+
+    fun markHistoryChanged() {
+        revisionFlow.update { it + 1 }
+    }
 
     @Synchronized
     fun register(branchId: String, state: CanvasHistoryState): CanvasHistoryState {
@@ -37,9 +51,16 @@ internal class CanvasHistoryCoordinator {
 
     @Synchronized
     fun clearRedo(branchId: String) {
+        var cleared = false
         historiesByBranch[branchId].orEmpty().forEach { state ->
-            synchronized(state.mutationLock) { state.redoStack.clear() }
+            synchronized(state.mutationLock) {
+                if (state.redoStack.isNotEmpty()) {
+                    state.redoStack.clear()
+                    cleared = true
+                }
+            }
         }
+        if (cleared) markHistoryChanged()
     }
 
     @Synchronized
@@ -50,6 +71,7 @@ internal class CanvasHistoryCoordinator {
                 state.redoStack.clear()
             }
         }
+        markHistoryChanged()
     }
 
     @Synchronized
@@ -64,6 +86,7 @@ internal class CanvasHistoryCoordinator {
     }
 
     fun notifyDocumentChanged(branchId: String, sourceRuntimeId: Any? = null) {
+        markHistoryChanged()
         val callbacks = synchronized(this) {
             runtimesByBranch[branchId]
                 .orEmpty()
