@@ -137,4 +137,50 @@ class TaskShortcutTest {
         assertEquals(context.getString(com.lavacrafter.notes.R.string.task_shortcut_tile_manual), org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         activity.finish()
     }
+    @Test fun reminderRequestOpensTheTaskOnTheRecentBoardOrTheGlobalOneAndReportsAMissingTask() = runBlocking {
+        val repo = TaskRepository(Store(), targets = TargetResolvers(emptyList()))
+        val prefs = Preferences()
+        val vm = TasksViewModel(repo, prefs, SavedStateHandle())
+        val owner = ViewModelStore().also { it.put("tasks", vm) }
+        try {
+            withTimeout(5000) { while (vm.state.value.loading) { settle(); delay(1) } }
+            val board = repo.createBoard("Recent", TaskScopes.tags("status"))
+            val onBoard = repo.create(NewTask("On board"), board)
+            val elsewhere = repo.create(NewTask("Elsewhere"))
+            val trashed = repo.create(NewTask("Trashed")).also { repo.delete(setOf(it)) }
+            prefs.selectBoard(board)
+            vm.setSearch("hides it")
+            assertTrue(vm.openRecentBoard(1, onBoard))
+            assertEquals(board, vm.state.value.session.boardId)
+            assertEquals("", vm.state.value.session.search)
+            assertEquals(onBoard, vm.state.value.session.editor!!.taskId)
+            assertEquals(board, vm.state.value.session.editor!!.boardId)
+            // The same request again (a recreated route) changes nothing.
+            vm.closeEditor()
+            assertTrue(vm.openRecentBoard(1, onBoard))
+            assertNull(vm.state.value.session.editor)
+            assertTrue(vm.openRecentBoard(2, elsewhere))
+            assertEquals("global", vm.state.value.session.boardId)
+            assertEquals(elsewhere, vm.state.value.session.editor!!.taskId)
+            assertFalse(vm.openRecentBoard(3, trashed))
+            assertNull(vm.state.value.session.editor)
+            assertFalse(vm.openRecentBoard(4, "missing"))
+            assertNull(vm.state.value.session.editor)
+            assertTrue(vm.openRecentBoard(5))
+            assertNull(vm.state.value.session.editor)
+        } finally { owner.clear() }
+    }
+    @Test fun intentsNameTheBoardOrTheTaskAndOthersAreIgnored() {
+        val context = RuntimeEnvironment.getApplication()
+        assertEquals(TaskOpenRequest(), taskShortcutIntent(context).taskOpenRequestOrNull())
+        val open = taskOpenIntent(context, "task-1", "manual:r")
+        assertEquals(TaskOpenRequest("task-1"), open.taskOpenRequestOrNull())
+        assertEquals("com.lavacrafter.notes.MainActivity", open.component!!.className)
+        assertNull(android.content.Intent(android.content.Intent.ACTION_MAIN).taskOpenRequestOrNull())
+        // Each notification keeps its own pending intent, and with it its own task.
+        val first = android.app.PendingIntent.getActivity(context, 0, open, android.app.PendingIntent.FLAG_IMMUTABLE)
+        val second = android.app.PendingIntent.getActivity(context, 0, taskOpenIntent(context, "task-2", "manual:s"), android.app.PendingIntent.FLAG_IMMUTABLE)
+        assertNotEquals(first, second)
+        assertEquals("task-2", shadowOf(second).savedIntent.getStringExtra(EXTRA_TASK_ID))
+    }
 }

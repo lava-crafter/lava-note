@@ -9,7 +9,7 @@ import com.lavacrafter.notes.ink.RenderMemoryCoordinator
 import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
 
 class LavaNoteApplication : Application() {
-    val appContainer by lazy { com.lavacrafter.notes.app.AppContainer(this).also { it.startTaskShortcuts() } }
+    val appContainer by lazy { com.lavacrafter.notes.app.AppContainer(this).also { it.startTaskShortcuts(); it.startTaskReminders() } }
     private val retentionStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Runs the destructive Trash sweep once per process, and only for a process the user opened, never for a widget or tile. */

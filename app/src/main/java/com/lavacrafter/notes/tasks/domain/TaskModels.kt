@@ -30,7 +30,26 @@ data class TaskRecord(
     val hasCompletionHistory: Boolean = false,
     val previousStatusTagId: String? = null,
     val materialsEnabled: Boolean = false,
+    /** Due reminder lead for this task: null follows the app setting, [DueReminder.OFF] turns it off. */
+    val dueReminderLeadMinutes: Int? = null,
 )
+
+/** A reminder the user set on a task. A blank [message] shows the task title instead. */
+data class TaskReminder(val id: String, val taskId: String, val atUtcMillis: Long, val message: String = "") {
+    companion object { const val MAX_MESSAGE_LENGTH = 200 }
+}
+
+object DueReminder {
+    /** Stored as a task's lead to turn its due reminder off regardless of the app setting. */
+    const val OFF = -1
+    /** The longest lead a task or the app setting may use: one week. */
+    const val MAX_LEAD_MINUTES = 7 * 24 * 60
+    /** The app's due reminder lead until the user changes it in settings. */
+    const val DEFAULT_APP_LEAD_MINUTES = 60
+    /** The leads offered in the editor and in settings, in minutes. */
+    val LEADS = listOf(0, 15, 60, 3 * 60, 24 * 60)
+    fun isValidLead(minutes: Int) = minutes in 0..MAX_LEAD_MINUTES
+}
 data class TagGroup(val id: String, val name: String, val selection: TagSelection)
 data class TaskTag(val id: String, val groupId: String, val name: String, val enabled: Boolean = true, val color: String? = null)
 data class TaskRoles(val statusGroupId: String, val completedTagId: String, val defaultTagId: String, val globalBoardId: String)
@@ -63,9 +82,11 @@ data class TaskSnapshot(
     val memberships: Set<BoardMembership> = emptySet(),
     val orders: Set<TaskOrder> = emptySet(),
     val references: Set<ObjectReference> = emptySet(),
+    val reminders: Map<String, TaskReminder> = emptyMap(),
 ) {
     fun isCompleted(taskId: String) = TaskTagAssignment(taskId, roles.completedTagId) in assignments
     fun tagsFor(taskId: String) = assignments.filter { it.taskId == taskId }.mapNotNull { tags[it.tagId] }
+    fun remindersFor(taskId: String) = reminders.values.filter { it.taskId == taskId }.sortedWith(compareBy({ it.atUtcMillis }, { it.id }))
 }
 
 /** Every date conversion uses a fresh device zone. Stored instants never change on a zone switch. */

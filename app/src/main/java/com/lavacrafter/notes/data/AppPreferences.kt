@@ -16,6 +16,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.canvasConfigFromPreference
 import com.lavacrafter.notes.model.toPreferenceValue
+import com.lavacrafter.notes.tasks.domain.DueReminder
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -195,6 +196,7 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
         val READING_KEEP_SCREEN_ON_ENABLED = booleanPreferencesKey("reading_keep_screen_on_enabled")
         val READING_SCREEN_ON_TIMEOUT_MINUTES = intPreferencesKey("reading_screen_on_timeout_minutes")
+        val TASK_DUE_REMINDER_LEAD_MINUTES = intPreferencesKey("task_due_reminder_lead_minutes")
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
@@ -298,6 +300,12 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
             .coerceIn(MIN_READING_SCREEN_ON_TIMEOUT_MINUTES, MAX_READING_SCREEN_ON_TIMEOUT_MINUTES)
     }
 
+    /** The due reminder lead of tasks that follow the setting, in minutes; [DueReminder.OFF] turns due reminders off. */
+    val taskDueReminderLeadMinutes: Flow<Int> = preferencesStore.data.map { preferences ->
+        preferences[TASK_DUE_REMINDER_LEAD_MINUTES]?.takeIf { it == DueReminder.OFF || DueReminder.isValidLead(it) }
+            ?: DueReminder.DEFAULT_APP_LEAD_MINUTES
+    }
+
     fun libraryContentMode(location: LibraryLocationKey): Flow<LibraryContentMode> = preferencesStore.data
         .map { preferences ->
             LibraryContentMode.fromStored(preferences[libraryViewModeKey(location)])
@@ -399,6 +407,11 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
                 MAX_READING_SCREEN_ON_TIMEOUT_MINUTES,
             )
         }
+    }
+
+    suspend fun setTaskDueReminderLeadMinutes(minutes: Int) {
+        require(minutes == DueReminder.OFF || DueReminder.isValidLead(minutes)) { "Invalid due reminder lead" }
+        preferencesStore.edit { preferences -> preferences[TASK_DUE_REMINDER_LEAD_MINUTES] = minutes }
     }
 
     suspend fun setUiShapeProfile(profile: UiShapeProfile) {

@@ -41,7 +41,8 @@ class AppViewModelFactory(
     private val onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) : ViewModelProvider.Factory {
     private fun editor(handle: SavedStateHandle) = TaskEditorViewModel(taskRepository, taskDraftStore, libraryRepository,
-        targetResolvers, handle, targetChoiceSources, targetPresentations, appPreferences.recentOpenedNoteIds)
+        targetResolvers, handle, targetChoiceSources, targetPresentations, appPreferences.recentOpenedNoteIds,
+        appPreferences.taskDueReminderLeadMinutes)
 
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =

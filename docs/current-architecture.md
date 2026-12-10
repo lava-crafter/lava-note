@@ -60,6 +60,40 @@ All canvas pane sessions use that same brush state. `WorkspaceRoute` binds loadi
 and persistence once, so opening or disposing a pane does not reload or save brush
 preferences. Leaving the workspace flushes the current shared settings.
 
+## Task reminders
+
+`tasks/reminders/TaskReminderEngine` shows task reminders as notifications. A task has a due
+reminder, at the app's lead (`AppPreferences.taskDueReminderLeadMinutes`, one hour by default,
+`-1` for off) unless the task sets its own, and any number of reminders the user set, each with
+an optional message. A task with only a date is reminded at 9:00 on its due date, or whole days
+before it for a lead of a day or more. Completed tasks and tasks in Trash have no reminders.
+`TaskReminderPlanner` derives every reminder from the task snapshot; nothing about a reminder
+having been shown is stored per reminder.
+
+The engine instead keeps the time it has shown reminders through, with any snoozed reminders,
+in the device-local `task_reminders` preferences. Each `sync()` shows the reminders after that
+time and up to now (at most a day old), moves the time to now, cancels notifications whose
+reminder is gone (the task was completed, deleted or moved, or the reminder removed) and sets one
+`AlarmManager` alarm for the next reminder. The alarm is exact when the user allows alarms and
+reminders (always below Android 12) and inexact otherwise; a late alarm still shows what it was
+set for. A reminder set for a time before the last sync is never shown, and a clock moved
+backwards moves the shown-through time back with it.
+
+`AppContainer.startTaskReminders()`, started with the container, syncs whenever tasks or the app
+lead change. `TaskReminderReceiver` (the alarm) and `TaskReminderSystemReceiver` (boot, app
+update, time and time zone changes, and a change of the exact alarm permission) sync too.
+Notifications are posted only while the app may show them; the settings screen shows when
+notifications or exact alarms are not allowed, and the task editor asks for the notification
+permission when the first reminder is set. Due reminders and set reminders have separate
+notification channels.
+
+Tapping a reminder opens the task board through the same path as the recent board shortcut
+(`TaskOpenRequest` from `MainActivity` to `AppNavHost`, which first flushes open editors), with
+the task's ID: `TasksViewModel.openRecentBoard` opens the task's editor on the recent board when
+the task is on it and on the global board otherwise, and says so when the task is gone or in
+Trash. The notification's Done button completes the task through `TaskRepository.complete`;
+its snooze button hides the reminder and shows it again ten minutes later.
+
 ## Workspace
 
 `WorkspaceController` is the tab, pane, split-layout, focus, and per-pane view

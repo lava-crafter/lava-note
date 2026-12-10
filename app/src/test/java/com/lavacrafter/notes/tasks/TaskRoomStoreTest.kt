@@ -9,7 +9,11 @@ import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.tasks.domain.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -61,5 +65,34 @@ class TaskRoomStoreTest {
         assertNotNull(failure)
         assertEquals(task, store.snapshot().tasks.getValue("task"))
         assertFalse(store.snapshot().groups.containsKey("duplicate-a"))
+    }
+
+    @Test fun remindersAndDueReminderLeadRoundTripThroughInsertUpdateAndDelete() = runBlocking {
+        val task = TaskRecord("task", "Title", 10, 11, dueAtUtcMillis = 42, dueReminderLeadMinutes = 15)
+        val off = TaskRecord("off", "Off", 10, 11, dueReminderLeadMinutes = DueReminder.OFF)
+        val a = TaskReminder("a", "task", 100, "First")
+        val b = TaskReminder("b", "task", 200)
+        store.transaction { it.copy(tasks = mapOf(task.id to task, off.id to off), reminders = mapOf("a" to a, "b" to b)) to Unit }
+        assertEquals(mapOf("a" to a, "b" to b), store.snapshot().reminders)
+        assertEquals(15, store.snapshot().tasks.getValue("task").dueReminderLeadMinutes)
+        assertEquals(DueReminder.OFF, store.snapshot().tasks.getValue("off").dueReminderLeadMinutes)
+
+        val moved = a.copy(atUtcMillis = 150, message = "Moved")
+        store.transaction { it.copy(tasks = it.tasks + ("task" to task.copy(dueReminderLeadMinutes = null)),
+            reminders = mapOf("a" to moved)) to Unit }
+        assertEquals(mapOf("a" to moved), store.snapshot().reminders)
+        assertNull(store.snapshot().tasks.getValue("task").dueReminderLeadMinutes)
+    }
+
+    @Test fun observeEmitsWhenOnlyRemindersChange() = runBlocking {
+        val task = TaskRecord("task", "Title", 10, 11)
+        store.transaction { it.copy(tasks = mapOf(task.id to task)) to Unit }
+        val subscribed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val changed = async(kotlinx.coroutines.Dispatchers.Default) {
+            store.observe().onEach { if (it.reminders.isEmpty()) subscribed.complete(Unit) }.first { it.reminders.isNotEmpty() }
+        }
+        subscribed.await()
+        store.transaction { it.copy(reminders = mapOf("r" to TaskReminder("r", "task", 1))) to Unit }
+        assertEquals(setOf("r"), withTimeout(10_000) { changed.await() }.reminders.keys)
     }
 }

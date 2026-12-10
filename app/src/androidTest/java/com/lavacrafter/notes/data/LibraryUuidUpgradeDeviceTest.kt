@@ -82,9 +82,9 @@ class LibraryUuidUpgradeDeviceTest {
             prefillTarget = legacyNote))
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
-            assertEquals(11, database.openHelper.readableDatabase.version)
+            assertEquals(12, database.openHelper.readableDatabase.version)
             val dao = database.noteDao()
             val notes = dao.getAllNotesSnapshot()
             val folders = dao.getAllFoldersSnapshot()

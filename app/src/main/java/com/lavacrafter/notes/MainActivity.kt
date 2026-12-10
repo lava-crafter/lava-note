@@ -19,10 +19,11 @@ import com.lavacrafter.notes.canvas.WorkspaceInputTrace
 import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import com.lavacrafter.notes.ui.adaptive.calculateLavaWindowClass
 import kotlinx.coroutines.channels.Channel
+import com.lavacrafter.notes.tasks.shortcuts.taskOpenRequestOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 
 open class MainActivity : AppCompatActivity() {
-    private val taskShortcutRequests = Channel<Unit>(Channel.UNLIMITED)
+    private val taskShortcutRequests = Channel<com.lavacrafter.notes.tasks.shortcuts.TaskOpenRequest>(Channel.UNLIMITED)
     private val taskShortcutRequestFlow = taskShortcutRequests.receiveAsFlow()
     private val externalPdfOpenRequests = Channel<ExternalPdfOpenRequest>(Channel.UNLIMITED)
     private val externalPdfOpenRequestFlow = externalPdfOpenRequests.receiveAsFlow()
@@ -61,7 +62,7 @@ open class MainActivity : AppCompatActivity() {
         val appContainer = (application as LavaNoteApplication).appContainer
         onAppContainerCreated(appContainer)
         (application as LavaNoteApplication).startRetentionCleanupOnce()
-        if (savedInstanceState == null && intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
+        if (savedInstanceState == null) intent.taskOpenRequestOrNull()?.let(taskShortcutRequests::trySend)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
 
@@ -84,7 +85,7 @@ open class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         enqueueExternalPdfOpenRequest(intent)
-        if (intent.action == com.lavacrafter.notes.tasks.shortcuts.OPEN_RECENT_TASK_BOARD) taskShortcutRequests.trySend(Unit)
+        intent.taskOpenRequestOrNull()?.let(taskShortcutRequests::trySend)
     }
 
     /** Profile may observe startup without replacing the normal HOME navigation/UI. */

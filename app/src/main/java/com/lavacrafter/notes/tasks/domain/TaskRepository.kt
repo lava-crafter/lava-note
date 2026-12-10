@@ -76,7 +76,8 @@ class TaskRepository(
                 input.copy(dueAtUtcMillis = time.input(LocalDate.parse(date), localTime), dueDateOnly = localTime == null)
             }
         } else input
-        val draft = normalizedDue.copy(title = title(input.title), descriptionFormat = TextFormat.MARKDOWN, dueDateInput = null, dueTimeInput = null)
+        val draft = normalizedDue.copy(title = title(input.title), descriptionFormat = TextFormat.MARKDOWN, dueDateInput = null, dueTimeInput = null,
+            reminders = EditorReminder.normalized(input.reminders))
         val id = session.taskId ?: session.creationId
         val existing = state.tasks[id]
         if (session.baseline == null && existing != null) {
@@ -103,7 +104,9 @@ class TaskRepository(
         val task = active(id)
         put(task.copy(title = desired.title, description = desired.description, descriptionFormat = TextFormat.MARKDOWN,
             materials = desired.materials, materialsFormat = desired.materialsFormat, materialsEnabled = desired.materialsEnabled,
-            dueAtUtcMillis = desired.dueAtUtcMillis, dueDateOnly = desired.dueDateOnly && desired.dueAtUtcMillis != null))
+            dueAtUtcMillis = desired.dueAtUtcMillis, dueDateOnly = desired.dueDateOnly && desired.dueAtUtcMillis != null,
+            dueReminderLeadMinutes = desired.dueReminderLeadMinutes))
+        replaceReminders(id, desired.reminders)
         val beforeTags = state.tagsFor(id).map { it.id }.toSet()
         // Add single-select tags before removal so completion retains the previous status correctly.
         (desired.tagIds - beforeTags).forEach { addTag(id, it) }
@@ -230,7 +233,18 @@ class TaskRepository(
             assignments = state.assignments.filterNot { it.taskId in taskIds }.toSet(),
             memberships = state.memberships.filterNot { it.taskId in taskIds }.toSet(),
             orders = state.orders.filterNot { it.taskId in taskIds }.toSet(),
-            references = state.references.filterNot { it.source.kind == ObjectKinds.TASK && it.source.id in taskIds }.toSet())
+            references = state.references.filterNot { it.source.kind == ObjectKinds.TASK && it.source.id in taskIds }.toSet(),
+            reminders = state.reminders.filterValues { it.taskId !in taskIds })
+    }
+
+    private fun Mutation.replaceReminders(taskId: String, reminders: List<EditorReminder>) {
+        val kept = state.reminders.filterValues { it.taskId != taskId }
+        val added = reminders.associate { it.id to TaskReminder(it.id, taskId, it.atUtcMillis, it.message) }
+        require(added.size == reminders.size && added.keys.none { it in kept }) { "Reminder IDs must be unique" }
+        if (kept + added != state.reminders) {
+            state = state.copy(reminders = kept + added)
+            touch(taskId)
+        }
     }
 
     suspend fun createGroup(name: String, selection: TagSelection): String = write {
@@ -523,6 +537,11 @@ class TaskRepository(
             require(state.orders.map { listOf(it.boardId, it.scope, it.columnKey, it.taskId) }.distinct().size == state.orders.size)
             require(state.references.all { it.source.kind == ObjectKinds.TASK && it.source.id in state.tasks })
             require(state.references.map { it.id }.distinct().size == state.references.size)
+            require(state.tasks.values.all { task -> task.dueReminderLeadMinutes.let { it == null || it == DueReminder.OFF || DueReminder.isValidLead(it) } }) {
+                "Invalid due reminder lead"
+            }
+            require(state.reminders.all { (id, reminder) -> id == reminder.id && id.isNotBlank() && reminder.taskId in state.tasks &&
+                reminder.message.length <= TaskReminder.MAX_MESSAGE_LENGTH }) { "Invalid task reminder" }
         }
     }
 }

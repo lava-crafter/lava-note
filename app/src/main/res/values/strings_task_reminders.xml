@@ -1,0 +1,58 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="task_reminder_due_title">Due reminder</string>
+    <string name="task_reminder_due_default">Follow settings</string>
+    <string name="task_reminder_due_default_value">Follow settings (%1$s)</string>
+    <string name="task_reminder_due_off">Off</string>
+    <string name="task_reminder_lead_at_due">At due time</string>
+    <plurals name="task_reminder_lead_minutes">
+        <item quantity="one">%1$d minute before</item>
+        <item quantity="other">%1$d minutes before</item>
+    </plurals>
+    <plurals name="task_reminder_lead_hours">
+        <item quantity="one">%1$d hour before</item>
+        <item quantity="other">%1$d hours before</item>
+    </plurals>
+    <plurals name="task_reminder_lead_days">
+        <item quantity="one">%1$d day before</item>
+        <item quantity="other">%1$d days before</item>
+    </plurals>
+    <string name="task_reminder_date_only_hint">A task with only a date is reminded at 9:00.</string>
+    <string name="task_reminders_title">Reminders</string>
+    <string name="task_reminders_add">Add reminder</string>
+    <string name="task_reminder_passed">Passed</string>
+    <string name="task_reminder_shows_title">Shows the task title</string>
+    <string name="task_reminder_dialog_add">New reminder</string>
+    <string name="task_reminder_dialog_edit">Edit reminder</string>
+    <string name="task_reminder_message_label">Message (optional)</string>
+    <string name="task_reminder_past_warning">This time has passed, so there will be no reminder.</string>
+    <plurals name="task_reminder_summary_next">
+        <item quantity="one">%1$d reminder · next %2$s</item>
+        <item quantity="other">%1$d reminders · next %2$s</item>
+    </plurals>
+    <plurals name="task_reminder_summary_passed">
+        <item quantity="one">%1$d reminder · passed</item>
+        <item quantity="other">%1$d reminders · all passed</item>
+    </plurals>
+    <string name="task_reminder_channel_due">Due reminders</string>
+    <string name="task_reminder_channel_due_description">Tasks that are coming due</string>
+    <string name="task_reminder_channel_manual">Task reminders</string>
+    <string name="task_reminder_channel_manual_description">Reminders you set on tasks</string>
+    <string name="task_reminder_notification_due">Due %1$s</string>
+    <string name="task_reminder_notification_reminder">Task reminder</string>
+    <string name="task_reminder_settings_title">Task reminders</string>
+    <string name="task_reminder_settings_due">Due reminders</string>
+    <string name="task_reminder_settings_due_description">Notify before a task is due. A task can choose its own time.</string>
+    <string name="task_reminder_settings_lead">Remind</string>
+    <string name="task_reminder_settings_notifications_off">Notifications are off</string>
+    <string name="task_reminder_settings_notifications_off_description">Reminders cannot be shown. Tap to allow notifications.</string>
+    <string name="task_reminder_settings_exact_off">Reminders may come a few minutes late</string>
+    <string name="task_reminder_settings_exact_off_description">Tap to allow alarms and reminders, so reminders come on time.</string>
+    <string name="task_reminder_action_complete">Done</string>
+    <plurals name="task_reminder_action_snooze">
+        <item quantity="one">In %1$d minute</item>
+        <item quantity="other">In %1$d minutes</item>
+    </plurals>
+    <string name="task_reminder_task_missing">This task is no longer available.</string>
+</resources>

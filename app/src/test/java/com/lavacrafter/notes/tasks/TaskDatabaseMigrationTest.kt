@@ -18,7 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Host counterpart of the instrumented fixture: validates the actual Room 8->9 schema offline. */
+/** Host counterpart of the instrumented fixture: validates the actual Room upgrades offline. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TaskDatabaseMigrationTest {
@@ -65,16 +65,49 @@ class TaskDatabaseMigrationTest {
     }
 
     @Test fun missingMigrationRejectsDatabaseWithoutErasingData() {
-        fixture(11)
+        fixture(12)
         val failure = runCatching { AppDatabase.getDatabase(context).openHelper.writableDatabase }.exceptionOrNull()
         assertNotNull(failure)
         AppDatabase.closeAndClearForTesting()
         SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            assertEquals(11, db.version)
+            assertEquals(12, db.version)
             db.rawQuery("SELECT title FROM notes WHERE id=1", null).use {
                 assertTrue(it.moveToFirst()); assertEquals("Active", it.getString(0))
             }
         }
+    }
+
+    @Test fun versionElevenUpgradeKeepsTasksFollowingTheSettingWithoutReminders() = runBlocking {
+        fixture(8)
+        // Bring the fixture to version 11 with the real migrations, outside Room, then add a task.
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                }).build())
+        helper.writableDatabase.let { db ->
+            listOf(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).forEach { it.migrate(db) }
+            db.execSQL("INSERT INTO tasks (id, title, createdAtUtcMillis, updatedAtUtcMillis, description, descriptionFormat, " +
+                "materials, materialsFormat, dueAtUtcMillis, dueDateOnly, deletedAtUtcMillis, hasCompletionHistory, " +
+                "previousStatusTagId, materialsEnabled) VALUES ('t', 'Due', 1, 2, '', 'MARKDOWN', '', 'PLAIN', 500, 0, NULL, 0, NULL, 0)")
+            db.execSQL("INSERT INTO task_board_memberships (boardId, taskId) VALUES ('global', 't')")
+            db.version = 11
+        }
+        helper.close()
+
+        val db = AppDatabase.getDatabase(context)
+        val store = RoomTaskStore(db)
+        val task = store.snapshot().tasks.getValue("t") // Forces the upgrade and Room schema validation.
+        assertEquals(500L, task.dueAtUtcMillis)
+        assertNull(task.dueReminderLeadMinutes)
+        assertTrue(store.snapshot().reminders.isEmpty())
+        store.transaction { it.copy(tasks = it.tasks + ("t" to task.copy(dueReminderLeadMinutes = 60)),
+            reminders = mapOf("r" to TaskReminder("r", "t", 400, "Soon"))) to Unit }
+        AppDatabase.closeAndClearForTesting()
+        val reopened = RoomTaskStore(AppDatabase.getDatabase(context)).snapshot()
+        assertEquals(60, reopened.tasks.getValue("t").dueReminderLeadMinutes)
+        assertEquals(mapOf("r" to TaskReminder("r", "t", 400, "Soon")), reopened.reminders)
     }
 
     @Test fun migrationFailureRollsBackEarlierDdlAndKeepsVersionEightLibrary() {

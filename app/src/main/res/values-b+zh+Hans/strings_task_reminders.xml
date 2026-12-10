@@ -1,0 +1,52 @@
+<!-- SPDX-FileCopyrightText: 2026 The Lava Note Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="task_reminder_due_title">到期提醒</string>
+    <string name="task_reminder_due_default">跟随设置</string>
+    <string name="task_reminder_due_default_value">跟随设置（%1$s）</string>
+    <string name="task_reminder_due_off">关闭</string>
+    <string name="task_reminder_lead_at_due">到期时</string>
+    <plurals name="task_reminder_lead_minutes">
+        <item quantity="other">提前 %1$d 分钟</item>
+    </plurals>
+    <plurals name="task_reminder_lead_hours">
+        <item quantity="other">提前 %1$d 小时</item>
+    </plurals>
+    <plurals name="task_reminder_lead_days">
+        <item quantity="other">提前 %1$d 天</item>
+    </plurals>
+    <string name="task_reminder_date_only_hint">只有日期的任务在 9:00 提醒。</string>
+    <string name="task_reminders_title">提醒</string>
+    <string name="task_reminders_add">添加提醒</string>
+    <string name="task_reminder_passed">已过</string>
+    <string name="task_reminder_shows_title">显示任务标题</string>
+    <string name="task_reminder_dialog_add">新提醒</string>
+    <string name="task_reminder_dialog_edit">编辑提醒</string>
+    <string name="task_reminder_message_label">提醒文案（可选）</string>
+    <string name="task_reminder_past_warning">这个时间已经过了，不会提醒。</string>
+    <plurals name="task_reminder_summary_next">
+        <item quantity="other">%1$d 个提醒 · 下一次 %2$s</item>
+    </plurals>
+    <plurals name="task_reminder_summary_passed">
+        <item quantity="other">%1$d 个提醒 · 都已过</item>
+    </plurals>
+    <string name="task_reminder_channel_due">到期提醒</string>
+    <string name="task_reminder_channel_due_description">快到期的任务</string>
+    <string name="task_reminder_channel_manual">任务提醒</string>
+    <string name="task_reminder_channel_manual_description">你给任务设的提醒</string>
+    <string name="task_reminder_notification_due">截止 %1$s</string>
+    <string name="task_reminder_notification_reminder">任务提醒</string>
+    <string name="task_reminder_settings_title">任务提醒</string>
+    <string name="task_reminder_settings_due">到期提醒</string>
+    <string name="task_reminder_settings_due_description">任务到期前发通知。单个任务可以另设提醒时间。</string>
+    <string name="task_reminder_settings_lead">提醒时间</string>
+    <string name="task_reminder_settings_notifications_off">通知已关闭</string>
+    <string name="task_reminder_settings_notifications_off_description">提醒无法显示。点按以允许通知。</string>
+    <string name="task_reminder_settings_exact_off">提醒可能晚几分钟</string>
+    <string name="task_reminder_settings_exact_off_description">点按以允许“闹钟和提醒”，提醒会准时到达。</string>
+    <string name="task_reminder_action_complete">完成</string>
+    <plurals name="task_reminder_action_snooze">
+        <item quantity="other">%1$d 分钟后</item>
+    </plurals>
+    <string name="task_reminder_task_missing">这个任务已不存在。</string>
+</resources>

@@ -20,6 +20,7 @@ internal interface TaskDao {
     @Query("SELECT * FROM task_board_memberships") suspend fun memberships(): List<TaskBoardMembershipEntity>
     @Query("SELECT * FROM task_orders") suspend fun orders(): List<TaskOrderEntity>
     @Query("SELECT * FROM task_references") suspend fun references(): List<TaskReferenceEntity>
+    @Query("SELECT * FROM task_reminders") suspend fun reminders(): List<TaskReminderEntity>
     @Query("SELECT * FROM task_roles WHERE singletonId = 1") suspend fun roles(): TaskRoleEntity?
 
     @Query("UPDATE tasks SET updatedAtUtcMillis = :now WHERE id IN (SELECT sourceId FROM task_references WHERE sourceKind = :sourceKind AND targetKind = :targetKind AND targetId = :targetId AND invalidated = 0)")
@@ -38,6 +39,7 @@ internal interface TaskDao {
     @Insert suspend fun putMemberships(rows: List<TaskBoardMembershipEntity>)
     @Insert suspend fun putOrders(rows: List<TaskOrderEntity>)
     @Insert suspend fun putReferences(rows: List<TaskReferenceEntity>)
+    @Insert suspend fun putReminders(rows: List<TaskReminderEntity>)
     @Update suspend fun putRoles(row: TaskRoleEntity)
     @Update suspend fun updateTasks(rows: List<TaskEntity>)
     @Update suspend fun updateGroups(rows: List<TaskTagGroupEntity>)
@@ -49,6 +51,7 @@ internal interface TaskDao {
     @Update suspend fun updateMemberships(rows: List<TaskBoardMembershipEntity>)
     @Update suspend fun updateOrders(rows: List<TaskOrderEntity>)
     @Update suspend fun updateReferences(rows: List<TaskReferenceEntity>)
+    @Update suspend fun updateReminders(rows: List<TaskReminderEntity>)
 
     @Query("DELETE FROM tasks WHERE id = :id") suspend fun deleteTask(id: String)
     @Query("DELETE FROM task_tag_groups WHERE id = :id") suspend fun deleteGroup(id: String)
@@ -60,4 +63,5 @@ internal interface TaskDao {
     @Query("DELETE FROM task_board_memberships WHERE boardId = :board AND taskId = :task") suspend fun deleteMembership(board: String, task: String)
     @Query("DELETE FROM task_orders WHERE boardId = :board AND scope = :scope AND columnKey = :column AND taskId = :task") suspend fun deleteOrder(board: String, scope: String, column: String, task: String)
     @Query("DELETE FROM task_references WHERE id = :id") suspend fun deleteReference(id: String)
+    @Query("DELETE FROM task_reminders WHERE id = :id") suspend fun deleteReminder(id: String)
 }

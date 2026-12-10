@@ -16,7 +16,7 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
     override suspend fun snapshot(): TaskSnapshot = database.withTransaction { readSnapshot() }
     override fun observe() = database.invalidationTracker.createFlow(
         "tasks", "task_tag_groups", "task_tags", "task_boards", "task_roles", "task_board_configurations",
-        "task_tag_columns", "task_tag_assignments", "task_board_memberships", "task_orders", "task_references",
+        "task_tag_columns", "task_tag_assignments", "task_board_memberships", "task_orders", "task_references", "task_reminders",
         emitInitialState = true,
     ).map { snapshot() }.distinctUntilChanged()
 
@@ -32,7 +32,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
         val role = requireNotNull(dao.roles()) { "Task bootstrap is missing; refusing to silently recreate user configuration" }
         val tasks = dao.tasks().associate { it.id to TaskRecord(it.id, it.title, it.createdAtUtcMillis, it.updatedAtUtcMillis,
             it.description, TextFormat.MARKDOWN, it.materials, TextFormat.valueOf(it.materialsFormat),
-            it.dueAtUtcMillis, it.dueDateOnly, it.deletedAtUtcMillis, it.hasCompletionHistory, it.previousStatusTagId, it.materialsEnabled) }
+            it.dueAtUtcMillis, it.dueDateOnly, it.deletedAtUtcMillis, it.hasCompletionHistory, it.previousStatusTagId, it.materialsEnabled,
+            it.dueReminderLeadMinutes) }
         return TaskSnapshot(
             roles = TaskRoles(role.statusGroupId, role.completedTagId, role.defaultTagId, role.globalBoardId), tasks = tasks,
             groups = dao.groups().associate { it.id to TagGroup(it.id, it.name, TagSelection.valueOf(it.selection)) },
@@ -45,6 +46,7 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             orders = dao.orders().map { TaskOrder(it.boardId, it.scope, it.columnKey, it.taskId, it.position) }.toSet(),
             references = dao.references().map { ObjectReference(it.id, ObjectIdentity(it.sourceKind, it.sourceId),
                 ObjectIdentity(it.targetKind, it.targetId), it.role, it.invalidated) }.toSet(),
+            reminders = dao.reminders().associate { it.id to TaskReminder(it.id, it.taskId, it.atUtcMillis, it.message) },
         )
     }
 
@@ -54,7 +56,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             defaultTagId = role.defaultTagId, globalBoardId = role.globalBoardId))
         sync(old.tasks.values, value.tasks.values, { it.id }, dao::putTasks, dao::updateTasks, { dao.deleteTask(it.id) }) { r -> TaskEntity(r.id, r.title,
             r.createdAtUtcMillis, r.updatedAtUtcMillis, r.description, TextFormat.MARKDOWN.name, r.materials,
-            r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId, r.materialsEnabled) }
+            r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId, r.materialsEnabled,
+            r.dueReminderLeadMinutes) }
         sync(old.groups.values, value.groups.values, { it.id }, dao::putGroups, dao::updateGroups, { dao.deleteGroup(it.id) }) { g ->
             TaskTagGroupEntity(g.id, g.name, normalize(g.name), g.selection.name) }
         sync(old.tags.values, value.tags.values, { it.id }, dao::putTags, dao::updateTags, { dao.deleteTag(it.id) }) { t ->
@@ -73,6 +76,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             { dao.deleteOrder(it.boardId, it.scope, it.columnKey, it.taskId) }) { TaskOrderEntity(it.boardId, it.scope, it.columnKey, it.taskId, it.position) }
         sync(old.references, value.references, { it.id }, dao::putReferences, dao::updateReferences, { dao.deleteReference(it.id) }) { r ->
             TaskReferenceEntity(r.id, r.source.kind, r.source.id, r.target.kind, r.target.id, r.role, r.invalidated) }
+        sync(old.reminders.values, value.reminders.values, { it.id }, dao::putReminders, dao::updateReminders, { dao.deleteReminder(it.id) }) { r ->
+            TaskReminderEntity(r.id, r.taskId, r.atUtcMillis, r.message) }
     }
 
     private suspend fun <D, E, K> sync(old: Collection<D>, fresh: Collection<D>, key: (D) -> K,

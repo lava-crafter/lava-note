@@ -12,7 +12,11 @@ import androidx.room.PrimaryKey
 data class TaskEntity(@PrimaryKey val id: String, val title: String, val createdAtUtcMillis: Long, val updatedAtUtcMillis: Long,
     val description: String, val descriptionFormat: String, val materials: String, val materialsFormat: String,
     val dueAtUtcMillis: Long?, val dueDateOnly: Boolean, val deletedAtUtcMillis: Long?, val hasCompletionHistory: Boolean,
-    val previousStatusTagId: String?, @ColumnInfo(defaultValue = "0") val materialsEnabled: Boolean = false)
+    val previousStatusTagId: String?, @ColumnInfo(defaultValue = "0") val materialsEnabled: Boolean = false,
+    val dueReminderLeadMinutes: Int? = null)
+
+@Entity(tableName = "task_reminders", indices = [Index(value = ["taskId"]), Index(value = ["atUtcMillis"])])
+data class TaskReminderEntity(@PrimaryKey val id: String, val taskId: String, val atUtcMillis: Long, val message: String)
 
 @Entity(tableName = "task_tag_groups", indices = [Index(value = ["normalizedName"], unique = true)])
 data class TaskTagGroupEntity(@PrimaryKey val id: String, val name: String, val normalizedName: String, val selection: String)

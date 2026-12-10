@@ -59,6 +59,8 @@ fun TaskEditorScreen(
     onBeginEdit: () -> Unit = {},
     onFinishEdit: () -> Unit = {},
     onAction: (TaskDetailAction) -> Unit = {},
+    /** The app's due reminder lead ([DueReminder.OFF] when off), shown on the "follow settings" choice; null when unknown. */
+    appDueReminderLeadMinutes: Int? = null,
 ) {
     var showReloadConfirm by remember { mutableStateOf(false) }
     val session = state.session
@@ -121,6 +123,8 @@ fun TaskEditorScreen(
                 }
                 if (value.materialsEnabled) OutlinedTextField(value.materials, { text -> onEdit { it.copy(materials = text, materialsFormat = TextFormat.MARKDOWN) } }, label = { Text(stringResource(com.lavacrafter.notes.R.string.task_editor_materials_text)) }, enabled = enabled, minLines = 3, modifier = Modifier.fillMaxWidth().testTag("task-editor-materials"))
                 TaskDateTimeInput(value, time, enabled, onEdit)
+                if (value.hasDue()) TaskDueReminderInput(value, enabled, appDueReminderLeadMinutes, onEdit)
+                TaskRemindersInput(value, time, enabled, onEdit)
                 state.snapshot?.let { snapshot -> snapshot.groups.values.forEach { group ->
                     Text(group.name, style = MaterialTheme.typography.titleSmall)
                     val groupTags = snapshot.tags.values.filter { it.groupId == group.id }
@@ -148,6 +152,7 @@ fun TaskEditorScreen(
                         value.dueAtUtcMillis?.let { due ->
                             Text(stringResource(R.string.task_detail_due, if (value.dueDateOnly) time.dateOf(due).toString() else Instant.ofEpochMilli(due).atZone(time.zone()).toLocalDateTime().toString().replace('T', ' ')), style = MaterialTheme.typography.bodyMedium)
                         }
+                        TaskReminderSummary(value.reminders, time, Modifier.testTag("task-detail-reminders"))
                         state.snapshot?.tags?.values?.filter { it.id in value.tagIds }?.let { tags ->
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 tags.forEach { com.lavacrafter.notes.tasks.ui.TaskTagChip(it) }

@@ -29,6 +29,7 @@ class TaskEditorViewModel(
     choiceSources: List<TargetChoiceSource>,
     val presentations: TargetPresentations,
     recentOpenedNoteIds: Flow<List<Long>> = flowOf(emptyList()),
+    appDueReminderLeadMinutes: Flow<Int> = flowOf(DueReminder.DEFAULT_APP_LEAD_MINUTES),
 ) : ViewModel() {
     val time = repository.time
     val linkPolicy = repository.linkPolicy
@@ -39,6 +40,9 @@ class TaskEditorViewModel(
     val folders: StateFlow<List<FolderEntity>> = library.folders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val notes = library.allNotes.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val recentNoteIds = recentOpenedNoteIds.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** The app's due reminder lead, for the editor's "follow settings" choice; null until known. */
+    val appDueReminderLead: StateFlow<Int?> = appDueReminderLeadMinutes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val choices = targetChoices(choiceSources).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private var sessionId = handle.get<String>("editor.sessionId") ?: UUID.randomUUID().toString().also { handle["editor.sessionId"] = it }
     private val initialCreationId = handle.get<String>("editor.creationId") ?: UUID.randomUUID().toString().also { handle["editor.creationId"] = it }
@@ -281,7 +285,9 @@ class TaskEditorViewModel(
         flushDraft()
         commits.withLock { commitLatest() }
     }
-    private fun valid(value: TaskEditValues): Boolean = value.title.isNotBlank() && runCatching {
+    private fun valid(value: TaskEditValues): Boolean = value.title.isNotBlank() &&
+        value.reminders.all { it.message.trim().length <= TaskReminder.MAX_MESSAGE_LENGTH } &&
+        value.dueReminderLeadMinutes.let { it == null || it == DueReminder.OFF || DueReminder.isValidLead(it) } && runCatching {
         if (value.dueDateInput != null || value.dueTimeInput != null) {
             val date = value.dueDateInput.orEmpty().trim()
             val clock = value.dueTimeInput.orEmpty().trim()

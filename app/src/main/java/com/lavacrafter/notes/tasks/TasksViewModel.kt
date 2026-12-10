@@ -65,12 +65,21 @@ class TasksViewModel(
     }
     private fun rememberSession() { handle["task.browser.session"] = json.encodeToString(session) }
     private fun editSession(block: (TaskBrowserSession) -> TaskBrowserSession) { session = block(session); rememberSession(); render() }
-    suspend fun openRecentBoard(request: Long) {
-        if (request == handle.get<Long>("task.shortcut.handled")) return
+    /**
+     * Opens the recent board, clearing filters. With [taskId], also opens that task, on the recent board
+     * when the task is on it and otherwise on the global board, which holds every task. Returns false
+     * when the task no longer exists or is in Trash; the board is opened anyway.
+     */
+    suspend fun openRecentBoard(request: Long, taskId: String? = null): Boolean {
+        if (request == handle.get<Long>("task.shortcut.handled")) return true
         val data = repository.snapshot()
         val latestPreferences = preferences.values.first()
-        val board = com.lavacrafter.notes.tasks.shortcuts.recentTaskBoard(data, latestPreferences)
-        session = TaskBrowserSession(boardId = board.id)
+        val recent = com.lavacrafter.notes.tasks.shortcuts.recentTaskBoard(data, latestPreferences)
+        val task = taskId?.let { data.tasks[it] }?.takeIf { it.deletedAtUtcMillis == null }
+        val board = if (task == null || BoardMembership(recent.id, task.id) in data.memberships) recent
+            else data.boards.getValue(data.roles.globalBoardId)
+        session = TaskBrowserSession(boardId = board.id,
+            editor = task?.let { TaskEditorRequest(UUID.randomUUID().toString(), it.id, board.id) })
         snapshot = data
         preference = latestPreferences.copy(selectedBoardId = board.id,
             boards = latestPreferences.boards + (board.id to TaskViewPreference()))
@@ -79,6 +88,7 @@ class TasksViewModel(
         preferences.selectBoard(board.id)
         handle["task.shortcut.handled"] = request
         render()
+        return taskId == null || task != null
     }
     fun selectBoard(id: String) { editSession { it.copy(boardId = id) }; run { preferences.selectBoard(id) } }
     fun markBoardVisited() {

@@ -14,7 +14,15 @@ Room stores note/folder/workspace metadata and the task domain (records, tags, r
 boards, classification configuration, memberships, manual orders and references).
 Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
-The Room database is version **11**. Migration 10→11 gives every note and folder a
+The Room database is version **12**. Migration 11→12 adds task reminders: the nullable
+`tasks.dueReminderLeadMinutes` (NULL follows the app's due reminder setting, `-1` turns the
+task's due reminder off, any other value is the lead in minutes, at most one week) and the
+`task_reminders` table (`id`, `taskId`, `atUtcMillis`, `message`; indexed by task and time),
+one row per reminder the user set on a task. A blank message shows the task title. Existing
+tasks keep following the app setting and have no reminders. Permanently deleting a task
+deletes its reminders. A version 11 app cannot open a version 12 database.
+
+Migration 10→11 gives every note and folder a
 `uuid` (lower-case, hyphenated random UUID; `TEXT NOT NULL`, unique index), generated
 row by row. It is the identity that is the same on every device and in every backup;
 the Room `id` stays the local key, and note directories keep the name `notes/<id>/`.
@@ -52,6 +60,13 @@ Export always includes the task's explicit state, including `false`. When an old
 archive omits the field, import infers it from nonempty materials text or material
 references. Explicit `false` is preserved through import, identity remapping and
 re-export.
+
+Task archive version 1 also appends field **15**, `dueReminderLeadMinutes`, to each
+archived task and field **16**, the list of reminders (`id`, `taskId`, `atUtcMillis`,
+`message`), to the task library. Archives without them import as tasks that follow the
+app setting and have no reminders. Import gives each reminder a new ID and maps it to its
+task's new ID, like every other task object. Which reminders have already been shown,
+and snoozed reminders, are kept per device and are not backed up.
 
 Manifest version 4 adds the optional `uuid` to archived folders (field **8**) and notes
 (field **11**). Import keeps an archived UUID unless this device already has it, or has an

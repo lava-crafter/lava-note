@@ -38,6 +38,19 @@ fun TaskEditorRoute(
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val recentNoteIds by viewModel.recentNoteIds.collectAsState()
+    val appDueReminderLead by viewModel.appDueReminderLead.collectAsState()
+    // The first reminder set in this editor asks for the notification permission, if it is missing.
+    val requestNotifications = com.lavacrafter.notes.tasks.reminders.rememberNotificationPermissionRequest()
+    var askedForNotifications by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val edit: ((TaskEditValues) -> TaskEditValues) -> Unit = { transform ->
+        val before = viewModel.state.value.session?.value
+        viewModel.edit(transform)
+        val after = viewModel.state.value.session?.value
+        if (!askedForNotifications && before != null && after != null && setsReminder(before, after)) {
+            askedForNotifications = true
+            requestNotifications()
+        }
+    }
     val context = LocalContext.current
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnSaved by rememberUpdatedState(onSaved)
@@ -88,14 +101,20 @@ fun TaskEditorRoute(
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
         val max = when (windowClass.width) { LavaWindowWidthClass.COMPACT -> maxWidth; LavaWindowWidthClass.MEDIUM -> 760.dp; LavaWindowWidthClass.EXPANDED -> 920.dp }
         TaskEditorScreen(state, choices, folders, viewModel.presentations, viewModel.time,
-            onEdit = viewModel::edit, onRequestLeave = viewModel::requestLeave,
+            onEdit = edit, onRequestLeave = viewModel::requestLeave,
             onReloadLatest = viewModel::reloadLatest, onDismissError = viewModel::dismissError,
             onAddTarget = { identity, role, replacing -> viewModel.addTarget(identity, role, replacing) },
             onRemoveLink = viewModel::removeLink,
             onCreateLinkedNote = viewModel::createLinkedNote,
             linkPolicy = viewModel.linkPolicy,
             onBeginEdit = viewModel::beginEditing, onFinishEdit = viewModel::finishEditing, onAction = viewModel::performTaskAction,
-            notes = notes, recentNoteIds = recentNoteIds,
+            notes = notes, recentNoteIds = recentNoteIds, appDueReminderLeadMinutes = appDueReminderLead,
             modifier = Modifier.widthIn(max = max).fillMaxWidth())
     }
 }
+
+/** Whether an edit adds a reminder or turns the task's due reminder on, so notifications are wanted. */
+internal fun setsReminder(before: TaskEditValues, after: TaskEditValues): Boolean =
+    after.reminders.any { reminder -> before.reminders.none { it.id == reminder.id } } ||
+        (after.dueReminderLeadMinutes != before.dueReminderLeadMinutes &&
+            after.dueReminderLeadMinutes != com.lavacrafter.notes.tasks.domain.DueReminder.OFF)

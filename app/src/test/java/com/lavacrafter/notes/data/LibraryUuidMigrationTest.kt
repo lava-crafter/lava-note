@@ -67,7 +67,7 @@ class LibraryUuidMigrationTest {
             reference("not-a-number", "note.v1", "three")
         }
         database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11)
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
             .allowMainThreadQueries().build()
     }
 
@@ -77,7 +77,7 @@ class LibraryUuidMigrationTest {
     }
 
     @Test fun everyNoteAndFolderGetsItsOwnUuid() = runBlocking {
-        assertEquals(11, database.openHelper.readableDatabase.version)
+        assertEquals(12, database.openHelper.readableDatabase.version)
         val dao = database.noteDao()
         val uuids = dao.getAllNotesSnapshot().map { it.uuid } + dao.getAllFoldersSnapshot().map { it.uuid }
         assertEquals(6, uuids.size)

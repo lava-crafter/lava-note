@@ -44,6 +44,7 @@ data class ArchivedTask(
     @ProtoNumber(12) val hasCompletionHistory: Boolean = false,
     @ProtoNumber(13) val previousStatusTagId: String? = null,
     @ProtoNumber(14) val materialsEnabled: Boolean? = null,
+    @ProtoNumber(15) val dueReminderLeadMinutes: Int? = null,
 )
 
 @Serializable
@@ -108,6 +109,14 @@ data class ArchivedOrder(
 )
 
 @Serializable
+data class ArchivedReminder(
+    @ProtoNumber(1) val id: String,
+    @ProtoNumber(2) val taskId: String,
+    @ProtoNumber(3) val atUtcMillis: Long,
+    @ProtoNumber(4) val message: String = "",
+)
+
+@Serializable
 data class ArchivedTaskLibrary(
     @ProtoNumber(1) val version: Int = 1,
     @ProtoNumber(2) val statusGroupId: String,
@@ -124,6 +133,7 @@ data class ArchivedTaskLibrary(
     @ProtoNumber(13) val memberships: List<ArchivedMembership> = emptyList(),
     @ProtoNumber(14) val orders: List<ArchivedOrder> = emptyList(),
     @ProtoNumber(15) val references: List<ArchivedObjectReference> = emptyList(),
+    @ProtoNumber(16) val reminders: List<ArchivedReminder> = emptyList(),
 )
 
 /**
@@ -148,6 +158,7 @@ internal fun TaskSnapshot.toArchive(
             task.description, TextFormat.MARKDOWN.name, task.materials, task.materialsFormat.name,
             task.dueAtUtcMillis, task.dueDateOnly, task.deletedAtUtcMillis,
             task.hasCompletionHistory, task.previousStatusTagId, task.materialsEnabled,
+            task.dueReminderLeadMinutes,
         )
     },
     groups = groups.values.map { ArchivedGroup(it.id, it.name, it.selection.name) },
@@ -168,6 +179,7 @@ internal fun TaskSnapshot.toArchive(
             reference.invalidated,
         )
     },
+    reminders = reminders.values.map { ArchivedReminder(it.id, it.taskId, it.atUtcMillis, it.message) },
 )
 
 internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
@@ -193,6 +205,7 @@ internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
             task.materialsEnabled ?: (task.materials.isNotEmpty() || references.any {
                 it.source.kind == ObjectKinds.TASK && it.source.id == task.id && it.role == TaskLinkRoles.MATERIAL
             }),
+            task.dueReminderLeadMinutes,
         )
     }
     val groupMap = byId(groups, { it.id }, "group").mapValues { (_, group) ->
@@ -250,6 +263,9 @@ internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
         orders = unique(orders, { listOf(it.boardId, it.scope, it.columnKey, it.taskId) }, "order")
             .map { TaskOrder(it.boardId, it.scope, it.columnKey, it.taskId, it.position) }.toSet(),
         references = unique(refs, { it.id }, "reference ID"),
+        reminders = byId(reminders, { it.id }, "reminder").mapValues { (_, reminder) ->
+            TaskReminder(reminder.id, reminder.taskId, reminder.atUtcMillis, reminder.message)
+        },
     )
     TaskRepository.validate(state)
     require((state.tasks.values.mapNotNull { it.previousStatusTagId }).all { id ->

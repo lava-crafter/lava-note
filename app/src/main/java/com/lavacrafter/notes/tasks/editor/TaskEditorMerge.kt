@@ -32,6 +32,10 @@ object TaskEditorMerge {
             field("materials", base.materials, draft.materials, current.materials),
             field("materialsFormat", base.materialsFormat, draft.materialsFormat, current.materialsFormat),
             due.first, due.second, tags, links,
-            materialsEnabled = field("materialsEnabled", base.materialsEnabled, draft.materialsEnabled, current.materialsEnabled)), conflicts)
+            materialsEnabled = field("materialsEnabled", base.materialsEnabled, draft.materialsEnabled, current.materialsEnabled),
+            dueReminderLeadMinutes = field("dueReminder", base.dueReminderLeadMinutes, draft.dueReminderLeadMinutes, current.dueReminderLeadMinutes),
+            // Reminders merge as one field; order carries no meaning.
+            reminders = EditorReminder.normalized(field("reminders", EditorReminder.normalized(base.reminders),
+                EditorReminder.normalized(draft.reminders), EditorReminder.normalized(current.reminders)))), conflicts)
     }
 }

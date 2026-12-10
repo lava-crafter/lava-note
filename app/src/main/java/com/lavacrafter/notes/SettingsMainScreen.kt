@@ -322,7 +322,11 @@ private fun SettingsCategorySection(
 ) {
     when (category) {
         SettingsCategory.INPUT -> InputSettingsSection(uiState, viewModel)
-        SettingsCategory.DISPLAY -> { DisplaySettingsSection(uiState, viewModel); com.lavacrafter.notes.tasks.shortcuts.TaskShortcutSettings() }
+        SettingsCategory.DISPLAY -> {
+            DisplaySettingsSection(uiState, viewModel)
+            com.lavacrafter.notes.tasks.shortcuts.TaskShortcutSettings()
+            com.lavacrafter.notes.tasks.reminders.TaskReminderSettings(uiState.taskDueReminderLeadMinutes, viewModel::setTaskDueReminderLeadMinutes)
+        }
         SettingsCategory.CANVAS -> CanvasSettingsSection(uiState, viewModel)
         SettingsCategory.TOOLBAR -> ToolbarSettingsSection(uiState, viewModel, onNavigateToToolbarCustomization)
         SettingsCategory.BACKUP -> BackupSettingsGroup(

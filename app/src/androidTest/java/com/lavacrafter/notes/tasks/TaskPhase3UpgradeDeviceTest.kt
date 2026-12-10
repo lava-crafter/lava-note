@@ -75,12 +75,12 @@ class TaskPhase3UpgradeDeviceTest {
             assertEquals("Fixture must have been created by version 9", 9, it.version)
         }
         fun open() = Room.databaseBuilder(context, AppDatabase::class.java, NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         val db = open()
         try {
             val store = RoomTaskStore(db)
             val before = store.snapshot()
-            assertEquals(11, db.openHelper.readableDatabase.version)
+            assertEquals(12, db.openHelper.readableDatabase.version)
             assertEquals(setOf("body", "link", "invalid", "trash", "whitespace"), before.tasks.values.filter { it.materialsEnabled }.map { it.id }.toSet())
             assertEquals(RAW, before.tasks.getValue("empty").description)
             assertTrue(before.tasks.values.all { it.descriptionFormat == TextFormat.MARKDOWN })
@@ -114,9 +114,9 @@ class TaskPhase3UpgradeDeviceTest {
     }
 
     @Test fun verifyUpgradedDatabaseInNewProcess() = runBlocking {
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
-            assertEquals(11, db.openHelper.readableDatabase.version)
+            assertEquals(12, db.openHelper.readableDatabase.version)
             assertHiddenDataSurvives(RoomTaskStore(db).snapshot())
         } finally { db.close() }
         val draft = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(java.io.File(context.noBackupFilesDir, "ui-phase3-drafts")).load("visibility")!!
@@ -126,7 +126,7 @@ class TaskPhase3UpgradeDeviceTest {
     }
 
     @Test fun upgradedLibraryBackupRoundTripPreservesExplicitHiddenMaterials() = runBlocking {
-        val source = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+        val source = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         val target = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) { TaskSchema.initialize(db) }

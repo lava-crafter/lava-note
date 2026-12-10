@@ -27,9 +27,13 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
-    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0) {
+    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0, shortcutTaskId: String? = null) {
     val state by viewModel.state.collectAsState()
-    LaunchedEffect(shortcutRequest) { if (shortcutRequest > 0) viewModel.openRecentBoard(shortcutRequest) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(shortcutRequest) {
+        if (shortcutRequest > 0 && !viewModel.openRecentBoard(shortcutRequest, shortcutTaskId)) android.widget.Toast.makeText(
+            context, com.lavacrafter.notes.R.string.task_reminder_task_missing, android.widget.Toast.LENGTH_LONG).show()
+    }
     var manage by remember { mutableStateOf(false) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
     val request = state.session.editor

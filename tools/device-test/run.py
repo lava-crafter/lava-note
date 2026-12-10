@@ -188,6 +188,8 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
     # Its two halves must run in separate processes: the storage-smoke suite does that.
     "com.lavacrafter.notes.automation.StorageSmokeRestartTest",
+    # The same, through the task-reminders-cold suite.
+    "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -1977,6 +1979,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         args += ["-e", "class", "com.lavacrafter.notes.tasks.TaskNavigationDeviceTest",
                  "-e", "taskWindow", "compact", "-e", "taskFontScale", "1.8",
                  "-e", "taskTheme", "dark", "-e", "taskVisualRun", run_id]
+    elif suite == "task-reminders":
+        args += ["-e", "class", "com.lavacrafter.notes.tasks.TaskReminderDeviceTest"]
     elif suite == "landscape":
         args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:
@@ -2972,6 +2976,37 @@ def run_cold_start_suite(
     )
 
 
+# Suites whose prepare half and assert half run in separate processes, stopped in between:
+# suite -> (prepare class, assert class, argument that enables the assert class).
+COLD_START_SUITES = {
+    "clipboard-restart": (
+        "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
+        "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
+        "clipboardRestartAssert",
+    ),
+    "recovery": (
+        "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
+        "com.lavacrafter.notes.automation.MainActivityWorkspaceRecoveryE2eTest",
+        "recoveryAssert",
+    ),
+    "recovery-trash": (
+        "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
+        "com.lavacrafter.notes.automation.MainActivityTrashWorkspaceE2eTest",
+        "trashAssert",
+    ),
+    "storage-smoke": (
+        "com.lavacrafter.notes.automation.StorageSmokeRestartTest#prepare",
+        "com.lavacrafter.notes.automation.StorageSmokeRestartTest#assertAfterRestart",
+        "storageSmokeAssert",
+    ),
+    "task-reminders-cold": (
+        "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#prepare",
+        "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#assertAfterRestart",
+        "taskReminderColdAssert",
+    ),
+}
+
+
 STORAGE_SMOKE_CLASS = "com.lavacrafter.notes.automation.StorageSmokeRestartTest"
 
 
@@ -3381,28 +3416,6 @@ def main() -> int:
             "com.lavacrafter.notes.automation.DeviceFixtureGuidedStylusPrepareTest"
             if args.guided_stylus else args.suite
         )
-        cold_start_suites = {
-            "clipboard-restart": (
-                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartPrepareTest",
-                "com.lavacrafter.notes.canvas.clipboard.ClipboardOriginalRestartAssertTest",
-                "clipboardRestartAssert",
-            ),
-            "recovery": (
-                "com.lavacrafter.notes.automation.WorkspaceRecoveryPrepareTest",
-                "com.lavacrafter.notes.automation.MainActivityWorkspaceRecoveryE2eTest",
-                "recoveryAssert",
-            ),
-            "recovery-trash": (
-                "com.lavacrafter.notes.automation.TrashWorkspacePrepareTest",
-                "com.lavacrafter.notes.automation.MainActivityTrashWorkspaceE2eTest",
-                "trashAssert",
-            ),
-            "storage-smoke": (
-                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#prepare",
-                "com.lavacrafter.notes.automation.StorageSmokeRestartTest#assertAfterRestart",
-                "storageSmokeAssert",
-            ),
-        }
         passed = (
             run_profile_workload(
                 args.adb,
@@ -3421,8 +3434,8 @@ def main() -> int:
                 Path(args.upgrade_from_app_apk), Path(args.upgrade_from_test_apk),
             )
             if args.suite == "storage-upgrade" and not args.guided_stylus
-            else run_cold_start_suite(args.adb, serial, run_id, artifacts, *cold_start_suites[args.suite])
-            if args.suite in cold_start_suites and not args.guided_stylus
+            else run_cold_start_suite(args.adb, serial, run_id, artifacts, *COLD_START_SUITES[args.suite])
+            if args.suite in COLD_START_SUITES and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")
         )
         if args.guided_stylus:

@@ -11,6 +11,16 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class EditorLink(val id: String? = null, val target: ObjectIdentity, val role: String, val invalidated: Boolean = false)
 
+/** A reminder in the editor. [id] is chosen when the reminder is added and kept when it is saved. */
+@Serializable
+data class EditorReminder(val id: String, val atUtcMillis: Long, val message: String = "") {
+    companion object {
+        /** The stored form: messages trimmed, ordered by time. Blank IDs and over-long messages are refused on save. */
+        fun normalized(reminders: List<EditorReminder>) = reminders.map { it.copy(message = it.message.trim()) }
+            .sortedWith(compareBy({ it.atUtcMillis }, { it.id }))
+    }
+}
+
 @Serializable
 data class TaskEditValues(
     val title: String = "",
@@ -26,6 +36,9 @@ data class TaskEditValues(
     val dueDateInput: String? = null,
     val dueTimeInput: String? = null,
     val materialsEnabled: Boolean = false,
+    /** Null follows the app setting; [DueReminder.OFF] turns the due reminder off. */
+    val dueReminderLeadMinutes: Int? = null,
+    val reminders: List<EditorReminder> = emptyList(),
 ) {
     companion object {
         fun from(snapshot: TaskSnapshot, id: String, includeDeleted: Boolean = false): TaskEditValues {
@@ -36,10 +49,20 @@ data class TaskEditValues(
                 snapshot.assignments.filter { it.taskId == id }.mapTo(linkedSetOf()) { it.tagId },
                 snapshot.references.filter { it.source == ObjectIdentity(ObjectKinds.TASK, id) }
                     .sortedWith(compareBy({ it.role }, { it.id })).map { EditorLink(it.id, it.target, it.role, it.invalidated) },
-                materialsEnabled = task.materialsEnabled)
+                materialsEnabled = task.materialsEnabled, dueReminderLeadMinutes = task.dueReminderLeadMinutes,
+                reminders = snapshot.remindersFor(id).map { EditorReminder(it.id, it.atUtcMillis, it.message) })
         }
     }
 }
+
+/**
+ * Adds [reminder], or replaces the one with its ID. The list stays in its stored form, so a saved
+ * draft compares equal to the formal value it was saved as.
+ */
+fun TaskEditValues.withReminder(reminder: EditorReminder): TaskEditValues =
+    copy(reminders = EditorReminder.normalized(reminders.filterNot { it.id == reminder.id } + reminder))
+
+fun TaskEditValues.withoutReminder(id: String): TaskEditValues = copy(reminders = reminders.filterNot { it.id == id })
 
 @Serializable
 data class TaskEditorSession(
