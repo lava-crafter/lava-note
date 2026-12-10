@@ -10,7 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -176,7 +177,7 @@ private fun TaskReminderDialog(initial: EditorReminder?, taskTitle: String, time
         val picker = rememberTimePickerState(clock.hour, clock.minute, is24Hour = true)
         LavaDialog(title = stringResource(R.string.task_editor_clock), onDismissRequest = { pickTime = false },
             onConfirm = { clock = LocalTime.of(picker.hour, picker.minute); pickTime = false }) {
-            Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .65f).dp)
+            Column(Modifier.heightIn(max = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height * .65f).toDp() })
                 .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 TimePicker(picker, layoutType = TimePickerLayoutType.Vertical)
             }

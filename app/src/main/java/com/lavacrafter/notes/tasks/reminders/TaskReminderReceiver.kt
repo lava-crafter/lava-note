@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.tasks.reminders
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -52,6 +53,8 @@ class TaskReminderReceiver : BroadcastReceiver() {
 
 /** System events after which the alarm must be set again or reminder times have moved. */
 class TaskReminderSystemReceiver : BroadcastReceiver() {
+    // Only compared with the received action: older versions never send the exact-alarm one.
+    @SuppressLint("InlinedApi")
     private val actions = setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
         Intent.ACTION_TIMEZONE_CHANGED, AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)
 

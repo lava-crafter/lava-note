@@ -790,6 +790,23 @@ class DeviceEnvironmentTest(unittest.TestCase):
         self.assertEqual("true", args[args.index("phase8DeviceSettings") + 1])
         self.assertNotIn("clearPackageData", args)
 
+    def test_task_reminder_suites_run_the_warm_class_and_the_cold_halves_in_two_processes(self):
+        args = run.instrumentation_args("run", "task-reminders")
+        self.assertEqual(["-e", "class", "com.lavacrafter.notes.tasks.TaskReminderDeviceTest"], args[-3:])
+        prepare, assert_class, argument = run.COLD_START_SUITES["task-reminders-cold"]
+        self.assertEqual("com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#prepare", prepare)
+        self.assertEqual("com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#assertAfterRestart", assert_class)
+        self.assertEqual("taskReminderColdAssert", argument)
+        # Its prepare half leaves a fixture behind, so a run of every class must skip it.
+        self.assertIn("com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest", run.PREPARE_TEST_CLASSES)
+        with patch.object(run, "run_instrumentation", return_value=True) as instrument, \
+                patch.object(run, "command") as command:
+            self.assertTrue(run.run_cold_start_suite("adb", "serial", "run", Path("/artifacts"), prepare, assert_class, argument))
+        self.assertEqual(prepare, instrument.call_args_list[0].args[3])
+        self.assertEqual(assert_class, instrument.call_args_list[1].args[3])
+        self.assertEqual({argument: "true"}, instrument.call_args_list[1].args[5])
+        command.assert_called_once_with("adb", "serial", "shell", "am", "force-stop", run.APP_PACKAGE, check=False)
+
     def test_suite_orientation_defaults_and_landscape_mapping(self):
         self.assertEqual("portrait", run.orientation_for_suite("all"))
         self.assertEqual("portrait", run.orientation_for_suite("smoke"))

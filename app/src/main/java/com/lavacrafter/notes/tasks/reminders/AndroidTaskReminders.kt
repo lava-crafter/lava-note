@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import com.lavacrafter.notes.tasks.shortcuts.EXTRA_TASK_ID
 import com.lavacrafter.notes.tasks.shortcuts.taskOpenIntent
 import com.lavacrafter.notes.R
@@ -38,10 +39,12 @@ internal class SharedPreferencesReminderState(context: Context) : ReminderStateS
     )
 
     override fun save(state: ReminderState) {
-        prefs.edit().apply {
+        // Written before returning: a receiver's process may be stopped right after its work ends,
+        // and a lost watermark would show the last day's reminders again.
+        prefs.edit(commit = true) {
             state.shownThroughUtcMillis?.let { putLong(SHOWN_THROUGH, it) } ?: remove(SHOWN_THROUGH)
             putString(SNOOZES, Json.encodeToString(snoozeList, state.snoozes))
-        }.commit()
+        }
     }
 
     private companion object {
