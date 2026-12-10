@@ -109,11 +109,11 @@ class PageMetadataStore(
     }
 
     /**
-     * [count] new image object IDs, each at least [floor]: the caller passes its
-     * branch's largest ID plus one, so a lagging counter (a branch unreadable when it was recovered,
-     * an ID the canvas chose) cannot collide within that branch. The counter is written before the
-     * caller writes any image, so a crash leaves only a gap. [recover] returns the largest image ID
-     * in the note plus one; it runs once per note.
+     * [count] new image object IDs, each at least [floor], what the caller knows from the content it writes to.
+     * The counter is kept above every image ID saved in the note: it is written, with its
+     * directory fsynced, before the caller writes any image with these IDs, so neither a crash nor
+     * a power cut can hand them out again. [recover] returns the largest image ID in the note plus
+     * one; it runs when the note has no counter.
      */
     @Synchronized
     fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long, recover: () -> Long): List<Long> {
@@ -131,7 +131,7 @@ class PageMetadataStore(
         }
         val stored = if (current.nextImageObjectId > 0L) current.nextImageObjectId else recover()
         val first = maxOf(stored, floor, 1L)
-        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = Math.addExact(first, count.toLong())))
+        writeImageCounter(noteId, current.copy(nextImageObjectId = Math.addExact(first, count.toLong())))
         return List(count) { offset -> first + offset }
     }
 
@@ -148,7 +148,7 @@ class PageMetadataStore(
         if (current.nextImageObjectId > 0L) return current.nextImageObjectId
         val next = maxOf(recover(), 1L)
         fileStore.ensureNoteDir(noteId)
-        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = next))
+        writeImageCounter(noteId, current.copy(nextImageObjectId = next))
         return next
     }
 
@@ -166,14 +166,29 @@ class PageMetadataStore(
         return (read as? SnapshotReadResult.Present)?.value?.nextImageObjectId ?: 0L
     }
 
-    /** Moves the counter past IDs chosen elsewhere (the canvas); writes only when it has to move. */
+    /**
+     * Moves the counter past IDs chosen elsewhere (the canvas) or found in content (a rebuild);
+     * writes only when it has to move. Callers raise it before they write those IDs. A note
+     * without a readable counter is left alone: its next allocation recovers it from the content.
+     */
     @Synchronized
     fun ensureNextImageObjectIdAtLeast(noteId: Long, next: Long) {
         val file = fileStore.pageIdAllocatorFile(noteId)
         val read = readCompressed(file, PageIdAllocatorState.serializer())
         val current = (read as? SnapshotReadResult.Present)?.value ?: return // recovered on the next allocation
         if (current.nextImageObjectId >= next || current.nextImageObjectId == 0L) return
-        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), current.copy(nextImageObjectId = next))
+        writeImageCounter(noteId, current.copy(nextImageObjectId = next))
+    }
+
+    /**
+     * AtomicFile fsyncs the file, not its directory: without the directory fsync a power cut can
+     * lose the rename and bring back a smaller counter while an image with a newer ID survives.
+     */
+    private fun writeImageCounter(noteId: Long, state: PageIdAllocatorState) {
+        val file = fileStore.pageIdAllocatorFile(noteId)
+        writeCompressedAtomically(file, PageIdAllocatorState.serializer(), state)
+        val directory = requireNotNull(file.parentFile)
+        StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, directory, fsyncs = 1) { fsyncDirectory(directory) }
     }
 
     @Synchronized

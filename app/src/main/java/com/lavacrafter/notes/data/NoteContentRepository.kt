@@ -780,11 +780,10 @@ class NoteContentRepository internal constructor(
     override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
+                raiseImageCounterPastLocked(noteId, imageObjects)
                 withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
                     notePageService.saveImageObjects(noteId, branchId, imageObjects)
                 }
-                // IDs a canvas chose (lasso paste, duplicate) move the counter past them.
-                imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
             }
         }
     }
@@ -798,6 +797,7 @@ class NoteContentRepository internal constructor(
         if (pageIds.isEmpty()) return
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
+                raiseImageCounterPastLocked(noteId, imageObjects)
                 withMirroredLegacyMutationLocked(
                     noteId, listOf(branchId),
                     mirror = { branch, _ ->
@@ -807,7 +807,6 @@ class NoteContentRepository internal constructor(
                     val existing = imageBranchStore.readImageObjects(noteId, branchId)
                     val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
                     notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
-                    imageObjects.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
                 }
             }
         }
@@ -1236,6 +1235,14 @@ class NoteContentRepository internal constructor(
             if (capture.sequence >= ledger.staleMark) clearPreviewStaleLocked(noteId)
         }
         return result
+    }
+
+    /**
+     * IDs a canvas chose (lasso paste, duplicate) move the image counter past them before they are
+     * written, so the counter stays above every saved image ID (see [PageMetadataStore.allocateImageObjectIds]).
+     */
+    private fun raiseImageCounterPastLocked(noteId: Long, images: List<ImageObjectData>) {
+        images.maxOfOrNull { it.id }?.let { pageMetadataStore.ensureNextImageObjectIdAtLeast(noteId, it + 1L) }
     }
 
     private fun allocateImageObjectIds(noteId: Long, count: Int, floor: Long): List<Long> =
@@ -1963,6 +1970,9 @@ class NoteContentRepository internal constructor(
             if (!repairLegacyStrokesFromPageStoreLocked(noteId, branchId, damage)) throw damage
             branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
         }
+        // The legacy files may hold IDs the counter never saw: a branch skipped when the counter was
+        // recovered, or a write that predates raising the counter first.
+        raiseImageCounterPastLocked(noteId, content.images)
         branchPageStore.replaceFromLegacy(
             noteId = noteId,
             branchId = branchId,
