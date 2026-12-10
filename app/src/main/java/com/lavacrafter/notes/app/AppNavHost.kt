@@ -51,18 +51,22 @@ internal fun AppNavHost(
     onPlaceExternalNote: (Long, Long?) -> Unit,
     onDismissExternalNote: (Long) -> Unit,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
-    taskShortcutRequests: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
+    taskShortcutRequests: kotlinx.coroutines.flow.Flow<com.lavacrafter.notes.tasks.shortcuts.TaskOpenRequest> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val scope = rememberCoroutineScope()
     val editors = remember { com.lavacrafter.notes.tasks.shortcuts.TaskShortcutEditors() }
     var shortcutRequest by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(taskShortcutRequests) {
-        taskShortcutRequests.collect {
+        taskShortcutRequests.collect { request ->
             editors.flush()
             shortcutRequest++
             navController.navigate(TASKS_ROUTE) { launchSingleTop = true }
-            navController.currentBackStackEntry?.savedStateHandle?.set("task.shortcut.request", shortcutRequest)
+            navController.currentBackStackEntry?.savedStateHandle?.let { handle ->
+                // The task first: the board reacts to the request number.
+                handle["task.shortcut.taskId"] = request.taskId
+                handle["task.shortcut.request"] = shortcutRequest
+            }
         }
     }
     CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
@@ -94,12 +98,14 @@ internal fun AppNavHost(
         }
         composable(TASKS_ROUTE) { entry ->
             val request by entry.savedStateHandle.getStateFlow("task.shortcut.request", 0L).collectAsState()
+            val requestTaskId by entry.savedStateHandle.getStateFlow<String?>("task.shortcut.taskId", null).collectAsState()
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
             val openers = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
                 showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
-                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) }, shortcutRequest = request)
+                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) }, shortcutRequest = request,
+                shortcutTaskId = requestTaskId)
         }
         composable("task-folder/{folderId}", arguments = listOf(navArgument("folderId") { type = NavType.LongType })) { entry ->
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)

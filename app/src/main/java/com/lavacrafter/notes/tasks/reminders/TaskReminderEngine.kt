@@ -53,11 +53,26 @@ class TaskReminderEngine(
     companion object {
         /** After a long time off, only the reminders of the last day are shown. */
         const val CATCH_UP_MILLIS = 24 * 60 * 60 * 1000L
+        const val SNOOZE_MINUTES = 10
     }
 
     private val lock = Mutex()
 
     suspend fun sync() = lock.withLock { syncLocked() }
+
+    /** Hides the reminder [key] and shows it again in [minutes]. */
+    suspend fun snooze(key: String, minutes: Int = SNOOZE_MINUTES) = lock.withLock {
+        val saved = state.load()
+        state.save(saved.copy(snoozes = saved.snoozes.filterNot { it.key == key } + SnoozedReminder(key, time.now() + minutes * 60_000L)))
+        notifications.cancel(key)
+        syncLocked()
+    }
+
+    /** Hides the reminder [key], for example after its task was completed from the notification. */
+    suspend fun dismiss(key: String) = lock.withLock {
+        notifications.cancel(key)
+        syncLocked()
+    }
 
     private suspend fun syncLocked() {
         val now = time.now()

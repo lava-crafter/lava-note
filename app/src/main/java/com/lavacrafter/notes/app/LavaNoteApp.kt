@@ -44,7 +44,7 @@ fun LavaNoteApp(
     windowClass: LavaWindowClass,
     externalPdfOpenRequests: Flow<ExternalPdfOpenRequest>,
     initialExternalPdfOpenInProgress: Boolean = false,
-    taskShortcutRequests: Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
+    taskShortcutRequests: Flow<com.lavacrafter.notes.tasks.shortcuts.TaskOpenRequest> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val settingsViewModel: SettingsViewModel = viewModel(factory = appContainer.viewModelFactory)
     val settingsState by settingsViewModel.uiState.collectAsState()

@@ -44,4 +44,9 @@
     <string name="task_reminder_settings_notifications_off_description">提醒无法显示。点按以允许通知。</string>
     <string name="task_reminder_settings_exact_off">提醒可能晚几分钟</string>
     <string name="task_reminder_settings_exact_off_description">点按以允许“闹钟和提醒”，提醒会准时到达。</string>
+    <string name="task_reminder_action_complete">完成</string>
+    <plurals name="task_reminder_action_snooze">
+        <item quantity="other">%1$d 分钟后</item>
+    </plurals>
+    <string name="task_reminder_task_missing">这个任务已不存在。</string>
 </resources>

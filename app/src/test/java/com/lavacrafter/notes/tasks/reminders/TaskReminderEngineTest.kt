@@ -134,4 +134,34 @@ class TaskReminderEngineTest {
         assertTrue(posted.last().snoozed)
         assertTrue(saved.snoozes.isEmpty())
     }
+
+    @Test fun snoozeHidesTheReminderAndShowsItAgainLater() {
+        addTask("t")
+        remind("r", "t", now + minute)
+        sync()
+        now += 2 * minute
+        sync()
+        runBlocking { engine.snooze("manual:r") }
+        assertTrue(shown.isEmpty())
+        assertEquals(now + TaskReminderEngine.SNOOZE_MINUTES * minute, alarms.last())
+        // Snoozing again moves the snooze instead of adding one.
+        now += minute
+        runBlocking { engine.snooze("manual:r") }
+        assertEquals(listOf(SnoozedReminder("manual:r", now + TaskReminderEngine.SNOOZE_MINUTES * minute)), saved.snoozes)
+        now += TaskReminderEngine.SNOOZE_MINUTES * minute
+        sync()
+        assertEquals(setOf("manual:r"), shown)
+        assertEquals(2, posted.size)
+    }
+
+    @Test fun dismissHidesTheReminderWithoutChangingTheTask() {
+        addTask("t")
+        remind("r", "t", now + minute)
+        sync()
+        now += 2 * minute
+        sync()
+        runBlocking { engine.dismiss("manual:r") }
+        assertTrue(shown.isEmpty())
+        assertEquals(1, posted.size)
+    }
 }

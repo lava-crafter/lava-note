@@ -14,7 +14,8 @@ import android.util.Log
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.lavacrafter.notes.MainActivity
+import com.lavacrafter.notes.tasks.shortcuts.EXTRA_TASK_ID
+import com.lavacrafter.notes.tasks.shortcuts.taskOpenIntent
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.tasks.domain.TaskRecord
 import com.lavacrafter.notes.tasks.domain.TaskTime
@@ -119,8 +120,11 @@ internal class SystemReminderNotifications(context: Context, private val time: T
             custom -> listOfNotNull(task.title, dueText(task)).joinToString(" · ")
             else -> dueText(task) ?: context.getString(R.string.task_reminder_notification_reminder)
         }
-        val open = PendingIntent.getActivity(context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        val open = PendingIntent.getActivity(context, 0, taskOpenIntent(context, task.id, event.key),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        fun button(action: String) = PendingIntent.getBroadcast(context, 0, Intent(context, TaskReminderReceiver::class.java)
+            .setAction(action).setData(android.net.Uri.fromParts("lavanote-reminder", event.key, null))
+            .putExtra(TaskReminderReceiver.EXTRA_KEY, event.key).putExtra(EXTRA_TASK_ID, task.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, if (event.kind == ReminderKind.DUE) DUE_CHANNEL else MANUAL_CHANNEL)
             .setSmallIcon(R.drawable.ic_task_board)
@@ -131,6 +135,9 @@ internal class SystemReminderNotifications(context: Context, private val time: T
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setWhen(event.atUtcMillis).setShowWhen(true)
             .setContentIntent(open)
+            .addAction(R.drawable.ic_task_board, context.getString(R.string.task_reminder_action_complete), button(TaskReminderReceiver.ACTION_COMPLETE))
+            .addAction(R.drawable.ic_task_board, context.resources.getQuantityString(R.plurals.task_reminder_action_snooze,
+                TaskReminderEngine.SNOOZE_MINUTES, TaskReminderEngine.SNOOZE_MINUTES), button(TaskReminderReceiver.ACTION_SNOOZE))
             .setAutoCancel(true)
             .build()
         try { manager.notify(TAG_PREFIX + event.key, NOTIFICATION_ID, notification) }

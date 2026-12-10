@@ -49,4 +49,10 @@
     <string name="task_reminder_settings_notifications_off_description">Reminders cannot be shown. Tap to allow notifications.</string>
     <string name="task_reminder_settings_exact_off">Reminders may come a few minutes late</string>
     <string name="task_reminder_settings_exact_off_description">Tap to allow alarms and reminders, so reminders come on time.</string>
+    <string name="task_reminder_action_complete">Done</string>
+    <plurals name="task_reminder_action_snooze">
+        <item quantity="one">In %1$d minute</item>
+        <item quantity="other">In %1$d minutes</item>
+    </plurals>
+    <string name="task_reminder_task_missing">This task is no longer available.</string>
 </resources>

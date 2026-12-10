@@ -103,4 +103,28 @@ class AndroidTaskRemindersTest {
         assertFalse(setsReminder(before, before.copy(dueReminderLeadMinutes = -1)))
         assertFalse(setsReminder(before, before.copy(title = "Other")))
     }
+
+    @Test fun notificationOpensItsTaskAndOffersDoneAndSnooze() {
+        notifications.post(ReminderEvent("manual:a", "t", 1, ReminderKind.MANUAL), task)
+        val notification = shown("manual:a")
+        val open = shadowOf(notification.contentIntent).savedIntent
+        assertEquals(com.lavacrafter.notes.tasks.shortcuts.OPEN_TASK_FROM_REMINDER, open.action)
+        assertEquals("t", open.getStringExtra(com.lavacrafter.notes.tasks.shortcuts.EXTRA_TASK_ID))
+        assertTrue(shadowOf(notification.contentIntent).isImmutable)
+        assertEquals(listOf(context.getString(R.string.task_reminder_action_complete),
+            context.resources.getQuantityString(R.plurals.task_reminder_action_snooze, 10, 10)), notification.actions.map { it.title.toString() })
+        val (complete, snooze) = notification.actions.map { shadowOf(it.actionIntent).savedIntent }
+        assertEquals(TaskReminderReceiver.ACTION_COMPLETE, complete.action)
+        assertEquals("manual:a", complete.getStringExtra(TaskReminderReceiver.EXTRA_KEY))
+        assertEquals("t", complete.getStringExtra(com.lavacrafter.notes.tasks.shortcuts.EXTRA_TASK_ID))
+        assertEquals(TaskReminderReceiver::class.java.name, complete.component!!.className)
+        assertEquals(TaskReminderReceiver.ACTION_SNOOZE, snooze.action)
+        assertTrue(notification.actions.all { shadowOf(it.actionIntent).isImmutable })
+    }
+
+    @Test fun onlyTheSystemEventReceiverIsExported() {
+        val packages = context.packageManager
+        assertFalse(packages.getReceiverInfo(android.content.ComponentName(context, TaskReminderReceiver::class.java), 0).exported)
+        assertTrue(packages.getReceiverInfo(android.content.ComponentName(context, TaskReminderSystemReceiver::class.java), 0).exported)
+    }
 }

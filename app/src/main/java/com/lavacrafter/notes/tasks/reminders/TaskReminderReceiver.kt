@@ -13,21 +13,40 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-private fun BroadcastReceiver.syncReminders(context: Context, reason: String?) {
+private fun BroadcastReceiver.inBackground(context: Context, reason: String?, block: suspend (com.lavacrafter.notes.app.AppContainer) -> Unit) {
     val pending = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
-        try { (context.applicationContext as LavaNoteApplication).appContainer.taskReminders.sync() }
-        catch (error: Exception) { Log.e("TaskReminders", "Reminder sync failed after $reason", error) }
+        try { block((context.applicationContext as LavaNoteApplication).appContainer) }
+        catch (error: Exception) { Log.e("TaskReminders", "Reminder work failed after $reason", error) }
         finally { pending.finish() }
     }
 }
 
-/** The app's own reminder alarm. Not exported. */
+private fun BroadcastReceiver.syncReminders(context: Context, reason: String?) = inBackground(context, reason) { it.taskReminders.sync() }
+
+/** The app's own reminder alarm and the buttons on reminder notifications. Not exported. */
 class TaskReminderReceiver : BroadcastReceiver() {
-    companion object { const val ACTION_FIRE = "com.lavacrafter.notes.action.TASK_REMINDER_FIRE" }
+    companion object {
+        const val ACTION_FIRE = "com.lavacrafter.notes.action.TASK_REMINDER_FIRE"
+        const val ACTION_COMPLETE = "com.lavacrafter.notes.action.TASK_REMINDER_COMPLETE"
+        const val ACTION_SNOOZE = "com.lavacrafter.notes.action.TASK_REMINDER_SNOOZE"
+        const val EXTRA_KEY = "com.lavacrafter.notes.extra.REMINDER_KEY"
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_FIRE) syncReminders(context, intent.action)
+        val key = intent.getStringExtra(EXTRA_KEY)
+        when (intent.action) {
+            ACTION_FIRE -> syncReminders(context, intent.action)
+            ACTION_COMPLETE -> if (key != null) inBackground(context, intent.action) { container ->
+                val taskId = intent.getStringExtra(com.lavacrafter.notes.tasks.shortcuts.EXTRA_TASK_ID)
+                // A task deleted since the notification was shown cannot be completed; the notification goes either way.
+                try { taskId?.let { container.taskRepository.complete(it) } }
+                catch (refused: IllegalArgumentException) { Log.i("TaskReminders", "Task of reminder $key not completed", refused) }
+                catch (refused: IllegalStateException) { Log.i("TaskReminders", "Task of reminder $key not completed", refused) }
+                container.taskReminders.dismiss(key)
+            }
+            ACTION_SNOOZE -> if (key != null) inBackground(context, intent.action) { it.taskReminders.snooze(key) }
+        }
     }
 }
 

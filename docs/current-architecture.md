@@ -87,6 +87,13 @@ notifications or exact alarms are not allowed, and the task editor asks for the 
 permission when the first reminder is set. Due reminders and set reminders have separate
 notification channels.
 
+Tapping a reminder opens the task board through the same path as the recent board shortcut
+(`TaskOpenRequest` from `MainActivity` to `AppNavHost`, which first flushes open editors), with
+the task's ID: `TasksViewModel.openRecentBoard` opens the task's editor on the recent board when
+the task is on it and on the global board otherwise, and says so when the task is gone or in
+Trash. The notification's Done button completes the task through `TaskRepository.complete`;
+its snooze button hides the reminder and shows it again ten minutes later.
+
 ## Workspace
 
 `WorkspaceController` is the tab, pane, split-layout, focus, and per-pane view

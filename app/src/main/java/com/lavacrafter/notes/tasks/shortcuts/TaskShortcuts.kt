@@ -23,6 +23,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 
 const val OPEN_RECENT_TASK_BOARD = "com.lavacrafter.notes.OPEN_RECENT_TASK_BOARD"
+const val OPEN_TASK_FROM_REMINDER = "com.lavacrafter.notes.OPEN_TASK_FROM_REMINDER"
+const val EXTRA_TASK_ID = "com.lavacrafter.notes.extra.TASK_ID"
+
+/** Opens the task board; with [taskId], also opens that task. */
+data class TaskOpenRequest(val taskId: String? = null)
+
+fun Intent.taskOpenRequestOrNull(): TaskOpenRequest? = when (action) {
+    OPEN_RECENT_TASK_BOARD -> TaskOpenRequest()
+    OPEN_TASK_FROM_REMINDER -> TaskOpenRequest(getStringExtra(EXTRA_TASK_ID))
+    else -> null
+}
+
+/**
+ * Opens [taskId] on the board. [identity] tells this intent apart from those of other notifications,
+ * so each notification's pending intent keeps its own task.
+ */
+fun taskOpenIntent(context: Context, taskId: String, identity: String): Intent = Intent(context, MainActivity::class.java)
+    .setAction(OPEN_TASK_FROM_REMINDER).putExtra(EXTRA_TASK_ID, taskId)
+    .setData(android.net.Uri.fromParts("lavanote-reminder", identity, null))
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
 fun recentTaskBoard(snapshot: TaskSnapshot, preferences: TaskViewPreferences) =
     snapshot.boards.getValue(preferences.selectedBoardId?.takeIf { it in snapshot.boards } ?: snapshot.roles.globalBoardId)
