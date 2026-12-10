@@ -144,6 +144,7 @@
     <string name="canvas_default_height">Default height (canvas px)</string>
     <string name="canvas_apply">Apply</string>
     <string name="canvas_template">Template</string>
+    <string name="canvas_template_blank">Blank</string>
     <string name="canvas_template_dots">Dots</string>
     <string name="canvas_template_lined">Lined</string>
     <string name="canvas_template_graph">Graph</string>

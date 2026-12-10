@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Description
@@ -78,7 +79,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntSize
@@ -98,7 +104,6 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
-import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
@@ -1187,7 +1192,7 @@ internal fun resolvePageThumbnailSize(
 }
 
 @Composable
-private fun PageDefaultsDialog(
+internal fun PageDefaultsDialog(
     visible: Boolean,
     defaults: NotePageDefaults,
     enabled: Boolean,
@@ -1204,12 +1209,7 @@ private fun PageDefaultsDialog(
             },
         )
     }
-    var selectedKind by remember(defaults) {
-        mutableStateOf(
-            defaults.defaultBackground.kind.takeIf { it in AllowedDefaultPageTemplates }
-                ?: PageBackgroundKind.DOT,
-        )
-    }
+    var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
     val width = widthText.toFloatOrNull()
     val height = heightText.toFloatOrNull()
     val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
@@ -1278,11 +1278,12 @@ private fun PageDefaultsDialog(
         },
         confirmButton = {
             TextButton(
+                modifier = Modifier.automationTag(AutomationTags.canvasActionApplyPageDefaults),
                 onClick = {
                     onConfirm(
                         NotePageDefaults(
                             defaultPageSize = PageSizeData(width = requireNotNull(width), height = requireNotNull(height)),
-                            defaultBackground = PageBackgroundData(kind = selectedKind),
+                            defaultBackground = defaults.defaultBackground.copy(kind = selectedKind),
                         ),
                     )
                 },
@@ -1303,15 +1304,33 @@ private fun PageTemplatePicker(
     enabled: Boolean,
     onSelected: (PageBackgroundKind) -> Unit,
 ) {
-    Column {
+    Column(modifier = Modifier.selectableGroup()) {
         Text(stringResource(R.string.canvas_template), style = MaterialTheme.typography.labelLarge)
         listOf(
-            PageBackgroundKind.DOT to R.string.canvas_template_dots,
+            PageBackgroundKind.BLANK to R.string.canvas_template_blank,
             PageBackgroundKind.LINED to R.string.canvas_template_lined,
             PageBackgroundKind.GRID to R.string.canvas_template_graph,
+            PageBackgroundKind.DOT to R.string.canvas_template_dots,
         ).forEach { (kind, labelResId) ->
             val label = stringResource(labelResId)
-            TextButton(onClick = { onSelected(kind) }, enabled = enabled) {
+            TextButton(
+                onClick = { onSelected(kind) },
+                enabled = enabled,
+                // Spoken as a radio button named by the label alone: the "✓" prefix only shows
+                // the selection on screen.
+                modifier = Modifier
+                    .automationTag(AutomationTags.canvasPageDefaultsTemplate(kind.name.lowercase()))
+                    .clearAndSetSemantics {
+                        contentDescription = label
+                        role = Role.RadioButton
+                        selected = kind == selectedKind
+                        onClick(label = label) {
+                            onSelected(kind)
+                            true
+                        }
+                        if (!enabled) disabled()
+                    },
+            ) {
                 Text(
                     if (kind == selectedKind) {
                         stringResource(R.string.canvas_selected_option, label)
@@ -1337,10 +1356,4 @@ private val PageSizePresets = listOf(
     PageSizePreset(R.string.canvas_size_us_letter_landscape, 1056f, 816f),
     PageSizePreset(R.string.canvas_size_us_legal_portrait, 816f, 1344f),
     PageSizePreset(R.string.canvas_size_us_legal_landscape, 1344f, 816f),
-)
-
-private val AllowedDefaultPageTemplates = setOf(
-    PageBackgroundKind.DOT,
-    PageBackgroundKind.LINED,
-    PageBackgroundKind.GRID,
 )
