@@ -34,7 +34,7 @@ class RandomSequenceCrashTest {
         var nextMath = 1
         val ops = mutableListOf<Op>()
         repeat(length) {
-            val op: Op = when (random.nextInt(17)) {
+            val op: Op = when (random.nextInt(19)) {
                 0, 1, 2, 3 -> AddStrokes(random.nextInt(state.pages.size), (0 until random.nextInt(1, 5)).map { nextStroke++ })
                 4 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else RemoveStrokes(state.strokes.keys.shuffled(random).take(random.nextInt(1, 4)))
                 5 -> if (state.strokes.isEmpty()) AddStrokes(0, listOf(nextStroke++)) else {
@@ -66,6 +66,8 @@ class RandomSequenceCrashTest {
                     pageCount = 3,
                     selection = listOf(random.nextInt(3)),
                 )
+                16 -> SaveImages(random.nextInt(state.pages.size))
+                17 -> DeleteMathWorkspace
                 15 -> SavePageList(reversed = random.nextBoolean(), dropIndex = if (random.nextBoolean()) random.nextInt(state.pages.size) else null)
                 else -> if (random.nextBoolean()) Compact else AddStrokes(random.nextInt(state.pages.size), listOf(nextStroke++), global = true)
             }

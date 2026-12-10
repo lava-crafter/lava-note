@@ -4,11 +4,13 @@
 package com.lavacrafter.notes.data.storagelab
 
 import com.lavacrafter.notes.data.BranchNoteMutation
+import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import kotlinx.serialization.protobuf.ProtoBuf
 
 /**
  * The reference the real storage is compared against: an ordered page list, stroke->page,
@@ -341,6 +343,37 @@ internal class SaveMath(private val pageIndex: Int, private val labels: List<Str
         } else {
             repository.saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(page), widgets)
         }
+        return OpResult()
+    }
+}
+
+/**
+ * Saves [pageIndex]'s images as a canvas does after deleting all but the one with the lowest ID.
+ * That image is read from the legacy file, which every image write updates.
+ */
+internal class SaveImages(private val pageIndex: Int) : Op {
+    override val label get() = "save images p$pageIndex (keep first)"
+    override fun expected(before: ModelState, result: OpResult): ModelState =
+        before.copy(images = before.images - before.imagesOn(before.pageAt(pageIndex)).drop(1).toSet())
+
+    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
+        val page = before.pageAt(pageIndex)
+        val keep = before.imagesOn(page).firstOrNull()
+        @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+        val kept = ImageBranchStore(lab.fileStore, ProtoBuf).readImageObjects(lab.noteId, lab.branchId).filter { it.id == keep }
+        repository.saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(page), kept)
+        return OpResult()
+    }
+}
+
+/** Creates a math workspace and deletes it again: every branch's math is read and rewritten, unchanged. */
+internal object DeleteMathWorkspace : Op {
+    override val label get() = "create and delete a math workspace"
+    override fun expected(before: ModelState, result: OpResult) = before
+
+    override suspend fun run(repository: NoteContentRepository, lab: StorageLab, before: ModelState): OpResult {
+        val workspace = repository.createMathWorkspace(lab.noteId, "scratch")
+        check(repository.deleteMathWorkspace(lab.noteId, workspace.workspaceId, confirmReferencedEmbeds = true).deleted)
         return OpResult()
     }
 }
