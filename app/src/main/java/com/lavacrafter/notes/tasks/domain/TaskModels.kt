@@ -44,6 +44,8 @@ object DueReminder {
     const val OFF = -1
     /** The longest lead a task or the app setting may use: one week. */
     const val MAX_LEAD_MINUTES = 7 * 24 * 60
+    /** The app's due reminder lead until the user changes it in settings. */
+    const val DEFAULT_APP_LEAD_MINUTES = 60
     /** The leads offered in the editor and in settings, in minutes. */
     val LEADS = listOf(0, 15, 60, 3 * 60, 24 * 60)
     fun isValidLead(minutes: Int) = minutes in 0..MAX_LEAD_MINUTES

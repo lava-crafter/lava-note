@@ -36,6 +36,7 @@ data class SettingsUiState(
     val mathDecimalPlaces: Int = com.lavacrafter.notes.math.DEFAULT_MATH_DECIMAL_PLACES,
     val readingKeepScreenOnEnabled: Boolean = true,
     val readingScreenOnTimeoutMinutes: Int = com.lavacrafter.notes.data.DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
+    val taskDueReminderLeadMinutes: Int = com.lavacrafter.notes.tasks.domain.DueReminder.DEFAULT_APP_LEAD_MINUTES,
 )
 
 class SettingsViewModel(
@@ -56,6 +57,7 @@ class SettingsViewModel(
         appPreferences.mathDecimalPlaces,
         appPreferences.readingKeepScreenOnEnabled,
         appPreferences.readingScreenOnTimeoutMinutes,
+        appPreferences.taskDueReminderLeadMinutes,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -72,6 +74,7 @@ class SettingsViewModel(
             mathDecimalPlaces = args[11] as Int,
             readingKeepScreenOnEnabled = args[12] as Boolean,
             readingScreenOnTimeoutMinutes = args[13] as Int,
+            taskDueReminderLeadMinutes = args[14] as Int,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -189,6 +192,10 @@ class SettingsViewModel(
 
     fun setReadingScreenOnTimeoutMinutes(minutes: Int) {
         viewModelScope.launch { appPreferences.setReadingScreenOnTimeoutMinutes(minutes) }
+    }
+
+    fun setTaskDueReminderLeadMinutes(minutes: Int) {
+        viewModelScope.launch { appPreferences.setTaskDueReminderLeadMinutes(minutes) }
     }
 
     fun setUiShapeProfile(profile: UiShapeProfile) {

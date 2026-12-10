@@ -35,4 +35,18 @@
         <item quantity="one">%1$d reminder · passed</item>
         <item quantity="other">%1$d reminders · all passed</item>
     </plurals>
+    <string name="task_reminder_channel_due">Due reminders</string>
+    <string name="task_reminder_channel_due_description">Tasks that are coming due</string>
+    <string name="task_reminder_channel_manual">Task reminders</string>
+    <string name="task_reminder_channel_manual_description">Reminders you set on tasks</string>
+    <string name="task_reminder_notification_due">Due %1$s</string>
+    <string name="task_reminder_notification_reminder">Task reminder</string>
+    <string name="task_reminder_settings_title">Task reminders</string>
+    <string name="task_reminder_settings_due">Due reminders</string>
+    <string name="task_reminder_settings_due_description">Notify before a task is due. A task can choose its own time.</string>
+    <string name="task_reminder_settings_lead">Remind</string>
+    <string name="task_reminder_settings_notifications_off">Notifications are off</string>
+    <string name="task_reminder_settings_notifications_off_description">Reminders cannot be shown. Tap to allow notifications.</string>
+    <string name="task_reminder_settings_exact_off">Reminders may come a few minutes late</string>
+    <string name="task_reminder_settings_exact_off_description">Tap to allow alarms and reminders, so reminders come on time.</string>
 </resources>

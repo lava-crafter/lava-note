@@ -30,4 +30,18 @@
     <plurals name="task_reminder_summary_passed">
         <item quantity="other">%1$d 个提醒 · 都已过</item>
     </plurals>
+    <string name="task_reminder_channel_due">到期提醒</string>
+    <string name="task_reminder_channel_due_description">快到期的任务</string>
+    <string name="task_reminder_channel_manual">任务提醒</string>
+    <string name="task_reminder_channel_manual_description">你给任务设的提醒</string>
+    <string name="task_reminder_notification_due">截止 %1$s</string>
+    <string name="task_reminder_notification_reminder">任务提醒</string>
+    <string name="task_reminder_settings_title">任务提醒</string>
+    <string name="task_reminder_settings_due">到期提醒</string>
+    <string name="task_reminder_settings_due_description">任务到期前发通知。单个任务可以另设提醒时间。</string>
+    <string name="task_reminder_settings_lead">提醒时间</string>
+    <string name="task_reminder_settings_notifications_off">通知已关闭</string>
+    <string name="task_reminder_settings_notifications_off_description">提醒无法显示。点按以允许通知。</string>
+    <string name="task_reminder_settings_exact_off">提醒可能晚几分钟</string>
+    <string name="task_reminder_settings_exact_off_description">点按以允许“闹钟和提醒”，提醒会准时到达。</string>
 </resources>

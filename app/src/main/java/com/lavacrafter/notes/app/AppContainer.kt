@@ -23,6 +23,7 @@ import com.lavacrafter.notes.canvas.tools.CanvasBrushController
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.workspace.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 private const val LAST_SWEEP_KEY = "last_sweep_at"
@@ -142,6 +143,27 @@ class AppContainer(context: Context) {
         kotlinx.coroutines.CoroutineExceptionHandler { _, error -> Log.e("LavaNote", "Background app task stopped", error) })
     fun startTaskShortcuts() {
         backgroundScope.launch { com.lavacrafter.notes.tasks.shortcuts.observeTaskShortcuts(applicationContext, this@AppContainer) }
+    }
+
+    val taskReminders = com.lavacrafter.notes.tasks.reminders.TaskReminderEngine(
+        snapshot = taskRepository::snapshot,
+        appLeadMinutes = { appPreferences.taskDueReminderLeadMinutes.first() },
+        time = taskRepository.time,
+        state = com.lavacrafter.notes.tasks.reminders.SharedPreferencesReminderState(applicationContext),
+        alarm = com.lavacrafter.notes.tasks.reminders.AlarmManagerReminderAlarm(applicationContext),
+        notifications = com.lavacrafter.notes.tasks.reminders.SystemReminderNotifications(applicationContext, taskRepository.time),
+    )
+
+    /** Shows due reminders and sets the next alarm whenever tasks or the reminder setting change. */
+    fun startTaskReminders() {
+        backgroundScope.launch {
+            kotlinx.coroutines.flow.combine(taskRepository.observe(), appPreferences.taskDueReminderLeadMinutes) { _, _ -> Unit }.collect {
+                // One failed sync must not end the observer; the next change or alarm retries it.
+                try { taskReminders.sync() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { Log.e("TaskReminders", "Reminder sync failed", failure) }
+            }
+        }
     }
 
     /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens; deliberately not part of construction. */
