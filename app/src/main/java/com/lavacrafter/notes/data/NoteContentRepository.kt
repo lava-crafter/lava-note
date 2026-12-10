@@ -145,7 +145,6 @@ class NoteContentRepository internal constructor(
     private val notePageService = NotePageService(
         branchStore = branchStore,
         strokeBranchStore = strokeBranchStore,
-        imageBranchStore = imageBranchStore,
         sharedContentStore = sharedContentStore,
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
@@ -776,12 +775,18 @@ class NoteContentRepository internal constructor(
         }
     }
 
+    /** Not called by the app (the canvas saves by page); writes only the pages whose images change. */
     override suspend fun saveImageObjects(noteId: Long, branchId: String, imageObjects: List<ImageObjectData>) {
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
                 raiseImageCounterPastLocked(noteId, imageObjects)
-                withMirroredLegacyMutationLocked(noteId, listOf(branchId)) {
-                    notePageService.saveImageObjects(noteId, branchId, imageObjects)
+                withPageContentMutationLocked(
+                    noteId, branchId,
+                    read = { content -> content.pages.associate { it.pageId to content.images(it.pageId) } },
+                ) { content, before ->
+                    val after = branchContentMutationCoordinator.imagesByPage(content.pages, imageObjects)
+                    val changed = before.mapValues { (pageId, _) -> after[pageId].orEmpty() }.filter { (pageId, images) -> images != before[pageId] }
+                    writeImagePagesLocked(noteId, branchId, content.pages, before.filterKeys(changed::containsKey), changed)
                 }
             }
         }
@@ -797,18 +802,36 @@ class NoteContentRepository internal constructor(
         withContext(Dispatchers.IO) {
             mutexFor(noteId).withLock {
                 raiseImageCounterPastLocked(noteId, imageObjects)
-                withMirroredLegacyMutationLocked(
-                    noteId, listOf(branchId),
-                    mirror = { branch, _ ->
-                        mirrorOrRebuildLocked(noteId, branch) { branchPageStore.replaceImagePages(noteId, branch, pageIds, imageObjects) }
-                    },
-                ) {
-                    val existing = imageBranchStore.readImageObjects(noteId, branchId)
-                    val merged = existing.filterNot { it.pageId in pageIds } + imageObjects.filter { it.pageId in pageIds }
-                    notePageService.saveImageObjects(noteId, branchId, merged, previous = existing)
+                withPageContentMutationLocked(
+                    noteId, branchId,
+                    // Pages the list no longer has are left alone: their images went with them.
+                    read = { content -> content.pages.filter { it.pageId in pageIds }.associate { it.pageId to content.images(it.pageId) } },
+                ) { content, before ->
+                    val after = branchContentMutationCoordinator.imagesByPage(content.pages, imageObjects)
+                    writeImagePagesLocked(noteId, branchId, content.pages, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
                 }
             }
         }
+    }
+
+    /**
+     * Writes [byPage], each page's new images, to the legacy files, and gives it to the page store.
+     * [before] holds the same pages' images beforehand: an asset path that leaves them can free a file.
+     */
+    private fun writeImagePagesLocked(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        before: Map<Long, List<ImageObjectData>>,
+        byPage: Map<Long, List<ImageObjectData>>,
+    ): PageContentChange<Unit> {
+        if (byPage.isEmpty()) return PageContentChange(Unit)
+        // Moving, resizing or cropping keeps every source path; only a path that disappears can free an asset.
+        if (assetPathsDropped(before.values.flatten().map { it.sourcePath }, byPage.values.flatten().map { it.sourcePath })) {
+            markAssetGcPending(noteId)
+        }
+        branchContentMutationCoordinator.writeLegacyImagePages(noteId, branchId, pages, byPage)
+        return PageContentChange(Unit, images = byPage)
     }
 
     override suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> {

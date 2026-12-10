@@ -133,6 +133,55 @@ class ImageMathFromPageStoreTest {
     }
 
     @Test
+    fun aPageSaveWritesTheSameNormalizedImagesOnBothSides() {
+        val valid = image(11L, 1)
+        val noSize = image(12L, 1).copy(width = 0f)
+        val otherPage = image(13L, 0)
+
+        runBlocking {
+            lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(valid, noSize, otherPage))
+        }
+
+        assertEquals(listOf(11L), pageStoreImageIds(1))
+        assertEquals(listOf(11L), legacyImageIds(1))
+        // Not a page the save names: neither side takes it.
+        assertEquals(emptyList<Long>(), pageStoreImageIds(0))
+        assertEquals(emptyList<Long>(), legacyImageIds(0))
+        lab.assertPageStoreMatchesLegacy("page image save with an invalid image")
+    }
+
+    @Test
+    fun aPageSaveReplacesWhatThePageStoreHasOnThePage() {
+        store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(500L, 1)))
+        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(7L, 0), image(8L, 1)))
+
+        runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(9L, 1))) }
+
+        assertEquals(listOf(9L), pageStoreImageIds(1))
+        assertEquals(listOf(9L), legacyImageIds(1))
+        assertEquals(listOf(7L), legacyImageIds(0))
+    }
+
+    @Test
+    fun aWholeSaveWritesOnlyThePagesWhoseImagesChange() {
+        runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(0)), listOf(image(1L, 0))) }
+        val changedPage = lab.pageDir(state.pageAt(1))
+
+        val (_, stats) = lab.recording {
+            runBlocking { lab.newRepository().saveImageObjects(lab.noteId, lab.branchId, listOf(image(1L, 0), image(2L, 1))) }
+        }
+
+        // Page 1 was never written, so its first write creates all its files; page 0 is not touched.
+        val changedDir = "/" + changedPage.relativeTo(lab.fileStore.noteDir(lab.noteId)).path + "/"
+        val shardWrites = lab.pageStoreFiles(stats).filter { "/pages/" in it }
+        assertTrue("$shardWrites", shardWrites.isNotEmpty() && shardWrites.all { it.startsWith(changedDir) })
+        assertEquals(0, stats.shardWrites(state.pageAt(0)))
+        assertEquals(listOf(1L), pageStoreImageIds(0))
+        assertEquals(listOf(2L), pageStoreImageIds(1))
+        lab.assertPageStoreMatchesLegacy("whole image save")
+    }
+
+    @Test
     fun withoutAPageStoreTheLegacyFilesAreTheInputAndTheOutput() {
         val fresh = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
         try {

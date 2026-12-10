@@ -10,7 +10,6 @@ import com.lavacrafter.notes.math.MathWidget
 internal class NotePageService(
     private val branchStore: NoteBranchStore,
     private val strokeBranchStore: StrokeBranchStore,
-    private val imageBranchStore: ImageBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
@@ -149,35 +148,12 @@ internal class NotePageService(
         strokeManager.ensureNextIdAtLeast(nextStrokeId)
         return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)
     }
-
-    /** [previous]: the branch's images before this save, when the caller has already read them. */
-    suspend fun saveImageObjects(
-        noteId: Long,
-        branchId: String,
-        imageObjects: List<ImageObjectData>,
-        previous: List<ImageObjectData>? = null,
-    ) {
-        val before = previous ?: runCatching { imageBranchStore.readImageObjects(noteId, branchId) }.getOrNull()
-        // Moving, resizing or cropping keeps every source path; only a path that disappears can free an asset.
-        if (before == null || assetPathsDropped(before.map { it.sourcePath }, imageObjects.map { it.sourcePath })) {
-            markAssetGcPending(noteId)
-        }
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        imageBranchStore.writeImageObjects(
-            noteId,
-            branchId,
-            imageObjects.map { image ->
-                val pageId = image.pageId.takeIf { it > 0L } ?: pages.getOrNull(image.pageIndex)?.pageId ?: 0L
-                image.copy(pageId = pageId)
-            },
-        )
-    }
 }
 
 private fun List<PageContentData>.backgroundAssetPaths(): List<String?> = map { it.background.assetPath }
 
 /** Whether a non-blank path present before is absent after. */
-private fun assetPathsDropped(before: List<String?>, after: List<String?>): Boolean {
+internal fun assetPathsDropped(before: List<String?>, after: List<String?>): Boolean {
     val remaining = after.filterNotNull().toSet()
     return before.any { !it.isNullOrBlank() && it !in remaining }
 }
