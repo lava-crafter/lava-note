@@ -72,15 +72,28 @@ class BranchPageContentStore(
 
     /** Writes [pageContents] in canonical form (see [PageLayout.canonicalPageContents]) and returns what it wrote. */
     fun savePageContents(noteId: Long, branchId: String, pageContents: List<PageContentData>): List<PageContentData> {
+        val normalized = canonicalPageContents(noteId, pageContents)
+        writeCanonicalPageContents(noteId, branchId, normalized)
+        return normalized
+    }
+
+    /**
+     * The first half of [savePageContents]: [pageContents] in the form it would write. Moves the
+     * page ID counter and may allocate IDs, but does not touch the page list.
+     */
+    fun canonicalPageContents(noteId: Long, pageContents: List<PageContentData>): List<PageContentData> {
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
-        val normalized = PageLayout.canonicalPageContents(
+        return PageLayout.canonicalPageContents(
             pageContents = normalizeLegacyCornell(pageContents),
             minimumPageCount = 1,
             defaults = pageMetadataStore.readDefaults(noteId),
             allocatePageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
         )
+    }
+
+    /** The second half of [savePageContents]: writes a list [canonicalPageContents] returned. */
+    fun writeCanonicalPageContents(noteId: Long, branchId: String, normalized: List<PageContentData>) {
         writePageContents(noteId, branchId, normalized)
-        return normalized
     }
 
     fun initializeEmptyBranch(noteId: Long, branchId: String): List<PageContentData> {

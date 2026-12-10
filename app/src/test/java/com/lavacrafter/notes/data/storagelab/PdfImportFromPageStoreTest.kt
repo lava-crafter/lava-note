@@ -99,6 +99,25 @@ class PdfImportFromPageStoreTest {
     }
 
     @Test
+    fun withAPendingMarkerTheInsertionPointComesFromTheLegacyList() {
+        // The legacy list is the newer one: the commit rebuilds the page store from it, so the
+        // insertion point must be read from it too, not from the page store's stale order.
+        run(AddPage(null))
+        val pages = store.readManifest(lab.noteId, lab.branchId).pages
+        store.applyPageList(lab.noteId, lab.branchId, pages.reversed().mapIndexed { index, page -> page.copy(pageIndex = index) })
+        marker().apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(1))
+
+        val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), 1) }
+
+        assertEquals(1, result?.insertedPageStart)
+        val ids = legacyPageIds()
+        assertEquals(listOf(pages.first().pageId), ids.take(1))
+        assertEquals(pages.drop(1).map { it.pageId }, ids.takeLast(2))
+        assertEquals(ids, pageStorePageIds())
+        lab.assertPageStoreMatchesLegacy("after the import:")
+    }
+
+    @Test
     fun aPageNeverWrittenIsReplaced() {
         assertNotNull(replace(1))
         assertEquals(2, pageStorePageIds().size)

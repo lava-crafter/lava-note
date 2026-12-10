@@ -110,6 +110,31 @@ class PageListFromPageStoreTest {
     }
 
     @Test
+    fun pageOperationsReturnTheListAsWritten() {
+        // Cornell backgrounds only in the page store: each operation must return them as the blank
+        // backgrounds the legacy files and the page store end up with.
+        lab.activatePageStore()
+        runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) }
+        fun cornellInThePageStore() {
+            val pages = store.readManifest(lab.noteId, lab.branchId).pages
+            store.applyPageList(lab.noteId, lab.branchId, pages.map { it.copy(background = PageBackgroundData(kind = PageBackgroundKind.CORNELL)) })
+        }
+
+        cornellInThePageStore()
+        val inserted = runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, 0) }
+        cornellInThePageStore()
+        val moved = runBlocking { lab.newRepository().movePage(lab.noteId, lab.branchId, inserted.affectedPageId, 99) }
+        cornellInThePageStore()
+        val deleted = runBlocking { lab.newRepository().deletePage(lab.noteId, lab.branchId, inserted.affectedPageId) }
+
+        listOf("insert" to inserted, "move" to moved, "delete" to deleted).forEach { (operation, result) ->
+            val kinds = result?.pageContents?.map { it.background.kind }
+            assertEquals("$operation: $kinds", List(kinds?.size ?: -1) { PageBackgroundKind.BLANK }, kinds)
+        }
+        lab.assertPageStoreMatchesLegacy("after the operations:")
+    }
+
+    @Test
     fun aMoveStartsFromThePageStoresList() {
         val before = noteWithAPageOnlyThePageStoreHas().map { it.pageId }
 
@@ -193,7 +218,7 @@ class PageListFromPageStoreTest {
     }
 
     @Test
-    fun savingAPageListWithoutAPageDropsItsStrokesFromThePageStore() {
+    fun savingAPageListWithoutAPageDropsItsStrokesFromBothCopies() {
         lab.activatePageStore()
         var state = ModelState(lab.observe().pages, emptyMap())
         val repository = lab.newRepository()
@@ -201,13 +226,19 @@ class PageListFromPageStoreTest {
             listOf(AddPage(null), AddStrokes(0, listOf(1)), AddStrokes(1, listOf(2)))
                 .forEach { op -> state = op.expected(state, op.run(repository, lab, state)) }
         }
-        val first = store.readManifest(lab.noteId, lab.branchId).pages.first()
+        val pages = store.readManifest(lab.noteId, lab.branchId).pages
 
-        runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, listOf(first)) }
+        runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages.take(1)) }
 
-        assertEquals(mapOf(1 to first.pageId), lab.observe().strokes)
-        // The legacy files still hold stroke 2, now on no page; a rebuild moves it to quarantine.
+        assertEquals(mapOf(1 to pages.first().pageId), lab.observe().strokes)
         lab.assertPageStoreMatchesLegacy("after the save:")
+
+        // A stale list that names the page again: both copies have it empty.
+        runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages) }
+
+        assertEquals(pages.map { it.pageId }, pageStorePageIds())
+        assertEquals(mapOf(1 to pages.first().pageId), lab.observe().strokes)
+        lab.assertPageStoreMatchesLegacy("after listing the page again:")
     }
 
     @Test
@@ -231,6 +262,17 @@ class PageListFromPageStoreTest {
         assertEquals(ids.drop(1) + ids.first(), legacyPageIds())
         runBlocking { repository.deletePage(lab.noteId, lab.branchId, ids.first()) }
         assertEquals(ids.drop(1), legacyPageIds())
+        assertFalse(store.isActive(lab.noteId, lab.branchId))
+    }
+
+    @Test
+    fun withoutAPageStoreSavingOverAnUnreadablePageListRepairsIt() {
+        val pages = runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null).pageContents }
+        lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
+
+        runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages) }
+
+        assertEquals(pages.map { it.pageId }, legacyPageIds())
         assertFalse(store.isActive(lab.noteId, lab.branchId))
     }
 

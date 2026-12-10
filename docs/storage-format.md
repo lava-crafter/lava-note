@@ -297,9 +297,11 @@ the page (images, math); a page that a commit names is no longer unwritten. A mi
 other page is damage, not an empty page. `strokes.ops` exists only once something was appended. An
 operation log with a corrupt record refuses appends.
 
-Page operations do not rebuild a generation: inserting, moving, importing PDF
-pages and saving the whole page list write only the manifest; deleting a page removes its global strokes by a transaction,
-publishes the manifest, then deletes `pages/<pageId>/`; copying writes the copy's shard files and,
+Page operations do not rebuild a generation: inserting, moving and importing PDF
+pages write only the manifest; deleting a page removes its global strokes by a transaction,
+publishes the manifest, then deletes `pages/<pageId>/`. Saving the whole page list writes only the
+manifest when it keeps every page, and otherwise treats each page it drops as deleted, after moving
+that page's legacy strokes, images and math to quarantine; copying writes the copy's shard files and,
 for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
 manifest are removed by compaction. Each page's images are stored in ID order.
 

@@ -23,15 +23,25 @@ internal class NotePageService(
     fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
         branchPageContentStore.loadPageContents(noteId, branchId)
 
-    /** [pages]: the branch's current page list, which the caller read; [pageContents] replaces it. */
+    /**
+     * [pages]: the branch's current page list, which the caller read; [pageContents] replaces it.
+     * With [quarantineDropped], the legacy strokes, images and math of pages the new list drops
+     * go to quarantine right away, as the page store drops them when it takes the list; otherwise
+     * they wait for the next reconciliation. The page store would otherwise show such a page empty
+     * if a later save listed it again, while the legacy files still held its content.
+     */
     fun savePageContents(
         noteId: Long,
         branchId: String,
         pages: List<PageContentData>,
         pageContents: List<PageContentData>,
+        quarantineDropped: Boolean,
     ): PageListChange<Unit> {
         if (assetPathsDropped(pages.backgroundAssetPaths(), pageContents.backgroundAssetPaths())) markAssetGcPending(noteId)
-        return PageListChange(Unit, branchPageContentStore.savePageContents(noteId, branchId, pageContents))
+        val written = branchPageContentStore.savePageContents(noteId, branchId, pageContents)
+        val keptIds = written.mapTo(hashSetOf(), PageContentData::pageId)
+        if (!quarantineDropped || pages.all { it.pageId in keptIds }) return PageListChange(Unit, written)
+        return PageListChange(Unit, branchContentMutationCoordinator.loadAndReconcile(noteId, branchId).pages)
     }
 
     fun loadPageDefaults(noteId: Long): NotePageDefaults = sharedContentStore.readPageDefaults(noteId)

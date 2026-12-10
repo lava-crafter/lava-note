@@ -273,8 +273,10 @@ internal class PdfImportService(
                     importedPages +
                     existingPages.drop(insertedPageStart)
             ).mapIndexed { index, page -> page.copy(pageIndex = index) }
+            val written = branchPageContentStore.canonicalPageContents(noteId, updatedPages)
+            // Only from here on can the page list on disk have changed.
             writingPageList = true
-            val written = branchPageContentStore.savePageContents(noteId, branchId, updatedPages)
+            branchPageContentStore.writeCanonicalPageContents(noteId, branchId, written)
             PageListChange(PdfImportResult(insertedPageStart, selected.size, relativePath), written)
         } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
