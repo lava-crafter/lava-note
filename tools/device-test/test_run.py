@@ -3,6 +3,8 @@
 
 import importlib.util
 import copy
+import io
+import sys
 import json
 import os
 import subprocess
@@ -1574,29 +1576,106 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
             self.assertEqual(original["frames"], value["frames"])
             self.assertEqual("measurement_journal_retrieval_timeout", error)
 
-    def test_large_journal_uses_bounded_compressed_transport_with_original_validation(self):
+    @staticmethod
+    def journal_tar(original, indexes):
         import io
         import tarfile
-        original = ProfileCanvasPerformanceParserTest.measurement()
-        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            for index in range(1, 33):
+            for index in indexes:
                 data = json.dumps(original).encode()
                 member = tarfile.TarInfo(f"joint-measurement-r-1-part-{index:05d}.json")
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data))
+        return buffer.getvalue()
+
+    def test_large_journal_uses_bounded_compressed_transport_with_original_validation(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        packed = self.journal_tar(original, range(1, 33))
         def collect(_adb, _serial, *args, **kwargs):
             if args[0] == "shell":
                 return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 32}), stderr="")
             self.assertEqual(("exec-out", "tar", "-czf"), args[:3])
             self.assertFalse(kwargs["text"])
             self.assertLessEqual(kwargs["timeout"], 90)
-            return SimpleNamespace(returncode=0, stdout=buffer.getvalue(), stderr=b"")
+            return SimpleNamespace(returncode=0, stdout=packed, stderr=b"")
         with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
             value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, Path(directory) / "large.json")
             self.assertIsNone(error)
             self.assertEqual(original["frames"], value["frames"])
+
+    def test_journal_of_hundreds_of_parts_is_read_in_short_batches_and_logged(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        tar_calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            if args == ("shell", "cat", source):
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 248}), stderr="")
+            if args[:2] == ("shell", "stat"):
+                self.assertEqual(("shell", "stat", "-c", "%n %s", source[:-5] + "-part-*.json"), args)
+                lines = [f"{source[:-5]}-part-{index:05d}.json {1000 + index}" for index in range(1, 249)]
+                return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
+            self.assertEqual(("exec-out", "tar", "-czf"), args[:3])
+            names = args[6:]
+            self.assertLessEqual(len(names), 32)
+            tar_calls.append(names)
+            indexes = [int(name[-10:-5]) for name in names]
+            return SimpleNamespace(returncode=0, stdout=self.journal_tar(original, indexes), stderr=b"")
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+            artifact = Path(directory) / "joint-measurement-1.json"
+            value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, artifact, 300.0)
+            self.assertIsNone(error)
+            self.assertEqual(original["frames"], value["frames"])
+            transfer = json.loads(artifact.with_name("joint-measurement-1-transfer.json").read_text())
+        self.assertEqual(8, len(tar_calls))
+        self.assertEqual(248, transfer["segmentCount"])
+        self.assertEqual(248, transfer["partsListed"])
+        self.assertEqual(sum(1000 + index for index in range(1, 249)), transfer["totalBytes"])
+        self.assertEqual(300.0, transfer["budgetSeconds"])
+        self.assertEqual([(1, 32), (33, 64)], [(b["first"], b["last"]) for b in transfer["batches"][:2]])
+        self.assertTrue(all("error" not in b and b["compressedBytes"] > 0 for b in transfer["batches"]))
+
+    def test_failed_batch_keeps_earlier_parts_and_sends_no_further_commands(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        calls = []
+        for failure, expected in (
+            (SimpleNamespace(returncode=1, stdout=b"", stderr=b"device offline"), "compressed_measurement_part_00033_retrieval_failed"),
+            (subprocess.TimeoutExpired("adb", 60), "measurement_part_00033_retrieval_timeout"),
+        ):
+            calls.clear()
+            def collect(_adb, _serial, *args, **kwargs):
+                calls.append(args[:2])
+                if args == ("shell", "cat", source):
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 64}), stderr="")
+                if args[:2] == ("shell", "stat"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="stat: not found")
+                if len([call for call in calls if call[0] == "exec-out"]) == 1:
+                    return SimpleNamespace(returncode=0, stdout=self.journal_tar(original, range(1, 33)), stderr=b"")
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
+            with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect):
+                artifact = Path(directory) / "joint-measurement-1.json"
+                value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, artifact)
+                self.assertEqual(expected, error)
+                self.assertEqual(original["frames"], value["frames"])
+                self.assertTrue(artifact.with_name("joint-measurement-1-part-00032.json").is_file())
+                self.assertFalse(artifact.with_name("joint-measurement-1-part-00033.json").exists())
+                transfer = json.loads(artifact.with_name("joint-measurement-1-transfer.json").read_text())
+            self.assertEqual("exit 1", transfer["sizeError"])
+            self.assertEqual(2, len(transfer["batches"]))
+            self.assertIn("error", transfer["batches"][1])
+            # manifest, sizes, two tar batches: nothing after the failure
+            self.assertEqual(4, len(calls))
+
+    def test_retrieval_time_is_an_option_and_must_be_positive(self):
+        with patch.object(sys, "argv", ["run.py", "--suite", "profile-canvas-performance", "--measurement-retrieval-seconds", "600"]):
+            self.assertEqual(600.0, run.parse_args().measurement_retrieval_seconds)
+        with patch.object(sys, "argv", ["run.py", "--measurement-retrieval-seconds", "0"]), \
+                patch("sys.stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+            run.parse_args()
 
 
 class PrepareTestExclusionTest(unittest.TestCase):

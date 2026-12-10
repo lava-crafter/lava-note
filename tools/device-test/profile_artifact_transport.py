@@ -46,14 +46,32 @@ def read_gzip_file(command, adb, serial, path, *, timeout):
         raise RuntimeError(f"gzip read failed: output is not UTF-8: {exc}") from exc
 
 
-def pull_gzip_journal(command, adb, serial, path, count, destination: Path, *, timeout):
+JOURNAL_BATCH_PARTS = 32
+
+
+def journal_batches(count, size=JOURNAL_BATCH_PARTS):
+    """Split parts 1..count into the index lists that one tar command each reads."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 10000:
         raise ValueError("count must be an integer from 1 through 10000")
+    return [list(range(first, min(first + size, count + 1))) for first in range(1, count + 1, size)]
+
+
+def pull_gzip_journal(command, adb, serial, path, indexes, destination: Path, *, timeout):
+    """Read the given journal parts with one bounded tar command and write them to destination.
+
+    One command names at most JOURNAL_BATCH_PARTS parts: a single command naming a few hundred
+    parts dropped a remote-lab device, while batches of this size were read without trouble.
+    Returns the number of compressed bytes read.
+    """
+    indexes = list(indexes)
+    if (not 1 <= len(indexes) <= JOURNAL_BATCH_PARTS or len(set(indexes)) != len(indexes)
+            or any(isinstance(i, bool) or not isinstance(i, int) or not 1 <= i <= 10000 for i in indexes)):
+        raise ValueError(f"indexes must be 1 through {JOURNAL_BATCH_PARTS} distinct parts from 1 through 10000")
     name = os.path.basename(path)
     if not name.endswith(".json") or name in ("", ".json"):
         raise ValueError("path must name a .json journal")
     stem = name[:-5]
-    expected = {f"{stem}-part-{i:05d}.json" for i in range(1, count + 1)}
+    expected = {f"{stem}-part-{i:05d}.json" for i in indexes}
     parent = os.path.dirname(path) or "."
     result = command(adb, serial, "exec-out", "tar", "-czf", "-", "-C", parent,
                      *sorted(expected), check=False, text=False, timeout=timeout)
@@ -63,7 +81,7 @@ def pull_gzip_journal(command, adb, serial, path, count, destination: Path, *, t
     destination.mkdir(parents=True, exist_ok=True)
     for basename, data in files.items():
         (destination / basename).write_bytes(data)
-    return set(range(1, count + 1))
+    return len(packed)
 
 
 def decode_gzip_journal(packed, expected):

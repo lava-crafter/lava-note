@@ -2039,11 +2039,31 @@ def _measurement_file_path(path: object, run_id: str, iteration: int) -> bool:
     return any(path.startswith(prefix) and path[len(prefix):] == expected for prefix in prefixes)
 
 
+MEASUREMENT_RETRIEVAL_SECONDS = 120.0
+
+
+def _journal_part_sizes(adb: str, serial: str, path: str, timeout: float) -> dict[str, int] | str:
+    """Read the size of every part of one journal with a single short command, or say why not."""
+    pattern = path[:-5] + "-part-*.json"
+    try:
+        result = command(adb, serial, "shell", "stat", "-c", "%n %s", pattern, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    if result.returncode != 0:
+        return f"exit {result.returncode}"
+    sizes: dict[str, int] = {}
+    for line in str(result.stdout).splitlines():
+        name, _, size = line.strip().rpartition(" ")
+        if name and size.isdigit():
+            sizes[name.rsplit("/", 1)[-1]] = int(size)
+    return sizes
+
+
 def _retrieve_profile_measurement(
     adb: str, serial: str, event: dict[str, object], run_id: str, iteration: int, artifact: Path,
+    budget_seconds: float = MEASUREMENT_RETRIEVAL_SECONDS,
 ) -> tuple[dict[str, object] | None, str | None]:
     """Retrieve either a legacy report or the bounded checkpoint journal."""
-    budget_seconds = 120.0
     deadline = time.monotonic() + budget_seconds
 
     def retrieve(*args: str) -> subprocess.CompletedProcess:
@@ -2086,15 +2106,50 @@ def _retrieve_profile_measurement(
         journal_directory.mkdir(parents=True, exist_ok=True)
         pulled_indexes: set[int] = set()
         retrieval_interrupted = False
+        interruption = "timeout"
         if count >= 32:
-            try:
+            transport = _profile_artifact_transport()
+            transfer: dict[str, object] = {"segmentCount": count, "budgetSeconds": budget_seconds, "batches": []}
+            transfer_path = artifact.with_name(f"{artifact.stem}-transfer.json")
+            started = time.monotonic()
+            # Sizes first, so a run that cannot read the journal still says how large it was.
+            sizes = _journal_part_sizes(adb, serial, path, min(15.0, max(deadline - started, 0.0)))
+            if isinstance(sizes, dict) and not sizes:
+                sizes = "no parts listed"
+            if isinstance(sizes, dict):
+                transfer.update(partsListed=len(sizes), totalBytes=sum(sizes.values()),
+                                largestPartBytes=max(sizes.values(), default=0))
+            else:
+                transfer["sizeError"] = sizes
+            print(f"measurement journal {artifact.stem}: {count} parts, "
+                  f"{transfer.get('totalBytes', 'unknown')} bytes", flush=True)
+            for indexes in transport.journal_batches(count):
                 remaining = deadline - time.monotonic()
+                batch: dict[str, object] = {"first": indexes[0], "last": indexes[-1]}
+                transfer["batches"].append(batch)
                 if remaining <= 0:
-                    return None, "measurement_journal_retrieval_timeout"
-                pulled_indexes = _profile_artifact_transport().pull_gzip_journal(
-                    command, adb, serial, path, count, journal_directory, timeout=min(90.0, remaining))
-            except (RuntimeError, subprocess.TimeoutExpired):
-                return None, "compressed_measurement_journal_retrieval_failed"
+                    batch["error"] = "budget exhausted"
+                    retrieval_interrupted = True
+                    break
+                batch_started = time.monotonic()
+                try:
+                    batch["compressedBytes"] = transport.pull_gzip_journal(
+                        command, adb, serial, path, indexes, journal_directory, timeout=min(60.0, remaining))
+                    pulled_indexes.update(indexes)
+                except subprocess.TimeoutExpired:
+                    batch["error"] = "timeout"
+                    retrieval_interrupted = True
+                except RuntimeError as error:
+                    batch["error"] = str(error)[:500]
+                    retrieval_interrupted = True
+                    interruption = "failure"
+                batch["seconds"] = round(time.monotonic() - batch_started, 3)
+                transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
+                if retrieval_interrupted:
+                    # Stop at the first failed batch: no more commands to a device that may be gone.
+                    break
+            transfer["seconds"] = round(time.monotonic() - started, 3)
+            transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
         for first in range(1, count + 1, 64) if count < 32 else ():
             indexes = list(range(first, min(first + 64, count + 1)))
             sources = [path[:-5] + f"-part-{index:05d}.json" for index in indexes]
@@ -2125,7 +2180,8 @@ def _retrieve_profile_measurement(
                 partial, _ = _merge_measurement_segments(segments, artifact, None)
                 if partial is not None:
                     artifact.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
-                return partial, f"measurement_part_{index:05d}_retrieval_timeout"
+                return partial, (f"compressed_measurement_part_{index:05d}_retrieval_failed" if interruption == "failure"
+                                 else f"measurement_part_{index:05d}_retrieval_timeout")
             try:
                 part = (subprocess.CompletedProcess([], 0, stdout=pulled.read_text(encoding="utf-8"), stderr="")
                     if index in pulled_indexes and pulled.is_file() else retrieve("shell", "cat", segment_path))
@@ -2233,6 +2289,7 @@ def run_profile_workload(
     suite: str,
     refresh_rate: str | None = None,
     iterations: int = 1,
+    measurement_retrieval_seconds: float = MEASUREMENT_RETRIEVAL_SECONDS,
 ) -> bool:
     """Start a profile-only workload and wait for its structured completion marker."""
     if suite not in PROFILE_SUITES:
@@ -2363,6 +2420,7 @@ def run_profile_workload(
                 _retrieve_profile_measurement(
                     adb, serial, measurement_events[0], run_id, iteration,
                     output.with_name(f"joint-measurement-{iteration}.json"),
+                    measurement_retrieval_seconds,
                 ) if len(measurement_events) == 1 else (None, "missing_or_duplicate_measurement_file_event")
             )
             if measurement_error:
@@ -3251,6 +3309,9 @@ def parse_args() -> argparse.Namespace:
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     parser.add_argument("--timeout-minutes", type=float,
                         help="stop an instrumentation run after this many minutes and record it as failed")
+    parser.add_argument("--measurement-retrieval-seconds", type=float,
+                        help="profile-canvas-performance: time allowed to read one iteration's measurement "
+                             f"from the device (default {MEASUREMENT_RETRIEVAL_SECONDS:g})")
     parser.add_argument("--upgrade-from-app-apk",
                         help="storage-upgrade: the older debug app APK that writes the notes")
     parser.add_argument("--upgrade-from-test-apk",
@@ -3260,6 +3321,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--iterations must be at least 1")
     if args.timeout_minutes is not None and args.timeout_minutes <= 0:
         parser.error("--timeout-minutes must be positive")
+    if args.measurement_retrieval_seconds is not None and args.measurement_retrieval_seconds <= 0:
+        parser.error("--measurement-retrieval-seconds must be positive")
     if args.suite == "storage-upgrade":
         for option, value in (("--upgrade-from-app-apk", args.upgrade_from_app_apk), ("--upgrade-from-test-apk", args.upgrade_from_test_apk)):
             if not value or not Path(value).is_file():
@@ -3412,6 +3475,7 @@ def main() -> int:
                 args.suite,
                 str(args.refresh_rate) if args.refresh_rate is not None else None,
                 getattr(args, "iterations", None) or (5 if profile_canvas_performance else 1),
+                getattr(args, "measurement_retrieval_seconds", None) or MEASUREMENT_RETRIEVAL_SECONDS,
             )
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)

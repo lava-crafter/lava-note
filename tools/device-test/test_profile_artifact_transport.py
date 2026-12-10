@@ -60,18 +60,32 @@ class TransportTest(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             transport.read_gzip_file(timeout, "adb", "s", "p", timeout=4)
 
-    def test_65_part_roundtrip(self):
+    def test_one_batch_roundtrip_names_only_its_parts(self):
         base = "joint-measurement-run-iter.json"
-        entries = [(f"{base[:-5]}-part-{n:05d}.json", f"part-{n}".encode(), "file") for n in range(1, 66)]
-        command, calls = self.command_for(tar_bytes(entries))
+        indexes = range(33, 65)
+        entries = [(f"{base[:-5]}-part-{n:05d}.json", f"part-{n}".encode(), "file") for n in indexes]
+        packed = tar_bytes(entries)
+        command, calls = self.command_for(packed)
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
-            self.assertEqual(transport.pull_gzip_journal(command, "adb", "s", "/device/" + base, 65, dest, timeout=9), set(range(1, 66)))
-            for n in range(1, 66):
+            self.assertEqual(transport.pull_gzip_journal(command, "adb", "s", "/device/" + base, indexes, dest, timeout=9), len(packed))
+            for n in indexes:
                 self.assertEqual((dest / f"{base[:-5]}-part-{n:05d}.json").read_bytes(), f"part-{n}".encode())
         args, kwargs = calls[0]
         self.assertEqual(args[:8], ("adb", "s", "exec-out", "tar", "-czf", "-", "-C", "/device"))
+        self.assertEqual(args[8:], tuple(f"{base[:-5]}-part-{n:05d}.json" for n in indexes))
         self.assertEqual(kwargs, {"check": False, "text": False, "timeout": 9})
+
+    def test_batches_cover_every_part_once_and_stay_within_the_batch_size(self):
+        self.assertEqual(transport.journal_batches(1), [[1]])
+        self.assertEqual(transport.journal_batches(32), [list(range(1, 33))])
+        batches = transport.journal_batches(248)
+        self.assertEqual(8, len(batches))
+        self.assertEqual(list(range(1, 249)), [index for batch in batches for index in batch])
+        self.assertTrue(all(len(batch) <= transport.JOURNAL_BATCH_PARTS for batch in batches))
+        for count in (True, 0, 10001, 1.5):
+            with self.assertRaises(ValueError):
+                transport.journal_batches(count)
 
     def test_rejects_bad_members_without_writing(self):
         base = "journal.json"
@@ -86,7 +100,7 @@ class TransportTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 dest = Path(tmp)
                 with self.assertRaises(RuntimeError):
-                    transport.pull_gzip_journal(command, "adb", "s", "/d/" + base, 2, dest, timeout=1)
+                    transport.pull_gzip_journal(command, "adb", "s", "/d/" + base, [1, 2], dest, timeout=1)
                 self.assertEqual(list(dest.iterdir()), [])
 
     def test_stderr_error_even_with_zero_exit_is_rejected(self):
@@ -103,9 +117,9 @@ class TransportTest(unittest.TestCase):
             command, _ = self.command_for(gzip.compress(b"long"))
             with self.assertRaisesRegex(RuntimeError, "decoded"):
                 transport.read_gzip_file(command, "a", "s", "p", timeout=1)
-        for count in (True, 0, 10001, 1.5):
+        for indexes in ([], [True], [0], [10001], [1.5], [1, 1], list(range(1, transport.JOURNAL_BATCH_PARTS + 2))):
             with self.assertRaises(ValueError):
-                transport.pull_gzip_journal(None, "a", "s", "/d/j.json", count, Path("."), timeout=1)
+                transport.pull_gzip_journal(None, "a", "s", "/d/j.json", indexes, Path("."), timeout=1)
 
 
 if __name__ == "__main__":
