@@ -40,10 +40,32 @@ class BranchMathEmbedStore(
                 else return@transaction setAside(noteId, branchId, file, "Unsupported math embed version=${result.version}")
             is SnapshotReadResult.Unreadable -> return@transaction setAside(noteId, branchId, file, "Unreadable math embeds: ${result.cause}")
         }
-        val widgets = snapshot.widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
+        snapshot.reservedWidgets()
+    }
+
+    /**
+     * Moves the process's math ID counters past [branchId]'s widgets, as [readWidgets] does, but
+     * never writes: a file it cannot read is an [IOException] and stays where it is. For a caller
+     * holding only the note's read lock, which must not replace files.
+     */
+    fun reserveWidgetIds(noteId: Long, branchId: String) {
+        val file = fileStore.branchMathEmbedFile(noteId, branchId)
+        val snapshot = when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, READABLE_MATH_SNAPSHOT_VERSIONS)) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> throw IOException("Missing math embeds noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.UnsupportedVersion -> if (result.version > READABLE_MATH_SNAPSHOT_VERSIONS.max()) newerMathSnapshot(result.version, file)
+                else throw IOException("Unsupported math embed version=${result.version} noteId=$noteId branchId=$branchId")
+            is SnapshotReadResult.Unreadable -> throw IOException("Unreadable math embeds noteId=$noteId branchId=$branchId", result.cause)
+        }
+        snapshot.reservedWidgets()
+    }
+
+    /** The snapshot's page widgets, with the math ID counters moved past them. */
+    private fun MathSnapshot.reservedWidgets(): List<MathWidget> {
+        val widgets = widgets.map { it.toMathWidget() }.filterNot { it.isWorkspaceWidgetForMathPage() }
         ensureNextMathWidgetIdAtLeast((widgets.maxOfOrNull { it.id } ?: 0L) + 1L)
         ensureNextMathDependencyGroupIdAtLeast((widgets.mapNotNull { it.dependency?.groupId }.maxOrNull() ?: 0L) + 1L)
-        widgets
+        return widgets
     }
 
     /**
@@ -76,28 +98,6 @@ class BranchMathEmbedStore(
 
     fun deletePageElements(noteId: Long, branchId: String, pageId: Long) {
         writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { it.notePageId == pageId })
-    }
-
-    fun referencesWorkspacePage(
-        noteId: Long,
-        branchId: String,
-        workspaceId: Long,
-        workspacePageId: Long? = null,
-    ): List<MathWidget> {
-        return readWidgets(noteId, branchId).filter { widget ->
-            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
-        }
-    }
-
-    fun deleteWorkspaceReferences(
-        noteId: Long,
-        branchId: String,
-        workspaceId: Long,
-        workspacePageId: Long? = null,
-    ) {
-        writeWidgets(noteId, branchId, readWidgets(noteId, branchId).filterNot { widget ->
-            widget.workspaceId == workspaceId && (workspacePageId == null || widget.workspacePageId == workspacePageId)
-        })
     }
 
     fun copyPageElements(

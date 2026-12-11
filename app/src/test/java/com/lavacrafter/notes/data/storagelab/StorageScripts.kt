@@ -83,6 +83,9 @@ internal object StorageScripts {
             DeletePage(3),
             SaveMath(1, emptyList()),
             AddStrokes(1, listOf(10)),
+            // Page 0 has two images by now: one is dropped.
+            SaveImages(0),
+            DeleteMathWorkspace,
         ),
     )
 

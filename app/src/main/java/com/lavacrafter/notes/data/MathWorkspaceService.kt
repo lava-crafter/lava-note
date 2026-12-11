@@ -5,14 +5,12 @@ package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 
 /** Persists math workspace and embed data; preview policy stays in the repository facade. */
 internal class MathWorkspaceService(
-    private val branchStore: NoteBranchStore,
     private val strokeBranchStore: StrokeBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val branchPageContentStore: BranchPageContentStore,
@@ -20,21 +18,29 @@ internal class MathWorkspaceService(
     private val documentLoader: NoteDocumentLoader,
 ) {
     /**
-     * The returned preview input reads the branch's strokes when called, and builds their ink when
-     * what it returns is called. The repository reads after the write is mirrored and acknowledged,
-     * still holding the note lock, and builds after releasing it: building ink is not
-     * part of the write, and failing to build it must not fail the write.
+     * [widgets] as a save writes them: each tied to its page of [pages] and, with each embed's
+     * source page's coordinates and existence, resolved against the workspace widgets among them.
+     * Without those a thumbnail drew a polar page's embed on a rectangular grid, and an embed of a
+     * page without widgets as "Math source missing". The workspace widgets among them are written
+     * to the note's workspace; the caller writes the rest. Called within [SharedNoteContentStore.mathTransaction].
      */
-    fun saveMathWidgets(noteId: Long, branchId: String, widgets: List<MathWidget>): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        // With each source page's coordinates and existence: without them the thumbnail drew a polar page's embed
-        // on a rectangular grid, and an embed of a page without widgets as "Math source missing".
-        val resolvedWidgets = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) },
-            sharedContentStore.readMathPageSettings(noteId))
-        sharedContentStore.writeMathWorkspaceWidgets(noteId, resolvedWidgets)
-        branchMathEmbedStore.writeWidgets(noteId, branchId, resolvedWidgets)
-        return@mathTransaction { legacyPreviewBuild(noteId, branchId, pages, resolvedWidgets) }
+    fun resolveAndWriteWorkspace(noteId: Long, pages: List<PageContentData>, widgets: List<MathWidget>): List<MathWidget> {
+        val resolved = resolveMathEmbedWidgets(widgets.map { it.withResolvedNotePageIdentity(pages) }, sharedContentStore.readMathPageSettings(noteId))
+        sharedContentStore.writeMathWorkspaceWidgets(noteId, resolved)
+        return resolved
     }
+
+    /**
+     * The preview input after a math save: reads the branch's legacy page list, math (resolved
+     * against the workspace) and strokes when called, after the write; the returned build makes the ink.
+     */
+    fun previewAfterMathSave(noteId: Long, branchId: String): NotePreviewBuild =
+        legacyPreviewBuild(
+            noteId,
+            branchId,
+            branchPageContentStore.loadPageContents(noteId, branchId),
+            sharedContentStore.resolveMathEmbeds(noteId, branchMathEmbedStore.readWidgets(noteId, branchId)),
+        )
 
     /** Reads the branch's legacy strokes now; the returned build makes their ink. */
     fun legacyPreviewBuild(
@@ -51,23 +57,6 @@ internal class MathWorkspaceService(
                 mathWidgets = mathWidgets,
             )
         }
-    }
-
-    fun saveMathWidgetsForPages(
-        noteId: Long,
-        branchId: String,
-        pageIds: Set<Long>,
-        widgets: List<MathWidget>,
-    ): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        val validPageIds = pageIds.intersect(pages.mapTo(hashSetOf(), PageContentData::pageId))
-        val existing = branchMathEmbedStore.readWidgets(noteId, branchId)
-        val merged = existing.filterNot { it.withResolvedNotePageIdentity(pages).notePageId in validPageIds } +
-            widgets.map { it.withResolvedNotePageIdentity(pages) }
-                .filter { it.isRenderableOnMainNote() && it.notePageId in validPageIds }
-        // The Canvas has only a subset of the note in memory. Resolve embeds against the
-        // note-owned workspace, but never replace another page (or workspace) with that subset.
-        return@mathTransaction saveMathWidgets(noteId, branchId, sharedContentStore.readMathWorkspaceWidgets(noteId) + merged)
     }
 
     fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =
@@ -115,62 +104,6 @@ internal class MathWorkspaceService(
         beforeWrite: (widgetsChanged: Boolean) -> Unit = {},
     ) {
         sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets, beforeWrite)
-    }
-
-    suspend fun deleteMathWorkspace(
-        noteId: Long,
-        workspaceId: Long,
-        confirmReferencedEmbeds: Boolean,
-    ): MathWorkspaceDeleteResult {
-        val branches = branchStore.ensureBranches(noteId)
-        val referenceCount = branches.sumOf { branch ->
-            branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId).size
-        }
-        if (referenceCount > 0 && !confirmReferencedEmbeds) {
-            return MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
-        }
-        branches.forEach { branch ->
-            branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId)
-        }
-        sharedContentStore.deleteMathWorkspaceSource(noteId, workspaceId)
-        return MathWorkspaceDeleteResult(true, referenceCount)
-    }
-
-    suspend fun deleteMathWorkspacePage(
-        noteId: Long,
-        workspaceId: Long,
-        workspacePageId: Long,
-        confirmReferencedEmbeds: Boolean,
-    ): MathWorkspaceDeleteResult {
-        val branches = branchStore.ensureBranches(noteId)
-        val referenceCount = branches.sumOf { branch ->
-            branchMathEmbedStore.referencesWorkspacePage(noteId, branch.branchId, workspaceId, workspacePageId).size
-        }
-        if (referenceCount > 0 && !confirmReferencedEmbeds) {
-            return MathWorkspaceDeleteResult(false, referenceCount, requiresConfirmation = true)
-        }
-        branches.forEach { branch ->
-            branchMathEmbedStore.deleteWorkspaceReferences(noteId, branch.branchId, workspaceId, workspacePageId)
-        }
-        sharedContentStore.deleteMathWorkspacePageSource(noteId, workspaceId, workspacePageId)
-        return MathWorkspaceDeleteResult(true, referenceCount)
-    }
-
-    fun saveMathWidgetsForPage(
-        noteId: Long,
-        branchId: String,
-        pageIndex: Int,
-        widgets: List<MathWidget>,
-    ): NotePreviewInputReader = sharedContentStore.mathTransaction(noteId) {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        val pageId = pages.getOrNull(pageIndex)?.pageId
-        val existingBranchWidgets = branchMathEmbedStore.readWidgets(noteId, branchId)
-        val mergedBranchWidgets = existingBranchWidgets.filterNot { widget ->
-            if (pageId != null) widget.notePageId == pageId else widget.notePageIndexForCanvas() == pageIndex
-        } + widgets.map { it.withResolvedNotePageIdentity(pages) }
-        branchMathEmbedStore.writeWidgets(noteId, branchId, mergedBranchWidgets)
-        val pageSettings = sharedContentStore.readMathPageSettings(noteId)
-        return@mathTransaction { legacyPreviewBuild(noteId, branchId, pages, resolveMathEmbedWidgets(mergedBranchWidgets, pageSettings)) }
     }
 
     internal fun previewBuildForBranch(noteId: Long, branchId: String): NotePreviewBuild =

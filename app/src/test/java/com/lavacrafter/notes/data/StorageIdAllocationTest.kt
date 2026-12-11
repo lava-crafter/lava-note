@@ -14,6 +14,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -134,6 +135,91 @@ class StorageIdAllocationTest {
         } finally {
             repoFiles.deleteNoteFiles(note)
         }
+    }
+
+    @Test
+    fun everyImageCounterWriteFsyncsItsDirectory() {
+        val counter = fileStore.pageIdAllocatorFile(noteId)
+        val events = recordWrites {
+            metadata.initializeNextImageObjectId(noteId) { 10L }
+            metadata.allocateImageObjectIds(noteId, 1, floor = 1L) { error("no recovery") }
+            metadata.ensureNextImageObjectIdAtLeast(noteId, 30L)
+        }
+
+        val counterWrites = events.indices.filter { events[it].kind == StorageWriteKind.SNAPSHOT && events[it].phase == StorageWritePhase.AFTER && events[it].file == counter }
+        assertEquals(3, counterWrites.size)
+        counterWrites.forEach { index ->
+            // Without it a power cut can bring back the older counter while images with the IDs it gave survive.
+            val next = events.drop(index + 1).first { it.phase == StorageWritePhase.AFTER }
+            assertEquals(StorageWriteKind.DIRECTORY_SYNC, next.kind)
+            assertEquals(counter.parentFile, next.file)
+        }
+    }
+
+    @Test
+    fun idsACanvasChoseMoveTheCounterBeforeAnyImageIsWritten() = runBlocking {
+        val repository = NoteContentRepository(context, StrokeManager())
+        val repoFiles = NoteContentFileStore(context)
+        val note = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        try {
+            val page = repository.loadPageContents(note, DEFAULT_NOTE_BRANCH_ID).single()
+            assertEquals(1L, repository.imageObjectIdFloor(note))
+            val counter = repoFiles.pageIdAllocatorFile(note)
+            val legacyImages = repoFiles.branchImageObjectFile(note, DEFAULT_NOTE_BRANCH_ID)
+            fun pasted(id: Long) = ImageObjectData(
+                id = id, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png",
+                xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f,
+            )
+            listOf<suspend () -> Unit>(
+                { repository.saveImageObjectsForPages(note, DEFAULT_NOTE_BRANCH_ID, setOf(page.pageId), listOf(pasted(50L))) },
+                { repository.saveImageObjects(note, DEFAULT_NOTE_BRANCH_ID, listOf(pasted(50L), pasted(60L))) },
+            ).forEach { save ->
+                val events = recordWrites { runBlocking { save() } }
+                val firstImageWrite = events.indexOfFirst { event ->
+                    event.kind == StorageWriteKind.SNAPSHOT && (event.file == legacyImages || event.file.name == "objects.bin")
+                }
+                val counterSynced = events.indexOfFirst { it.kind == StorageWriteKind.DIRECTORY_SYNC && it.phase == StorageWritePhase.AFTER && it.file == counter.parentFile }
+                assertTrue("image written at $firstImageWrite before the counter was durable at $counterSynced", counterSynced in 0 until firstImageWrite)
+            }
+            assertEquals(61L, repository.imageObjectIdFloor(note))
+        } finally {
+            repoFiles.deleteNoteFiles(note)
+        }
+    }
+
+    @Test
+    fun aRebuildFromLegacyMovesTheCounterPastTheImagesItFinds() = runBlocking {
+        val repository = NoteContentRepository(context, StrokeManager())
+        val repoFiles = NoteContentFileStore(context)
+        val note = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+        try {
+            val page = repository.loadPageContents(note, DEFAULT_NOTE_BRANCH_ID).single()
+            repository.loadNote(note, DEFAULT_NOTE_BRANCH_ID)
+            assertEquals(1L, repository.imageObjectIdFloor(note))
+            // An interrupted write by an older version: its image reached the legacy file, the counter never moved.
+            ImageBranchStore(repoFiles, ProtoBuf).writeImageObjects(
+                note, DEFAULT_NOTE_BRANCH_ID,
+                listOf(ImageObjectData(id = 80L, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png",
+                    xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f)),
+            )
+            repoFiles.branchPageLegacySyncFile(note, DEFAULT_NOTE_BRANCH_ID).apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1)) }
+
+            assertEquals(listOf(80L), repository.loadNote(note, DEFAULT_NOTE_BRANCH_ID).imageObjects.map { it.id })
+            assertEquals(81L, repository.imageObjectIdFloor(note))
+        } finally {
+            repoFiles.deleteNoteFiles(note)
+        }
+    }
+
+    private fun recordWrites(block: () -> Unit): List<StorageWriteEvent> {
+        val events = java.util.Collections.synchronizedList(mutableListOf<StorageWriteEvent>())
+        StorageWriteProbe.observer = StorageWriteObserver { events += it }
+        try {
+            block()
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+        return events.toList()
     }
 
     @Test

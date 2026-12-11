@@ -39,8 +39,6 @@ internal class ImageImportService(
     private val branchStore: NoteBranchStore,
     private val imageBranchStore: ImageBranchStore,
     private val branchPageContentStore: BranchPageContentStore,
-    /** (noteId, floor): one new image ID, see [PageMetadataStore.allocateImageObjectIds]. */
-    private val allocateImageObjectId: (Long, Long) -> Long,
     private val quarantine: NoteQuarantine = NoteQuarantine(fileStore),
 ) {
     private val applicationContext = context.applicationContext
@@ -79,32 +77,26 @@ internal class ImageImportService(
 
     /**
      * Publishes [staged] as `images/<sha256>.<extension>`, or reuses that file when the note already
-     * has it, and adds its placement to [branchId]. The caller holds the note lock and
-     * has ensured the branch registry. Nothing here suspends: the caller runs it after writing the
-     * pending-sync marker, and a cancellation in between would leave that marker set. Null, with
-     * the asset discarded by the caller's [StagedImage.close], when the target page is gone:
-     * [pageId] when given, else [pageIndex].
+     * has it, and places it on [page] with [imageId]. [writePageImages] writes the page's images,
+     * [pageImages] plus the new one, to [branchId]'s legacy files. The caller holds the note lock,
+     * has ensured the branch registry, and has allocated [imageId] above every image ID of the branch. Nothing
+     * here suspends: the caller runs it after writing the pending-sync marker, and a cancellation in
+     * between would leave that marker set. Returns the page's images after the import with the result.
      */
     fun commitLocked(
         staged: StagedImage,
         branchId: String,
-        pageIndex: Int,
+        page: PageContentData,
+        pageImages: List<ImageObjectData>,
+        imageId: Long,
         pageWidthPx: Float,
         pageHeightPx: Float,
-        pageId: Long?,
         centerXOnPage: Float? = null,
         centerYOnPage: Float? = null,
         placement: ImageObjectData? = null,
-    ): ImageImportResult? {
+        writePageImages: (List<ImageObjectData>) -> Unit,
+    ): Pair<ImageImportResult, List<ImageObjectData>> {
         val noteId = staged.noteId
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        val page = if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)
-        if (page == null) {
-            Log.w(TAG, "target page gone noteId=$noteId branchId=$branchId pageId=$pageId pageIndex=$pageIndex")
-            return null
-        }
-        val existingObjects = imageBranchStore.readImageObjects(noteId, branchId)
-        val nextId = allocateImageObjectId(noteId, (existingObjects.maxOfOrNull { it.id } ?: 0L) + 1L)
         val imageAssetsDir = fileStore.ensureImageAssetsDir(noteId)
         val targetFileName = staged.asset.assetName(staged.extension)
         val target = File(imageAssetsDir, targetFileName)
@@ -115,7 +107,7 @@ internal class ImageImportService(
             pageHeightPx = pageHeightPx,
         )
         val imageObject = ImageObjectData(
-            id = nextId,
+            id = imageId,
             pageIndex = page.pageIndex,
             pageId = page.pageId,
             sourcePath = "images/$targetFileName",
@@ -139,19 +131,17 @@ internal class ImageImportService(
             yOnPage = ((centerYOnPage ?: pageHeightPx * 0.5f) - imageObject.height * 0.5f)
                 .coerceIn(0f, (pageHeightPx - imageObject.height).coerceAtLeast(0f)),
         )
+        val after = (pageImages + centeredImageObject).normalizedImageObjects()
         try {
             // Inside the try: publish can fail after its rename (the directory fsync), and the
             // file it created is then the one to delete; StagedImage.close only deletes the staging file.
             staged.asset.publish(target) { quarantine.keepReplacedAsset(noteId, it) }
-            imageBranchStore.writeImageObjects(
-                noteId,
-                branchId,
-                (existingObjects + centeredImageObject).normalizedImageObjects(),
-            )
+            writePageImages(after)
         } catch (error: Throwable) {
             // A file that was there before stays: other placements use it.
             staged.asset.created?.let { created ->
                 // The snapshot write can fail after its own rename; only then is the asset referenced.
+                // The page store is written after this, so the legacy file is the only place that can name it.
                 val referenced = runCatching {
                     imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
                 }.getOrDefault(true)
@@ -163,12 +153,12 @@ internal class ImageImportService(
             TAG,
             "success noteId=$noteId branchId=$branchId path=${centeredImageObject.sourcePath} page=${centeredImageObject.pageIndex} size=${centeredImageObject.width}x${centeredImageObject.height}",
         )
-        return ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath)
+        return ImageImportResult(imageObject = centeredImageObject, sourcePath = centeredImageObject.sourcePath) to after
     }
 
     /**
-     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
-     * page-store mirror. Tests only; production imports go through [NoteContentRepository.importImage].
+     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check, the page
+     * store or the image ID counter (the ID is the branch's largest plus one). Tests only; production imports go through [NoteContentRepository.importImage].
      */
     @VisibleForTesting
     suspend fun import(
@@ -187,7 +177,17 @@ internal class ImageImportService(
         if (!isValidPageSize(pageWidthPx, pageHeightPx)) return null
         return stage(noteId, sourceUri, assetPolicy)?.use { staged ->
             branchStore.ensureBranches(noteId)
-            commitLocked(staged, branchId, pageIndex, pageWidthPx, pageHeightPx, pageId, centerXOnPage, centerYOnPage, placement)
+            val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+            val page = (if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)) ?: return@use null
+            val existing = imageBranchStore.readImageObjects(noteId, branchId)
+            val others = existing.filterNot { it.pageId == page.pageId }
+            commitLocked(
+                staged, branchId, page,
+                pageImages = existing.filter { it.pageId == page.pageId },
+                imageId = (existing.maxOfOrNull { it.id } ?: 0L) + 1L,
+                pageWidthPx = pageWidthPx, pageHeightPx = pageHeightPx,
+                centerXOnPage = centerXOnPage, centerYOnPage = centerYOnPage, placement = placement,
+            ) { after -> imageBranchStore.writeImageObjects(noteId, branchId, others + after) }.first
         }
     }
 

@@ -566,6 +566,14 @@ class StorageBaselineDeviceTest {
             measure("math-save-with-preview", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
                 repository.saveMathWidgets(noteId, branch, 0, listOf(mathWidgetOn(pages[0], 700_000L + r)))
             }
+            // As the canvas saves math: the pages whose math changed, with every widget it has loaded
+            // (here one more on another page, which the save leaves alone).
+            measure("math-save-pages", noteId, pageCount, setOf(pages[0].pageId), ids, probePage, repeats = 3) { r ->
+                repository.saveMathWidgetsForPages(
+                    noteId, branch, setOf(pages[0].pageId),
+                    listOf(mathWidgetOn(pages[0], 710_000L + r), mathWidgetOn(pages[1], 720_000L)),
+                )
+            }
             measure("compact-with-preview", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 repository.compact(noteId, branch, emptyList())
             }

@@ -4,12 +4,12 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.MathWidget
 
 /** Performs branch-local page changes; the repository supplies locking and dispatching. */
 internal class NotePageService(
     private val branchStore: NoteBranchStore,
     private val strokeBranchStore: StrokeBranchStore,
-    private val imageBranchStore: ImageBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
@@ -148,35 +148,12 @@ internal class NotePageService(
         strokeManager.ensureNextIdAtLeast(nextStrokeId)
         return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)
     }
-
-    /** [previous]: the branch's images before this save, when the caller has already read them. */
-    suspend fun saveImageObjects(
-        noteId: Long,
-        branchId: String,
-        imageObjects: List<ImageObjectData>,
-        previous: List<ImageObjectData>? = null,
-    ) {
-        val before = previous ?: runCatching { imageBranchStore.readImageObjects(noteId, branchId) }.getOrNull()
-        // Moving, resizing or cropping keeps every source path; only a path that disappears can free an asset.
-        if (before == null || assetPathsDropped(before.map { it.sourcePath }, imageObjects.map { it.sourcePath })) {
-            markAssetGcPending(noteId)
-        }
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
-        imageBranchStore.writeImageObjects(
-            noteId,
-            branchId,
-            imageObjects.map { image ->
-                val pageId = image.pageId.takeIf { it > 0L } ?: pages.getOrNull(image.pageIndex)?.pageId ?: 0L
-                image.copy(pageId = pageId)
-            },
-        )
-    }
 }
 
 private fun List<PageContentData>.backgroundAssetPaths(): List<String?> = map { it.background.assetPath }
 
 /** Whether a non-blank path present before is absent after. */
-private fun assetPathsDropped(before: List<String?>, after: List<String?>): Boolean {
+internal fun assetPathsDropped(before: List<String?>, after: List<String?>): Boolean {
     val remaining = after.filterNotNull().toSet()
     return before.any { !it.isNullOrBlank() && it !in remaining }
 }
@@ -186,6 +163,16 @@ private fun assetPathsDropped(before: List<String?>, after: List<String?>): Bool
  * for the page store to take; null when nothing was written.
  */
 internal data class PageListChange<out T>(val result: T, val written: List<PageContentData>?)
+
+/**
+ * An image or math change: its [result], and the new content of each page it changed, by page ID,
+ * for the page store to take; null (or empty) when it wrote nothing there.
+ */
+internal data class PageContentChange<out T>(
+    val result: T,
+    val images: Map<Long, List<ImageObjectData>>? = null,
+    val math: Map<Long, List<MathWidget>>? = null,
+)
 
 /** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */
 internal data class CopiedPage(val result: PageOperationResult, val sourcePageId: Long, val strokeIds: Map<Int, Int>)

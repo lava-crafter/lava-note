@@ -162,6 +162,15 @@ Rules:
   list) start from the manifest's page list. They write the legacy page list, then the manifest
   with the list as written there. If the legacy write fails, the page store is rebuilt from the
   legacy files at the next access.
+- Image and math changes (importing an image, saving images, saving math, placing older math on
+  its pages, deleting a math workspace or workspace page) read the pages they change from the page
+  store. The legacy branch file gets those pages' new content, with every other entry kept as it
+  was; the page store gets the pages whose content changed.
+- `page_id_allocator.bin` also holds the image ID counter, which is kept above every image ID saved
+  in the note: it is written, with its directory fsynced, before an image with a new ID is
+  written, whether the ID was allocated or chosen by a canvas, and a rebuild from the legacy files
+  moves it past the images it finds. An imported image's ID is also above every image of its
+  branch in the legacy file, so a counter that fell behind cannot repeat one.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
 - `branches.bin` holds the branch list and a default active branch; the one in use is recorded on
