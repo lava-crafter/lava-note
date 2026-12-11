@@ -2046,7 +2046,9 @@ def _journal_part_sizes(adb: str, serial: str, path: str, timeout: float) -> dic
     """Read the size of every part of one journal with a single short command, or say why not."""
     pattern = path[:-5] + "-part-*.json"
     try:
-        result = command(adb, serial, "shell", "stat", "-c", "%n %s", pattern, check=False, timeout=timeout)
+        # adb shell joins its arguments into one device command line, so the format is quoted to stay one
+        # argument there; the pattern is left bare for the device shell to expand.
+        result = command(adb, serial, "shell", "stat", "-c", "'%n %s'", pattern, check=False, timeout=timeout)
     except subprocess.TimeoutExpired:
         return "timeout"
     if result.returncode != 0:

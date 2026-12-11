@@ -1613,7 +1613,7 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
             if args == ("shell", "cat", source):
                 return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 248}), stderr="")
             if args[:2] == ("shell", "stat"):
-                self.assertEqual(("shell", "stat", "-c", "%n %s", source[:-5] + "-part-*.json"), args)
+                self.assertEqual(("shell", "stat", "-c", "'%n %s'", source[:-5] + "-part-*.json"), args)
                 lines = [f"{source[:-5]}-part-{index:05d}.json {1000 + index}" for index in range(1, 249)]
                 return SimpleNamespace(returncode=0, stdout="\n".join(lines) + "\n", stderr="")
             self.assertEqual(("exec-out", "tar", "-czf"), args[:3])
