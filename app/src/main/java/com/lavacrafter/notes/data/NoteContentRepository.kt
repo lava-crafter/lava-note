@@ -144,8 +144,6 @@ class NoteContentRepository internal constructor(
         quarantine = quarantine,
     )
     private val notePageService = NotePageService(
-        branchStore = branchStore,
-        strokeBranchStore = strokeBranchStore,
         sharedContentStore = sharedContentStore,
         pageMetadataStore = pageMetadataStore,
         branchPageContentStore = branchPageContentStore,
@@ -838,14 +836,67 @@ class NoteContentRepository internal constructor(
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            withMirroredLegacyMutationLocked(
-                noteId, listOf(branchId),
-                shouldMirror = { it != null },
-                mirror = { branch, copied -> mirrorCopiedPageLocked(noteId, branch, requireNotNull(copied)) },
-            ) {
-                notePageService.copyPage(noteId, branchId, pageId, insertAtPageIndex)
-            }?.result
+            // Before the pending-sync marker: it suspends, and a cancellation after the marker
+            // would leave the marker set. The copy below does not suspend.
+            val branches = branchStore.ensureBranches(noteId)
+            copyPageLocked(noteId, branchId, branches, pageId, insertAtPageIndex)
         }
+    }
+
+    /**
+     * A page copy, computed from the page store, as [withPageContentMutationLocked] computes image
+     * and math changes: the page list and the source page's content come from it when it is ready,
+     * else from the legacy files. Stroke and math IDs come from the counters that opening the note
+     * moves past every branch's content ([reservePersistedStrokeIdsLocked]); image IDs start past
+     * the branch's legacy image file, which is read anyway. The legacy files get the copy added,
+     * then the page store takes the same copy. The marker brackets both writes: any exception
+     * leaves it, so the next open rebuilds from the legacy files.
+     */
+    private fun copyPageLocked(
+        noteId: Long,
+        branchId: String,
+        branches: List<NoteBranchMeta>,
+        pageId: Long,
+        insertAtPageIndex: Int?,
+    ): PageOperationResult? {
+        val ready = pageStoreReadyLocked(noteId, branchId)
+        // After the replay above: a branch reserved here sees the batch it published.
+        reservePersistedStrokeIdsLocked(noteId, branches)
+        val (reader, source) = if (ready) {
+            // Rerun after a rebuild, which publishes a new generation: the manifest is read in here.
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                pageMetadataStore.ensureNextPageIdAtLeast(noteId, (manifest.pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+                PageContentReader(noteId, branchId, manifest.pages.map(PageContentData::withLegacyCornellAsBlank), manifest)
+                    .let { it to it.content(pageId) }
+            }
+        } else {
+            PageContentReader(noteId, branchId, branchPageContentStore.loadPageContents(noteId, branchId), null)
+                .let { it to it.content(pageId) }
+        }
+        if (source == null) return null
+        val stored = reader.manifest
+        if (stored != null) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
+        val legacy = branchContentMutationCoordinator.readLegacyContent(noteId, branchId)
+        // As for an image import: the counter may have fallen behind an ID the branch holds.
+        val imageIdFloor = maxOf(legacy.images.maxOfOrNull { it.id } ?: 0L, source.images.maxOfOrNull { it.id } ?: 0L) + 1L
+        val copy = notePageService.copyPage(noteId, reader.pages, pageId, insertAtPageIndex, source, imageIdFloor)
+        val written = branchContentMutationCoordinator.writeCopiedPage(noteId, branchId, reader.pages, legacy, copy)
+        if (stored != null) {
+            mirrorOrRebuildLocked(noteId, branchId) {
+                branchPageStore.copyPage(
+                    noteId, branchId, written,
+                    sourcePageId = pageId,
+                    targetPageId = copy.result.affectedPageId,
+                    strokes = copy.strokes,
+                    images = copy.images,
+                    math = copy.math,
+                    manifest = stored,
+                )
+            }
+            clearPendingPageSyncLocked(noteId, branchId)
+        }
+        return copy.result
     }
 
     /** Not called by the app (the canvas saves by page); reads every page's images. */
@@ -1936,36 +1987,12 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * Mark all active mirrors before touching legacy files; interrupted writes are replayed on next open.
-     * [mirror] gets the mutation's result: the legacy side computes the outcome, the page store
-     * applies it. Any exception leaves the marker, so the next open rebuilds. Page-list operations
-     * compute from the page store instead, through [withPageListMutationLocked], and image and math
-     * changes through [withPageContentMutationLocked]; only a page copy still comes here.
-     */
-    private suspend fun <T> withMirroredLegacyMutationLocked(
-        noteId: Long,
-        branchIds: List<String>,
-        shouldMirror: (T) -> Boolean = { true },
-        mirror: (String, T) -> Unit = { branchId, _ -> syncPageStoreFromLegacyLocked(noteId, branchId) },
-        mutation: suspend () -> T,
-    ): T {
-        val activeBranches = branchIds.distinct().filter { pageStoreReadyLocked(noteId, it) }
-        activeBranches.forEach { writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, it)) }
-        val result = mutation()
-        activeBranches.forEach { branchId ->
-            if (shouldMirror(result)) mirror(branchId, result)
-            clearPendingPageSyncLocked(noteId, branchId)
-        }
-        return result
-    }
-
-    /**
      * A change to [branchId]'s page list, computed from the page store. [mutation] gets the
      * current list from [currentManifestLocked], writes the legacy page list and returns the list it
      * wrote; the page store then takes that list. New pages have no shard files until written, and
-     * a deleted page's strokes, index entries and directory go. The marker brackets both writes, as
-     * in [withMirroredLegacyMutationLocked]: any exception leaves it, so the next open rebuilds
-     * from the legacy files. Without a page store the legacy list, read by [legacyPages], is the
+     * a deleted page's strokes, index entries and directory go. The pending-sync marker brackets
+     * both writes: any exception leaves it, so the next open rebuilds the page store from the
+     * legacy files. Without a page store the legacy list, read by [legacyPages], is the
      * input and the only output. Cornell backgrounds in the page store's list are read as blank, as
      * the legacy read and write do, so the list the mutation returns is the one written.
      */
@@ -2003,6 +2030,7 @@ class NoteContentRepository internal constructor(
     ) {
         private val legacyImages by lazy { branchContentMutationCoordinator.readLegacyImagesByPage(noteId, branchId, pages) }
         private val legacyMath by lazy { branchContentMutationCoordinator.readLegacyMathByPage(noteId, branchId, pages) }
+        private val legacyStrokes by lazy { branchContentMutationCoordinator.readLegacyStrokesByPage(noteId, branchId, pages) }
 
         /** [pageId] when given, else the page at [pageIndex]; null when it is not in the list. */
         fun page(pageId: Long?, pageIndex: Int): PageContentData? =
@@ -2017,6 +2045,15 @@ class NoteContentRepository internal constructor(
         fun math(pageId: Long): List<MathWidget> =
             if (manifest == null) legacyMath[pageId].orEmpty()
             else branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId)
+
+        /** The strokes on [pageId], a page of [pages]; in the page store, global ones included. */
+        fun strokes(pageId: Long): List<StrokeData> =
+            if (manifest == null) legacyStrokes[pageId].orEmpty()
+            else branchPageStore.readPageStrokeData(noteId, branchId, manifest, pageId)
+
+        /** [pageId]'s strokes, images and math; null when it is not in [pages]. */
+        fun content(pageId: Long): PageContent? =
+            pages.firstOrNull { it.pageId == pageId }?.let { PageContent(strokes(pageId), images(pageId), math(pageId)) }
     }
 
     /**
@@ -2024,7 +2061,7 @@ class NoteContentRepository internal constructor(
      * takes what the change needs through a [PageContentReader]; damage met there rebuilds the page
      * store from the legacy files and runs it again. [write] then writes the legacy files and returns
      * the pages' new content, which the page store takes with one manifest write. The marker
-     * brackets both writes, as in [withMirroredLegacyMutationLocked]. Without a page store the legacy
+     * brackets both writes, as in [withPageListMutationLocked]. Without a page store the legacy
      * files are the input and the only output.
      */
     private suspend fun <I, T> withPageContentMutationLocked(
@@ -2082,30 +2119,6 @@ class NoteContentRepository internal constructor(
         val manifest = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (manifest.pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         return manifest
-    }
-
-    /**
-     * The copy gets the legacy copy's stroke IDs. Its images and math are read from the legacy
-     * files by page, exactly as a rebuild writes them. When the page store's strokes on the source
-     * page are not the ones the legacy copy mapped, the whole store is rebuilt instead.
-     */
-    private fun mirrorCopiedPageLocked(noteId: Long, branchId: String, copied: CopiedPage) {
-        mirrorOrRebuildLocked(noteId, branchId) {
-            val target = copied.result.affectedPageId
-            val copiedIncrementally = branchPageStore.copyPage(
-                noteId, branchId,
-                pages = branchContentMutationCoordinator.readPages(noteId, branchId),
-                sourcePageId = copied.sourcePageId,
-                targetPageId = target,
-                strokeIds = copied.strokeIds,
-                images = branchContentMutationCoordinator.readPageImages(noteId, branchId)[target].orEmpty(),
-                math = branchContentMutationCoordinator.readPageMath(noteId, branchId)[target].orEmpty(),
-            )
-            if (!copiedIncrementally) {
-                android.util.Log.w(TAG, "Page copy differs from the page store; rebuilding noteId=$noteId branchId=$branchId")
-                syncPageStoreFromLegacyLocked(noteId, branchId)
-            }
-        }
     }
 
     private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {

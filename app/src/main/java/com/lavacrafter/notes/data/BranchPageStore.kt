@@ -591,7 +591,8 @@ internal class BranchPageStore(
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =
         readPageStrokeData(noteId, branchId, readManifest(noteId, branchId), pageId)
 
-    private fun readPageStrokeData(
+    /** [pageId]'s strokes: its own and the global shard's that belong to it, all placed on it. */
+    internal fun readPageStrokeData(
         noteId: Long,
         branchId: String,
         manifest: PageStoreManifestSnapshot,
@@ -865,10 +866,12 @@ internal class BranchPageStore(
     }
 
     /**
-     * Publishes [pages], in which [targetPageId] is a copy of [sourcePageId] whose strokes have
-     * the IDs [strokeIds] maps them to, and whose [images] and [math] are given as a rebuild would
-     * write them. Returns false, writing nothing, when the source page's strokes here are not the
-     * mapped ones or the page list differs by more than the copy; the caller then rebuilds.
+     * Publishes [pages], in which [targetPageId], a page [manifest] does not list, is a copy of
+     * [sourcePageId], one it does. [strokes], [images] and [math] are the copy's content, already
+     * on [targetPageId] with their new IDs. The copy of an unwritten page is unwritten too: it can
+     * hold global strokes only. A page list that differs from [manifest]'s by more than the copy,
+     * or content on the copy of an unwritten page, throws [IllegalStateException] and writes
+     * nothing: the caller computed the copy from [manifest], so either is a bug.
      */
     fun copyPage(
         noteId: Long,
@@ -876,23 +879,26 @@ internal class BranchPageStore(
         pages: List<PageContentData>,
         sourcePageId: Long,
         targetPageId: Long,
-        strokeIds: Map<Int, Int>,
+        strokes: List<StrokeData>,
         images: List<ImageObjectData>,
         math: List<MathWidget>,
-    ): Boolean {
+        manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
+    ) {
         val ordered = pages.sortedBy(PageContentData::pageIndex)
         requireValidPageList(ordered)
-        val manifest = readManifest(noteId, branchId)
         val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
-        val target = ordered.firstOrNull { it.pageId == targetPageId } ?: return false
-        if (ordered.map(PageContentData::pageId).toSet() != previous + targetPageId || targetPageId in previous) return false
-        if (sourcePageId !in previous) return false
-        val sourceStrokes = readPageStrokeData(noteId, branchId, manifest, sourcePageId)
-        if (sourceStrokes.mapTo(hashSetOf(), StrokeData::id) != strokeIds.keys || sourceStrokes.size != strokeIds.size) return false
-        val sourceUnwritten = sourcePageId in manifest.unwrittenPageIds
-        val copies = sourceStrokes.map { it.copy(id = strokeIds.getValue(it.id), pageId = targetPageId, pageIndex = target.pageIndex) }
+        check(sourcePageId in previous && targetPageId !in previous && ordered.map(PageContentData::pageId).toSet() == previous + targetPageId) {
+            "Page copy $sourcePageId -> $targetPageId does not match the manifest noteId=$noteId branchId=$branchId"
+        }
+        val target = ordered.first { it.pageId == targetPageId }
+        val copies = strokes.map { it.copy(pageId = targetPageId, pageIndex = target.pageIndex) }
         val (globalCopies, localCopies) = copies.partition { it.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal }
-        if (sourceUnwritten && (localCopies.isNotEmpty() || images.isNotEmpty() || math.isNotEmpty())) return false
+        val sourceUnwritten = sourcePageId in manifest.unwrittenPageIds
+        check(!sourceUnwritten || (localCopies.isEmpty() && images.isEmpty() && math.isEmpty())) {
+            "Content on the copy of unwritten page $sourcePageId noteId=$noteId branchId=$branchId"
+        }
+        // An ID the index has would move that stroke to the copy.
+        check(copies.none { it.id in manifest.strokePageIndex }) { "Copied stroke IDs in use noteId=$noteId branchId=$branchId" }
 
         if (!sourceUnwritten) {
             val directory = pageGenerationDir(noteId, branchId, targetPageId, manifest.storageGeneration)
@@ -931,7 +937,6 @@ internal class BranchPageStore(
                 unwrittenPageIds = if (sourceUnwritten) next.unwrittenPageIds + targetPageId else next.unwrittenPageIds,
             ),
         )
-        return true
     }
 
     /**
