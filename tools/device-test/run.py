@@ -2292,8 +2292,14 @@ def run_profile_workload(
     refresh_rate: str | None = None,
     iterations: int = 1,
     measurement_retrieval_seconds: float = MEASUREMENT_RETRIEVAL_SECONDS,
+    scenarios: tuple[str, ...] | None = None,
 ) -> bool:
-    """Start a profile-only workload and wait for its structured completion marker."""
+    """Start a profile-only workload and wait for its structured completion marker.
+
+    scenarios limits profile-canvas-performance to those scenarios (see parse_canvas_scenario_filter). An iteration
+    whose measurement only fails the measurement contract fails the run but does not stop the later iterations:
+    the report keeps every iteration's reasons, and the scenario numbers stay usable for a diagnosis.
+    """
     if suite not in PROFILE_SUITES:
         raise ValueError(f"Unsupported profile workload: {suite}")
     configurations = {
@@ -2315,9 +2321,16 @@ def run_profile_workload(
     requested_iterations = iterations if suite == "profile-canvas-performance" else 1
     if requested_iterations < 1:
         raise ValueError("Profile workload iterations must be at least one")
+    if scenarios is not None and suite != "profile-canvas-performance":
+        raise ValueError("Only profile-canvas-performance can be limited to scenarios")
+    # The host sends HOME and brings the Activity back only for the background idle scenario.
+    needs_background = suite == "profile-canvas-performance" and (
+        scenarios is None or "canvas-background-idle" in scenarios
+    )
     transcripts: list[str] = []
     all_events: list[dict[str, object]] = []
     all_passed = True
+    stopped = False
     expected_identity: dict[str, str] | None = None
     if suite == "profile-canvas-performance":
         try:
@@ -2328,9 +2341,10 @@ def run_profile_workload(
             all_events.append(_identity_event(run_id, 0, "baseline", {}, None, reason))
             transcripts.append(f"device identity guard failed: {reason}\n")
             all_passed = False
+            stopped = True
 
     for iteration in range(1, requested_iterations + 1):
-        if not all_passed:
+        if stopped:
             break
         if suite == "profile-canvas-performance":
             observed, identity_error = verify_device_identity(adb, serial, expected_identity or {})
@@ -2347,6 +2361,8 @@ def run_profile_workload(
             start_args += ["--es", "targetRefreshHz", refresh_rate]
         if suite == "profile-canvas-performance":
             start_args += ["--ei", "iteration", str(iteration)]
+            if scenarios is not None:
+                start_args += ["--es", "scenarios", ",".join(scenarios)]
         started = command(adb, serial, *start_args, check=False)
         transcript = started.stdout + started.stderr
         transcripts.append(transcript)
@@ -2415,8 +2431,11 @@ def run_profile_workload(
             )
         event_names = {event.get("event") for event in iteration_events}
         iteration_passed = complete_event in event_names and failed_event not in event_names
+        contract_only_failure = False
         if suite == "profile-canvas-performance":
-            iteration_passed = iteration_passed and backgrounded and resumed
+            if needs_background:
+                iteration_passed = iteration_passed and backgrounded and resumed
+            workload_completed = iteration_passed
             measurement_events = [event for event in iteration_events if event.get("event") == "measurement-file"]
             measurement, measurement_error = (
                 _retrieve_profile_measurement(
@@ -2428,6 +2447,7 @@ def run_profile_workload(
             if measurement_error:
                 transcripts.append(f"measurement retrieval failed: {measurement_error}\n")
                 iteration_passed = False
+                contract_only_failure = workload_completed and measurement_error.startswith("invalid_measurement:")
                 all_events.append({
                     "runId": run_id, "step": "profile-canvas-performance", "event": "measurement-error",
                     "iteration": iteration, "measurementError": measurement_error,
@@ -2449,8 +2469,9 @@ def run_profile_workload(
             if identity_error:
                 transcripts.append(f"device identity guard failed after iteration {iteration}: {identity_error}\n")
                 iteration_passed = False
+                contract_only_failure = False
         all_passed = all_passed and iteration_passed
-        if not iteration_passed:
+        if not iteration_passed and not contract_only_failure:
             break
 
     output.write_text("\n".join(transcripts), encoding="utf-8")
@@ -2543,6 +2564,39 @@ def parse_profile_performance_events(events_text: str) -> dict[str, object]:
         and len([event for event in scenarios if event.get("scenario") == "pdf-pane-resident"]) == 3
     )
     return {"valid": valid, "scenarioCount": len(scenarios), "complete": complete, "events": events}
+
+
+# Scenario names a profile-canvas-performance run can be limited to (--scenarios), in workload order, with the
+# scenario-result events each reports. Mirrors ProfileCanvasScenarioFilter in the profile app. "joint" names the
+# joint measurement workloads, which report into the measurement journal only.
+CANVAS_SCENARIO_RESULT_COUNTS = {
+    "canvas-strokes": 3,
+    "history-handoff": 1,
+    "canvas-pdf": 3,
+    "canvas-mixed": 1,
+    "joint": 0,
+    "canvas-reading-idle": 1,
+    "canvas-hidden-idle": 1,
+    "canvas-background-idle": 1,
+    "canvas-panes": 3,
+}
+
+
+def parse_canvas_scenario_filter(value: str | None) -> tuple[str, ...] | None:
+    """Comma-separated scenario names in workload order; None (absent, blank or every name) is the whole workload."""
+    if value is None or not value.strip():
+        return None
+    requested = {name.strip() for name in value.split(",") if name.strip()}
+    unknown = requested - CANVAS_SCENARIO_RESULT_COUNTS.keys()
+    if unknown:
+        raise ValueError(f"unknown canvas profile scenarios: {', '.join(sorted(unknown))}")
+    if not requested:
+        raise ValueError("no canvas profile scenario selected")
+    if "history-handoff" in requested and "canvas-strokes" not in requested:
+        raise ValueError("history-handoff continues the canvas-strokes session and needs canvas-strokes")
+    if requested == CANVAS_SCENARIO_RESULT_COUNTS.keys():
+        return None
+    return tuple(name for name in CANVAS_SCENARIO_RESULT_COUNTS if name in requested)
 
 
 CANVAS_SCENARIO_CARDINALITY = {
@@ -2769,6 +2823,8 @@ def parse_profile_canvas_performance_events(
     per_run_measurements: list[dict[str, object]] = []
     measurement_errors: list[str] = []
     contract = _measurement_contract()
+    # The app reports the scenarios a run was limited to in its start event; absent means the whole workload.
+    run_filters: list[tuple[str, ...] | None] = []
     for iteration, iteration_events in sorted(grouped.items()):
         start = next((event for event in iteration_events if event.get("event") == "profile-canvas-performance-start"), None)
         complete = next((event for event in reversed(iteration_events) if event.get("event") == "profile-canvas-performance-complete"), None)
@@ -2803,10 +2859,29 @@ def parse_profile_canvas_performance_events(
             run_reasons.append("invalid_complete_event")
         if failed:
             run_reasons.append("failure_event")
-        if len(scenarios) != 14 or (isinstance(complete, dict) and complete.get("scenarioCount") != 14):
+        reported_filter = start.get("scenarioFilter") if isinstance(start, dict) else None
+        try:
+            if reported_filter is not None and (
+                not isinstance(reported_filter, list) or not all(isinstance(name, str) for name in reported_filter)
+            ):
+                raise ValueError("scenario filter is not a list of names")
+            scenario_filter = parse_canvas_scenario_filter(",".join(reported_filter) if reported_filter else None)
+        except ValueError:
+            run_reasons.append("invalid_scenario_filter")
+            scenario_filter = None
+        run_filters.append(scenario_filter)
+
+        def selected(name: str) -> bool:
+            return scenario_filter is None or name in scenario_filter
+
+        expected_scenario_count = sum(count for name, count in CANVAS_SCENARIO_RESULT_COUNTS.items() if selected(name))
+        if len(scenarios) != expected_scenario_count or (
+            isinstance(complete, dict) and complete.get("scenarioCount") != expected_scenario_count
+        ):
             run_reasons.append("scenario_count_mismatch")
 
-        for scenario_name, (field, expected_values) in CANVAS_SCENARIO_CARDINALITY.items():
+        for scenario_name, (field, all_values) in CANVAS_SCENARIO_CARDINALITY.items():
+            expected_values = all_values if selected(scenario_name) else frozenset()
             matching = [scenario for scenario in scenarios if scenario.get("scenario") == scenario_name]
             observed_values = {
                 int(value) for scenario in matching
@@ -2815,7 +2890,7 @@ def parse_profile_canvas_performance_events(
             if len(matching) != len(expected_values) or observed_values != set(expected_values):
                 run_reasons.append(f"{scenario_name}_cardinality_mismatch")
         for scenario_name in CANVAS_SINGLE_SCENARIOS:
-            if sum(scenario.get("scenario") == scenario_name for scenario in scenarios) != 1:
+            if sum(scenario.get("scenario") == scenario_name for scenario in scenarios) != int(selected(scenario_name)):
                 run_reasons.append(f"{scenario_name}_cardinality_mismatch")
 
         pdf_scenarios = [scenario for scenario in scenarios if scenario.get("scenario") == "canvas-pdf"]
@@ -2832,18 +2907,18 @@ def parse_profile_canvas_performance_events(
         if any(_json_number(scenario.get("handoffMissingStrokeCount")) != 0 for scenario in stroke_scenarios):
             run_reasons.append("stroke_handoff_missing")
         handoff = next((scenario for scenario in scenarios if scenario.get("scenario") == "history-handoff"), None)
-        if (
+        if selected("history-handoff") and (
             not isinstance(handoff, dict)
             or _json_number(handoff.get("handoffMissingStrokeCount")) != 0
             or _json_number(handoff.get("blankFrameCount")) != 0
         ):
             run_reasons.append("history_handoff_invalid")
         mixed = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-mixed"), None)
-        if not isinstance(mixed, dict) or mixed.get("pdfImageMathHistoryPathHit") is not True:
+        if selected("canvas-mixed") and (not isinstance(mixed, dict) or mixed.get("pdfImageMathHistoryPathHit") is not True):
             run_reasons.append("mixed_production_path_not_hit")
         background = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-background-idle"), None)
         hidden = next((scenario for scenario in scenarios if scenario.get("scenario") == "canvas-hidden-idle"), None)
-        if (
+        if selected("canvas-background-idle") and (
             not isinstance(background, dict)
             or background.get("resumed") is not True
             or background.get("activityResumed") is not True
@@ -2855,7 +2930,7 @@ def parse_profile_canvas_performance_events(
             or background.get("activityStopped") is not True
         ):
             run_reasons.append("background_suspend_failed")
-        if not isinstance(hidden, dict) or hidden.get("resumed") is not True:
+        if selected("canvas-hidden-idle") and (not isinstance(hidden, dict) or hidden.get("resumed") is not True):
             run_reasons.append("hidden_resume_failed")
         if isinstance(hidden, dict) and hidden.get("suspended") is not True:
             run_reasons.append("hidden_suspend_failed")
@@ -2880,7 +2955,8 @@ def parse_profile_canvas_performance_events(
         if not isinstance(counters, dict) or not CANVAS_COUNTER_FIELDS.issubset(counters):
             run_reasons.append("counter_contract_missing")
         else:
-            if any(
+            # A limited run cannot reach every production path, so only the whole workload is held to them.
+            if scenario_filter is None and any(
                 _json_number(counters.get(field)) is None
                 or _json_number(counters.get(field)) <= 0
                 for field in CANVAS_REQUIRED_POSITIVE_COUNTERS
@@ -2911,6 +2987,12 @@ def parse_profile_canvas_performance_events(
         reasons.append("non_contiguous_iterations")
     if any(not run["valid"] for run in runs):
         reasons.append("invalid_iteration_run")
+    if len(set(run_filters)) > 1:
+        reasons.append("scenario_filter_changed")
+    report_filter = run_filters[0] if len(set(run_filters)) == 1 else None
+    if any(scenario_filter is not None for scenario_filter in run_filters):
+        # Never a complete profile, so compare_profile_performance.py refuses it like any invalid report.
+        reasons.append("partial_scenario_set")
     refresh_rates = [_json_number(start.get("refreshRateHz")) for start in starts]
     valid_refresh_rates = [value for value in refresh_rates if value is not None]
     thermal_statuses = [_json_number(start.get("thermalStatus")) for start in starts]
@@ -2987,6 +3069,7 @@ def parse_profile_canvas_performance_events(
         "valid": not reasons,
         "reasons": reasons,
         "iterationCount": len(runs),
+        "scenarioFilter": list(report_filter) if report_filter is not None else None,
         "scenarioCount": sum(len(run["scenarios"]) for run in runs),
         "productionPathHit": bool(runs) and all(run["valid"] for run in runs),
         "environmentConsistent": environment_consistent,
@@ -3314,6 +3397,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--measurement-retrieval-seconds", type=float,
                         help="profile-canvas-performance: time allowed to read one iteration's measurement "
                              f"from the device (default {MEASUREMENT_RETRIEVAL_SECONDS:g})")
+    parser.add_argument("--scenarios",
+                        help="profile-canvas-performance: run only these comma-separated scenarios "
+                             f"({', '.join(CANVAS_SCENARIO_RESULT_COUNTS)}); the report is marked partial")
     parser.add_argument("--upgrade-from-app-apk",
                         help="storage-upgrade: the older debug app APK that writes the notes")
     parser.add_argument("--upgrade-from-test-apk",
@@ -3325,6 +3411,13 @@ def parse_args() -> argparse.Namespace:
         parser.error("--timeout-minutes must be positive")
     if args.measurement_retrieval_seconds is not None and args.measurement_retrieval_seconds <= 0:
         parser.error("--measurement-retrieval-seconds must be positive")
+    if args.scenarios is not None:
+        if args.suite != "profile-canvas-performance":
+            parser.error("--scenarios applies only to profile-canvas-performance")
+        try:
+            args.scenarios = parse_canvas_scenario_filter(args.scenarios)
+        except ValueError as error:
+            parser.error(f"--scenarios: {error}")
     if args.suite == "storage-upgrade":
         for option, value in (("--upgrade-from-app-apk", args.upgrade_from_app_apk), ("--upgrade-from-test-apk", args.upgrade_from_test_apk)):
             if not value or not Path(value).is_file():
@@ -3478,6 +3571,7 @@ def main() -> int:
                 str(args.refresh_rate) if args.refresh_rate is not None else None,
                 getattr(args, "iterations", None) or (5 if profile_canvas_performance else 1),
                 getattr(args, "measurement_retrieval_seconds", None) or MEASUREMENT_RETRIEVAL_SECONDS,
+                getattr(args, "scenarios", None),
             )
             if profile_workload else
             run_task_draft_recovery_suite(args.adb, serial, run_id, artifacts)

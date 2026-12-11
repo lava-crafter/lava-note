@@ -7,6 +7,7 @@ import io
 import sys
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import tempfile
@@ -1320,6 +1321,128 @@ class ProfileCanvasPerformanceParserTest(unittest.TestCase):
 
         self.assertFalse(parsed["valid"])
         self.assertIn("failure_event", parsed["runs"][0]["reasons"])
+
+
+class CanvasScenarioFilterTest(unittest.TestCase):
+    @staticmethod
+    def limited_events(iterations=2, names=("canvas-strokes",)):
+        events = []
+        for event in map(json.loads, ProfileCanvasPerformanceParserTest.events(iterations).splitlines()):
+            if event["event"] == "profile-canvas-performance-start":
+                event["scenarioFilter"] = list(names)
+            if event["event"] == "profile-canvas-performance-complete":
+                event["scenarioCount"] = sum(run.CANVAS_SCENARIO_RESULT_COUNTS[name] for name in names)
+            if event["event"] == "scenario-result" and event["scenario"] not in names:
+                continue
+            events.append(event)
+        return events
+
+    def test_filter_is_in_workload_order_and_refuses_what_cannot_run(self):
+        self.assertIsNone(run.parse_canvas_scenario_filter(None))
+        self.assertIsNone(run.parse_canvas_scenario_filter(" "))
+        self.assertIsNone(run.parse_canvas_scenario_filter(",".join(reversed(run.CANVAS_SCENARIO_RESULT_COUNTS))))
+        self.assertEqual(("canvas-strokes", "canvas-mixed"), run.parse_canvas_scenario_filter("canvas-mixed, canvas-strokes,canvas-mixed"))
+        for value in ("canvas-stroke", " , ", "history-handoff"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                run.parse_canvas_scenario_filter(value)
+        self.assertEqual(14, sum(run.CANVAS_SCENARIO_RESULT_COUNTS.values()))
+
+    def test_app_filter_matches_host_filter(self):
+        source = (run.ROOT / "app/src/profileShared/java/com/lavacrafter/notes/automation/ProfileCanvasScenarioFilter.kt").read_text(encoding="utf-8")
+        pairs = re.findall(r'"([a-z-]+)" to (\d+)', source)
+        self.assertEqual(run.CANVAS_SCENARIO_RESULT_COUNTS, {name: int(count) for name, count in pairs})
+
+    def test_limited_runs_are_checked_for_their_scenarios_and_reported_partial(self):
+        report = run.parse_profile_canvas_performance_events("\n".join(json.dumps(e) for e in self.limited_events()), 2)
+        self.assertEqual([], [reason for item in report["runs"] for reason in item["reasons"]])
+        self.assertFalse(report["valid"])
+        self.assertEqual(["partial_scenario_set"], report["reasons"])
+        self.assertEqual(["canvas-strokes"], report["scenarioFilter"])
+        stroke_10k = next(
+            item for item in report["scenarioDistributions"]
+            if item.get("scenario") == "canvas-strokes" and item.get("strokeCount") == 10_000
+        )
+        self.assertEqual(2, stroke_10k["sampleCount"])
+
+        extra = self.limited_events()
+        extra.insert(1, {**extra[1], "scenario": "canvas-mixed", "pdfImageMathHistoryPathHit": True})
+        report = run.parse_profile_canvas_performance_events("\n".join(json.dumps(e) for e in extra), 2)
+        self.assertIn("scenario_count_mismatch", report["runs"][0]["reasons"])
+        self.assertIn("canvas-mixed_cardinality_mismatch", report["runs"][0]["reasons"])
+
+        changed = self.limited_events()
+        next(e for e in changed if e["event"] == "profile-canvas-performance-start" and e["iteration"] == 2)["scenarioFilter"] = None
+        report = run.parse_profile_canvas_performance_events("\n".join(json.dumps(e) for e in changed), 2)
+        self.assertIn("scenario_filter_changed", report["reasons"])
+
+        unknown = self.limited_events()
+        unknown[0]["scenarioFilter"] = ["strokes"]
+        report = run.parse_profile_canvas_performance_events("\n".join(json.dumps(e) for e in unknown), 2)
+        self.assertIn("invalid_scenario_filter", report["runs"][0]["reasons"])
+
+    def test_whole_workload_report_is_unchanged(self):
+        report = run.parse_profile_canvas_performance_events(ProfileCanvasPerformanceParserTest.events())
+        self.assertTrue(report["valid"], report["reasons"])
+        self.assertIsNone(report["scenarioFilter"])
+
+    def workload(self, measurement_errors, scenarios=("canvas-strokes",), iterations=3):
+        calls = []
+        state = {"iteration": 0}
+
+        def command(_adb, _serial, *args, **_kwargs):
+            calls.append(args)
+            if args[:3] == ("shell", "am", "start") and "resumeExisting" not in args:
+                state["iteration"] = int(args[args.index("iteration") + 1])
+            if args[:3] == ("shell", "logcat", "-d"):
+                base = {"runId": "r", "step": "profile-canvas-performance", "iteration": state["iteration"]}
+                lines = [
+                    {**base, "event": "measurement-file", "measurementPath": "/sdcard/m.json"},
+                    {**base, "event": "profile-canvas-performance-complete"},
+                ]
+                return SimpleNamespace(returncode=0, stdout="\n".join(json.dumps(line) for line in lines), stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def retrieve(_adb, _serial, _event, _run_id, iteration, artifact, _seconds):
+            artifact.write_text("{}", encoding="utf-8")
+            return {}, measurement_errors[iteration - 1]
+
+        identity = {"physicalDeviceSerial": "S", "buildFingerprint": "F"}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(run, "command", side_effect=command), \
+                patch.object(run, "snapshot_device_identity", return_value=identity), \
+                patch.object(run, "verify_device_identity", return_value=(identity, None)), \
+                patch.object(run, "_retrieve_profile_measurement", side_effect=retrieve), \
+                patch.object(run.time, "sleep"):
+            passed = run.run_profile_workload(
+                "adb", "S", "r", Path(directory) / "profile-canvas-performance.txt",
+                "profile-canvas-performance", iterations=iterations, scenarios=scenarios,
+            )
+        starts = [args for args in calls if args[:3] == ("shell", "am", "start")]
+        return passed, starts, calls
+
+    def test_limited_workload_sends_the_filter_and_needs_no_background_step(self):
+        passed, starts, calls = self.workload([None, None, None])
+        self.assertTrue(passed)
+        self.assertEqual(3, len(starts))
+        self.assertTrue(all(args[-2:] == ("scenarios", "canvas-strokes") and args[-3] == "--es" for args in starts))
+        self.assertFalse(any("KEYCODE_HOME" in args for args in calls))
+
+    def test_whole_workload_still_needs_the_background_step(self):
+        passed, starts, _ = self.workload([None], scenarios=None, iterations=1)
+        self.assertFalse(passed)
+        self.assertNotIn("scenarios", starts[0])
+
+    def test_contract_failure_does_not_stop_later_iterations_but_other_failures_do(self):
+        passed, starts, _ = self.workload(["invalid_measurement:coldViews[1] lacks a target", None, None])
+        self.assertFalse(passed)
+        self.assertEqual(3, len(starts))
+        passed, starts, _ = self.workload(["missing_measurement_part_00002", None, None])
+        self.assertFalse(passed)
+        self.assertEqual(1, len(starts))
+
+    def test_filter_is_refused_for_other_suites(self):
+        with self.assertRaises(ValueError):
+            run.run_profile_workload("adb", "S", "r", Path("unused.txt"), "profile-performance", scenarios=("canvas-strokes",))
 
 
 class GuidedStylusDriverTest(unittest.TestCase):

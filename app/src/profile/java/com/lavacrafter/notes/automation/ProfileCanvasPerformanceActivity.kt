@@ -109,6 +109,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
     private var foreignInput: ProfileForeignInputLog? = null
     private var measurementFileAnnounced = false
     private var measurementSegmentCount = 0
+    private var scenarioFilter: List<String>? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runId = intent.getStringExtra(EXTRA_RUN_ID).orEmpty()
@@ -163,6 +164,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
 
     private suspend fun runWorkload() {
         check(BuildConfig.APPLICATION_ID.endsWith(".profile")) { "Fixtures require an isolated profile package" }
+        // A refused selection fails the run before any fixture or measurement is touched.
+        scenarioFilter = ProfileCanvasScenarioFilter.parse(intent.getStringExtra(EXTRA_SCENARIOS))
         CanvasPerformanceMetrics.reset(measurementDetails = true)
         ProfileCanvasAutomationBridge.clear()
         File(requireNotNull(getExternalFilesDir(null)), "joint-measurement-$runId-$iteration.json").delete()
@@ -185,6 +188,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "energyCounterAvailable" to (initialRuntime.energyNwh != null),
                 "chargeCounterAvailable" to (initialRuntime.chargeCounterUah != null),
                 "wakeupsAvailable" to (initialRuntime.wakeups != null),
+                // Absent for the whole workload; the host marks a limited run's report partial.
+                "scenarioFilter" to scenarioFilter,
             ),
         )
 
@@ -221,21 +226,26 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         require(!intent.hasExtra("pdfBaseDisabled")) { "pdfBaseDisabled: the canvas PDF BASE no longer exists" }
         event("pdf-base-mode", mapOf("pdfBaseMode" to PDF_BASE_MODE))
 
-        for (strokeCount in STROKE_COUNTS) {
-            runStrokeScenario(fixtures.strokeNotes.getValue(strokeCount), strokeCount)
-            writeMeasurementCheckpoint()
+        fun selected(scenario: String) = ProfileCanvasScenarioFilter.selects(scenarioFilter, scenario)
+        if (selected("canvas-strokes")) {
+            for (strokeCount in STROKE_COUNTS) {
+                runStrokeScenario(fixtures.strokeNotes.getValue(strokeCount), strokeCount)
+                writeMeasurementCheckpoint()
+            }
         }
-        runHistoryHandoffScenario(fixtures.strokeNotes.getValue(50_000))
-        for (pageCount in PDF_PAGE_COUNTS) {
-            runPdfScenario(fixtures.pdfNotes.getValue(pageCount), pageCount)
-            writeMeasurementCheckpoint()
+        if (selected("history-handoff")) runHistoryHandoffScenario(fixtures.strokeNotes.getValue(50_000))
+        if (selected("canvas-pdf")) {
+            for (pageCount in PDF_PAGE_COUNTS) {
+                runPdfScenario(fixtures.pdfNotes.getValue(pageCount), pageCount)
+                writeMeasurementCheckpoint()
+            }
         }
-        runMixedScenario(fixtures.mixedNoteId)
-        fixtures.jointNotes.forEach { fixture -> runJointScenario(fixture) }
-        runReadingIdleScenario(fixtures.mixedNoteId)
-        runHiddenIdleScenario(fixtures)
-        runBackgroundIdleScenario(fixtures.mixedNoteId)
-        runPaneScenarios(fixtures.mixedNoteId)
+        if (selected("canvas-mixed")) runMixedScenario(fixtures.mixedNoteId)
+        if (selected("joint")) fixtures.jointNotes.forEach { fixture -> runJointScenario(fixture) }
+        if (selected("canvas-reading-idle")) runReadingIdleScenario(fixtures.mixedNoteId)
+        if (selected("canvas-hidden-idle")) runHiddenIdleScenario(fixtures)
+        if (selected("canvas-background-idle")) runBackgroundIdleScenario(fixtures.mixedNoteId)
+        if (selected("canvas-panes")) runPaneScenarios(fixtures.mixedNoteId)
 
         val counters = CanvasPerformanceMetrics.snapshot()
         val finalRuntime = runtimeSample()
@@ -249,7 +259,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "buildType" to BuildConfig.BUILD_TYPE,
                 "profileable" to true,
                 "iteration" to iteration,
-                "scenarioCount" to REQUIRED_SCENARIO_COUNT,
+                "scenarioCount" to ProfileCanvasScenarioFilter.expectedResultCount(scenarioFilter),
                 "productionPathHit" to (
                     counters.workspaceRouteEntries > 0 && counters.canvasScreenEntries > 0 &&
                         counters.persistentLayerHostCreations > 0
@@ -1521,6 +1531,9 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         const val EXTRA_ITERATION = "iteration"
         const val EXTRA_TARGET_REFRESH_HZ = "targetRefreshHz"
         const val EXTRA_RESUME_EXISTING = "resumeExisting"
+
+        /** Comma-separated scenario names to run, see [ProfileCanvasScenarioFilter]; absent runs them all. */
+        const val EXTRA_SCENARIOS = "scenarios"
         const val LOG_TAG = "LavaProfileCanvas"
         val STROKE_COUNTS = intArrayOf(1_000, 10_000, 50_000)
         val PDF_PAGE_COUNTS = intArrayOf(100, 300, 1_000)
@@ -1534,6 +1547,5 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         const val BACKGROUND_TRANSITION_TIMEOUT_MS = 15_000L
         const val SETTLE_MS = 750L
         const val IDLE_OBSERVATION_MS = 3_000L
-        const val REQUIRED_SCENARIO_COUNT = 14
     }
 }
