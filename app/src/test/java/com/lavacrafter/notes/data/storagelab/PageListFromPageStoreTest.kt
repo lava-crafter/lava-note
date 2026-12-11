@@ -10,7 +10,10 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.StrokeManager
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -183,6 +186,58 @@ class PageListFromPageStoreTest {
         assertEquals(expected, pageStorePageIds())
         assertEquals(expected, legacyPageIds())
         lab.assertPageStoreMatchesLegacy("after the delete:")
+    }
+
+    private val legacyStrokes get() = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
+
+    private fun addLegacyStroke(id: Int, pageId: Long, pageIndex: Int): StrokeData {
+        val stroke = StrokeManager().toStrokeData(StorageLab.stroke(id, pageId, pageIndex))
+        val current = legacyStrokes.readMergedStrokeData(lab.noteId, lab.branchId).values.toList()
+        legacyStrokes.writeSnapshot(lab.noteId, lab.branchId, current + stroke)
+        return stroke
+    }
+
+    private fun legacyPageOf(strokeId: Int): Long? = legacyStrokes.readMergedStrokeData(lab.noteId, lab.branchId)[strokeId]?.pageId
+
+    @Test
+    fun aDeleteKeepsTheLegacyContentOfAPageTheLegacyListLacks() {
+        val before = noteWithAPageOnlyThePageStoreHas().map { it.pageId }
+        // Reconciling by the legacy list would take this stroke for one on no page.
+        addLegacyStroke(8, STRAY_PAGE_ID, before.size - 1)
+
+        runBlocking { lab.newRepository().deletePage(lab.noteId, lab.branchId, before.first()) }
+
+        assertEquals(STRAY_PAGE_ID, legacyPageOf(8))
+        val orphans = File(lab.noteDir, "quarantine").listFiles().orEmpty().filter { it.name.endsWith("orphans") }
+        assertEquals("nothing set aside", emptyList<File>(), orphans)
+    }
+
+    @Test
+    fun aDeleteWritesThePageStoresListOverAnUnreadableLegacyList() {
+        lab.activatePageStore()
+        runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) }
+        val before = pageStorePageIds()
+        lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
+
+        runBlocking { lab.newRepository().deletePage(lab.noteId, lab.branchId, before.first()) }
+
+        assertEquals(before.drop(1), pageStorePageIds())
+        assertEquals(before.drop(1), legacyPageIds())
+        lab.assertPageStoreMatchesLegacy("after the delete:")
+    }
+
+    @Test
+    fun aDeleteKeepsLegacyContentNamedOnlyByIndexOnItsPage() {
+        lab.activatePageStore()
+        runBlocking { repeat(2) { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) } }
+        val before = pageStorePageIds()
+        addLegacyStroke(8, 0L, 2)
+        addLegacyStroke(9, 0L, 0)
+
+        runBlocking { lab.newRepository().deletePage(lab.noteId, lab.branchId, before.first()) }
+
+        assertEquals("still on the page at index 2 before", before[2], legacyPageOf(8))
+        assertEquals("gone with the deleted page", null, legacyPageOf(9))
     }
 
     @Test

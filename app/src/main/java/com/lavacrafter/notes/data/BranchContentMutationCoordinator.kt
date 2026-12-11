@@ -263,19 +263,30 @@ internal class BranchContentMutationCoordinator(
     }
 
     /**
-     * Writes [remainingPages], the caller's page list without [pageId], and removes [pageId]'s
-     * strokes, images and math. The list is written even when the legacy list lacks [pageId]:
-     * the caller's list is the one the page store takes. Returns the list as written.
+     * Writes [remainingPages], [pageList] without [pageId], and removes from [branchId]'s legacy
+     * files the strokes, images and math that [pageList] places on [pageId]. Everything else stays,
+     * placed by [pageList] (see [LegacyContent.placedBy]); content on no page waits for the next
+     * reconciliation. The files are read first, so one that cannot be read fails the delete before
+     * anything is written. The list is the visibility commit: cleanup that fails after it leaves
+     * content on no page, which the next reconciliation moves to quarantine. Returns the list as
+     * written.
      */
-    fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>): List<PageContentData> {
-        val source = loadAndReconcile(noteId, branchId)
-        // Cleanup may fail after the visibility commit; a later complete load reconciles it.
+    fun deletePage(
+        noteId: Long,
+        branchId: String,
+        pageList: List<PageContentData>,
+        pageId: Long,
+        remainingPages: List<PageContentData>,
+    ): List<PageContentData> {
+        val current = readLegacyContent(noteId, branchId)
+        val placed = current.placedBy(pageList)
         val written = pages.savePageContents(noteId, branchId, remainingPages)
-        // Without the page, reconciliation already moved any content of it to quarantine.
-        if (source.pages.none { it.pageId == pageId }) return written
-        strokes.writeSnapshot(noteId, branchId, source.strokes.filterNot { it.pageId == pageId })
-        images.writeImageObjects(noteId, branchId, source.images.filterNot { it.pageId == pageId })
-        math.writeWidgets(noteId, branchId, source.mathWidgets.filterNot { it.notePageId == pageId })
+        val keptStrokes = placed.strokes.filterNot { it.pageId == pageId }
+        if (keptStrokes != current.strokes) strokes.writeSnapshot(noteId, branchId, keptStrokes)
+        val keptImages = placed.images.filterNot { it.pageId == pageId }
+        if (keptImages != current.images) images.writeImageObjects(noteId, branchId, keptImages)
+        val keptMath = placed.math.filterNot { it.notePageId == pageId }
+        if (keptMath != current.math) math.writeWidgets(noteId, branchId, keptMath)
         return written
     }
 }

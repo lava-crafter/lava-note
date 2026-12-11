@@ -119,7 +119,7 @@ internal class NotePageService(
         }
         val updated = remaining.withDerivedPageIndexes()
         markAssetGcPending(noteId)
-        val written = branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
+        val written = branchContentMutationCoordinator.deletePage(noteId, branchId, pages, pageId, updated)
         return PageListChange(PageOperationResult(updated, pageId), written)
     }
 
