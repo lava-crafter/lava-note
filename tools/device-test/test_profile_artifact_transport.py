@@ -68,7 +68,9 @@ class TransportTest(unittest.TestCase):
         command, calls = self.command_for(packed)
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
-            self.assertEqual(transport.pull_gzip_journal(command, "adb", "s", "/device/" + base, indexes, dest, timeout=9), len(packed))
+            decoded = sum(len(f"part-{n}") for n in indexes)
+            self.assertEqual(transport.pull_gzip_journal(command, "adb", "s", "/device/" + base, indexes, dest, timeout=9),
+                             (len(packed), decoded))
             for n in indexes:
                 self.assertEqual((dest / f"{base[:-5]}-part-{n:05d}.json").read_bytes(), f"part-{n}".encode())
         args, kwargs = calls[0]
@@ -86,6 +88,23 @@ class TransportTest(unittest.TestCase):
         for count in (True, 0, 10001, 1.5):
             with self.assertRaises(ValueError):
                 transport.journal_batches(count)
+
+    def test_allowances_left_by_earlier_batches_bound_this_batch_without_writing(self):
+        base = "journal.json"
+        packed = tar_bytes([("journal-part-00001.json", b"12345", "file")])
+        for allowances, message in (({"decoded_allowance": 4}, "decoded journal exceeds 4"),
+                                    ({"compressed_allowance": len(packed) - 1}, "compressed")):
+            command, _ = self.command_for(packed)
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp)
+                with self.assertRaisesRegex(RuntimeError, message):
+                    transport.pull_gzip_journal(command, "adb", "s", "/d/" + base, [1], dest, timeout=1, **allowances)
+                self.assertEqual(list(dest.iterdir()), [])
+        command, _ = self.command_for(packed)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual((len(packed), 5), transport.pull_gzip_journal(
+                command, "adb", "s", "/d/" + base, [1], Path(tmp), timeout=1,
+                compressed_allowance=len(packed), decoded_allowance=5))
 
     def test_rejects_bad_members_without_writing(self):
         base = "journal.json"

@@ -16,7 +16,8 @@ MAX_JOURNAL_BYTES = 512 * 1024 * 1024
 MAX_PART_BYTES = 64 * 1024 * 1024
 
 
-def _checked_output(result, operation):
+def _checked_output(result, operation, limit=None):
+    limit = MAX_COMPRESSED_BYTES if limit is None else limit
     if result.returncode != 0 or result.stderr:
         stderr = result.stderr
         if isinstance(stderr, bytes):
@@ -24,8 +25,8 @@ def _checked_output(result, operation):
         raise RuntimeError(f"{operation} failed (exit {result.returncode}): {stderr or ''}")
     if not isinstance(result.stdout, (bytes, bytearray)):
         raise RuntimeError(f"{operation} failed: expected byte output")
-    if len(result.stdout) > MAX_COMPRESSED_BYTES:
-        raise RuntimeError(f"{operation} failed: compressed output exceeds {MAX_COMPRESSED_BYTES} bytes")
+    if len(result.stdout) > limit:
+        raise RuntimeError(f"{operation} failed: compressed output exceeds {limit} bytes")
     return bytes(result.stdout)
 
 
@@ -56,12 +57,16 @@ def journal_batches(count, size=JOURNAL_BATCH_PARTS):
     return [list(range(first, min(first + size, count + 1))) for first in range(1, count + 1, size)]
 
 
-def pull_gzip_journal(command, adb, serial, path, indexes, destination: Path, *, timeout):
+def pull_gzip_journal(command, adb, serial, path, indexes, destination: Path, *, timeout,
+                      compressed_allowance=None, decoded_allowance=None):
     """Read the given journal parts with one bounded tar command and write them to destination.
 
     One command names at most JOURNAL_BATCH_PARTS parts: a single command naming a few hundred
     parts dropped a remote-lab device, while batches of this size were read without trouble.
-    Returns the number of compressed bytes read.
+    The caller reading a journal in several batches passes what is left of the whole-journal
+    limits (MAX_COMPRESSED_BYTES, MAX_JOURNAL_BYTES) as the allowances, so the limits hold for
+    the journal and not only for each batch; nothing is written when a batch exceeds them.
+    Returns the numbers of compressed and decoded bytes read.
     """
     indexes = list(indexes)
     if (not 1 <= len(indexes) <= JOURNAL_BATCH_PARTS or len(set(indexes)) != len(indexes)
@@ -75,18 +80,20 @@ def pull_gzip_journal(command, adb, serial, path, indexes, destination: Path, *,
     parent = os.path.dirname(path) or "."
     result = command(adb, serial, "exec-out", "tar", "-czf", "-", "-C", parent,
                      *sorted(expected), check=False, text=False, timeout=timeout)
-    packed = _checked_output(result, "journal tar read")
-    files = decode_gzip_journal(packed, expected)
+    packed = _checked_output(result, "journal tar read", compressed_allowance)
+    files = decode_gzip_journal(packed, expected, compressed_allowance, decoded_allowance)
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     for basename, data in files.items():
         (destination / basename).write_bytes(data)
-    return len(packed)
+    return len(packed), sum(len(data) for data in files.values())
 
 
-def decode_gzip_journal(packed, expected):
+def decode_gzip_journal(packed, expected, compressed_limit=None, decoded_limit=None):
     """Validate the entire bounded archive before exposing any member bytes."""
-    if not isinstance(packed, bytes) or len(packed) > MAX_COMPRESSED_BYTES:
+    compressed_limit = MAX_COMPRESSED_BYTES if compressed_limit is None else compressed_limit
+    decoded_limit = MAX_JOURNAL_BYTES if decoded_limit is None else decoded_limit
+    if not isinstance(packed, bytes) or len(packed) > compressed_limit:
         raise RuntimeError("journal tar failed: invalid or oversized packed data")
     files = {}
     total = 0
@@ -102,8 +109,8 @@ def decode_gzip_journal(packed, expected):
                 if member.size > MAX_PART_BYTES:
                     raise RuntimeError(f"journal tar failed: part exceeds {MAX_PART_BYTES} bytes")
                 total += member.size
-                if total > MAX_JOURNAL_BYTES:
-                    raise RuntimeError(f"journal tar failed: decoded journal exceeds {MAX_JOURNAL_BYTES} bytes")
+                if total > decoded_limit:
+                    raise RuntimeError(f"journal tar failed: decoded journal exceeds {decoded_limit} bytes")
                 source = archive.extractfile(member)
                 if source is None:
                     raise RuntimeError(f"journal tar failed: unreadable member {member.name!r}")

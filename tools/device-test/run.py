@@ -2125,6 +2125,9 @@ def _retrieve_profile_measurement(
                 transfer["sizeError"] = sizes
             print(f"measurement journal {artifact.stem}: {count} parts, "
                   f"{transfer.get('totalBytes', 'unknown')} bytes", flush=True)
+            # The whole-journal limits used to bound one tar of every part; now that each tar reads one
+            # batch, what is left of them goes with each batch so a runaway journal is still stopped.
+            compressed_total = decoded_total = 0
             for indexes in transport.journal_batches(count):
                 remaining = deadline - time.monotonic()
                 batch: dict[str, object] = {"first": indexes[0], "last": indexes[-1]}
@@ -2135,8 +2138,13 @@ def _retrieve_profile_measurement(
                     break
                 batch_started = time.monotonic()
                 try:
-                    batch["compressedBytes"] = transport.pull_gzip_journal(
-                        command, adb, serial, path, indexes, journal_directory, timeout=min(60.0, remaining))
+                    compressed, decoded = transport.pull_gzip_journal(
+                        command, adb, serial, path, indexes, journal_directory, timeout=min(60.0, remaining),
+                        compressed_allowance=transport.MAX_COMPRESSED_BYTES - compressed_total,
+                        decoded_allowance=transport.MAX_JOURNAL_BYTES - decoded_total)
+                    compressed_total += compressed
+                    decoded_total += decoded
+                    batch.update(compressedBytes=compressed, decodedBytes=decoded)
                     pulled_indexes.update(indexes)
                 except subprocess.TimeoutExpired:
                     batch["error"] = "timeout"

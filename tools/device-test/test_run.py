@@ -1759,6 +1759,34 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
         self.assertEqual([(1, 32), (33, 64)], [(b["first"], b["last"]) for b in transfer["batches"][:2]])
         self.assertTrue(all("error" not in b and b["compressedBytes"] > 0 for b in transfer["batches"]))
 
+    def test_whole_journal_size_limit_holds_across_batches(self):
+        original = ProfileCanvasPerformanceParserTest.measurement()
+        source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
+        part_bytes = len(json.dumps(original).encode())
+        tar_calls = []
+        def collect(_adb, _serial, *args, **kwargs):
+            if args == ("shell", "cat", source):
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"checkpointVersion": 1, "segmentCount": 96}), stderr="")
+            if args[:2] == ("shell", "stat"):
+                return SimpleNamespace(returncode=1, stdout="", stderr="")
+            indexes = [int(name[-10:-5]) for name in args[6:]]
+            tar_calls.append(indexes)
+            return SimpleNamespace(returncode=0, stdout=self.journal_tar(original, indexes), stderr=b"")
+        transport = run._profile_artifact_transport()
+        # Each batch fits the limit on its own; the first two together use it up.
+        with tempfile.TemporaryDirectory() as directory, patch.object(run, "command", side_effect=collect), \
+                patch.object(run, "_profile_artifact_transport", return_value=transport), \
+                patch.object(transport, "MAX_JOURNAL_BYTES", part_bytes * 32 * 2 + part_bytes // 2):
+            artifact = Path(directory) / "joint-measurement-1.json"
+            value, error = run._retrieve_profile_measurement("adb", "s", {"measurementPath": source}, "r", 1, artifact)
+            transfer = json.loads(artifact.with_name("joint-measurement-1-transfer.json").read_text())
+            self.assertFalse(artifact.with_name("joint-measurement-1-part-00065.json").exists())
+        self.assertEqual("compressed_measurement_part_00065_retrieval_failed", error)
+        self.assertEqual(original["frames"], value["frames"])
+        self.assertEqual(3, len(tar_calls))
+        self.assertEqual([part_bytes * 32] * 2, [b["decodedBytes"] for b in transfer["batches"][:2]])
+        self.assertIn("decoded journal exceeds", transfer["batches"][2]["error"])
+
     def test_failed_batch_keeps_earlier_parts_and_sends_no_further_commands(self):
         original = ProfileCanvasPerformanceParserTest.measurement()
         source = f"/sdcard/Android/data/{run.PROFILE_APP_PACKAGE}/files/joint-measurement-r-1.json"
