@@ -167,9 +167,11 @@ Rules:
   content on no page waits for the next reconciliation.
 - Copying a page reads the source page's strokes, images and math from the page store. The copy
   gets new IDs: stroke and math IDs from the counters that opening a note moves past every
-  branch's content, image IDs as for an imported image (below). The legacy files get the copy
-  added, with the rest of their content kept as for a delete, then the page list; the page store
-  then takes the same copy.
+  branch's content, with stroke IDs also past the branch's legacy strokes, and image IDs as for an
+  imported image (below). A copy the page store would refuse fails before anything is written.
+  The legacy files get the copy added, with the rest of their content kept as for a delete, except
+  that content on no page that names its page only by index goes to quarantine (the longer list
+  would put it on the last page); then the page list. The page store then takes the same copy.
 - Image and math changes (importing an image, saving images, saving math, placing older math on
   its pages, deleting a math workspace or workspace page) read the pages they change from the page
   store. The legacy branch file gets those pages' new content, with every other entry kept as it

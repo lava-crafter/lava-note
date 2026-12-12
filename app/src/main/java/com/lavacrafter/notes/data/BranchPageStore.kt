@@ -869,9 +869,8 @@ internal class BranchPageStore(
      * Publishes [pages], in which [targetPageId], a page [manifest] does not list, is a copy of
      * [sourcePageId], one it does. [strokes], [images] and [math] are the copy's content, already
      * on [targetPageId] with their new IDs. The copy of an unwritten page is unwritten too: it can
-     * hold global strokes only. A page list that differs from [manifest]'s by more than the copy,
-     * or content on the copy of an unwritten page, throws [IllegalStateException] and writes
-     * nothing: the caller computed the copy from [manifest], so either is a bug.
+     * hold global strokes only. A copy that [checkPageCopy] refuses throws [IllegalStateException]
+     * and writes nothing.
      */
     fun copyPage(
         noteId: Long,
@@ -884,21 +883,12 @@ internal class BranchPageStore(
         math: List<MathWidget>,
         manifest: PageStoreManifestSnapshot = readManifest(noteId, branchId),
     ) {
+        checkPageCopy(noteId, branchId, pages, sourcePageId, targetPageId, strokes, images, math, manifest)
         val ordered = pages.sortedBy(PageContentData::pageIndex)
-        requireValidPageList(ordered)
-        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
-        check(sourcePageId in previous && targetPageId !in previous && ordered.map(PageContentData::pageId).toSet() == previous + targetPageId) {
-            "Page copy $sourcePageId -> $targetPageId does not match the manifest noteId=$noteId branchId=$branchId"
-        }
         val target = ordered.first { it.pageId == targetPageId }
         val copies = strokes.map { it.copy(pageId = targetPageId, pageIndex = target.pageIndex) }
         val (globalCopies, localCopies) = copies.partition { it.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal }
         val sourceUnwritten = sourcePageId in manifest.unwrittenPageIds
-        check(!sourceUnwritten || (localCopies.isEmpty() && images.isEmpty() && math.isEmpty())) {
-            "Content on the copy of unwritten page $sourcePageId noteId=$noteId branchId=$branchId"
-        }
-        // An ID the index has would move that stroke to the copy.
-        check(copies.none { it.id in manifest.strokePageIndex }) { "Copied stroke IDs in use noteId=$noteId branchId=$branchId" }
 
         if (!sourceUnwritten) {
             val directory = pageGenerationDir(noteId, branchId, targetPageId, manifest.storageGeneration)
@@ -937,6 +927,36 @@ internal class BranchPageStore(
                 unwrittenPageIds = if (sourceUnwritten) next.unwrittenPageIds + targetPageId else next.unwrittenPageIds,
             ),
         )
+    }
+
+    /**
+     * Throws [IllegalStateException] unless [copyPage] can take this copy: [pages] must be
+     * [manifest]'s list with [targetPageId] added, the copy of an unwritten page may hold global
+     * strokes only, and no copied stroke ID may be in the stroke index, where it would move that
+     * stroke to the copy. The caller computed the copy from [manifest], so a refusal is a bug; it
+     * checks before writing the legacy files, so that a refused copy reaches neither side.
+     */
+    fun checkPageCopy(
+        noteId: Long,
+        branchId: String,
+        pages: List<PageContentData>,
+        sourcePageId: Long,
+        targetPageId: Long,
+        strokes: List<StrokeData>,
+        images: List<ImageObjectData>,
+        math: List<MathWidget>,
+        manifest: PageStoreManifestSnapshot,
+    ) {
+        requireValidPageList(pages.sortedBy(PageContentData::pageIndex))
+        val previous = manifest.pages.mapTo(linkedSetOf(), PageContentData::pageId)
+        check(sourcePageId in previous && targetPageId !in previous && pages.map(PageContentData::pageId).toSet() == previous + targetPageId) {
+            "Page copy $sourcePageId -> $targetPageId does not match the manifest noteId=$noteId branchId=$branchId"
+        }
+        val local = strokes.filterNot { it.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal }
+        check(sourcePageId !in manifest.unwrittenPageIds || (local.isEmpty() && images.isEmpty() && math.isEmpty())) {
+            "Content on the copy of unwritten page $sourcePageId noteId=$noteId branchId=$branchId"
+        }
+        check(strokes.none { it.id in manifest.strokePageIndex }) { "Copied stroke IDs in use noteId=$noteId branchId=$branchId" }
     }
 
     /**

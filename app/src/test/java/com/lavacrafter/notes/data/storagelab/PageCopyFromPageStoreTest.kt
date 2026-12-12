@@ -13,6 +13,7 @@ import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.StrokeManager
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -165,6 +166,74 @@ class PageCopyFromPageStoreTest {
         copy(0)
 
         assertEquals(state.pageAt(1), requireNotNull(lab.observe().legacyStrokes)[8])
+    }
+
+    @Test
+    fun legacyContentOnNoPageNamedOnlyByIndexGoesToQuarantine() {
+        withPageStore()
+        assertEquals("precondition: one page", 1, state.pages.size)
+        // Index 1 is on no page now; after the copy it would be the copy's index.
+        val stray = StrokeManager().toStrokeData(StorageLab.stroke(8, 0L, 1))
+        StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).writeSnapshot(lab.noteId, lab.branchId, listOf(stray))
+
+        copy(0)
+
+        val observed = lab.observe()
+        assertFalse("not in the legacy files: $observed", 8 in requireNotNull(observed.legacyStrokes))
+        assertFalse("not on a page: $observed", 8 in observed.strokes)
+        val entry = File(lab.noteDir, "quarantine").listFiles().orEmpty().single { it.name.endsWith("-orphans") }
+        assertTrue(File(entry, "strokes.bin").isFile)
+        lab.assertPageStoreMatchesLegacy("after the copy:")
+    }
+
+    @Test
+    fun aCopyTakesStrokeIdsPastLegacyStrokesOnNoPage() {
+        withPageStore()
+        run(AddStrokes(0, listOf(1)))
+        // Stroke 2 is on a page neither list has, so the page store's stroke index, which a new
+        // process reserves past, stops at 1.
+        StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).let { legacy ->
+            val current = legacy.readMergedStrokeData(lab.noteId, lab.branchId).values.toList()
+            legacy.writeSnapshot(lab.noteId, lab.branchId, current + StrokeManager().toStrokeData(StorageLab.stroke(2, STRAY_PAGE_ID, 5)))
+        }
+
+        val copy = copy(0)
+
+        val legacy = requireNotNull(lab.observe().legacyStrokes)
+        assertEquals("the stray is kept: $legacy", STRAY_PAGE_ID, legacy[2])
+        val copies = legacy.filterValues { it == copy }.keys
+        assertEquals(1, copies.size)
+        assertTrue("past the stray's 2: $copies", copies.all { it > 2 })
+    }
+
+    @Test
+    fun aCopyThePageStoreWouldRefuseWritesNothing() {
+        withPageStore()
+        run(AddPage(null), AddStrokes(0, listOf(1)))
+        val strokeManager = StrokeManager()
+        val repository = lab.newRepository(strokeManager)
+        val source = store.readManifest(lab.noteId, lab.branchId).pages.first().pageId
+        // The first copy reserves the branch's stroke IDs in this process.
+        runBlocking { repository.copyPage(lab.noteId, lab.branchId, source, null) }
+        // A stroke only the page store has, with the ID the counter gives next: the page store
+        // refuses a copy that takes it.
+        val taken = strokeManager.allocateStrokeId() + 1
+        store.appendMutations(lab.noteId, lab.branchId, listOf(add(taken, 2)))
+        val pagesBefore = legacyPages.readPageContents(lab.noteId, lab.branchId)
+        val strokesBefore = lab.observe().legacyStrokes
+        val manifestPagesBefore = store.readManifest(lab.noteId, lab.branchId).pages
+
+        try {
+            runBlocking { repository.copyPage(lab.noteId, lab.branchId, source, null) }
+            fail("copied")
+        } catch (expected: IllegalStateException) {
+            assertNotNull(expected.message)
+        }
+
+        assertEquals(pagesBefore, legacyPages.readPageContents(lab.noteId, lab.branchId))
+        assertEquals(strokesBefore, lab.observe().legacyStrokes)
+        assertEquals(manifestPagesBefore, store.readManifest(lab.noteId, lab.branchId).pages)
+        assertFalse("no marker", lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId).exists())
     }
 
     @Test

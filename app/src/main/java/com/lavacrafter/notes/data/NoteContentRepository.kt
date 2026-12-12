@@ -847,10 +847,11 @@ class NoteContentRepository internal constructor(
      * A page copy, computed from the page store, as [withPageContentMutationLocked] computes image
      * and math changes: the page list and the source page's content come from it when it is ready,
      * else from the legacy files. Stroke and math IDs come from the counters that opening the note
-     * moves past every branch's content ([reservePersistedStrokeIdsLocked]); image IDs start past
-     * the branch's legacy image file, which is read anyway. The legacy files get the copy added,
-     * then the page store takes the same copy. The marker brackets both writes: any exception
-     * leaves it, so the next open rebuilds from the legacy files.
+     * moves past every branch's content ([reservePersistedStrokeIdsLocked]); stroke and image IDs
+     * also start past the branch's legacy files, which are read anyway. A copy the page store would
+     * refuse fails before anything is written. The legacy files get the copy added, then the page
+     * store takes the same copy. The marker brackets both writes: any exception leaves it, so the
+     * next open rebuilds from the legacy files.
      */
     private fun copyPageLocked(
         noteId: Long,
@@ -876,11 +877,21 @@ class NoteContentRepository internal constructor(
         }
         if (source == null) return null
         val stored = reader.manifest
-        if (stored != null) writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
         val legacy = branchContentMutationCoordinator.readLegacyContent(noteId, branchId)
+        // The reservation above read the page store's stroke index, which lacks legacy strokes on
+        // no page; a copy must not take one of their IDs.
+        strokeManager.ensureNextIdAtLeast(maxOf(legacy.strokes.maxOfOrNull { it.id } ?: 0, source.strokes.maxOfOrNull { it.id } ?: 0) + 1)
         // As for an image import: the counter may have fallen behind an ID the branch holds.
         val imageIdFloor = maxOf(legacy.images.maxOfOrNull { it.id } ?: 0L, source.images.maxOfOrNull { it.id } ?: 0L) + 1L
         val copy = notePageService.copyPage(noteId, reader.pages, pageId, insertAtPageIndex, source, imageIdFloor)
+        if (stored != null) {
+            // Before anything is written: a copy the page store refuses must not reach the legacy files.
+            branchPageStore.checkPageCopy(
+                noteId, branchId, copy.result.pageContents, pageId, copy.result.affectedPageId,
+                copy.strokes, copy.images, copy.math, stored,
+            )
+            writeDurableMarker(fileStore.branchPageLegacySyncFile(noteId, branchId))
+        }
         val written = branchContentMutationCoordinator.writeCopiedPage(noteId, branchId, reader.pages, legacy, copy)
         if (stored != null) {
             mirrorOrRebuildLocked(noteId, branchId) {

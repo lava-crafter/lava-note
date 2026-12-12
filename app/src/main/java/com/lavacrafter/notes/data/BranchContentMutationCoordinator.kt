@@ -218,6 +218,20 @@ internal class BranchContentMutationCoordinator(
                 math.map { resolver.resolve(it) ?: it },
             )
         }
+
+        /**
+         * Splits this content, already [placedBy] a page list, into what stays and what names its
+         * page only by index yet is on no page of that list: a longer list would put the latter on
+         * a page it was never on.
+         */
+        fun splitIndexOnlyStrays(): Pair<LegacyContent, LegacyContent> {
+            val (strayStrokes, keptStrokes) = strokes.partition { it.pageId <= 0L }
+            val (strayImages, keptImages) = images.partition { it.pageId <= 0L }
+            val (strayMath, keptMath) = math.partition { widget ->
+                widget.notePageId?.takeIf { it > 0L } == null && widget.notePageIndexForCanvas() != null
+            }
+            return LegacyContent(keptStrokes, keptImages, keptMath) to LegacyContent(strayStrokes, strayImages, strayMath)
+        }
     }
 
     /** [branchId]'s legacy strokes (snapshot and log), images and math, unresolved. */
@@ -237,8 +251,9 @@ internal class BranchContentMutationCoordinator(
      * Adds a copied page to [branchId]'s legacy files: [current], as [readLegacyContent] read
      * them and placed by [pageList], the list the copy was made from, with [copy]'s content added,
      * then [copy]'s page list, which makes it visible. Content on no page stays for the next
-     * reconciliation. A write that fails puts the content back as far as it can. Returns the page
-     * list as written.
+     * reconciliation, except what names its page only by index: the longer list would put it on
+     * the last page, so it goes to quarantine first. A write that fails puts the content back as
+     * far as it can. Returns the page list as written.
      */
     fun writeCopiedPage(
         noteId: Long,
@@ -247,7 +262,8 @@ internal class BranchContentMutationCoordinator(
         current: LegacyContent,
         copy: PageCopy,
     ): List<PageContentData> {
-        val placed = current.placedBy(pageList)
+        val (placed, strays) = current.placedBy(pageList).splitIndexOnlyStrays()
+        quarantineOrphans(noteId, branchId, strays.strokes, strays.images, strays.math)
         try {
             // Write content first; only the final page snapshot makes it visible.
             strokes.writeSnapshot(noteId, branchId, placed.strokes + copy.strokes)
