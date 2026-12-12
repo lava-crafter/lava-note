@@ -243,6 +243,31 @@ class CanvasHistoryControllerTest {
         advances { coordinator.notifyDocumentChanged("main", sourceRuntimeId = Any()) }
     }
 
+    @Test fun `undo and redo that find only stale entries advance the revision`() {
+        val drawing = DrawingData()
+        val images = mutableListOf<ImageObjectData>()
+        val coordinator = CanvasHistoryCoordinator()
+        val history = coordinator.register("main", CanvasHistoryState())
+        val controller = controller(drawing, images, history, coordinator)
+        // Undo needs image 1 present, redo needs image 2 present: neither is.
+        history.undoStack += HistoryAction.AddImageObject(image(1))
+        history.redoStack += HistoryAction.ReplaceImageObject(before = image(2), after = image(3))
+
+        val beforeUndo = controller.revision.value
+        assertNull(controller.performUndo())
+        assertNotEquals(beforeUndo, controller.revision.value)
+        assertTrue(history.undoStack.isEmpty())
+
+        val beforeRedo = controller.revision.value
+        assertNull(controller.performRedo())
+        assertNotEquals(beforeRedo, controller.revision.value)
+        assertTrue(history.redoStack.isEmpty())
+
+        val beforeEmpty = controller.revision.value
+        assertNull(controller.performUndo())
+        assertEquals(beforeEmpty, controller.revision.value)
+    }
+
     @Test fun `a change in another pane advances the revision this pane watches`() {
         val drawing = DrawingData()
         val images = mutableListOf(image(1))

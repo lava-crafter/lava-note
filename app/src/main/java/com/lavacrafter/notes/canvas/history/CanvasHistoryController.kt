@@ -362,14 +362,21 @@ internal class CanvasHistoryController(
         while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeAt(0)
     }
 
+    /**
+     * Removes entries from the top of [stack] until one is valid. When none is, the stale entries are gone but no
+     * step was applied, so the revision is advanced here: undo and redo publish nothing else in that case.
+     */
     private fun popLastValid(
         stack: MutableList<HistoryAction>,
         isValid: (HistoryAction) -> Boolean,
     ): HistoryAction? {
+        var dropped = false
         while (stack.isNotEmpty()) {
             val action = stack.removeAt(stack.lastIndex)
             if (isValid(action)) return action
+            dropped = true
         }
+        if (dropped) coordinator.markHistoryChanged()
         return null
     }
 

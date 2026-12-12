@@ -9,12 +9,15 @@ import androidx.compose.runtime.produceState
 
 /**
  * Whether the toolbar's undo and redo would do anything, re-read on the main thread each time the note's history
- * changes and when the active branch changes.
+ * changes, when the active branch changes, and when [documentRevision] changes: loading or unloading pages and
+ * deleting a page change which history entries the document still matches without touching the history.
  */
 @Composable
 internal fun rememberHistoryAvailability(
     historyController: CanvasHistoryController,
     activeBranchId: String,
-): State<HistoryAvailability> = produceState(HistoryAvailability.None, historyController, activeBranchId) {
-    historyController.revision.collect { value = historyController.availability() }
-}
+    documentRevision: Long,
+): State<HistoryAvailability> =
+    produceState(HistoryAvailability.None, historyController, activeBranchId, documentRevision) {
+        historyController.revision.collect { value = historyController.availability() }
+    }

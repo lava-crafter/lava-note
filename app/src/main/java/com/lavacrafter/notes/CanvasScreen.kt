@@ -1432,6 +1432,7 @@ internal fun CanvasScreen(
     val historyAvailability by com.lavacrafter.notes.canvas.history.rememberHistoryAvailability(
         historyController = historyController,
         activeBranchId = documentState.activeNoteBranchId,
+        documentRevision = documentState.sceneContentRevision,
     )
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
