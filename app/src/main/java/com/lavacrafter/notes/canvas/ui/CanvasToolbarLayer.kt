@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import com.lavacrafter.notes.data.BrushKind
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -224,7 +225,12 @@ internal fun BoxScope.CanvasToolbarLayer(
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
     historyEditingEnabled: Boolean = true,
+    canUndo: Boolean = true,
+    canRedo: Boolean = true,
+    toolBeforeLasso: ToolType = ToolType.PEN,
 ) {
+    val undoEnabled = historyEditingEnabled && canUndo
+    val redoEnabled = historyEditingEnabled && canRedo
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
     LaunchedEffect(activeMenuTool) {
         if (activeMenuTool == null) colorEditTarget = null
@@ -305,7 +311,14 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
     }
 
+    // The tool panels do not take focus (see ToolButtonWithMenu), so the back key reaches this handler.
+    BackHandler(enabled = activeMenuTool != null) { onActiveMenuToolChange(null) }
+
     fun onConfigurableToolTap(tappedTool: ToolType) {
+        if (activeMenuTool == tappedTool) {
+            onActiveMenuToolChange(null)
+            return
+        }
         when (resolveToolTap(selectedToolType, tappedTool)) {
             ToolTapResult.SelectOnly -> {
                 onActiveMenuToolChange(null)
@@ -320,14 +333,24 @@ internal fun BoxScope.CanvasToolbarLayer(
     /** One dispatcher is shared by inline buttons and toolbar-overflow menu items. */
     fun performToolbarAction(action: ToolbarAction) {
         if (activeStylusStroke) return
+        // An open tool panel no longer closes on an outside touch; any other toolbar action closes it.
+        if (action != ToolbarAction.PEN && action != ToolbarAction.HIGHLIGHTER &&
+            action != ToolbarAction.ERASER && action != ToolbarAction.SHAPES
+        ) {
+            onActiveMenuToolChange(null)
+        }
         when (action) {
             ToolbarAction.PEN -> onConfigurableToolTap(ToolType.PEN)
             ToolbarAction.HIGHLIGHTER -> onConfigurableToolTap(ToolType.HIGHLIGHTER)
             ToolbarAction.ERASER -> onConfigurableToolTap(ToolType.ERASER)
             ToolbarAction.SHAPES -> onConfigurableToolTap(ToolType.SHAPES)
-            ToolbarAction.LASSO -> onSelectedToolTypeChange(
-                if (selectedToolType == ToolType.LASSO) ToolType.PEN else ToolType.LASSO,
-            )
+            ToolbarAction.LASSO -> if (selectedToolType == ToolType.LASSO) {
+                val previous = toolBeforeLasso.takeIf { it != ToolType.LASSO } ?: ToolType.PEN
+                if (previous == ToolType.SHAPES) onShapesModeEnabled()
+                onSelectedToolTypeChange(previous)
+            } else {
+                onSelectedToolTypeChange(ToolType.LASSO)
+            }
             ToolbarAction.ADD_PAGE -> onAddPage()
             ToolbarAction.PDF_IMPORT -> if (!pdfImportInFlight) onOpenPdfImport()
             ToolbarAction.MATH_PAGE -> onNavigateToMathPage()
@@ -345,7 +368,12 @@ internal fun BoxScope.CanvasToolbarLayer(
             id = "toolbar-overflow-${action.name.lowercase()}",
             label = label,
             contentDescription = label,
-            enabled = !activeStylusStroke && (action != ToolbarAction.PDF_IMPORT || !pdfImportInFlight),
+            enabled = !activeStylusStroke && when (action) {
+                ToolbarAction.PDF_IMPORT -> !pdfImportInFlight
+                ToolbarAction.UNDO -> undoEnabled
+                ToolbarAction.REDO -> redoEnabled
+                else -> true
+            },
             onClick = { performToolbarAction(action) },
             leadingIcon = {
                 if (action == ToolbarAction.PDF_IMPORT && pdfImportInFlight) {
@@ -473,6 +501,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = presentation.inlineActions.getOrNull(inlineWritingActionIndex),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    menuFocusable = colorEditTarget != null,
                     indicatorColor = selectedPenPreset.effectiveColor,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
@@ -503,6 +532,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = presentation.inlineActions.getOrNull(inlineWritingActionIndex),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    menuFocusable = colorEditTarget != null,
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
                     buttonSize = metrics.actionSlotSize,
@@ -628,7 +658,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = { performToolbarAction(ToolbarAction.UNDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
-                    enabled = historyEditingEnabled,
+                    enabled = undoEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )
@@ -640,7 +670,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = { performToolbarAction(ToolbarAction.REDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
-                    enabled = historyEditingEnabled,
+                    enabled = redoEnabled,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                 )
@@ -924,6 +954,7 @@ internal fun ToolButtonWithMenu(
     onClick: () -> Unit,
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
+    menuFocusable: Boolean = false,
     indicatorColor: ComposeColor? = null,
     indicatorAutomationTag: String? = null,
     indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
@@ -974,13 +1005,19 @@ internal fun ToolButtonWithMenu(
                     .automationTag(indicatorAutomationTag)
             )
         }
+        // Not focusable, so a touch outside the panel is not modal: it reaches the canvas, which closes the panel
+        // and draws the stroke (a focusable popup spends that touch on closing itself). It also does not close on
+        // an outside click: that would close it on the down of a tap on its own button, and the tap would then
+        // open it again. The toolbar and the canvas close it instead, and the toolbar handles the back key.
+        // [menuFocusable] is for content that needs the keyboard, such as a text field.
         DropdownMenu(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
             offset = DpOffset(0.dp, 10.dp),
             properties = PopupProperties(
-                focusable = true,
-                dismissOnClickOutside = true,
+                focusable = menuFocusable,
+                dismissOnBackPress = menuFocusable,
+                dismissOnClickOutside = menuFocusable,
             )
         ) {
             menuContent()

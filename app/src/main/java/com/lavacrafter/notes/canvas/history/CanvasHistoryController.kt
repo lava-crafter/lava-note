@@ -12,6 +12,16 @@ import com.lavacrafter.notes.performance.MeasurementTrace
 
 private const val MAX_UNDO_STEPS = 50
 
+/** Whether the active branch's history has a step that [CanvasHistoryController.performUndo] or redo would apply. */
+internal data class HistoryAvailability(
+    val canUndo: Boolean,
+    val canRedo: Boolean,
+) {
+    companion object {
+        val None = HistoryAvailability(canUndo = false, canRedo = false)
+    }
+}
+
 internal data class HistoryMutationResult(
     val removedStrokeIds: List<Int> = emptyList(),
     val removedStrokes: List<Stroke> = emptyList(),
@@ -140,6 +150,27 @@ internal class CanvasHistoryController(
             state.openEraseGestures.forEach { it.pending.clear() }
             state.undoStack.clear()
             state.redoStack.clear()
+        }
+        coordinator.markHistoryChanged()
+    }
+
+    /** Changes whenever [availability] may give another answer. */
+    val revision get() = coordinator.revision
+
+    /**
+     * Whether undo and redo would apply a step now. Entries the document no longer matches (another pane removed
+     * their strokes) are skipped by undo and redo, so they do not count; buffered eraser hits only grow an entry
+     * that is already valid, so they need no merge here.
+     */
+    fun availability(): HistoryAvailability {
+        synchronized(drawingData.lock) {
+            val state = historyState()
+            synchronized(state.mutationLock) {
+                return HistoryAvailability(
+                    canUndo = state.undoStack.any(::canUndo),
+                    canRedo = state.redoStack.any(::canRedo),
+                )
+            }
         }
     }
 
@@ -331,14 +362,21 @@ internal class CanvasHistoryController(
         while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeAt(0)
     }
 
+    /**
+     * Removes entries from the top of [stack] until one is valid. When none is, the stale entries are gone but no
+     * step was applied, so the revision is advanced here: undo and redo publish nothing else in that case.
+     */
     private fun popLastValid(
         stack: MutableList<HistoryAction>,
         isValid: (HistoryAction) -> Boolean,
     ): HistoryAction? {
+        var dropped = false
         while (stack.isNotEmpty()) {
             val action = stack.removeAt(stack.lastIndex)
             if (isValid(action)) return action
+            dropped = true
         }
+        if (dropped) coordinator.markHistoryChanged()
         return null
     }
 

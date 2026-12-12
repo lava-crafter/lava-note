@@ -27,4 +27,24 @@ class CanvasUiStateTest {
         state.selectedToolType = ToolType.PEN
         assertEquals(ToolType.PEN, state.lastWritingToolType)
     }
+
+    @Test
+    fun lassoRemembersTheToolItWasEnteredFrom() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+
+        state.selectedToolType = ToolType.LASSO
+        assertEquals(ToolType.PEN, state.toolBeforeLasso)
+
+        state.selectedToolType = ToolType.ERASER
+        state.selectedToolType = ToolType.LASSO
+        assertEquals(ToolType.ERASER, state.toolBeforeLasso)
+
+        // Selecting lasso again while in lasso keeps the tool it was entered from.
+        state.selectedToolType = ToolType.LASSO
+        assertEquals(ToolType.ERASER, state.toolBeforeLasso)
+
+        state.selectedToolType = ToolType.SHAPES
+        state.selectedToolType = ToolType.LASSO
+        assertEquals(ToolType.SHAPES, state.toolBeforeLasso)
+    }
 }

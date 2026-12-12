@@ -1429,6 +1429,11 @@ internal fun CanvasScreen(
         )
     }
 
+    val historyAvailability by com.lavacrafter.notes.canvas.history.rememberHistoryAvailability(
+        historyController = historyController,
+        activeBranchId = documentState.activeNoteBranchId,
+        documentRevision = documentState.sceneContentRevision,
+    )
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
             historyController = historyController,
@@ -2821,6 +2826,12 @@ internal fun CanvasScreen(
                     },
                     onLowLatencyTouchDeclined = stylusPresenceTracker::onStreamDeclined,
                     onLowLatencyTouchEvent = lowLatencyTouch@ { inkView, rawEvent ->
+                        // Touching the page closes an open tool panel and still draws: the panel does not take
+                        // focus, so this down reaches the canvas. Close it here, synchronously, without consuming
+                        // the event or changing the tool; deferring it to an effect could reset the stroke it starts.
+                        if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            toolbarRouteBindings.dismissPanelsOnPaperTouch()
+                        }
                         if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
                                 activeStylusStroke = inputRouteState.activeStylusStroke,
                                 isMove = rawEvent.actionMasked == MotionEvent.ACTION_MOVE,
@@ -3748,7 +3759,12 @@ internal fun CanvasScreen(
                 activeStylusStroke = inputRouteState.activeStylusStroke,
                 onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
                 onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
-            ).copy(historyEditingEnabled = imageCropDraft == null)
+            ).copy(
+                historyEditingEnabled = imageCropDraft == null,
+                // Undo first commits the shapes still waiting for recognition, which are not in the history yet.
+                canUndo = historyAvailability.canUndo || strokeSession.pendingShapeStrokes.isNotEmpty(),
+                canRedo = historyAvailability.canRedo,
+            )
             val dialogsUiState = dialogState.toCanvasDialogsUiState(
                 noteId = noteId,
                 pageLayout = pageLayout,

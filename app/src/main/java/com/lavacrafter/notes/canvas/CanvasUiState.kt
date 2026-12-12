@@ -60,6 +60,8 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var selectedToolType by state::selectedToolType
     val lastWritingToolType: ToolType
         get() = state.lastWritingToolType
+    val toolBeforeLasso: ToolType
+        get() = state.toolBeforeLasso
     var selectedShapeMode by state::selectedShapeMode
     var regularShapeEnabled by state::regularShapeEnabled
     var selectedPenPresetId by state::selectedPenPresetId
@@ -203,12 +205,19 @@ internal class CanvasUiState(
     var selectedToolType: ToolType
         get() = selectedToolTypeState
         set(value) {
+            if (value == ToolType.LASSO && selectedToolTypeState != ToolType.LASSO) {
+                toolBeforeLasso = selectedToolTypeState
+            }
             selectedToolTypeState = value
             if (value == ToolType.PEN || value == ToolType.HIGHLIGHTER) {
                 lastWritingToolType = value
             }
         }
     var lastWritingToolType by mutableStateOf(ToolType.PEN)
+        private set
+
+    /** The tool selected when lasso was last entered; leaving lasso returns to it. Not kept across tabs or restarts. */
+    var toolBeforeLasso by mutableStateOf(ToolType.PEN)
         private set
     var selectedPenPresetId by mutableStateOf(BrushPresetId.DefaultPen1)
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)

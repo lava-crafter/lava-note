@@ -8,11 +8,15 @@ import android.graphics.Canvas
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
@@ -34,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.ui.design.LavaInteraction
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -65,6 +70,33 @@ class LavaComponentsRobolectricTest {
         composeRule.onNodeWithContentDescription("Add note").performClick()
 
         composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test
+    fun disabledIconButtonDimsItsContent() {
+        var themeColor = Color.Unspecified
+        var enabledColor = Color.Unspecified
+        var disabledColor = Color.Unspecified
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                themeColor = MaterialTheme.colorScheme.onSurface
+                Row {
+                    LavaIconButton(onClick = {}, contentDescription = "Undo") {
+                        enabledColor = LocalContentColor.current
+                    }
+                    LavaIconButton(onClick = {}, contentDescription = "Redo", enabled = false) {
+                        disabledColor = LocalContentColor.current
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Redo").assertIsNotEnabled()
+        composeRule.runOnIdle {
+            assertEquals(themeColor, enabledColor)
+            assertEquals(themeColor.copy(alpha = LavaInteraction.defaults.disabledContentAlpha), disabledColor)
+        }
     }
 
     @Test
