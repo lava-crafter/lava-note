@@ -1334,6 +1334,20 @@ internal class BranchPageStore(
         }
     }
 
+    /**
+     * The manifest of [targetBranchId], whose other files were just copied from [sourceBranchId] as
+     * they are: the source's manifest as stored, naming the target. Its commits are not applied, so
+     * the copied commit log applies to it as it does to the source's, and a manifest of the older
+     * format stays one, to be converted on open. Durable when it returns.
+     */
+    fun writeCopiedManifest(noteId: Long, sourceBranchId: String, targetBranchId: String) {
+        val stored = readManifestWithoutRecovery(noteId, sourceBranchId)
+        val file = fileStore.branchPageManifestFile(noteId, targetBranchId)
+        snapshots.write(file, PageStoreManifestSnapshot.serializer(), stored.copy(branchId = targetBranchId))
+        revisionsSeen.merge(file.absolutePath, stored.revision, ::maxOf)
+        syncManifest(noteId, targetBranchId)
+    }
+
     private fun readManifestWithoutRecovery(noteId: Long, branchId: String): PageStoreManifestSnapshot {
         val file = fileStore.branchPageManifestFile(noteId, branchId)
         onFileRead?.invoke(file)

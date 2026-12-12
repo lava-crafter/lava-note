@@ -51,11 +51,9 @@ internal class NoteDocumentLoader(
                 ?: 0L
             image.copy(pageId = pageId, pageIndex = pageIndexById[pageId] ?: image.pageIndex)
         }
-        // From the stored IDs, which include any stroke the build later drops.
-        val maxStrokeId = strokeBranchStore
-            .maxPersistedStrokeId(noteId, noteBranches.map { it.branchId })
-            .coerceAtLeast(strokeData.maxOfOrNull { it.id } ?: 0)
-        strokeManager.ensureNextIdAtLeast(maxStrokeId + 1)
+        // From the stored IDs, which include any stroke the build later drops. The other branches'
+        // IDs are reserved by the caller (NoteContentRepository.reservePersistedStrokeIdsLocked).
+        strokeManager.ensureNextIdAtLeast((strokeData.maxOfOrNull { it.id } ?: 0) + 1)
         Log.d(
             TAG,
             "load read noteId=$noteId branchId=$branchId strokeData=${strokeData.size} math=${mathWidgets.size} pageContents=${pageContents.size} images=${imageObjects.size} ops=${operations.size} (${operationSummary(operations)})",

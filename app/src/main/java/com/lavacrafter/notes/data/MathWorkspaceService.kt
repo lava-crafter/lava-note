@@ -30,19 +30,7 @@ internal class MathWorkspaceService(
         return resolved
     }
 
-    /**
-     * The preview input after a math save: reads the branch's legacy page list, math (resolved
-     * against the workspace) and strokes when called, after the write; the returned build makes the ink.
-     */
-    fun previewAfterMathSave(noteId: Long, branchId: String): NotePreviewBuild =
-        legacyPreviewBuild(
-            noteId,
-            branchId,
-            branchPageContentStore.loadPageContents(noteId, branchId),
-            sharedContentStore.resolveMathEmbeds(noteId, branchMathEmbedStore.readWidgets(noteId, branchId)),
-        )
-
-    /** Reads the branch's legacy strokes now; the returned build makes their ink. */
+    /** For a branch without a ready page store: reads its legacy strokes now; the returned build makes their ink. */
     fun legacyPreviewBuild(
         noteId: Long,
         branchId: String,
@@ -85,17 +73,6 @@ internal class MathWorkspaceService(
             it.workspaceId == workspaceId && it.workspacePageId == workspacePageId
         }
 
-    suspend fun saveMathWorkspaceWidgets(
-        noteId: Long,
-        workspaceId: Long,
-        workspacePageId: Long,
-        widgets: List<MathWidget>,
-        previewBranchId: String,
-    ): NotePreviewInputReader {
-        saveMathWorkspaceContent(noteId, workspaceId, workspacePageId, widgets)
-        return { previewBuildForBranch(noteId, previewBranchId) }
-    }
-
     fun saveMathWorkspaceContent(
         noteId: Long,
         workspaceId: Long,
@@ -105,14 +82,6 @@ internal class MathWorkspaceService(
     ) {
         sharedContentStore.writeWorkspacePageWidgets(noteId, workspaceId, workspacePageId, widgets, beforeWrite)
     }
-
-    internal fun previewBuildForBranch(noteId: Long, branchId: String): NotePreviewBuild =
-        legacyPreviewBuild(
-            noteId,
-            branchId,
-            branchPageContentStore.loadPageContents(noteId, branchId),
-            resolveMathEmbedWidgets(branchMathEmbedStore.readWidgets(noteId, branchId), sharedContentStore.readMathPageSettings(noteId)),
-        )
 }
 
 private fun MathWidget.withResolvedNotePageIdentity(pages: List<PageContentData>): MathWidget {

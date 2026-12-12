@@ -6,10 +6,12 @@ package com.lavacrafter.notes.library
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
+import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import java.io.File
@@ -391,18 +393,7 @@ class LibraryRepositoryTest {
         File(fileStore.ensurePdfAssetsDir(rootNoteId), "document.pdf").writeText("pdf")
         File(fileStore.ensureImageAssetsDir(childNoteId), "image.png").writeText("image")
 
-        val copiedImmutableAssets = mutableListOf<String>()
-        val copyingStore = NoteContentFileStore(
-            context = context,
-            notesRootOverride = notesRoot,
-            immutableAssetCopier = { source, target ->
-                // The source is the capture taken under the note's lock, so record targets.
-                copiedImmutableAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
-                target.parentFile?.mkdirs()
-                source.copyTo(target, overwrite = false)
-                AssetCopyMode.COPY
-            },
-        )
+        val copyingStore = NoteContentFileStore(context = context, notesRootOverride = notesRoot)
         val copyingRepository = LibraryRepository(
             noteDao = database.noteDao(),
             contentFileStore = copyingStore,
@@ -466,13 +457,6 @@ class LibraryRepositoryTest {
             "image",
             File(copyingStore.imageAssetsDir(duplicatedChildNote.id), "image.png").readText(),
         )
-        assertEquals(
-            setOf(
-                "${duplicatedRootNote.id}/pdf/document.pdf",
-                "${duplicatedChildNote.id}/images/image.png",
-            ),
-            copiedImmutableAssets.toSet(),
-        )
         assertEquals(1, allNotes.count { it.title == "Trashed note" })
     }
 
@@ -489,11 +473,7 @@ class LibraryRepositoryTest {
         val foldersBefore = database.noteDao().getAllFoldersSnapshot()
         val notesBefore = database.noteDao().getAllNotesSnapshot()
         val noteDirectoriesBefore = notesRoot.noteDirectoryIds()
-        val failingStore = NoteContentFileStore(
-            context = context,
-            notesRootOverride = notesRoot,
-            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
-        )
+        val failingStore = NoteContentFileStore(context = context, notesRootOverride = notesRoot)
         val failingRepository = LibraryRepository(
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
@@ -503,10 +483,16 @@ class LibraryRepositoryTest {
         )
 
         var failure: IOException? = null
+        // Copying a PDF asset fails, as a full disk would.
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.COPY && event.file.extension == "pdf") throw IOException("copy failed")
+        }
         try {
             failingRepository.duplicateFolder(sourceRootId)
         } catch (caught: IOException) {
             failure = caught
+        } finally {
+            StorageWriteProbe.observer = null
         }
 
         assertNotNull(failure)
@@ -522,11 +508,7 @@ class LibraryRepositoryTest {
         val sourceId = repository.createNote("Source", folderId = null)
         File(fileStore.ensurePdfAssetsDir(sourceId), "failure.pdf").writeText("pdf")
         val source = requireNotNull(database.noteDao().getNoteById(sourceId))
-        val failingStore = NoteContentFileStore(
-            context = context,
-            notesRootOverride = notesRoot,
-            immutableAssetCopier = { _, _ -> throw IOException("copy failed") },
-        )
+        val failingStore = NoteContentFileStore(context = context, notesRootOverride = notesRoot)
         val failingRepository = LibraryRepository(
             noteDao = database.noteDao(),
             contentFileStore = failingStore,
@@ -536,10 +518,16 @@ class LibraryRepositoryTest {
         )
 
         var failure: IOException? = null
+        // Copying a PDF asset fails, as a full disk would.
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.COPY && event.file.extension == "pdf") throw IOException("copy failed")
+        }
         try {
             failingRepository.duplicateNote(source)
         } catch (caught: IOException) {
             failure = caught
+        } finally {
+            StorageWriteProbe.observer = null
         }
 
         assertNotNull(failure)

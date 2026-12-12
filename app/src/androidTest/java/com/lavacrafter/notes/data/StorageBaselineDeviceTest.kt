@@ -577,6 +577,28 @@ class StorageBaselineDeviceTest {
             measure("compact-with-preview", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
                 repository.compact(noteId, branch, emptyList())
             }
+            // Math on every page; then a new process opens the note: the math ID reservation reads each branch's math once.
+            repository.saveMathWidgetsForPages(noteId, branch, ids.toSet(), pages.mapIndexed { index, page -> mathWidgetOn(page, 730_000L + index) })
+            measure("first-open", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) {
+                val session = NoteContentRepository(context, StrokeManager()).openDocumentSession(noteId, branch)
+                try {
+                    session.manifest(refresh = true)
+                } finally {
+                    session.close()
+                }
+            }
+            // A branch copy, then its first full load (which used to include its migration to the page store).
+            val branchCopies = mutableListOf<String>()
+            measure("duplicate-branch", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                branchCopies += repository.duplicateNoteBranch(noteId, branch, "copy $r").branchId
+            }
+            repository.setActiveNoteBranch(noteId, branch)
+            measure("open-copied-branch", noteId, pageCount, emptySet(), ids, probePage, repeats = 3) { r ->
+                repository.loadNote(noteId, branchCopies[r])
+            }
+            // Gone again, so the copies do not change the later measurements (a note copy copies every branch).
+            branchCopies.forEach { repository.deleteNoteBranch(noteId, it) }
+            repository.setActiveNoteBranch(noteId, branch)
             for (pdfPages in listOf(20, 100)) {
                 val source = pdf(pdfPages)
                 measure("import-pdf-$pdfPages", noteId, pageCount, emptySet(), ids, probePage, repeats = 1) {

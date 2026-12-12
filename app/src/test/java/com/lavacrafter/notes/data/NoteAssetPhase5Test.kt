@@ -6,7 +6,6 @@ package com.lavacrafter.notes.data
 import android.content.Context
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
-import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
@@ -16,7 +15,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -56,62 +54,8 @@ class NoteAssetPhase5Test {
     }
 
     @Test
-    fun immutableAssetCopyUsesHardLinkThenFallsBackToIndependentCopy() {
-        val directory = Files.createTempDirectory("immutable-copy").toFile()
-        try {
-            val source = File(directory, "source.bin").apply { writeText("first") }
-            val linkedTarget = File(directory, "linked.bin")
-            val linkedMode = linkOrCopyImmutableAsset(source, linkedTarget) { sourcePath, targetPath ->
-                Files.createLink(File(targetPath).toPath(), File(sourcePath).toPath())
-            }
-
-            assertEquals(AssetCopyMode.HARD_LINK, linkedMode)
-            source.writeText("linked-change")
-            assertEquals("linked-change", linkedTarget.readText())
-
-            val copiedTarget = File(directory, "copied.bin")
-            val copiedMode = linkOrCopyImmutableAsset(source, copiedTarget) { _, _ ->
-                throw IOException("hard links unavailable")
-            }
-
-            assertEquals(AssetCopyMode.COPY, copiedMode)
-            source.writeText("source-only-change")
-            assertEquals("linked-change", copiedTarget.readText())
-        } finally {
-            directory.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun immutableAssetCopyRefusesToOverwriteExistingTarget() {
-        val directory = Files.createTempDirectory("immutable-overwrite").toFile()
-        try {
-            val source = File(directory, "source.bin").apply { writeText("source") }
-            val target = File(directory, "target.bin").apply { writeText("existing") }
-
-            assertThrows(IOException::class.java) {
-                linkOrCopyImmutableAsset(source, target)
-            }
-            assertEquals("existing", target.readText())
-        } finally {
-            directory.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun noteCopyRoutesOnlyPdfAndImageAssetsThroughImmutableCopier() {
-        val copiedAssets = mutableListOf<String>()
-        val copyingStore = NoteContentFileStore(
-            context = context,
-            notesRootOverride = notesRoot,
-            immutableAssetCopier = { source, target ->
-                // The source is the capture taken under the note's lock, so record targets.
-                copiedAssets += target.relativeTo(notesRoot).invariantSeparatorsPath
-                target.parentFile?.mkdirs()
-                source.copyTo(target, overwrite = false)
-                AssetCopyMode.COPY
-            },
-        )
+    fun noteCopyWritesAndFsyncsEveryFileThenEveryDirectory() {
+        val copyingStore = NoteContentFileStore(context = context, notesRootOverride = notesRoot)
         val sourceNoteId = 10L
         val targetNoteId = 20L
         File(copyingStore.ensurePdfAssetsDir(sourceNoteId), "document.pdf").writeText("pdf")
@@ -123,12 +67,26 @@ class NoteAssetPhase5Test {
             writeText("preview")
         }
 
-        copyingStore.copyNoteFiles(sourceNoteId, targetNoteId)
+        val events = mutableListOf<StorageWriteEvent>()
+        StorageWriteProbe.observer = StorageWriteObserver { if (it.phase == StorageWritePhase.AFTER) events += it }
+        try {
+            copyingStore.copyNoteFiles(sourceNoteId, targetNoteId)
+        } finally {
+            StorageWriteProbe.observer = null
+        }
 
+        val targetDir = copyingStore.noteDir(targetNoteId)
+        val written = targetDir.walkTopDown().filter { it.isFile }.map { it.relativeTo(notesRoot).invariantSeparatorsPath }.toSet()
+        val copies = events.filter { it.kind == StorageWriteKind.COPY }
+        assertTrue(copies.all { it.fsyncs == 1 })
+        assertEquals(written, copies.map { it.file.relativeTo(notesRoot).invariantSeparatorsPath }.toSet())
+        // Every directory of the copy, and the notes root that gained it, after the last file.
+        val synced = events.filter { it.kind == StorageWriteKind.DIRECTORY_SYNC }
         assertEquals(
-            setOf("20/pdf/document.pdf", "20/images/image.png"),
-            copiedAssets.toSet(),
+            (targetDir.walkTopDown().filter { it.isDirectory } + notesRoot).map { it.absoluteFile }.toSet(),
+            synced.map { it.file.absoluteFile }.toSet(),
         )
+        assertTrue(events.indexOfLast { it.kind == StorageWriteKind.COPY } < events.indexOfFirst { it.kind == StorageWriteKind.DIRECTORY_SYNC })
         assertEquals("pdf", File(copyingStore.pdfAssetsDir(targetNoteId), "document.pdf").readText())
         assertEquals("temporary", File(copyingStore.pdfAssetsDir(targetNoteId), "document.pdf.tmp").readText())
         assertEquals("image", File(copyingStore.imageAssetsDir(targetNoteId), "image.png").readText())
