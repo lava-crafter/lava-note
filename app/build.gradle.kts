@@ -243,6 +243,9 @@ tasks.register("verifyDevice") {
 fun deviceRunnerOptions(): List<String> = buildList {
     if (providers.gradleProperty("noDeviceSettings").map(String::toBoolean).getOrElse(false)) add("--no-device-settings")
     providers.gradleProperty("timeoutMinutes").orNull?.takeIf(String::isNotBlank)?.let { addAll(listOf("--timeout-minutes", it)) }
+    providers.gradleProperty("measurementRetrievalSeconds").orNull?.takeIf(String::isNotBlank)?.let {
+        addAll(listOf("--measurement-retrieval-seconds", it))
+    }
     // -Psuite=storage-upgrade: the older debug build whose notes this build must read. A relative
     // path is taken from where Gradle was started; run.py itself runs in app/.
     fun apkOption(property: String, option: String) =
@@ -332,6 +335,8 @@ tasks.register<Exec>("profileCanvasPerformance") {
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
     arguments += deviceRunnerOptions()
     refreshRate.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--refresh-rate", it) }
+    // -Pscenarios=canvas-strokes,canvas-mixed runs only those scenarios; the report is then marked partial.
+    providers.gradleProperty("scenarios").orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--scenarios", it) }
     commandLine(arguments)
 }
 
