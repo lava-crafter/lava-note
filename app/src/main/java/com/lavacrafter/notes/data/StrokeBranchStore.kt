@@ -198,13 +198,6 @@ class StrokeBranchStore internal constructor(
         writeSnapshot(noteId, branchId, existing + copied)
     }
 
-    fun maxPersistedStrokeId(noteId: Long, branchIds: List<String>): Int {
-        return branchIds
-            .asSequence()
-            .mapNotNull { branchId -> readMergedStrokeData(noteId, branchId).keys.maxOrNull() }
-            .maxOrNull() ?: 0
-    }
-
     private fun readSnapshot(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): NoteSnapshot? {
         val snapshotFile = branchFiles(noteId, branchId).snapshotFile
         return when (val result = snapshots.read(snapshotFile, NoteSnapshot.serializer(), NoteSnapshot::version, setOf(5))) {

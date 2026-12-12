@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.data
 
 import android.util.Log
+import java.io.File
 
 /** Coordinates complete branch state while the repository owns locking and dispatching. */
 internal class NoteBranchService(
@@ -13,8 +14,8 @@ internal class NoteBranchService(
     private val imageBranchStore: ImageBranchStore,
     private val branchPageContentStore: BranchPageContentStore,
     private val branchMathEmbedStore: BranchMathEmbedStore,
-    private val pageMetadataStore: PageMetadataStore,
     private val documentLoader: NoteDocumentLoader,
+    private val branchPageStore: BranchPageStore,
     private val markAssetGcPending: (noteId: Long) -> Unit,
 ) {
     suspend fun list(noteId: Long): List<NoteBranchMeta> = branchStore.ensureBranches(noteId)
@@ -100,41 +101,31 @@ internal class NoteBranchService(
         return branchStore.setActiveBranch(noteId, branchId)
     }
 
+    /**
+     * Copies [sourceBranchId]'s files into [targetBranchId]'s directory as they are: the legacy
+     * files and the page store with its commit log, so page and stroke IDs stay what they are and
+     * nothing is decoded. Only the page manifest, which names its branch, is written again (see
+     * [BranchPageStore.writeCopiedManifest]). Each file and directory is fsynced before the caller
+     * names the branch in the registry. The caller has brought the source's page store up to date
+     * (no pending marker).
+     */
     private fun copyBranchState(noteId: Long, sourceBranchId: String, targetBranchId: String) {
+        val markers = setOf(
+            fileStore.branchPageLegacySyncFile(noteId, sourceBranchId).absoluteFile,
+            fileStore.branchLegacyCompactionFile(noteId, sourceBranchId).absoluteFile,
+        )
+        val manifest = fileStore.branchPageManifestFile(noteId, sourceBranchId).absoluteFile
+        val withPageStore = manifest.isFile
+        if (withPageStore) {
+            check(markers.none(File::exists)) { "Pending page-store write in branch to copy noteId=$noteId branchId=$sourceBranchId" }
+        }
+        // The manifest and its recovery files (.new, .bak, .tmp): the copy gets one written for it.
+        fun isManifest(file: File) = file.parentFile == manifest.parentFile && file.name.startsWith(manifest.name)
         try {
-            val sourcePages = branchPageContentStore.loadPageContents(noteId, sourceBranchId)
-            val allocatedPageIds = pageMetadataStore.allocatePageIds(noteId, sourcePages.size)
-            val pageIdMap = sourcePages.mapIndexed { index, page -> page.pageId to allocatedPageIds[index] }.toMap()
-            val now = System.currentTimeMillis()
-            val targetPages = sourcePages.mapIndexed { index, page ->
-                page.copy(
-                    pageId = allocatedPageIds[index],
-                    pageIndex = index,
-                    pageSize = page.pageSize.copy(),
-                    background = page.background.copy(params = page.background.params.toMap()),
-                    createdAt = now,
-                    updatedAt = now,
-                )
+            copyTreeDurably(fileStore.branchDir(noteId, sourceBranchId), fileStore.branchDir(noteId, targetBranchId)) {
+                it.absoluteFile in markers || isManifest(it.absoluteFile)
             }
-            val targetIndexByPageId = targetPages.associate { it.pageId to it.pageIndex }
-            val strokes = strokeBranchStore.readMergedStrokeData(noteId, sourceBranchId).values.mapNotNull { stroke ->
-                val targetPageId = pageIdMap[stroke.pageId] ?: return@mapNotNull null
-                stroke.copy(pageId = targetPageId, pageIndex = targetIndexByPageId.getValue(targetPageId))
-            }
-            val images = imageBranchStore.readImageObjects(noteId, sourceBranchId).mapNotNull { image ->
-                val targetPageId = pageIdMap[image.pageId] ?: return@mapNotNull null
-                image.copy(pageId = targetPageId, pageIndex = targetIndexByPageId.getValue(targetPageId))
-            }
-            val mathWidgets = branchMathEmbedStore.remapForBranchCopy(
-                widgets = branchMathEmbedStore.readWidgets(noteId, sourceBranchId),
-                sourcePages = sourcePages,
-                pageIdMap = pageIdMap,
-            )
-
-            strokeBranchStore.writeSnapshot(noteId, targetBranchId, strokes)
-            imageBranchStore.writeImageObjects(noteId, targetBranchId, images)
-            branchMathEmbedStore.writeWidgets(noteId, targetBranchId, mathWidgets)
-            branchPageContentStore.savePageContents(noteId, targetBranchId, targetPages)
+            if (withPageStore) branchPageStore.writeCopiedManifest(noteId, sourceBranchId, targetBranchId)
         } catch (error: Throwable) {
             fileStore.deleteBranchDir(noteId, targetBranchId)
             throw error

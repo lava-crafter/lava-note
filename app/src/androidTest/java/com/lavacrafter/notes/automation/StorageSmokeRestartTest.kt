@@ -56,10 +56,11 @@ import org.junit.Test
  *
  * [prepare]: import a PDF and an image, the image twice (data layer: the system pickers cannot be driven), open
  * the note in the canvas, write with the stylus, insert / duplicate / delete / move pages from the
- * page sidebar, then export a library backup and import it as a second note. It records what each
- * note should contain. [assertAfterRestart], in a new process: both notes' pages, ink and images
- * match the record in the page store (real Ink) and the legacy files, and the edited note opens in
- * the canvas without the unreadable-page placeholder.
+ * page sidebar, then export a library backup and import it as a second note, and duplicate the
+ * edited note's branch. It records what each note should contain. [assertAfterRestart], in a new
+ * process: both notes' pages, ink and images, and the duplicated branch's, match the record in the
+ * page store (real Ink) and the legacy files, and the edited note opens in the canvas without the
+ * unreadable-page placeholder.
  */
 @LargeTest
 class StorageSmokeRestartTest {
@@ -174,11 +175,18 @@ class StorageSmokeRestartTest {
                 assertEquals(it, appRepository.loadNoteBranches(restoredId).single { meta -> meta.isActive }.branchId)
             }
         }
+        // A branch copy is the branch's files as they are, page IDs included; the note stays on its branch.
+        val copiedBranch = runBlocking {
+            appRepository.duplicateNoteBranch(noteId, branch, "Smoke copy").branchId.also {
+                appRepository.setActiveNoteBranch(noteId, branch)
+            }
+        }
+        assertEquals("the copied branch has the branch's content", expected.toString(), content(noteId, copiedBranch).toString())
         record.parentFile!!.mkdirs()
         record.writeText(JSONObject()
             .put("noteId", noteId).put("restoredId", restoredId)
             .put("original", expected).put("restored", restoredContent)
-            .put("localBranch", localBranch)
+            .put("localBranch", localBranch).put("copiedBranch", copiedBranch)
             .put("pid", android.os.Process.myPid()).toString())
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "storage-smoke", "prepared",
             mapOf("noteId" to noteId, "restoredId" to restoredId))
@@ -199,6 +207,9 @@ class StorageSmokeRestartTest {
         assertEquals("distinct UUIDs $uuids", 2, uuids.toSet().size)
         uuids.forEach { assertEquals(it, java.util.UUID.fromString(it).toString()) }
         // Absent when an older build prepared the notes.
+        saved.optString("copiedBranch").takeIf { it.isNotEmpty() }?.let { copied ->
+            assertEquals("the copied branch", saved.getJSONObject("original").toString(), content(saved.getLong("noteId"), copied).toString())
+        }
         saved.optString("localBranch").takeIf { it.isNotEmpty() }?.let { expected ->
             val app = fixture.context.applicationContext as com.lavacrafter.notes.LavaNoteApplication
             val branches = runBlocking { app.appContainer.noteContentRepository.loadNoteBranches(saved.getLong("restoredId")) }
@@ -218,11 +229,11 @@ class StorageSmokeRestartTest {
      * Pages in order with their kind, the ink ids on each page in both the page store (as loaded by a
      * document session, real Ink) and the legacy files, and image counts per page.
      */
-    private fun content(noteId: Long): JSONObject = runBlocking {
+    private fun content(noteId: Long, branchId: String = branch): JSONObject = runBlocking {
         val repository = NoteContentRepository(fixture.context, StrokeManager())
-        val pages = repository.loadPageContents(noteId, branch).sortedBy { it.pageIndex }
-        val legacy = fixture.strokeData(noteId).groupBy({ it.pageId }, { it.id })
-        val session = repository.openDocumentSession(noteId, branch)
+        val pages = repository.loadPageContents(noteId, branchId).sortedBy { it.pageIndex }
+        val legacy = fixture.strokeData(noteId, branchId).groupBy({ it.pageId }, { it.id })
+        val session = repository.openDocumentSession(noteId, branchId)
         val states = try {
             session.updateDemand(DocumentPageDemand("smoke", pages.map { it.pageId }.toSet(),
                 motion = DocumentViewportMotion.PowerSaver, adjacentPageCount = 0)).states

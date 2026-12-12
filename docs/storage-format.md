@@ -103,7 +103,8 @@ and image assets) are opened and held, so later writes cannot change what is rea
 (operation logs, markers, `.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied into
 `no_backup/note-freeze/<uuid>/` under the lock. Hard links are not used: Android denies them to
 apps. The capture is a crash-consistent state, so recovery files are kept. Backups include
-`quarantine/`; copying a note leaves it out. The scratch directory is removed after each use and,
+`quarantine/`; copying a note leaves it out. A note copy writes every file from the capture and
+fsyncs it, then fsyncs every directory it wrote to, up to `notes/`, before the copy is recorded. The scratch directory is removed after each use and,
 for captures a killed process left behind, once it is a day old.
 
 Manifest metadata is read in one Room transaction before streaming files. It includes
@@ -181,6 +182,15 @@ Rules:
   written, whether the ID was allocated or chosen by a canvas, and a rebuild from the legacy files
   moves it past the images it finds. An imported or copied image's ID is also above every image of
   its branch in the legacy file, so a counter that fell behind cannot repeat one.
+- Creating or duplicating a branch copies the source branch's directory file by file, page store
+  and commit log included, after any pending replay has run; the pending markers are not copied.
+  Page, stroke, image and math IDs stay as they are, so two branches of a note can have pages with
+  the same ID. Only `manifest.bin`, which names its branch, is written again: the source's stored
+  manifest naming the new branch, its version and transaction sequences unchanged, so the copied
+  commit log applies to it. Every file and directory is fsynced before `branches.bin` names the
+  branch. A branch without a page store is copied as its legacy files and migrates when opened.
+- Opening a branch reads the math of every written page of each branch's page store once per
+  process (each legacy math file for a branch without one), to move the math ID counter past it.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
 - `branches.bin` holds the branch list and a default active branch; the one in use is recorded on

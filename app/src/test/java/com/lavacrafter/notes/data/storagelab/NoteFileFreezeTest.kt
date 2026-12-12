@@ -8,7 +8,6 @@ import android.util.Log
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.lavacrafter.notes.data.AppDatabase
-import com.lavacrafter.notes.data.AssetCopyMode
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.FrozenNoteFiles
@@ -315,20 +314,18 @@ class NoteFileFreezeTest {
     }
 
     @Test
-    fun d6_aCopyWhoseAssetLinksFallBackIsAWarning() {
+    fun d6_aNoteCopyCopiesItsAssetsWithoutAWarning() {
         ShadowLog.clear()
         val root = Files.createTempDirectory("freeze-d6").toFile().also { cleanup += it }
-        val fileStore = NoteContentFileStore(context, File(root, "notes")) { source, target ->
-            source.copyTo(target)
-            AssetCopyMode.COPY
-        }
+        val fileStore = NoteContentFileStore(context, File(root, "notes"))
         File(fileStore.ensurePdfAssetsDir(1L), "doc.pdf").writeText("pdf")
         File(fileStore.ensureImageAssetsDir(1L), "a.webp").writeText("image")
         fileStore.copyNoteFiles(1L, 2L)
 
         assertEquals("pdf", File(fileStore.pdfAssetsDir(2L), "doc.pdf").readText())
-        val warning = ShadowLog.getLogsForTag("NoteAssets").single { it.type == Log.WARN }
-        assertTrue(warning.msg, warning.msg.contains("noteCopy noteId=2") && warning.msg.contains("linkFallbacks=2"))
+        assertEquals("image", File(fileStore.imageAssetsDir(2L), "a.webp").readText())
+        // No hard link is tried, so nothing falls back.
+        assertTrue(ShadowLog.getLogsForTag("NoteAssets").none { it.type == Log.WARN })
     }
 
     @Test

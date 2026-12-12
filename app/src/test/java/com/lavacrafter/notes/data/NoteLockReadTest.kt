@@ -9,8 +9,10 @@ import java.util.Collections
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -132,10 +134,26 @@ class NoteLockReadTest {
         assertTrue(fileStore.branchesFile(noteId).exists())
     }
 
-    /** Recovering the counter may write it, so the read does not try without the write lock. */
+    /**
+     * The page store's list needs no page counter: a lost one is left for the next allocation to
+     * recover, and the read stays a plain read.
+     */
     @Test
-    fun aLostPageCounterFallsBackToTheWriteLock() = runBlocking {
+    fun aLostPageCounterDoesNotTurnAPageStoreListReadIntoAWrite() = runBlocking {
         openExistingNote()
+        assertTrue(fileStore.pageIdAllocatorFile(noteId).delete())
+
+        val modes = recordModes { repository.loadPageContents(noteId, branch) }
+
+        assertEquals(listOf("loadPageContents" to NoteLockMode.READ), modes)
+        assertFalse(fileStore.pageIdAllocatorFile(noteId).exists())
+    }
+
+    /** Without a page store, recovering the counter may write it, so the read takes the write lock. */
+    @Test
+    fun aLostPageCounterFallsBackToTheWriteLockWithoutAPageStore() = runBlocking {
+        openExistingNote()
+        BranchPageStore(fileStore, StrokeManager(), ProtoBuf).delete(noteId, branch)
         assertTrue(fileStore.pageIdAllocatorFile(noteId).delete())
 
         val modes = recordModes { repository.loadPageContents(noteId, branch) }
