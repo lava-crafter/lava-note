@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +76,12 @@ internal fun LavaInteractiveSurface(
     val isHovered by interactionSource.collectIsHoveredAsState()
     var isFocused by remember { mutableStateOf(false) }
     val motion = LocalLavaMotion.current
+    // Read through updated state: restarting the effect on a theme change would cancel a running
+    // release and leave the control pressed.
+    val currentMotion by rememberUpdatedState(motion)
     val pressFeedback = remember { LavaPressFeedback() }
-    LaunchedEffect(interactionSource, motion) {
-        pressFeedback.follow(interactionSource, motion)
+    LaunchedEffect(interactionSource) {
+        pressFeedback.follow(interactionSource) { currentMotion }
     }
     LaunchedEffect(enabled) {
         if (!enabled) pressFeedback.reset()
@@ -185,7 +189,7 @@ internal class LavaPressFeedback {
     val depth = Animatable(0f)
     val tint = Animatable(0f)
 
-    suspend fun follow(interactions: InteractionSource, motion: LavaMotionScheme) = coroutineScope {
+    suspend fun follow(interactions: InteractionSource, motion: () -> LavaMotionScheme) = coroutineScope {
         var pressShown: CompletableDeferred<Unit>? = null
         var pressCount = 0
         interactions.interactions.collect { interaction ->
@@ -197,7 +201,7 @@ internal class LavaPressFeedback {
                     launch {
                         try {
                             tint.snapTo(1f)
-                            depth.animateTo(1f, motion.fastCalmSpatial()) {
+                            depth.animateTo(1f, motion().fastCalmSpatial()) {
                                 if (value >= SHOWN_PRESS_DEPTH) shown.complete(Unit)
                             }
                         } finally {
@@ -212,8 +216,8 @@ internal class LavaPressFeedback {
                         shown?.await()
                         // A newer press has started meanwhile: leave the control pressed.
                         if (releasedPress != pressCount) return@launch
-                        launch { tint.animateTo(0f, motion.fastEffects()) }
-                        depth.animateTo(0f, motion.fastCalmSpatial())
+                        launch { tint.animateTo(0f, motion().fastEffects()) }
+                        depth.animateTo(0f, motion().fastCalmSpatial())
                     }
                 }
             }
