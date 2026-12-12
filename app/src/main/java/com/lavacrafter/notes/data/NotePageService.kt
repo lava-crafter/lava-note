@@ -5,11 +5,11 @@ package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.MathWidget
+import com.lavacrafter.notes.math.nextMathWidgetId
+import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 
 /** Performs branch-local page changes; the repository supplies locking and dispatching. */
 internal class NotePageService(
-    private val branchStore: NoteBranchStore,
-    private val strokeBranchStore: StrokeBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
@@ -119,14 +119,26 @@ internal class NotePageService(
         }
         val updated = remaining.withDerivedPageIndexes()
         markAssetGcPending(noteId)
-        val written = branchContentMutationCoordinator.deletePage(noteId, branchId, pageId, updated)
+        val written = branchContentMutationCoordinator.deletePage(noteId, branchId, pages, pageId, updated)
         return PageListChange(PageOperationResult(updated, pageId), written)
     }
 
-    suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): CopiedPage? {
-        val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+    /**
+     * [pages]: the branch's current page list, which the caller read; [source]: the content of
+     * [pageId], one of its pages. Copies it to [insertAtPageIndex], or right after it, with new
+     * IDs: a page ID, stroke and math IDs from their counters, image IDs of at least [imageIdFloor].
+     * Writes nothing but the ID counters.
+     */
+    fun copyPage(
+        noteId: Long,
+        pages: List<PageContentData>,
+        pageId: Long,
+        insertAtPageIndex: Int?,
+        source: PageContent,
+        imageIdFloor: Long,
+    ): PageCopy {
         val sourceIndex = pages.indexOfFirst { it.pageId == pageId }
-        if (sourceIndex < 0) return null
+        require(sourceIndex >= 0) { "Unknown pageId=$pageId noteId=$noteId" }
         val targetIndex = (insertAtPageIndex ?: sourceIndex + 1).coerceIn(0, pages.size)
         val now = System.currentTimeMillis()
         val copiedPage = pages[sourceIndex].copy(
@@ -138,15 +150,20 @@ internal class NotePageService(
             background = pages[sourceIndex].background.copy(params = pages[sourceIndex].background.params.toMap()),
         )
         val updated = (pages.take(targetIndex) + copiedPage + pages.drop(targetIndex)).withDerivedPageIndexes()
-        val branchIds = branchStore.ensureBranches(noteId).map(NoteBranchMeta::branchId)
-        var nextStrokeId = strokeBranchStore.maxPersistedStrokeId(noteId, branchIds) + 1
-        val strokeIds = branchContentMutationCoordinator.copyPage(
-            noteId, branchId, pageId, copiedPage, updated,
-            nextStrokeId = { nextStrokeId++ },
-            allocateImageIds = { count, floor -> allocateImageObjectIds(noteId, count, floor) },
+        val target = updated[targetIndex]
+        val imageIds = allocateImageObjectIds(noteId, source.images.size, imageIdFloor)
+        return PageCopy(
+            result = PageOperationResult(updated, target.pageId),
+            strokes = source.strokes.map {
+                it.copy(id = strokeManager.allocateStrokeId(), pageId = target.pageId, pageIndex = target.pageIndex)
+            },
+            images = source.images.mapIndexed { index, image ->
+                image.copy(id = imageIds[index], pageId = target.pageId, pageIndex = target.pageIndex)
+            },
+            math = source.math.map {
+                it.copy(id = nextMathWidgetId(), notePageId = target.pageId, pageIndex = notePageIndexToStoredMathPageIndex(target.pageIndex))
+            },
         )
-        strokeManager.ensureNextIdAtLeast(nextStrokeId)
-        return CopiedPage(PageOperationResult(updated, copiedPage.pageId), pageId, strokeIds)
     }
 }
 
@@ -174,8 +191,16 @@ internal data class PageContentChange<out T>(
     val math: Map<Long, List<MathWidget>>? = null,
 )
 
-/** A page copy: its result, the source page, and each copied stroke's new ID by source ID. */
-internal data class CopiedPage(val result: PageOperationResult, val sourcePageId: Long, val strokeIds: Map<Int, Int>)
+/** A page's strokes, images and math, as a page copy reads them. */
+internal class PageContent(val strokes: List<StrokeData>, val images: List<ImageObjectData>, val math: List<MathWidget>)
+
+/** A page copy: its result and the copy's content, on the copy with new IDs. */
+internal class PageCopy(
+    val result: PageOperationResult,
+    val strokes: List<StrokeData>,
+    val images: List<ImageObjectData>,
+    val math: List<MathWidget>,
+)
 
 private fun List<PageContentData>.withDerivedPageIndexes(): List<PageContentData> =
     mapIndexed { index, page -> page.copy(pageIndex = index) }

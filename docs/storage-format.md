@@ -161,7 +161,17 @@ Rules:
 - Page-list operations (inserting, moving and deleting a page, PDF imports, saving the whole page
   list) start from the manifest's page list. They write the legacy page list, then the manifest
   with the list as written there. If the legacy write fails, the page store is rebuilt from the
-  legacy files at the next access.
+  legacy files at the next access. Deleting a page removes from the legacy files the content that
+  the manifest's list places on it. Other legacy content is kept as it is, except that content
+  naming its page only by index gets that page's ID, so it stays on its page as indexes change;
+  content on no page waits for the next reconciliation.
+- Copying a page reads the source page's strokes, images and math from the page store. The copy
+  gets new IDs: stroke and math IDs from the counters that opening a note moves past every
+  branch's content, with stroke IDs also past the branch's legacy strokes, and image IDs as for an
+  imported image (below). A copy the page store would refuse fails before anything is written.
+  The legacy files get the copy added, with the rest of their content kept as for a delete, except
+  that content on no page that names its page only by index goes to quarantine (the longer list
+  would put it on the last page); then the page list. The page store then takes the same copy.
 - Image and math changes (importing an image, saving images, saving math, placing older math on
   its pages, deleting a math workspace or workspace page) read the pages they change from the page
   store. The legacy branch file gets those pages' new content, with every other entry kept as it
@@ -169,8 +179,8 @@ Rules:
 - `page_id_allocator.bin` also holds the image ID counter, which is kept above every image ID saved
   in the note: it is written, with its directory fsynced, before an image with a new ID is
   written, whether the ID was allocated or chosen by a canvas, and a rebuild from the legacy files
-  moves it past the images it finds. An imported image's ID is also above every image of its
-  branch in the legacy file, so a counter that fell behind cannot repeat one.
+  moves it past the images it finds. An imported or copied image's ID is also above every image of
+  its branch in the legacy file, so a counter that fell behind cannot repeat one.
 - `pdf/` holds imported PDF assets, `images/` imported images; see
   [Imported assets](#imported-assets).
 - `branches.bin` holds the branch list and a default active branch; the one in use is recorded on

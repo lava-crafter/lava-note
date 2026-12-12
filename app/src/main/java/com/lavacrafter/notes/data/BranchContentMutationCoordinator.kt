@@ -4,7 +4,6 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.math.MathWidget
-import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.math.notePageIndexForCanvas
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import java.io.IOException
@@ -63,21 +62,6 @@ internal class BranchContentMutationCoordinator(
             noteId,
             pages.readPageContentsStrict(noteId, branchId).mapIndexed { index, page -> page.copy(pageIndex = index) },
         )
-
-    /**
-     * [branchId]'s images by page, as [loadAndReconcile] hands them to the page store, in the same
-     * order. Reads only: an incremental mirror writes exactly what a rebuild would.
-     */
-    fun readPageImages(noteId: Long, branchId: String): Map<Long, List<ImageObjectData>> {
-        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
-        return images.readImageObjects(noteId, branchId).mapNotNull(resolver::resolve).groupBy(ImageObjectData::pageId)
-    }
-
-    /** As [readPageImages], for math. Widgets that resolve to no page (workspace ones) are left out. */
-    fun readPageMath(noteId: Long, branchId: String): Map<Long, List<MathWidget>> {
-        val resolver = PageResolver(pages.readPageContentsStrict(noteId, branchId))
-        return math.readWidgets(noteId, branchId).mapNotNull(resolver::resolve).groupBy { requireNotNull(it.notePageId) }
-    }
 
     /**
      * [images] by page of [pageList], as a rebuild hands them to the page store: each on the page
@@ -219,57 +203,106 @@ internal class BranchContentMutationCoordinator(
         }
     }
 
-    /** Returns each copied stroke's new ID by its source ID (the page store copies with the same IDs). */
-    fun copyPage(
-        noteId: Long, branchId: String, sourcePageId: Long, targetPage: PageContentData,
-        targetPages: List<PageContentData>, nextStrokeId: () -> Int,
-        /** (count, floor): new image IDs, each at least floor, the branch's largest ID plus one. */
-        allocateImageIds: (Int, Long) -> List<Long>,
-    ): Map<Int, Int> {
-        val source = loadAndReconcile(noteId, branchId)
-        if (source.pages.none { it.pageId == sourcePageId }) throw IOException("Source page is absent: $sourcePageId")
-        val strokeIds = linkedMapOf<Int, Int>()
-        val copiedStrokes = source.strokes.filter { it.pageId == sourcePageId }.map {
-            it.copy(id = nextStrokeId().also { copy -> strokeIds[it.id] = copy }, pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+    /** The legacy strokes, images and math of a branch, as its files hold them. */
+    internal class LegacyContent(val strokes: List<StrokeData>, val images: List<ImageObjectData>, val math: List<MathWidget>) {
+        /**
+         * This content placed by [pageList], the list before a change that moves pages: what names
+         * its page only by index gets that page's ID, so it stays on its page as indexes change.
+         * Content on no page stays as it is, for the next reconciliation.
+         */
+        fun placedBy(pageList: List<PageContentData>): LegacyContent {
+            val resolver = PageResolver(pageList)
+            return LegacyContent(
+                strokes.map { resolver.resolve(it) ?: it },
+                images.map { resolver.resolve(it) ?: it },
+                math.map { resolver.resolve(it) ?: it },
+            )
         }
-        val sourceImages = source.images.filter { it.pageId == sourcePageId }
-        val imageIds = allocateImageIds(sourceImages.size, (source.images.maxOfOrNull { it.id } ?: 0L) + 1L)
-        val copiedImages = sourceImages.mapIndexed { index, image ->
-            image.copy(id = imageIds[index], pageId = targetPage.pageId, pageIndex = targetPage.pageIndex)
+
+        /**
+         * Splits this content, already [placedBy] a page list, into what stays and what names its
+         * page only by index yet is on no page of that list: a longer list would put the latter on
+         * a page it was never on.
+         */
+        fun splitIndexOnlyStrays(): Pair<LegacyContent, LegacyContent> {
+            val (strayStrokes, keptStrokes) = strokes.partition { it.pageId <= 0L }
+            val (strayImages, keptImages) = images.partition { it.pageId <= 0L }
+            val (strayMath, keptMath) = math.partition { widget ->
+                widget.notePageId?.takeIf { it > 0L } == null && widget.notePageIndexForCanvas() != null
+            }
+            return LegacyContent(keptStrokes, keptImages, keptMath) to LegacyContent(strayStrokes, strayImages, strayMath)
         }
-        val copiedMath = source.mathWidgets.filter { it.notePageId == sourcePageId }.map {
-            it.copy(id = nextMathWidgetId(), notePageId = targetPage.pageId,
-                pageIndex = notePageIndexToStoredMathPageIndex(targetPage.pageIndex))
-        }
-        try {
-            // Write content first; only the final page snapshot makes it visible.
-            strokes.writeSnapshot(noteId, branchId, source.strokes + copiedStrokes)
-            images.writeImageObjects(noteId, branchId, source.images + copiedImages)
-            math.writeWidgets(noteId, branchId, source.mathWidgets + copiedMath)
-            pages.savePageContents(noteId, branchId, targetPages)
-        } catch (failure: Throwable) {
-            runCatching { strokes.writeSnapshot(noteId, branchId, source.strokes) }
-            runCatching { images.writeImageObjects(noteId, branchId, source.images) }
-            runCatching { math.writeWidgets(noteId, branchId, source.mathWidgets) }
-            throw failure
-        }
-        return strokeIds
+    }
+
+    /** [branchId]'s legacy strokes (snapshot and log), images and math, unresolved. */
+    fun readLegacyContent(noteId: Long, branchId: String): LegacyContent = LegacyContent(
+        strokes = strokes.readMergedStrokeData(noteId, branchId).values.toList(),
+        images = images.readImageObjects(noteId, branchId),
+        math = math.readWidgets(noteId, branchId),
+    )
+
+    /** [branchId]'s legacy strokes by page of [pageList]; for a branch without a page store. */
+    fun readLegacyStrokesByPage(noteId: Long, branchId: String, pageList: List<PageContentData>): Map<Long, List<StrokeData>> {
+        val resolver = PageResolver(pageList)
+        return strokes.readMergedStrokeData(noteId, branchId).values.mapNotNull(resolver::resolve).groupBy(StrokeData::pageId)
     }
 
     /**
-     * Writes [remainingPages], the caller's page list without [pageId], and removes [pageId]'s
-     * strokes, images and math. The list is written even when the legacy list lacks [pageId]:
-     * the caller's list is the one the page store takes. Returns the list as written.
+     * Adds a copied page to [branchId]'s legacy files: [current], as [readLegacyContent] read
+     * them and placed by [pageList], the list the copy was made from, with [copy]'s content added,
+     * then [copy]'s page list, which makes it visible. Content on no page stays for the next
+     * reconciliation, except what names its page only by index: the longer list would put it on
+     * the last page, so it goes to quarantine first. A write that fails puts the content back as
+     * far as it can. Returns the page list as written.
      */
-    fun deletePage(noteId: Long, branchId: String, pageId: Long, remainingPages: List<PageContentData>): List<PageContentData> {
-        val source = loadAndReconcile(noteId, branchId)
-        // Cleanup may fail after the visibility commit; a later complete load reconciles it.
+    fun writeCopiedPage(
+        noteId: Long,
+        branchId: String,
+        pageList: List<PageContentData>,
+        current: LegacyContent,
+        copy: PageCopy,
+    ): List<PageContentData> {
+        val (placed, strays) = current.placedBy(pageList).splitIndexOnlyStrays()
+        quarantineOrphans(noteId, branchId, strays.strokes, strays.images, strays.math)
+        try {
+            // Write content first; only the final page snapshot makes it visible.
+            strokes.writeSnapshot(noteId, branchId, placed.strokes + copy.strokes)
+            images.writeImageObjects(noteId, branchId, placed.images + copy.images)
+            math.writeWidgets(noteId, branchId, placed.math + copy.math)
+            return pages.savePageContents(noteId, branchId, copy.result.pageContents)
+        } catch (failure: Throwable) {
+            runCatching { strokes.writeSnapshot(noteId, branchId, current.strokes) }
+            runCatching { images.writeImageObjects(noteId, branchId, current.images) }
+            runCatching { math.writeWidgets(noteId, branchId, current.math) }
+            throw failure
+        }
+    }
+
+    /**
+     * Writes [remainingPages], [pageList] without [pageId], and removes from [branchId]'s legacy
+     * files the strokes, images and math that [pageList] places on [pageId]. Everything else stays,
+     * placed by [pageList] (see [LegacyContent.placedBy]); content on no page waits for the next
+     * reconciliation. The files are read first, so one that cannot be read fails the delete before
+     * anything is written. The list is the visibility commit: cleanup that fails after it leaves
+     * content on no page, which the next reconciliation moves to quarantine. Returns the list as
+     * written.
+     */
+    fun deletePage(
+        noteId: Long,
+        branchId: String,
+        pageList: List<PageContentData>,
+        pageId: Long,
+        remainingPages: List<PageContentData>,
+    ): List<PageContentData> {
+        val current = readLegacyContent(noteId, branchId)
+        val placed = current.placedBy(pageList)
         val written = pages.savePageContents(noteId, branchId, remainingPages)
-        // Without the page, reconciliation already moved any content of it to quarantine.
-        if (source.pages.none { it.pageId == pageId }) return written
-        strokes.writeSnapshot(noteId, branchId, source.strokes.filterNot { it.pageId == pageId })
-        images.writeImageObjects(noteId, branchId, source.images.filterNot { it.pageId == pageId })
-        math.writeWidgets(noteId, branchId, source.mathWidgets.filterNot { it.notePageId == pageId })
+        val keptStrokes = placed.strokes.filterNot { it.pageId == pageId }
+        if (keptStrokes != current.strokes) strokes.writeSnapshot(noteId, branchId, keptStrokes)
+        val keptImages = placed.images.filterNot { it.pageId == pageId }
+        if (keptImages != current.images) images.writeImageObjects(noteId, branchId, keptImages)
+        val keptMath = placed.math.filterNot { it.notePageId == pageId }
+        if (keptMath != current.math) math.writeWidgets(noteId, branchId, keptMath)
         return written
     }
 }

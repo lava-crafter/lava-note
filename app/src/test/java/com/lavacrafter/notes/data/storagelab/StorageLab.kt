@@ -356,7 +356,8 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     }
 
     /** A new process: fresh repository, fresh stroke-id counter, no in-memory caches. */
-    fun newRepository(): NoteContentRepository = NoteContentRepository(context, StrokeManager(), FakePdfInspector)
+    fun newRepository(strokeManager: StrokeManager = StrokeManager()): NoteContentRepository =
+        NoteContentRepository(context, strokeManager, FakePdfInspector)
 
     /** A PDF source the lab's inspector reads as [pageCount] A4 pages (Pdfium is device-only). */
     fun pdfSource(pageCount: Int): Uri =
