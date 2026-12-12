@@ -10,7 +10,6 @@ data class LavaThemeProfile(
     val shapeProfile: UiShapeProfile,
     val colorStrategy: LavaColorStrategy = LavaColorStrategy.Accent,
     val typography: Typography = LavaTypography.default,
-    val motion: LavaMotionSpec = LavaMotion.standard,
 )
 
 enum class LavaColorStrategy {

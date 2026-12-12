@@ -14,12 +14,13 @@ fun LavaTheme(
     profile: LavaThemeProfile,
     content: @Composable () -> Unit,
 ) {
-    CompositionLocalProvider(LocalLavaMotion provides profile.motion) {
+    val motion = LavaMotion.schemeFor(profile.shapeProfile)
+    CompositionLocalProvider(LocalLavaMotion provides motion) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             typography = profile.typography,
             shapes = LavaShapes.forProfile(profile.shapeProfile),
-            motionScheme = LavaMotion.materialSchemeFor(profile.shapeProfile),
+            motionScheme = motion.material,
             content = content,
         )
     }

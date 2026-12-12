@@ -6,7 +6,6 @@ package com.lavacrafter.notes.workspace.ui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -218,7 +217,7 @@ internal fun WorkspaceTabBar(
                     )
                 }
                 Row(
-                    modifier = Modifier.animateContentSize(tween(motion.standardMillis)),
+                    modifier = Modifier.animateContentSize(motion.defaultCalmSpatial()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -247,12 +246,12 @@ internal fun WorkspaceTabBar(
                         val isDragged = draggedReorderTab == tab
                         val lift by animateDpAsState(
                             targetValue = if (isDragged) 6.dp else 0.dp,
-                            animationSpec = tween(motion.microMillis),
+                            animationSpec = motion.fastCalmSpatial(),
                             label = "workspaceTabLift",
                         )
                         val scale by animateFloatAsState(
                             targetValue = if (isDragged) 1.03f else 1f,
-                            animationSpec = tween(motion.microMillis),
+                            animationSpec = motion.fastCalmSpatial(),
                             label = "workspaceTabLiftScale",
                         )
                         val remainingIndex = draggedReorderTab?.let { dragged ->

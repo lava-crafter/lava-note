@@ -37,7 +37,6 @@ import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -148,8 +147,8 @@ fun HomeSidebar(
                     }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = isFolderPaneExpanded,
-                        enter = expandHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeIn(),
-                        exit = shrinkHorizontally(animationSpec = tween(motion.expressiveMillis)) + fadeOut(),
+                        enter = expandHorizontally(animationSpec = motion.defaultSpatial()) + fadeIn(motion.defaultEffects()),
+                        exit = shrinkHorizontally(animationSpec = motion.fastSpatial()) + fadeOut(motion.fastEffects()),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .width(folderPaneWidth)
