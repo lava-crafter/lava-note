@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -144,7 +143,7 @@ fun LibraryContent(
             targetState = mode,
             modifier = Modifier.fillMaxSize(),
             transitionSpec = {
-                fadeIn(tween(motion.standardMillis)) togetherWith fadeOut(tween(motion.microMillis))
+                fadeIn(motion.defaultEffects()) togetherWith fadeOut(motion.fastEffects())
             },
             label = "libraryContentMode",
         ) { currentMode ->

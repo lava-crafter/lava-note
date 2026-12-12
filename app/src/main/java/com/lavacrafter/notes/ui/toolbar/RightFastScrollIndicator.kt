@@ -41,9 +41,7 @@ fun RightFastScrollIndicator(
     val motion = LocalLavaMotion.current
     val indicatorAlpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (visible) motion.microMillis else motion.standardMillis,
-        ),
+        animationSpec = if (visible) motion.fastEffects() else motion.defaultEffects(),
         label = "fastScrollAlpha",
     )
 

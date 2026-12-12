@@ -7,7 +7,6 @@ import android.util.Log
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -189,14 +188,14 @@ internal fun LavaNavHost(navController: NavHostController, builder: NavGraphBuil
         if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
             EnterTransition.None
         } else {
-            fadeIn(tween(motion.standardMillis))
+            fadeIn(motion.defaultEffects())
         }
     }
     val popExitTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
         if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
             ExitTransition.None
         } else {
-            fadeOut(tween(motion.standardMillis))
+            fadeOut(motion.fastEffects())
         }
     }
     NavHost(
@@ -206,8 +205,8 @@ internal fun LavaNavHost(navController: NavHostController, builder: NavGraphBuil
             if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
                 EnterTransition.None
             } else {
-                fadeIn(tween(motion.expressiveMillis)) + slideInHorizontally(
-                    animationSpec = tween(motion.expressiveMillis),
+                fadeIn(motion.defaultEffects()) + slideInHorizontally(
+                    animationSpec = motion.defaultSpatial(),
                     initialOffsetX = { it / 12 },
                 )
             }
@@ -216,8 +215,8 @@ internal fun LavaNavHost(navController: NavHostController, builder: NavGraphBuil
             if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
                 ExitTransition.None
             } else {
-                fadeOut(tween(motion.standardMillis)) + slideOutHorizontally(
-                    animationSpec = tween(motion.standardMillis),
+                fadeOut(motion.fastEffects()) + slideOutHorizontally(
+                    animationSpec = motion.fastSpatial(),
                     targetOffsetX = { -it / 12 },
                 )
             }

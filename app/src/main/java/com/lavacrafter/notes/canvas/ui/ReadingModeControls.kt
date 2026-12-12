@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import kotlin.math.roundToInt
@@ -65,10 +66,11 @@ internal fun BoxScope.ReadingModeControls(
     onSliderHeldChanged: (Boolean) -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val motion = LocalLavaMotion.current
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(motion.defaultEffects()),
+        exit = fadeOut(motion.defaultEffects()),
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(12.dp),
@@ -91,8 +93,8 @@ internal fun BoxScope.ReadingModeControls(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(motion.defaultEffects()),
+        exit = fadeOut(motion.defaultEffects()),
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(horizontal = 12.dp, vertical = 12.dp)

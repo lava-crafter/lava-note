@@ -23,7 +23,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -55,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 val ToolbarDockEdgeSemanticsKey = SemanticsPropertyKey<String>("ToolbarDockEdge")
@@ -162,12 +160,12 @@ fun FloatingNoteToolbar(
     val moveToolbarUpActionLabel = stringResource(R.string.canvas_toolbar_move_up)
     val moveToolbarDownActionLabel = stringResource(R.string.canvas_toolbar_move_down)
 
-    LaunchedEffect(placementTransition, motion.standardMillis) {
+    LaunchedEffect(placementTransition, motion) {
         val transition = placementTransition ?: return@LaunchedEffect
         animate(
             initialValue = 0f,
             targetValue = 1f,
-            animationSpec = tween(motion.standardMillis),
+            animationSpec = motion.defaultCalmSpatial(),
         ) { value, _ ->
             placementAnimationProgress = value
         }
@@ -177,12 +175,6 @@ fun FloatingNoteToolbar(
         }
     }
 
-    LaunchedEffect(dockPreviewVisible, motion.microMillis) {
-        if (!dockPreviewVisible && dockPreviewEdge != null) {
-            delay(motion.microMillis.toLong())
-            dockPreviewEdge = null
-        }
-    }
 
     LaunchedEffect(config, dockPolicy) {
         if (!isDragging) {
@@ -252,7 +244,7 @@ fun FloatingNoteToolbar(
         val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
         val animatedCornerRadiusProgress by animateFloatAsState(
             targetValue = resolveToolbarCornerRadiusProgress(isDocked),
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultCalmSpatial(),
             label = "floatingToolbarCornerRadius",
         )
         val toolbarShape = resolveToolbarCornerShape(
@@ -261,22 +253,22 @@ fun FloatingNoteToolbar(
         )
         val animatedHaloAlpha by animateFloatAsState(
             targetValue = dragVisualState.haloAlpha,
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarHaloAlpha",
         )
         val animatedHaloElevationDp by animateFloatAsState(
             targetValue = dragVisualState.haloElevationDp,
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarHaloElevation",
         )
         val animatedTonalElevationDp by animateFloatAsState(
             targetValue = dragVisualState.tonalElevationDp,
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarTonalElevation",
         )
         val animatedShadowElevationDp by animateFloatAsState(
             targetValue = dragVisualState.shadowElevationDp,
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarShadowElevation",
         )
         val targetToolbarColor = if (isDocked) Color.Transparent else {
@@ -284,7 +276,7 @@ fun FloatingNoteToolbar(
         }
         val toolbarColor by animateColorAsState(
             targetValue = targetToolbarColor,
-            animationSpec = if (isDragging) snap() else tween(motion.standardMillis),
+            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarBackground",
         )
         val dockedCrossAxisModifier = if (!isDocked) {
@@ -298,8 +290,11 @@ fun FloatingNoteToolbar(
         val primaryHalo = MaterialTheme.colorScheme.primary.copy(alpha = animatedHaloAlpha)
         val dockPreviewAlpha by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (dockPreviewVisible) 1f else 0f,
-            animationSpec = if (isDragging) snap() else tween(motion.microMillis),
+            animationSpec = if (isDragging) snap() else motion.fastEffects(),
             label = "floatingToolbarDockPreview",
+            finishedListener = { alpha ->
+                if (alpha == 0f) dockPreviewEdge = null
+            },
         )
         val horizontalDockWidthModifier = if (isHorizontalDocked) {
             Modifier.widthIn(

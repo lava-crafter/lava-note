@@ -9,7 +9,6 @@ import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas as ComposeCanvas
@@ -473,8 +472,8 @@ private fun BoxScope.BottomEdgePageCreationIndicator(progress: Float) {
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = 28.dp),
-        enter = fadeIn(animationSpec = tween(durationMillis = 100)),
-        exit = fadeOut(animationSpec = tween(durationMillis = 100)),
+        enter = fadeIn(animationSpec = LocalLavaMotion.current.fastEffects()),
+        exit = fadeOut(animationSpec = LocalLavaMotion.current.fastEffects()),
     ) {
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
@@ -667,11 +666,11 @@ internal fun BoxScope.CanvasSidebarLayer(
     AnimatedVisibility(
         visible = sidebarVisible || keepSidebarComposed,
         enter = slideInHorizontally(
-            animationSpec = tween(motion.expressiveMillis),
+            animationSpec = motion.defaultCalmSpatial(),
             initialOffsetX = { -it },
         ),
         exit = slideOutHorizontally(
-            animationSpec = tween(motion.standardMillis),
+            animationSpec = motion.fastCalmSpatial(),
             targetOffsetX = { -it },
         ),
     ) {
@@ -763,8 +762,8 @@ internal fun BoxScope.CanvasSidebarToggle(
     }
     AnimatedVisibility(
         visible = !sidebarVisible,
-        enter = fadeIn(animationSpec = tween(motion.standardMillis)),
-        exit = fadeOut(animationSpec = tween(motion.standardMillis)),
+        enter = fadeIn(animationSpec = motion.defaultEffects()),
+        exit = fadeOut(animationSpec = motion.defaultEffects()),
         modifier = modifier
             .then(
                 if (embedded) {
