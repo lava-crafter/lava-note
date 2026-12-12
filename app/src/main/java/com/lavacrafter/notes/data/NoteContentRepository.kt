@@ -563,7 +563,7 @@ class NoteContentRepository internal constructor(
         // A branch already settled in this process (see mathPlacementSettled) is not read at all.
         if (mathPlacementSettledFor(noteId).contains(branchId)) return@withContext false
         val needsPlacing = mutexFor(noteId).readLocked {
-            if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
+            val needs = if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
                 withPageStoreRecoveryLocked(noteId, branchId) {
                     val manifest = branchPageStore.readManifest(noteId, branchId)
                     val widgets = manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
@@ -574,8 +574,11 @@ class NoteContentRepository internal constructor(
                     mathPlacedOnPagesIfSavedInDocumentCoordinates(documentLoader.loadResolvedMathWidgets(noteId, branchId, pages), pages, pageGapPx) != null
                 }
             }
+            // Under the same lock as the read: a save after it that writes math without a
+            // placement takes the branch out again, which must not be undone here.
+            if (needs == false) mathPlacementSettledFor(noteId) += branchId
+            needs
         }
-        if (needsPlacing == false) mathPlacementSettledFor(noteId) += branchId
         if (needsPlacing != true) return@withContext false
         mutexFor(noteId).withLock {
             // Read again under the write lock, in one step with the write: a page operation in between
@@ -2244,9 +2247,9 @@ class NoteContentRepository internal constructor(
      * read. A document reads its pages one at a time and saves only those, so a widget made before
      * every page was read could take the ID of one on a page not read yet; read the branch's math
      * once as it opens: every written page of [manifest], the page store as the stroke reservation
-     * read it, else the legacy file. A branch whose math all has a page placement is settled for
-     * [placeMathOnPages]. This runs under the read lock, so an unreadable file is only skipped,
-     * never set aside and replaced.
+     * read it, else the legacy file (also when a pending batch is in it alone). A branch whose math
+     * all has a page placement is settled for [placeMathOnPages]. This runs under the read lock, so
+     * an unreadable file is only skipped, never set aside and replaced.
      */
     private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot?) {
         try {
@@ -2263,7 +2266,7 @@ class NoteContentRepository internal constructor(
 
     /**
      * [complete] is false when IDs may exist above [maximum] that could not be read. [manifest] is
-     * the page store's, when the IDs came from it.
+     * the page store's, when the IDs came from it alone: it then holds every widget too.
      */
     private class StrokeIdReservation(
         val branchId: String,
@@ -2294,18 +2297,19 @@ class NoteContentRepository internal constructor(
         }
         val maximum = manifest.strokePageIndex.keys.maxOrNull() ?: 0
         // A pending marker still there means its replay failed and the page store was served
-        // without the last batch. That batch, with the newest IDs, is only in the legacy log; a
-        // writer's replay publishes it later, and a new stroke must not have taken its IDs by then.
+        // without the last batch. That batch, with the newest IDs, is only in the legacy files; a
+        // writer's replay publishes it later, and a new stroke or widget must not have taken its IDs
+        // by then. So the math is read from the legacy file too (no manifest).
         if (!fileStore.branchPageLegacySyncFile(noteId, branchId).exists()) {
             return StrokeIdReservation(branchId, maximum, complete = true, manifest)
         }
         return try {
             val legacyMaximum = strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
-            StrokeIdReservation(branchId, maxOf(maximum, legacyMaximum), complete = true, manifest)
+            StrokeIdReservation(branchId, maxOf(maximum, legacyMaximum), complete = true)
         } catch (failure: IOException) {
             // Left unreserved, so the next reservation reads the legacy log again.
             android.util.Log.e(TAG, "Pending batch IDs unreadable noteId=$noteId branchId=$branchId", failure)
-            StrokeIdReservation(branchId, maximum, complete = false, manifest)
+            StrokeIdReservation(branchId, maximum, complete = false)
         }
     }
 
