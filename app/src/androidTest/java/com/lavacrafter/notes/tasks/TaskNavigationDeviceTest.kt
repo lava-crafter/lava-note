@@ -27,6 +27,7 @@ import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.app.*
 import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.references.*
@@ -92,7 +93,7 @@ class TaskNavigationDeviceTest {
                 LocalDensity provides Density(baseDensity.density, args.getString("taskFontScale")?.toFloat() ?: baseDensity.fontScale),
                 LocalContext provides if (wrappedContext) wrapper else baseContext,
             ) {
-                LavaTheme(lavaColorScheme(args.getString("taskTheme") == "dark", ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
+                LavaTheme(lavaColorScheme(args.getString("taskTheme") == "dark", ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                     nav = rememberNavController()
                     val settings = remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                     val window = if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity)

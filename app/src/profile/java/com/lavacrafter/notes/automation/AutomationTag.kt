@@ -25,7 +25,7 @@ internal object AutomationTags {
     inline val settingsStylusOnly: String? get() = null
     inline val settingsPostStrokeCorrection: String? get() = null
     inline val settingsStrokePrediction: String? get() = null
-    inline val settingsDarkMode: String? get() = null
+    inline val settingsThemeMode: String? get() = null
     inline val settingsHomeLanding: String? get() = null
     inline val settingsUiShape: String? get() = null
     inline val settingsToolbarDocking: String? get() = null
@@ -37,7 +37,7 @@ internal object AutomationTags {
     inline val settingsToolbarAvailableTools: String? get() = null
     inline val settingsLanguage: String? get() = null
     inline val settingsPaperStyle: String? get() = null
-    inline val settingsAccentColor: String? get() = null
+    inline val settingsColorFamily: String? get() = null
     inline val settingsDefaultCanvas: String? get() = null
     inline val settingsCustomizeToolbar: String? get() = null
     inline val settingsExportBackup: String? get() = null

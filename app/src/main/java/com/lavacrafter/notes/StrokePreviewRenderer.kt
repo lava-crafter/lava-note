@@ -100,7 +100,7 @@ internal object StrokePreviewRenderer {
                 canvas = canvas,
                 stroke = stroke,
                 alphaMultiplier = 0.28f,
-                colorOverride = android.graphics.Color.parseColor("#2196F3"),
+                colorOverride = SELECTION_HIGHLIGHT_COLOR,
             )
         } finally {
             canvas.restore()

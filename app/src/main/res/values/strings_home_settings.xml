@@ -137,7 +137,6 @@
     <string name="settings_categories">Categories</string>
     <string name="settings_display">Display</string>
     <string name="settings_dark_mode">Dark Mode</string>
-    <string name="settings_dark_mode_description">Use dark theme across the app</string>
     <string name="settings_reading_keep_screen_on">Keep screen on while reading</string>
     <string name="settings_reading_keep_screen_on_description">Keep the display awake after recent reading interactions; power saver and low battery always override this option</string>
     <string name="settings_reading_screen_timeout">Reading activity timeout</string>
@@ -159,7 +158,6 @@
     <string name="settings_paper_style">Paper Style</string>
     <string name="settings_paper_style_description">Choose the page background used for new pages</string>
     <string name="settings_accent_color">Accent Color</string>
-    <string name="settings_accent_color_description">Choose a reusable accent for controls and surfaces</string>
     <string name="settings_current_value">Current: %1$s</string>
     <string name="settings_canvas">Canvas</string>
     <string name="settings_default_canvas">Default Canvas</string>
@@ -176,12 +174,13 @@
     <string name="settings_paper_lined">Lined</string>
     <string name="settings_paper_grid">Grid</string>
     <string name="settings_paper_dots">Dots</string>
-    <string name="settings_select_accent_color">Select Accent Color</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_color_orange">Orange</string>
     <string name="settings_color_blue">Blue</string>
-    <string name="settings_color_light_blue">Light Blue</string>
-    <string name="settings_color_indigo_blue">Indigo Blue</string>
-    <string name="settings_color_cyan_blue">Cyan Blue</string>
-    <string name="settings_color_deep_blue">Deep Blue</string>
+    <string name="settings_color_purple">Purple</string>
+    <string name="settings_color_green">Green</string>
     <string name="settings_canvas_infinite">Infinite</string>
     <string name="settings_canvas_a4_portrait">A4 (Portrait)</string>
     <string name="settings_canvas_a4_landscape">A4 (Landscape)</string>
@@ -267,7 +266,7 @@
     <string name="settings_pressure_current">Current pressure: %1$d%%</string>
     <string name="settings_pressure_min">Minimum pressure: %1$d%%</string>
     <string name="settings_pressure_max">Maximum pressure: %1$d%%</string>
-    <string name="settings_pressure_dead_zones">The gray ends are dead zones: width stays at the corresponding minimum or maximum. In the blue range, width changes linearly.</string>
+    <string name="settings_pressure_dead_zones">The gray ends are dead zones: width stays at the corresponding minimum or maximum. In the highlighted range between them, width changes linearly.</string>
     <string name="settings_pressure_width">Stroke width at 1×</string>
     <string name="settings_pressure_width_min">Minimum width: %1$s</string>
     <string name="settings_pressure_width_max">Maximum width: %1$s</string>

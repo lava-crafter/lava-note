@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.references.TargetPresentations
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.tasks.editor.*
@@ -40,7 +41,7 @@ class TaskReadingRefreshDeviceTest {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("taskFontScale")?.toFloatOrNull() ?: density.fontScale)) {
-                com.lavacrafter.notes.app.LavaNoteTheme(com.lavacrafter.notes.SettingsUiState(isDarkMode = dark)) { Box(Modifier.width(320.dp)) {
+                com.lavacrafter.notes.app.LavaNoteTheme(com.lavacrafter.notes.SettingsUiState(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)) { Box(Modifier.width(320.dp)) {
                     TaskEditorScreen(TaskEditorUiState(TaskEditorSession("session", task.id, "created", value = TaskEditValues.from(snapshot, task.id)),
                         snapshot, loading = false, editing = false), emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
                         onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
@@ -69,7 +70,7 @@ class TaskReadingRefreshDeviceTest {
 
     @Test fun tagPillsFlowHorizontallyWrapAndExposeNoClickAction() {
         val tags = listOf(TaskTag("a", "group", "A"), TaskTag("b", "group", "B"), TaskTag("c", "group", "A long label that should wrap"))
-        compose.setContent { com.lavacrafter.notes.app.LavaNoteTheme(com.lavacrafter.notes.SettingsUiState(isDarkMode = dark)) {
+        compose.setContent { com.lavacrafter.notes.app.LavaNoteTheme(com.lavacrafter.notes.SettingsUiState(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)) {
             FlowRow(Modifier.width(240.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 tags.forEach { TaskTagChip(it) }
             }

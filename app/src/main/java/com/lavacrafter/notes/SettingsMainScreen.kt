@@ -80,8 +80,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.PaperStyle
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.model.CanvasConfig
@@ -95,6 +97,7 @@ import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
+import com.lavacrafter.notes.ui.design.sourceColor
 import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import kotlin.math.roundToInt
@@ -379,13 +382,29 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
     }
     val pendingReadingTimeout = readingTimeoutSlider.roundToInt()
     SettingsGroup(stringResource(R.string.settings_display)) {
-        SettingsSwitchItem(
+        SettingsChoiceItem(
             title = stringResource(R.string.settings_dark_mode),
-            description = stringResource(R.string.settings_dark_mode_description),
             icon = Icons.Default.DarkMode,
-            tag = AutomationTags.settingsDarkMode,
-            checked = uiState.isDarkMode,
-            onCheckedChange = viewModel::toggleDarkMode,
+        ) {
+            LavaSegmentedSelector(
+                options = listOf(
+                    LavaSegment(ThemeMode.SYSTEM, stringResource(R.string.settings_theme_system)),
+                    LavaSegment(ThemeMode.LIGHT, stringResource(R.string.settings_theme_light)),
+                    LavaSegment(ThemeMode.DARK, stringResource(R.string.settings_theme_dark)),
+                ),
+                selected = uiState.themeMode,
+                onSelectionChange = viewModel::setThemeMode,
+                modifier = Modifier.fillMaxWidth(),
+                optionModifier = { option ->
+                    Modifier.automationTag(
+                        if (option == uiState.themeMode) AutomationTags.settingsThemeMode else null,
+                    )
+                },
+            )
+        }
+        ColorFamilySettingsItem(
+            current = uiState.colorFamily,
+            onSelected = viewModel::setColorFamily,
         )
         SettingsSwitchItem(
             title = stringResource(R.string.settings_reading_keep_screen_on),
@@ -523,10 +542,6 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
                 },
             )
         }
-        AccentColorSettingsItem(
-            currentColor = uiState.accentColor,
-            onColorSelected = viewModel::setAccentColor,
-        )
     }
 }
 
@@ -585,8 +600,8 @@ private fun ToolbarSettingsSection(
 @Composable
 private fun SettingsChoiceItem(
     title: String,
-    description: String,
     icon: ImageVector,
+    description: String? = null,
     content: @Composable () -> Unit,
 ) {
     Column(
@@ -599,11 +614,13 @@ private fun SettingsChoiceItem(
             Spacer(Modifier.width(16.dp))
             Column {
                 Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (description != null) {
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         Spacer(Modifier.size(12.dp))
@@ -642,23 +659,19 @@ private fun PaperStyleSettingsItem(
     }
 }
 
-private data class AccentColorOption(
-    val value: String,
-    @get:StringRes val labelResource: Int,
-)
-
-private val accentColorOptions = listOf(
-    AccentColorOption("#1976D2", R.string.settings_color_blue),
-    AccentColorOption("#42A5F5", R.string.settings_color_light_blue),
-    AccentColorOption("#3F51B5", R.string.settings_color_indigo_blue),
-    AccentColorOption("#0097A7", R.string.settings_color_cyan_blue),
-    AccentColorOption("#0D47A1", R.string.settings_color_deep_blue),
-)
+@get:StringRes
+private val ColorFamily.labelResource: Int
+    get() = when (this) {
+        ColorFamily.ORANGE -> R.string.settings_color_orange
+        ColorFamily.BLUE -> R.string.settings_color_blue
+        ColorFamily.PURPLE -> R.string.settings_color_purple
+        ColorFamily.GREEN -> R.string.settings_color_green
+    }
 
 @Composable
-private fun AccentColorSettingsItem(
-    currentColor: String,
-    onColorSelected: (String) -> Unit,
+private fun ColorFamilySettingsItem(
+    current: ColorFamily,
+    onSelected: (ColorFamily) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val useCompactOptions = maxWidth < 480.dp
@@ -670,14 +683,7 @@ private fun AccentColorSettingsItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Palette, contentDescription = null)
                 Spacer(Modifier.width(16.dp))
-                Column {
-                    Text(stringResource(R.string.settings_accent_color), style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        stringResource(R.string.settings_accent_color_description),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(stringResource(R.string.settings_accent_color), style = MaterialTheme.typography.bodyLarge)
             }
             if (useCompactOptions) {
                 Row(
@@ -688,17 +694,17 @@ private fun AccentColorSettingsItem(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    accentColorOptions.forEach { option ->
+                    ColorFamily.entries.forEach { option ->
                         val label = stringResource(option.labelResource)
-                        val selected = option.value.equals(currentColor, ignoreCase = true)
+                        val selected = option == current
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .automationTag(if (selected) AutomationTags.settingsAccentColor else null)
+                                .automationTag(if (selected) AutomationTags.settingsColorFamily else null)
                                 .selectable(
                                     selected = selected,
                                     role = Role.RadioButton,
-                                    onClick = { onColorSelected(option.value) },
+                                    onClick = { onSelected(option) },
                                 )
                                 .semantics { contentDescription = label },
                             contentAlignment = Alignment.Center,
@@ -721,7 +727,7 @@ private fun AccentColorSettingsItem(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .background(
-                                            Color(android.graphics.Color.parseColor(option.value)),
+                                            option.sourceColor,
                                             MaterialTheme.shapes.small,
                                         )
                                         .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
@@ -737,26 +743,26 @@ private fun AccentColorSettingsItem(
                         .padding(top = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    accentColorOptions.forEach { option ->
+                    ColorFamily.entries.forEach { option ->
                         val label = stringResource(option.labelResource)
                         LavaCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .automationTag(
-                                    if (option.value.equals(currentColor, ignoreCase = true)) {
-                                        AutomationTags.settingsAccentColor
+                                    if (option == current) {
+                                        AutomationTags.settingsColorFamily
                                     } else {
                                         null
                                     },
                                 ),
-                            onClick = { onColorSelected(option.value) },
-                            selected = option.value.equals(currentColor, ignoreCase = true),
+                            onClick = { onSelected(option) },
+                            selected = option == current,
                             contentDescription = label,
                             content = {
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
-                                        .background(Color(android.graphics.Color.parseColor(option.value)), MaterialTheme.shapes.small)
+                                        .background(option.sourceColor, MaterialTheme.shapes.small)
                                         .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
                                 )
                                 Spacer(Modifier.size(4.dp))
@@ -1029,46 +1035,6 @@ fun PaperStyleDialog(currentType: PaperStyle, onDismiss: () -> Unit, onSelect: (
                         RadioButton(selected = type == currentType, onClick = { onSelect(type) })
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(paperStyleLabelResource(type)))
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-    )
-}
-
-@Composable
-fun AccentColorPickerDialog(currentColor: String, onDismiss: () -> Unit, onSelect: (String) -> Unit) {
-    val colors = listOf(
-        "#1976D2" to R.string.settings_color_blue,
-        "#42A5F5" to R.string.settings_color_light_blue,
-        "#3F51B5" to R.string.settings_color_indigo_blue,
-        "#0097A7" to R.string.settings_color_cyan_blue,
-        "#0D47A1" to R.string.settings_color_deep_blue,
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_select_accent_color)) },
-        text = {
-            Column {
-                colors.forEach { (hex, name) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .lavaFocusIndicator()
-                            .selectable(
-                                selected = hex == currentColor,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(hex) },
-                            )
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(24.dp).background(Color(android.graphics.Color.parseColor(hex))))
-                        Spacer(Modifier.width(8.dp))
-                        RadioButton(selected = hex == currentColor, onClick = { onSelect(hex) })
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(name))
                     }
                 }
             }

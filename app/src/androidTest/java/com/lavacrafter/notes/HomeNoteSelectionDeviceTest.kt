@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,7 @@ class HomeNoteSelectionDeviceTest {
         var opened = 0
         withContext(Dispatchers.Main) { store.put("library", library); store.put("workspace", workspace) }
         try {
-            compose.setContent { LavaNoteTheme(SettingsUiState(isDarkMode = dark)) {
+            compose.setContent { LavaNoteTheme(SettingsUiState(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)) {
                 HomeRoute({ opened++ }, {}, LavaWindowClass.Compact, library, container.libraryPdfImportCoordinator,
                     container.noteContentRepository::stagePdfImportPreview,
                     workspace, {}, initialFolderId = source)
@@ -117,7 +118,7 @@ class HomeNoteSelectionDeviceTest {
         val width = androidx.compose.runtime.mutableStateOf(360)
         val mode = androidx.compose.runtime.mutableStateOf(LibraryContentMode.GRID)
         val selected = androidx.compose.runtime.mutableStateOf(false)
-        compose.setContent { LavaNoteTheme(SettingsUiState(isDarkMode = dark)) {
+        compose.setContent { LavaNoteTheme(SettingsUiState(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)) {
             com.lavacrafter.notes.library.ui.LibraryContent(mode.value, listOf(
                 com.lavacrafter.notes.library.ui.LibraryEntryUiModel("note:1", com.lavacrafter.notes.library.ui.LibraryEntryKind.NOTE,
                     "Selection note", 1, null, note = NoteEntity(1, "Selection note", null), contextActions = emptyList(),

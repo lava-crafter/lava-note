@@ -45,6 +45,47 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 enum class WorkspaceBackAction { CloseFocusedTab, CloseWorkspace }
 
+/** Whether the app follows the system's dark theme or keeps light or dark regardless of it. */
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK;
+
+    companion object {
+        fun fromStored(value: String?): ThemeMode? = entries.firstOrNull { it.name == value }
+    }
+}
+
+/** The app's color families. Each has a fixed light and dark color scheme. */
+enum class ColorFamily {
+    ORANGE,
+    BLUE,
+    PURPLE,
+    GREEN;
+
+    companion object {
+        fun fromStored(value: String?): ColorFamily? = entries.firstOrNull { it.name == value }
+    }
+}
+
+/**
+ * Reads the theme mode, falling back to the dark-mode switch of earlier versions: whoever set that
+ * switch keeps light or dark; nobody else had chosen, so they follow the system.
+ */
+internal fun resolveThemeMode(stored: String?, legacyDarkMode: Boolean?): ThemeMode =
+    ThemeMode.fromStored(stored) ?: when (legacyDarkMode) {
+        true -> ThemeMode.DARK
+        false -> ThemeMode.LIGHT
+        null -> ThemeMode.SYSTEM
+    }
+
+/**
+ * Reads the color family, falling back to the accent color of earlier versions: every accent they
+ * offered was a blue, so anyone who chose one keeps blue; everyone else gets the default orange.
+ */
+internal fun resolveColorFamily(stored: String?, legacyAccentColor: String?): ColorFamily =
+    ColorFamily.fromStored(stored) ?: if (legacyAccentColor != null) ColorFamily.BLUE else ColorFamily.ORANGE
+
 enum class UiShapeProfile {
     EXPRESSIVE,
     SQUARE;
@@ -174,7 +215,12 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         private var pendingBrushSave: Job? = null
 
         val IS_STYLUS_ONLY = booleanPreferencesKey("is_stylus_only")
-        val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
+        // Read-only fallbacks for THEME_MODE and COLOR_FAMILY. Left unchanged so an older version
+        // installed over this one still finds its own settings.
+        private val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
+        private val ACCENT_COLOR = stringPreferencesKey("accent_color")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val COLOR_FAMILY = stringPreferencesKey("color_family")
         val GRID_TYPE = stringPreferencesKey("grid_type")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
@@ -184,7 +230,6 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         private val MAX_PRESSURE_WIDTH = floatPreferencesKey("advanced_max_pressure_width")
         val QUICK_COLOR_SETTINGS = stringPreferencesKey("quick_color_settings")
         val TOOLBAR_CONFIG = stringPreferencesKey("toolbar_config")
-        val ACCENT_COLOR = stringPreferencesKey("accent_color")
         val WORKSPACE_BACK_ACTION = stringPreferencesKey("workspace_back_action")
         val POST_STROKE_CORRECTION_ENABLED = booleanPreferencesKey("post_stroke_correction_enabled")
         val STROKE_PREDICTION_ENABLED = booleanPreferencesKey("stroke_prediction_enabled")
@@ -217,10 +262,8 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
             preferences[IS_STYLUS_ONLY] ?: true
         }
 
-    val isDarkMode: Flow<Boolean> = preferencesStore.data
-        .map { preferences ->
-            preferences[IS_DARK_MODE] ?: false
-        }
+    val themeMode: Flow<ThemeMode> = preferencesStore.data
+        .map { preferences -> resolveThemeMode(preferences[THEME_MODE], preferences[IS_DARK_MODE]) }
 
     val gridType: Flow<String> = preferencesStore.data
         .map { preferences ->
@@ -257,10 +300,8 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
             decodeToolbarConfig(preferences[TOOLBAR_CONFIG])
         }
 
-    val accentColor: Flow<String> = preferencesStore.data
-        .map { preferences ->
-            preferences[ACCENT_COLOR] ?: "#1976D2"
-        }
+    val colorFamily: Flow<ColorFamily> = preferencesStore.data
+        .map { preferences -> resolveColorFamily(preferences[COLOR_FAMILY], preferences[ACCENT_COLOR]) }
 
     val workspaceBackAction: Flow<WorkspaceBackAction?> = preferencesStore.data.map { preferences ->
         preferences[WORKSPACE_BACK_ACTION]?.let { stored ->
@@ -317,9 +358,9 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         }
     }
 
-    suspend fun setDarkMode(enabled: Boolean) {
+    suspend fun setThemeMode(mode: ThemeMode) {
         preferencesStore.edit { preferences ->
-            preferences[IS_DARK_MODE] = enabled
+            preferences[THEME_MODE] = mode.name
         }
     }
 
@@ -359,9 +400,9 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         }
     }
 
-    suspend fun setAccentColor(color: String) {
+    suspend fun setColorFamily(family: ColorFamily) {
         preferencesStore.edit { preferences ->
-            preferences[ACCENT_COLOR] = color
+            preferences[COLOR_FAMILY] = family.name
         }
     }
 

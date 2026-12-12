@@ -19,6 +19,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.tasks.ui.TasksScreen
@@ -62,7 +63,7 @@ class TaskPortraitBoardDeviceTest {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val density = LocalDensity.current.density * minOf(1f, maxWidth.value / 430f)
                 CompositionLocalProvider(LocalDensity provides Density(density, font)) {
-                    LavaTheme(lavaColorScheme(dark, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
+                    LavaTheme(lavaColorScheme(dark, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                         Surface(Modifier.requiredSize(width.dp, 720.dp).testTag("portrait-root")) {
                             TasksScreen(initial(), LavaWindowClass.Compact, {}, {}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}, {}, {})
                         }
@@ -94,7 +95,7 @@ class TaskPortraitBoardDeviceTest {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, font)) {
-                LavaTheme(lavaColorScheme(false, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
+                LavaTheme(lavaColorScheme(false, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                     TasksScreen(state, LavaWindowClass.Compact, {}, {},
                         { state = state.copy(session = state.session.copy(search = it)) }, {}, {}, {},
                         { mode, group -> state = state.copy(view = TaskViewPreference(mode, group)) },

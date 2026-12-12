@@ -14,6 +14,7 @@ import com.lavacrafter.notes.*
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.app.*
 import com.lavacrafter.notes.data.*
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.references.*
@@ -67,7 +68,7 @@ class TaskSidebarDeviceTest {
         container.taskRepository.batch(setOf(tasks.first()), listOf(TaskBatchOperation.AddToBoard(boardId!!)))
         compose.runOnUiThread { workspace = ViewModelProvider(compose.activity, container.viewModelFactory)[WorkspaceViewModel::class.java] }
         compose.setContent {
-            LavaTheme(lavaColorScheme(false, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
+            LavaTheme(lavaColorScheme(false, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                 nav = rememberNavController()
                 val settings = androidx.compose.runtime.remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                 AppNavHost(nav, calculateLavaWindowClass(compose.activity), settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> })

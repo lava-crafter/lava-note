@@ -78,7 +78,7 @@ fun requestTaskWidget(context: Context) {
 internal suspend fun observeTaskShortcuts(context: Context, container: com.lavacrafter.notes.app.AppContainer) {
     combine(container.taskRepository.observe().map { it.boards to it.roles.globalBoardId }.distinctUntilChanged(),
         container.taskViewPreferences.values.map { it.selectedBoardId }.distinctUntilChanged(),
-        container.appPreferences.isDarkMode.distinctUntilChanged(), container.appPreferences.accentColor.distinctUntilChanged()
+        container.appPreferences.themeMode.distinctUntilChanged(), container.appPreferences.colorFamily.distinctUntilChanged()
     ) { _, _, _, _ -> Unit }.collect {
         // One failed refresh must not end the observer; the next change retries it.
         try {

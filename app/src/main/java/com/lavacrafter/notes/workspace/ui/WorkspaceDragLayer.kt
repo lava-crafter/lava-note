@@ -38,11 +38,13 @@ internal fun BoxScope.WorkspaceDragLayer(
     modifier: Modifier,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val colors = MaterialTheme.colorScheme
     val accent = when (hit) {
-        is WorkspaceDropHit.Pane -> if (hit.enabled) Color(0x994EA3FF) else Color(0x99D84A4A)
-        WorkspaceDropHit.Cancel -> Color(0x99D8953F)
-        WorkspaceDropHit.None -> Color.Transparent
+        is WorkspaceDropHit.Pane -> (if (hit.enabled) colors.primary else colors.error).copy(alpha = 0.6f)
+        WorkspaceDropHit.Cancel, WorkspaceDropHit.None -> Color.Transparent
     }
+    // The cancel band is told apart by darkness, not hue: any hue could clash with the theme's.
+    val cancelBand = colors.inverseSurface.copy(alpha = if (hit == WorkspaceDropHit.Cancel) 0.9f else 0.55f)
     Canvas(modifier) {
         if (hit is WorkspaceDropHit.Pane) {
             val preview = Rect(
@@ -55,11 +57,11 @@ internal fun BoxScope.WorkspaceDragLayer(
         }
         val cancelTop = size.height - cancelHeightPx
         drawRect(
-            color = if (hit == WorkspaceDropHit.Cancel) Color(0xCCD8953F) else Color(0x88444444),
+            color = cancelBand,
             topLeft = Offset(0f, cancelTop),
             size = androidx.compose.ui.geometry.Size(size.width, cancelHeightPx),
         )
-        drawCircle(Color(0xFF4EA3FF), radius = with(density) { 10.dp.toPx() }, center = drag.pointer - workspaceBounds.topLeft)
+        drawCircle(colors.primary, radius = with(density) { 10.dp.toPx() }, center = drag.pointer - workspaceBounds.topLeft)
     }
     Surface(
         modifier = Modifier.offset {
@@ -71,7 +73,7 @@ internal fun BoxScope.WorkspaceDragLayer(
     ) { Text(drag.title, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
     Text(
         text = stringResource(R.string.common_cancel),
-        color = Color.White,
+        color = colors.inverseOnSurface,
         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
     )
 }

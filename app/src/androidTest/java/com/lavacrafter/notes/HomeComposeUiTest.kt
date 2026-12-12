@@ -53,6 +53,7 @@ import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
@@ -115,7 +116,7 @@ class HomeComposeUiTest {
         composeRule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {
-                LavaNoteTheme(SettingsUiState(isDarkMode = true)) {
+                LavaNoteTheme(SettingsUiState(themeMode = ThemeMode.DARK)) {
                     Box(Modifier.width(320.dp)) {
                         LibraryTopBar(rememberTextFieldState(), rememberSearchBarWithGapState(), "Search notes",
                             {}, LibraryContentMode.GRID, {}, sort, { sort = it }, LavaWindowWidthClass.COMPACT)

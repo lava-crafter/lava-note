@@ -24,6 +24,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.TaskScaleFixture
 import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.data.tasks.*
 import com.lavacrafter.notes.references.TargetResolvers
@@ -72,7 +73,7 @@ class TaskScaleBoardDeviceTest {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, font)) {
-                LavaTheme(lavaColorScheme(dark, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
+                LavaTheme(lavaColorScheme(dark, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                     val state by vm.state.collectAsState()
                     Surface(if (compact) Modifier.width(390.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
                         TasksScreen(

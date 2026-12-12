@@ -16,6 +16,12 @@ import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.model.CanvasViewportTransform
 import com.lavacrafter.notes.data.ImageCropRect
 
+/**
+ * Color of the lasso and selection outline. Fixed rather than taken from the theme: a theme color
+ * can match the ink being selected (an orange outline on orange strokes), this blue stays apart.
+ */
+internal const val SELECTION_HIGHLIGHT_COLOR: Int = 0xFF2196F3.toInt()
+
 class SelectionOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -24,13 +30,13 @@ class SelectionOverlayView @JvmOverloads constructor(
     private val selectionPath = Path()
     private val lassoPath = Path()
     private val selectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#2196F3")
+        color = SELECTION_HIGHLIGHT_COLOR
         style = Paint.Style.STROKE
         strokeWidth = 2f
         pathEffect = DashPathEffect(floatArrayOf(8f, 5f), 0f)
     }
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#2196F3")
+        color = SELECTION_HIGHLIGHT_COLOR
         style = Paint.Style.STROKE
         strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(7f, 4f), 0f)
@@ -49,7 +55,7 @@ class SelectionOverlayView @JvmOverloads constructor(
         strokeWidth = 1f
     }
     private val connectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#2196F3")
+        color = SELECTION_HIGHLIGHT_COLOR
         style = Paint.Style.STROKE
         strokeWidth = 1f
     }
