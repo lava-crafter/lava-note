@@ -80,9 +80,14 @@ internal fun LavaInteractiveSurface(
         animationSpec = tween(LocalLavaMotion.current.microMillis),
         label = "lavaInteractionContainer",
     )
-    val resolvedContentColor = contentColor ?: when {
+    val enabledContentColor = contentColor ?: when {
         selected -> colorScheme.onPrimaryContainer
         else -> colorScheme.onSurface
+    }
+    val resolvedContentColor = if (enabled) {
+        enabledContentColor
+    } else {
+        enabledContentColor.copy(alpha = enabledContentColor.alpha * LavaInteraction.defaults.disabledContentAlpha)
     }
     val borderColor = when {
         isFocused -> colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
