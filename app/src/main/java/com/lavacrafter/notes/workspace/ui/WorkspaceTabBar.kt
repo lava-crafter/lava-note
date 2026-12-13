@@ -239,6 +239,9 @@ internal fun WorkspaceTabBar(
                         val focused = visible && workspace.focusedPaneId == tab.paneId &&
                             workspace.workspaceId == managerState.activeWorkspaceId
                         val paneColor = workspacePaneColor(pane.colorSlot)
+                        // The focused tab sits on the primary color, which a pane marker in the
+                        // primary color would vanish into, so its marker takes the text color.
+                        val focusedContentColor = MaterialTheme.colorScheme.onPrimary
                         val title = workspace.tabs[tab.tabId]?.title
                             ?.takeIf(String::isNotBlank)
                             ?: stringResource(R.string.workspace_note_fallback, tab.noteId)
@@ -307,7 +310,7 @@ internal fun WorkspaceTabBar(
                                 .shadow(lift, MaterialTheme.shapes.small)
                                 .background(
                                     when {
-                                        focused -> MaterialTheme.colorScheme.primaryContainer
+                                        focused -> MaterialTheme.colorScheme.primary
                                         visible -> MaterialTheme.colorScheme.secondaryContainer
                                         else -> MaterialTheme.colorScheme.surfaceVariant
                                     },
@@ -401,7 +404,7 @@ internal fun WorkspaceTabBar(
                                 Modifier
                                     .width(3.dp)
                                     .height(22.dp)
-                                    .background(paneColor.copy(alpha = if (focused) 1f else 0.65f)),
+                                    .background(if (focused) focusedContentColor else paneColor.copy(alpha = 0.65f)),
                             )
                             Text(
                                 title,
@@ -409,7 +412,7 @@ internal fun WorkspaceTabBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = 6.dp),
                                 color = when {
-                                    focused -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    focused -> focusedContentColor
                                     visible -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -426,6 +429,7 @@ internal fun WorkspaceTabBar(
                                         LavaIconButton(
                                             onClick = { onClose(tab) },
                                             contentDescription = stringResource(R.string.workspace_close_tab),
+                                            contentColor = if (focused) focusedContentColor else null,
                                             modifier = Modifier
                                                 .graphicsLayer { alpha = if (focused) 1f else 0.72f }
                                                 .automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
@@ -447,6 +451,7 @@ internal fun WorkspaceTabBar(
                                         LavaIconButton(
                                             onClick = { openMenu(tab, WorkspaceTabMenuSource.MORE) },
                                             contentDescription = stringResource(R.string.workspace_tab_actions),
+                                            contentColor = if (focused) focusedContentColor else null,
                                         ) {
                                             Icon(Icons.Default.MoreVert, contentDescription = null)
                                         }
@@ -507,9 +512,11 @@ internal fun WorkspaceTabBar(
     }
 }
 
+// Secondary and tertiary repeat primary in the Lava schemes, so the other panes are told apart by
+// two greys of different weight rather than by hue.
 @Composable
 private fun workspacePaneColor(slot: Int) = with(MaterialTheme.colorScheme) {
-    listOf(primary, tertiary, secondary)[slot.mod(3)]
+    listOf(primary, onSurfaceVariant, outline)[slot.mod(3)]
 }
 
 private fun reorderInsertionIndex(
