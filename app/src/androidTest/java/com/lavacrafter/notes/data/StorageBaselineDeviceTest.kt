@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -704,6 +705,86 @@ class StorageBaselineDeviceTest {
         }
     }
 
+    /**
+     * Restoring a library from a ZIP: the total time, and the longest a small library write waits
+     * meanwhile (a restore's Room transaction keeps every other write out). Then copying one restored
+     * note through the library. The archive holds [RESTORE_NOTES] copies of a 40-page ink note; each
+     * round restores it into its own notes root and database file under `files/restore-bench/`, so
+     * the app's notes are not touched. Uses only APIs that main has too, for a comparison run.
+     */
+    @Test
+    fun measureRestore() = runBlocking {
+        val (sourceNoteId, _) = inkNote(40)
+        val work = File(context.filesDir, "restore-bench").apply { deleteRecursively(); mkdirs() }
+        val bootstrap = object : androidx.room.RoomDatabase.Callback() {
+            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                com.lavacrafter.notes.data.tasks.TaskSchema.initialize(db)
+            }
+        }
+        fun database(name: String) = androidx.room.Room.databaseBuilder(context, AppDatabase::class.java, File(work, name).path)
+            .addCallback(bootstrap).build()
+        try {
+            val sourceRoot = File(work, "source")
+            val sourceFiles = NoteContentFileStore(context, sourceRoot)
+            val sourceDb = database("source.db")
+            val archive = File(work, "library.zip")
+            try {
+                repeat(RESTORE_NOTES) { index ->
+                    val id = sourceDb.noteDao().insertNote(NoteEntity(title = "Restore $index", folderId = null))
+                    fileStore.noteDir(sourceNoteId).copyRecursively(sourceFiles.noteDir(id))
+                }
+                archive.outputStream().use { com.lavacrafter.notes.data.backup.NoteLibraryBackupService(context, sourceDb, sourceFiles).exportTo(it) }
+            } finally {
+                sourceDb.close()
+            }
+            val sourceFileCount = sourceRoot.walkTopDown().count { it.isFile }
+            repeat(3) { round ->
+                val targetRoot = File(work, "target-$round")
+                val targetFiles = NoteContentFileStore(context, targetRoot)
+                val targetDb = database("target-$round.db")
+                try {
+                    var restoreMs = 0.0
+                    val writeWaits = Collections.synchronizedList(mutableListOf<Double>())
+                    kotlinx.coroutines.coroutineScope {
+                        val restore = async(Dispatchers.IO) {
+                            val t0 = System.nanoTime()
+                            archive.inputStream().use { com.lavacrafter.notes.data.backup.NoteLibraryBackupService(context, targetDb, targetFiles).importFrom(it) }
+                            restoreMs = (System.nanoTime() - t0) / 1e6
+                        }
+                        // What a user renaming a folder meanwhile would wait for.
+                        launch(Dispatchers.IO) {
+                            var n = 0
+                            while (restore.isActive) {
+                                val t0 = System.nanoTime()
+                                targetDb.noteDao().insertFolder(FolderEntity(name = "w${n++}"))
+                                writeWaits += (System.nanoTime() - t0) / 1e6
+                                delay(10)
+                            }
+                        }
+                        restore.await()
+                    }
+                    emit(
+                        "op", "op" to "restore-library", "pages" to 40, "round" to round, "ms" to restoreMs,
+                        "notes" to RESTORE_NOTES, "files" to sourceFileCount, "archiveBytes" to archive.length(),
+                        "concurrentWriteMaxMs" to (writeWaits.maxOrNull() ?: 0.0), "concurrentWrites" to writeWaits.size,
+                    )
+                    val note = targetDb.noteDao().getAllNotesSnapshot().first { it.title.startsWith("Restore") }
+                    val library = com.lavacrafter.notes.library.LibraryRepository(
+                        targetDb.noteDao(), targetFiles, AppPreferences(context), targetDb,
+                        com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(targetDb),
+                    )
+                    val t0 = System.nanoTime()
+                    library.duplicateNote(note)
+                    emit("op", "op" to "library-copy-note", "pages" to 40, "round" to round, "ms" to (System.nanoTime() - t0) / 1e6)
+                } finally {
+                    targetDb.close()
+                }
+            }
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
     private companion object {
         const val TAG = "STORAGE_BASELINE"
         const val LOG_CHUNK = 3000
@@ -713,5 +794,6 @@ class StorageBaselineDeviceTest {
         const val CONTENTION_ROUNDS = 10
         const val COMPACTION_ROUNDS = 10
         const val STROKE_BATCH_ROUNDS = 20
+        const val RESTORE_NOTES = 20
     }
 }
