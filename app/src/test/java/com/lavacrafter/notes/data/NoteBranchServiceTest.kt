@@ -64,8 +64,8 @@ class NoteBranchServiceTest {
             imageBranchStore = imageStore,
             branchPageContentStore = pageStore,
             branchMathEmbedStore = mathStore,
-            pageMetadataStore = pageMetadataStore,
             documentLoader = loader,
+            branchPageStore = BranchPageStore(fileStore, strokeManager, ProtoBuf),
             markAssetGcPending = {},
         )
         pageMetadataStore.initializeNote(noteId, NotePageDefaults())
@@ -95,14 +95,15 @@ class NoteBranchServiceTest {
     }
 
     @Test
-    fun duplicateCopiesStateWithNewPageIdentityAndSourceMetadata() = runBlocking {
+    fun duplicateCopiesStateWithItsPageIdentityAndSourceMetadata() = runBlocking {
         val sourcePageId = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single().pageId
 
         val created = service.duplicate(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
         val copiedPageId = pageStore.loadPageContents(noteId, created.branchId).single().pageId
 
         assertEquals(DEFAULT_NOTE_BRANCH_ID, created.sourceBranchId)
-        assertNotEquals(sourcePageId, copiedPageId)
+        // The branch's files are copied as they are, page IDs included.
+        assertEquals(sourcePageId, copiedPageId)
         assertEquals(created.branchId, service.list(noteId).first { it.isActive }.branchId)
     }
 

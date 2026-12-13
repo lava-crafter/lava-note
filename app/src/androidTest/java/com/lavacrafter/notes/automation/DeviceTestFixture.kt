@@ -192,9 +192,9 @@ class DeviceTestFixture(
         StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
             .readMergedStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID).size
 
-    fun strokeData(noteId: Long): List<StrokeData> =
+    fun strokeData(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<StrokeData> =
         StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
-            .readMergedStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID).values.toList()
+            .readMergedStrokeData(noteId, branchId).values.toList()
 
     fun seedStroke(noteId: Long, points: List<Offset>, id: Int = 7_001): StrokeData = runBlocking {
         require(points.size >= 2)

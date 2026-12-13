@@ -59,7 +59,7 @@ class NoteBranchIsolationTest {
     }
 
     @Test
-    fun duplicateRemapsAllPageBoundStateAndBranchesDiverge() = runBlocking {
+    fun duplicateCopiesAllPageBoundStateAndBranchesDiverge() = runBlocking {
         val sourceFirstPage = repository.loadPageContents(noteId).single()
         repository.updatePageDefaults(noteId, NotePageDefaults(PageSizeData(420f, 640f), PageBackgroundData(PageBackgroundKind.GRID, params = mapOf("spacing" to "24"))))
         val sourceSecondPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
@@ -110,24 +110,18 @@ class NoteBranchIsolationTest {
         val duplicated = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
         val sourcePages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
         val copiedPages = pageStore.loadPageContents(noteId, duplicated.branchId)
-        val pageIdMap = sourcePages.zip(copiedPages).associate { (source, copy) ->
-            source.pageId to copy.pageId
-        }
 
         assertEquals(DEFAULT_NOTE_BRANCH_ID, duplicated.sourceBranchId)
-        assertEquals(sourcePages.size, copiedPages.size)
-        assertTrue(pageIdMap.all { (sourceId, copiedId) -> sourceId != copiedId })
+        // The branch's files are copied as they are: page, stroke, image and math IDs stay.
+        assertEquals(sourcePages.map { it.pageId }, copiedPages.map { it.pageId })
         assertEquals(sourcePages.map { it.pageSize }, copiedPages.map { it.pageSize })
         assertEquals(sourcePages.map { it.background }, copiedPages.map { it.background })
 
         val copiedStroke = strokeStore.readMergedStrokeData(noteId, duplicated.branchId).getValue(41)
-        assertEquals(pageIdMap.getValue(sourceSecondPage.pageId), copiedStroke.pageId)
+        assertEquals(sourceSecondPage.pageId, copiedStroke.pageId)
         assertEquals(1, copiedStroke.pageIndex)
-        assertEquals(pageIdMap.getValue(sourceSecondPage.pageId), imageStore.readImageObjects(noteId, duplicated.branchId).single().pageId)
-        assertEquals(
-            pageIdMap.getValue(sourceSecondPage.pageId),
-            mathEmbedStore.readWidgets(noteId, duplicated.branchId).single().notePageId,
-        )
+        assertEquals(sourceSecondPage.pageId, imageStore.readImageObjects(noteId, duplicated.branchId).single().pageId)
+        assertEquals(sourceSecondPage.pageId, mathEmbedStore.readWidgets(noteId, duplicated.branchId).single().notePageId)
         assertEquals(1, repository.loadMathWidgets(noteId).count { it.storageRole == MathWidgetStorageRole.WORKSPACE })
 
         repository.addStandardPage(noteId)

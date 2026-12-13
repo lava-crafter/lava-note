@@ -5,13 +5,11 @@ package com.lavacrafter.notes.data
 
 import android.content.Context
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 
 class NoteContentFileStore(
     private val context: Context,
     private val notesRootOverride: File? = null,
-    private val immutableAssetCopier: (File, File) -> AssetCopyMode = ::linkOrCopyImmutableAsset,
 ) {
     private val notesRoot: File
         get() = notesRootOverride ?: File(context.filesDir, "notes")
@@ -188,12 +186,13 @@ class NoteContentFileStore(
     }
 
     /**
-     * Fills [targetNoteId]'s directory from a capture. PDF and image assets that are still in place
-     * go through [immutableAssetCopier] (a hard link where the platform allows one; they never
-     * change, so the file in place has the captured bytes); everything else is written from the
-     * capture, so the new note owns its snapshots and logs.
+     * Fills [targetNoteId]'s directory from a capture: every file is written from the capture (an
+     * asset from the descriptor held since then, so one collected meanwhile is still copied) and
+     * fsynced, then every directory written to, deepest first, up to the notes root, so the copy is
+     * durable before the caller records it. An asset never overwrites a file already there.
      */
     internal fun copyFrozenNoteFiles(frozen: FrozenNoteFiles, targetNoteId: Long) {
+        val started = android.os.SystemClock.elapsedRealtime()
         val targetDir = noteDir(targetNoteId)
         fun isAsset(entry: FrozenNoteFiles.Entry): Boolean =
             entry.path.substringBefore('/') in IMMUTABLE_ASSET_DIRECTORY_NAMES
@@ -202,47 +201,30 @@ class NoteContentFileStore(
             if (target.exists()) throw IOException("Refusing to overwrite immutable asset: ${target.absolutePath}")
         }
         targetDir.mkdirs()
-        val modes = mutableListOf<Pair<String, AssetCopyMode>>()
+        val directories = linkedSetOf(targetDir.absoluteFile, notesRoot.absoluteFile)
+        fun addParents(file: File) {
+            var parent = file.absoluteFile.parentFile
+            while (parent != null && parent.path.startsWith(targetDir.absolutePath) && directories.add(parent)) parent = parent.parentFile
+        }
         var files = 0
         frozen.entries.forEach { entry ->
             val target = File(targetDir, entry.path)
             if (entry is FrozenNoteFiles.Entry.EmptyDirectory) {
                 target.mkdirs()
+                directories += target.absoluteFile
+                addParents(target)
                 return@forEach
             }
             files += 1
-            target.parentFile?.mkdirs()
-            if (entry is FrozenNoteFiles.Entry.Held && isAsset(entry) && entry.original.isFile) {
-                val mode = try {
-                    immutableAssetCopier(entry.original, target)
-                } catch (error: IOException) {
-                    // Collected since the capture: the held descriptor still has the bytes. Any
-                    // other failure (no space, say) is the copy's failure.
-                    if (entry.original.isFile) throw error
-                    target.delete()
-                    null
-                }
-                if (mode != null) {
-                    modes += entry.path to mode
-                    return@forEach
-                }
-            }
-            frozen.open(entry).use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
+            frozen.open(entry).use { input -> writeNewFileDurably(target, input, overwrite = !isAsset(entry)) }
+            addParents(target)
         }
-        val fallbacks = modes.filter { it.second == AssetCopyMode.COPY }
-        val linked = modes.size - fallbacks.size
-        AssetDiagnostics.linkSummary(
-            operation = "noteCopy",
-            noteId = targetNoteId,
-            linked = linked,
-            copied = files - linked,
-            fallbacks = fallbacks.size,
-            firstFallback = fallbacks.firstOrNull()?.first,
-        )
+        syncDirectoriesDeepestFirst(directories)
+        AssetDiagnostics.noteCopy(targetNoteId, files, android.os.SystemClock.elapsedRealtime() - started)
     }
 
     internal companion object {
-        /** Directories whose files are written once and never changed: safe to hard-link. */
+        /** Directories whose files are written once and never changed. */
         val IMMUTABLE_ASSET_DIRECTORY_NAMES = setOf("pdf", "images")
     }
 }

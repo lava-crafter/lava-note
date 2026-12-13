@@ -60,6 +60,9 @@ internal enum class StorageWriteKind {
     /** A staged asset renamed to its final name under the note lock, then its directory fsynced. */
     ASSET_PUBLISH,
 
+    /** A file copied whole into a new note or branch, then fsynced; its directory is fsynced after. */
+    COPY,
+
     /**
      * A directory fsynced so that the snapshots renamed into it survive a power cut.
      * [StorageWriteEvent.file] is the directory. A directory fsync that is part of another write
