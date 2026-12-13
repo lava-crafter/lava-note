@@ -89,4 +89,6 @@ data class NoteLibraryBackupImportResult(
     val noteCount: Int,
     val taskCount: Int = 0,
     val trashedFolderCount: Int = 0,
+    /** Notes the archive has no files for: their note had no directory when it was exported. Restored empty. */
+    val notesWithoutFiles: Int = 0,
 )

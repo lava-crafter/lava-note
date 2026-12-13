@@ -333,8 +333,9 @@ class TasksNoteLibraryBackupServiceTest {
         fun files() = targetRoot.walkTopDown().filter { it.isFile }
             .associate { it.relativeTo(targetRoot).path to it.readBytes().toList() }
         fun directories() = targetRoot.walkTopDown().filter { it.isDirectory }.map { it.relativeTo(targetRoot).path }.toSet()
-        fun extractionCaches() = context.cacheDir.listFiles().orEmpty()
-            .filter { it.name.startsWith("note-library-import-") }.map { it.name }.toSet()
+        // Where the import stages the archive's files before any note owns them.
+        fun extractionCaches() = NoteContentFileStore(context, targetRoot).noteStagingRoot().listFiles().orEmpty()
+            .map { it.name }.toSet()
         val filesBefore = files()
         val directoriesBefore = directories()
         val cacheBefore = extractionCaches()
