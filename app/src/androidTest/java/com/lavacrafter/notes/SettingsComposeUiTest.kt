@@ -403,10 +403,12 @@ class SettingsComposeUiTest {
 
     private fun waitForContentDescription(description: String) {
         composeRule.waitUntil(5_000L) {
-            runCatching {
-                composeRule.onNodeWithContentDescription(description).assertIsDisplayed()
-            }.isSuccess
+            composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
         }
+        // The settings body scrolls, and on a short window an option can sit below the fold.
+        composeRule.onNodeWithContentDescription(description)
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     private fun scrollCompactSettingsToDisplay() {
