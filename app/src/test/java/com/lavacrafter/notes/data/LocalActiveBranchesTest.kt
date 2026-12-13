@@ -151,7 +151,7 @@ class LocalActiveBranchesTest {
     fun aCopyOrARestoreUsesTheRegistry() = runBlocking {
         val other = create("Other")
         registry.setActiveBranch(noteId, main)
-        fileStore.copyNoteFiles(noteId, 702L)
+        fileStore.copyNoteFilesTo(noteId, fileStore.noteDir(702L))
         uuids[702L] = "uuid-b"
         assertEquals(main, store.activeBranchId(702L))
         assertActive(other)

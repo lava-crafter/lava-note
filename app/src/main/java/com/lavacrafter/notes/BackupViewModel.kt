@@ -44,7 +44,8 @@ class BackupViewModel(
         }
         runBackupOperation("Import") {
             val result = backupService.importFrom(uri)
-            "Imported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)."
+            "Imported ${result.noteCount} notes, ${result.folderCount} folders (${result.trashedFolderCount} in trash), and ${result.taskCount} tasks (including trash)." +
+                if (result.notesWithoutFiles == 0) "" else " ${result.notesWithoutFiles} notes have no content in this backup and were restored empty."
         }
     }
 

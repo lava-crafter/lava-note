@@ -429,7 +429,7 @@ class ImportPipelineTest {
                         repository.readFrozenNoteFiles(lab.noteId) { frozen -> frozen.entries.map { it.path } }
                     }
                     assertTrue("$paths", requireNotNull(paths).none { "import-" in it })
-                    withContext(Dispatchers.IO) { repository.copyNoteFiles(lab.noteId, copyId) }
+                    withContext(Dispatchers.IO) { repository.copyNoteFilesTo(lab.noteId, lab.fileStore.noteDir(copyId)) }
                     assertTrue(File(lab.fileStore.noteDir(copyId), "pdf").listFiles().orEmpty().none { "import-" in it.name })
                 } finally {
                     gate.release.countDown()

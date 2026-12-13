@@ -18,8 +18,8 @@ internal object AssetDiagnostics {
     private const val TAG = "NoteAssets"
 
     /** One line per note copy, debug builds only. */
-    fun noteCopy(noteId: Long, files: Int, millis: Long) {
-        if (BuildConfig.DEBUG) Log.d(TAG, "noteCopy noteId=$noteId files=$files millis=$millis")
+    fun noteCopy(target: String, files: Int, millis: Long) {
+        if (BuildConfig.DEBUG) Log.d(TAG, "noteCopy target=$target files=$files millis=$millis")
     }
 
     fun gcDeleted(file: File, reason: String) {

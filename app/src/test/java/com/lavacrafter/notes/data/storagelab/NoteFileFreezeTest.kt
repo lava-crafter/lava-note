@@ -210,7 +210,7 @@ class NoteFileFreezeTest {
         val targetNoteId = noteId xor 1L
         cleanup += lab.fileStore.noteDir(targetNoteId)
         val write = StalledWrite(repository, firstPage())
-        val (copier, copied) = startBlocked { repository.copyNoteFiles(noteId, targetNoteId) }
+        val (copier, copied) = startBlocked { repository.copyNoteFilesTo(noteId, lab.fileStore.noteDir(targetNoteId)) }
         assertNull("the copy ran while a write held the source's lock", copied.get())
 
         write.finish()
@@ -320,7 +320,7 @@ class NoteFileFreezeTest {
         val fileStore = NoteContentFileStore(context, File(root, "notes"))
         File(fileStore.ensurePdfAssetsDir(1L), "doc.pdf").writeText("pdf")
         File(fileStore.ensureImageAssetsDir(1L), "a.webp").writeText("image")
-        fileStore.copyNoteFiles(1L, 2L)
+        fileStore.copyNoteFilesTo(1L, fileStore.noteDir(2L))
 
         assertEquals("pdf", File(fileStore.pdfAssetsDir(2L), "doc.pdf").readText())
         assertEquals("image", File(fileStore.imageAssetsDir(2L), "a.webp").readText())
@@ -371,7 +371,7 @@ class NoteFileFreezeTest {
         repository.appendMutations(noteId, listOf(add(1, firstPage())))
         val targetNoteId = noteId xor 1L
         cleanup += lab.fileStore.noteDir(targetNoteId)
-        repository.copyNoteFiles(noteId, targetNoteId)
+        repository.copyNoteFilesTo(noteId, lab.fileStore.noteDir(targetNoteId))
 
         val sourceFiles = lab.noteDir.walkTopDown().filter { it.isFile }.toList()
         assertTrue(sourceFiles.isNotEmpty())

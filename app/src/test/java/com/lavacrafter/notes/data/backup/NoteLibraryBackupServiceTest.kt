@@ -119,7 +119,7 @@ class NoteLibraryBackupServiceTest {
         val restored = store.read(targetFiles.mathSnapshotFile(restoredId))!!
         assertEquals(saved, restored)
         assertEquals(curve, (restored.widgets.single().toMathWidget().geoObjects.single() as GeoObject.Curve).copy(metadata = null))
-        targetFiles.copyNoteFiles(restoredId, restoredId + 1)
+        targetFiles.copyNoteFilesTo(restoredId, targetFiles.noteDir(restoredId + 1))
         assertEquals(saved.widgets, store.read(targetFiles.mathSnapshotFile(restoredId + 1))!!.widgets)
     }
 

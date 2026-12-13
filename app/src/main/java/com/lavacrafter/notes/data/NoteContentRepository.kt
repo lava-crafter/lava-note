@@ -1760,20 +1760,17 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * The source is captured while its lock is held, so the copy never has half of a write;
-     * the copy itself runs after the lock is released, under the target's lock.
+     * The source is captured while its lock is held, so the copy never has half of a write; the
+     * copy itself runs after the lock is released. [targetDir] belongs to no note yet, so it needs
+     * no lock.
      */
-    override suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) = withContext(Dispatchers.IO) {
-        fileStore.requireDistinctNotes(sourceNoteId, targetNoteId)
+    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File) = withContext(Dispatchers.IO) {
+        fileStore.requireDistinctDirectories(sourceNoteId, targetDir)
         unsavedStrokes.retry(sourceNoteId)
         val frozen = mutexFor(sourceNoteId).readLocked {
             noteFileFreezer.freeze(sourceNoteId, NoteFileFreezer.Scope.COPY)
         }
-        frozen?.use {
-            mutexFor(targetNoteId).withLock { fileStore.copyFrozenNoteFiles(it, targetNoteId) }
-        }
-        strokeIdsReservedForBranches.remove(targetNoteId)
-        mathPlacementSettled.remove(targetNoteId)
+        frozen?.use { fileStore.copyFrozenNoteFiles(it, targetDir) }
         Unit
     }
 

@@ -56,9 +56,10 @@ import org.junit.Test
  *
  * [prepare]: import a PDF and an image, the image twice (data layer: the system pickers cannot be driven), open
  * the note in the canvas, write with the stylus, insert / duplicate / delete / move pages from the
- * page sidebar, then export a library backup and import it as a second note, and duplicate the
- * edited note's branch. It records what each note should contain. [assertAfterRestart], in a new
- * process: both notes' pages, ink and images, and the duplicated branch's, match the record in the
+ * page sidebar, then export a library backup and import it as a second note, duplicate the
+ * edited note's branch, and copy the edited note. It records what each note should contain.
+ * [assertAfterRestart], in a new process: the notes' pages, ink and images, and the duplicated
+ * branch's, match the record in the
  * page store (real Ink) and the legacy files, and the edited note opens in the canvas without the
  * unreadable-page placeholder.
  */
@@ -182,9 +183,19 @@ class StorageSmokeRestartTest {
             }
         }
         assertEquals("the copied branch has the branch's content", expected.toString(), content(noteId, copiedBranch).toString())
+        // A note copy goes through a staging directory and is put in place with its row.
+        val library = com.lavacrafter.notes.library.LibraryRepository(
+            fixture.database.noteDao(), NoteContentFileStore(fixture.context), com.lavacrafter.notes.data.AppPreferences(fixture.context),
+            fixture.database, com.lavacrafter.notes.data.tasks.TaskTargetLifecycle(fixture.database), noteFiles = appRepository,
+        )
+        runBlocking { library.duplicateNote(requireNotNull(fixture.database.noteDao().getNoteById(noteId))) }
+        val copiedNoteId = runBlocking { fixture.database.noteDao().getAllNotesSnapshot() }
+            .single { it.title == "Storage smoke (Copy)" }.id
+        assertEquals("the copied note has the note's content", expected.toString(), content(copiedNoteId).toString())
+        assertNoUnfinishedPlacements()
         record.parentFile!!.mkdirs()
         record.writeText(JSONObject()
-            .put("noteId", noteId).put("restoredId", restoredId)
+            .put("noteId", noteId).put("restoredId", restoredId).put("copiedNoteId", copiedNoteId)
             .put("original", expected).put("restored", restoredContent)
             .put("localBranch", localBranch).put("copiedBranch", copiedBranch)
             .put("pid", android.os.Process.myPid()).toString())
@@ -210,6 +221,11 @@ class StorageSmokeRestartTest {
         saved.optString("copiedBranch").takeIf { it.isNotEmpty() }?.let { copied ->
             assertEquals("the copied branch", saved.getJSONObject("original").toString(), content(saved.getLong("noteId"), copied).toString())
         }
+        // Absent when an older build prepared the notes.
+        saved.optLong("copiedNoteId").takeIf { it != 0L }?.let { copied ->
+            assertEquals("the copied note", saved.getJSONObject("original").toString(), content(copied).toString())
+            assertNoUnfinishedPlacements()
+        }
         saved.optString("localBranch").takeIf { it.isNotEmpty() }?.let { expected ->
             val app = fixture.context.applicationContext as com.lavacrafter.notes.LavaNoteApplication
             val branches = runBlocking { app.appContainer.noteContentRepository.loadNoteBranches(saved.getLong("restoredId")) }
@@ -223,6 +239,14 @@ class StorageSmokeRestartTest {
             composeRule.onAllNodesWithText(text(R.string.canvas_page_unreadable)).fetchSemanticsNodes().isEmpty(),
         )
         println("STORAGE_SMOKE_ASSERTED pid=${android.os.Process.myPid()}")
+    }
+
+    /** Every restore and copy finished: no staging directory is left and no note directory keeps the marker. */
+    private fun assertNoUnfinishedPlacements() {
+        val files = NoteContentFileStore(fixture.context)
+        assertEquals("staging directories", emptyList<String>(), files.noteStagingRoot().list().orEmpty().toList())
+        val marked = files.noteDirectoryIds().filter { File(files.noteDir(it), com.lavacrafter.notes.data.NoteDirStaging.MARKER_NAME).exists() }
+        assertEquals("note directories with the marker", emptyList<Long>(), marked)
     }
 
     /**

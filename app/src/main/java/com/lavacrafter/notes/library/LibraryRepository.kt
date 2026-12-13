@@ -3,12 +3,15 @@
 
 package com.lavacrafter.notes.library
 
+import android.util.Log
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.AppDatabase
 import androidx.room.withTransaction
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
+import com.lavacrafter.notes.data.NoteDirAdoption
+import com.lavacrafter.notes.data.NoteDirStaging
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NotePageDefaults
@@ -18,8 +21,10 @@ import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
+import com.lavacrafter.notes.data.StagedNoteDir
 import com.lavacrafter.notes.data.newLibraryUuid
 import com.lavacrafter.notes.data.publishPreview
+import com.lavacrafter.notes.data.withNoteDirAdoption
 import com.lavacrafter.notes.data.tasks.folderIdentity
 import com.lavacrafter.notes.data.tasks.noteIdentity
 import kotlinx.coroutines.CancellationException
@@ -142,6 +147,11 @@ class LibraryRepository(
         }
     }
 
+    /**
+     * Copies the folder with its subfolders and active notes. Every note is copied to a staging
+     * directory first; then one transaction inserts all folders and notes and puts the copies in
+     * place, so a crash leaves either the whole copy or nothing of it.
+     */
     suspend fun duplicateFolder(folderId: Long): Long? {
         val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
         val sourceFolders = hierarchy.subtree(folderId)
@@ -150,21 +160,20 @@ class LibraryRepository(
         val sourceRoot = sourceFolders.first()
         val sourceFolderIds = sourceFolders.map(FolderEntity::id)
         val sourceNotes = noteDao.getActiveNotesInFolders(sourceFolderIds)
-        val targetFolderIdsBySource = linkedMapOf<Long, Long>()
-        val createdFolderIds = mutableListOf<Long>()
-        val createdNoteIds = mutableListOf<Long>()
-
+        val staged = mutableListOf<Pair<NoteEntity, StagedNoteDir>>()
         try {
-            sourceFolders.forEach { sourceFolder ->
-                val targetParentId = if (sourceFolder.id == sourceRoot.id) {
-                    sourceRoot.parentId
-                } else {
-                    targetFolderIdsBySource[sourceFolder.parentId]
-                        ?: error("Missing duplicated parent for folder ${sourceFolder.id}")
-                }
-                val targetFolderId = database.withTransaction {
+            sourceNotes.forEach { staged += it to stageNoteCopy(it.id) }
+            return database.withNoteDirAdoption(contentFileStore) { adoption ->
+                val targetFolderIdsBySource = linkedMapOf<Long, Long>()
+                sourceFolders.forEach { sourceFolder ->
+                    val targetParentId = if (sourceFolder.id == sourceRoot.id) {
+                        sourceRoot.parentId
+                    } else {
+                        targetFolderIdsBySource[sourceFolder.parentId]
+                            ?: error("Missing duplicated parent for folder ${sourceFolder.id}")
+                    }
                     requireActiveDestination(targetParentId)
-                    noteDao.insertFolder(
+                    targetFolderIdsBySource[sourceFolder.id] = noteDao.insertFolder(
                         sourceFolder.copy(
                             id = 0,
                             name = if (sourceFolder.id == sourceRoot.id) {
@@ -179,36 +188,15 @@ class LibraryRepository(
                         )
                     )
                 }
-                targetFolderIdsBySource[sourceFolder.id] = targetFolderId
-                createdFolderIds += targetFolderId
+                staged.forEach { (sourceNote, stagedNote) ->
+                    val targetFolderId = sourceNote.folderId?.let(targetFolderIdsBySource::get)
+                        ?: error("Missing duplicated folder for note ${sourceNote.id}")
+                    insertNoteCopy(sourceNote, stagedNote, targetFolderId, sourceNote.title, adoption)
+                }
+                targetFolderIdsBySource[sourceRoot.id]
             }
-
-            sourceNotes.forEach { sourceNote ->
-                val targetFolderId = sourceNote.folderId?.let(targetFolderIdsBySource::get)
-                    ?: error("Missing duplicated folder for note ${sourceNote.id}")
-                copyNote(
-                    note = sourceNote,
-                    targetFolderId = targetFolderId,
-                    title = sourceNote.title,
-                    onTargetCreated = createdNoteIds::add,
-                )
-            }
-
-            return targetFolderIdsBySource[sourceRoot.id]
-        } catch (cancellation: CancellationException) {
-            attachRollbackFailure(
-                originalFailure = cancellation,
-                createdNoteIds = createdNoteIds,
-                createdFolderIds = createdFolderIds,
-            )
-            throw cancellation
-        } catch (failure: Exception) {
-            attachRollbackFailure(
-                originalFailure = failure,
-                createdNoteIds = createdNoteIds,
-                createdFolderIds = createdFolderIds,
-            )
-            throw failure
+        } finally {
+            closeStaged(staged.map { it.second })
         }
     }
 
@@ -298,7 +286,7 @@ class LibraryRepository(
                     canvasHeight = height,
                     canvasPageHeight = height,
                 )
-            )
+            ).also { NoteDirAdoption(contentFileStore).claim(it) }
         }
         val defaults = NotePageDefaults(
             defaultPageSize = PageSizeData(
@@ -393,6 +381,7 @@ class LibraryRepository(
         noteDao.getTrashNotesDeletedBefore(cutoff).forEach { attempt { purgeNote(it.id, cutoff, unfinishedCleanup) } }
         if (unfinishedCleanup.isNotEmpty()) attempt { cleanupCommittedNotes(unfinishedCleanup.toList()); 0 }
         attempt { sweepOrphanedNoteFiles(cutoff); 0 }
+        attempt { sweepMovedAsideNoteDirs(cutoff); 0 }
         failure?.let { throw it }
         return purged
     }
@@ -418,6 +407,22 @@ class LibraryRepository(
         }
         val orphans = stale.filter { noteDao.getNoteById(it) == null }
         if (orphans.isNotEmpty()) cleanupCommittedNotes(orphans)
+    }
+
+    /**
+     * Removes the directories moved aside when a new note found files at its directory
+     * ([NoteDirAdoption.claim]), once they are older than [cutoff]. Their names end in the time they were moved.
+     */
+    private suspend fun sweepMovedAsideNoteDirs(cutoff: Long) = withContext(ioDispatcher) {
+        contentFileStore.noteOrphansRoot().listFiles().orEmpty().forEach { dir ->
+            val movedAt = dir.name.split('-').getOrNull(1)?.toLongOrNull() ?: return@forEach
+            if (movedAt <= cutoff && !dir.deleteRecursively()) throw java.io.IOException("Unable to remove ${dir.path}")
+        }
+    }
+
+    /** Removes what copies and restores of a process that died left unfinished; see [NoteDirStaging]. */
+    suspend fun removeUnfinishedNoteDirs(): Int = withContext(ioDispatcher) {
+        NoteDirStaging.removeLeftovers(contentFileStore) { noteDao.getNoteById(it) != null }
     }
 
     /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
@@ -513,12 +518,53 @@ class LibraryRepository(
         noteDao.noteIdentity(noteId)?.let { targetLifecycle.invalidate(it) }
     }
 
+    /**
+     * Copies the note to a staging directory, then inserts the copy and puts its files in place in
+     * one transaction: a crash leaves either a complete copy or none.
+     */
     private suspend fun copyNote(
         note: NoteEntity,
         targetFolderId: Long?,
         title: String,
-        onTargetCreated: (Long) -> Unit = {},
     ): Long {
+        val staged = stageNoteCopy(note.id)
+        try {
+            return database.withNoteDirAdoption(contentFileStore) { adoption ->
+                requireActiveDestination(targetFolderId)
+                insertNoteCopy(note, staged, targetFolderId, title, adoption)
+            }
+        } finally {
+            closeStaged(listOf(staged))
+        }
+    }
+
+    /** The source's files, captured under its lock, in a sealed staging directory. */
+    private suspend fun stageNoteCopy(sourceNoteId: Long): StagedNoteDir = withContext(ioDispatcher) {
+        val staged = NoteDirStaging.newDir(contentFileStore)
+        try {
+            noteFiles.copyNoteFilesTo(sourceNoteId, staged.dir)
+            staged.seal(directoriesSynced = true)
+            staged
+        } catch (failure: Throwable) {
+            runCatching { staged.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
+    private suspend fun closeStaged(staged: List<StagedNoteDir>) = withContext(NonCancellable + ioDispatcher) {
+        staged.forEach { dir -> runCatching { dir.close() }.onFailure { Log.w("LavaNote", "Unable to remove ${dir.dir}", it) } }
+    }
+
+    /** Inside a transaction: inserts a copy of [note] and puts [staged] in place as its files. */
+    private suspend fun insertNoteCopy(
+        note: NoteEntity,
+        staged: StagedNoteDir,
+        targetFolderId: Long?,
+        title: String,
+        adoption: NoteDirAdoption,
+    ): Long {
+        val source = noteDao.getNoteById(note.id)
+        require(source != null && source.deletedAt == null) { "Source note is unavailable" }
         val draftNote = note.copy(
             id = 0,
             // A copy is a different note: sharing the identity would also fail the unique index.
@@ -533,75 +579,12 @@ class LibraryRepository(
             canvasHeight = note.canvasHeight,
             canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight,
         )
-        val newId = database.withTransaction {
-            requireActiveDestination(targetFolderId)
-            require(noteDao.getNoteById(note.id)?.deletedAt == null && noteDao.getNoteById(note.id) != null) { "Source note is unavailable" }
-            noteDao.insertNote(draftNote)
+        val newId = noteDao.insertNote(draftNote)
+        adoption.adopt(staged, newId)
+        contentFileStore.previewFile(newId).takeIf { it.exists() }?.let { preview ->
+            noteDao.updateNote(draftNote.copy(id = newId, previewPath = preview.absolutePath))
         }
-        try {
-            onTargetCreated(newId)
-            val previewPath = withContext(ioDispatcher) {
-                noteFiles.copyNoteFiles(note.id, newId)
-                contentFileStore.previewFile(newId).takeIf { it.exists() }?.absolutePath
-            }
-            database.withTransaction {
-                val insertedNote = requireNotNull(noteDao.getNoteById(newId)) {
-                    "Inserted note $newId disappeared before its copy completed."
-                }
-                noteDao.updateNote(insertedNote.copy(previewPath = previewPath))
-            }
-            return newId
-        } catch (cancellation: CancellationException) {
-            attachRollbackFailure(cancellation, listOf(newId), emptyList())
-            throw cancellation
-        } catch (failure: Exception) {
-            attachRollbackFailure(failure, listOf(newId), emptyList())
-            throw failure
-        }
-    }
-
-    private suspend fun attachRollbackFailure(
-        originalFailure: Throwable,
-        createdNoteIds: List<Long>,
-        createdFolderIds: List<Long>,
-    ) {
-        runCatching {
-            rollbackCopiedLibraryItems(createdNoteIds, createdFolderIds)
-        }.exceptionOrNull()?.let(originalFailure::addSuppressed)
-    }
-
-    private suspend fun rollbackCopiedLibraryItems(
-        createdNoteIds: List<Long>,
-        createdFolderIds: List<Long>,
-    ) = withContext(NonCancellable) {
-        var cleanupFailure: Throwable? = null
-
-        fun recordFailure(failure: Throwable) {
-            cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
-        }
-
-        suspend fun attempt(block: suspend () -> Unit) {
-            try {
-                block()
-            } catch (failure: Exception) {
-                recordFailure(failure)
-            }
-        }
-
-        attempt {
-            database.withTransaction {
-                createdNoteIds.forEach {
-                    invalidateNote(it)
-                    database.workspaceDao().deleteNoteLastSession(it)
-                }
-                createdFolderIds.forEach { id -> noteDao.folderIdentity(id)?.let { targetLifecycle.invalidate(it) } }
-                if (createdNoteIds.isNotEmpty()) noteDao.deleteNotesByIds(createdNoteIds)
-                if (createdFolderIds.isNotEmpty()) noteDao.deleteFoldersByIds(createdFolderIds.asReversed())
-            }
-        }
-        attempt { cleanupCommittedNotes(createdNoteIds.asReversed()) }
-
-        cleanupFailure?.let { throw it }
+        return newId
     }
 
     private fun String.folderCopyName(): String {

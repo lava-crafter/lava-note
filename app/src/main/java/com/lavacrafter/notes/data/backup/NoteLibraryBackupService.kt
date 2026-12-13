@@ -5,6 +5,7 @@ package com.lavacrafter.notes.data.backup
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.room.withTransaction
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
@@ -12,15 +13,19 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.FrozenNoteFiles
 import com.lavacrafter.notes.data.NoteFileSnapshots
+import com.lavacrafter.notes.data.NoteDirStaging
 import com.lavacrafter.notes.data.NoteLastSessionEntity
+import com.lavacrafter.notes.data.StagedNoteDir
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.data.newLibraryUuid
+import com.lavacrafter.notes.data.withNoteDirAdoption
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
 import com.lavacrafter.notes.tasks.domain.TaskDefaults
 import com.lavacrafter.notes.workspace.WorkspaceBackupRemapper
 import com.lavacrafter.notes.workspace.WorkspaceSnapshotCodec
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,7 +34,6 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
@@ -151,22 +155,30 @@ class NoteLibraryBackupService(
         )
     }
 
+    /**
+     * Restores a library. Every note's files are written to a staging directory and fsynced first,
+     * and the archive must be complete ([ZipEndCheckingInputStream]); only then one transaction
+     * inserts the rows and renames each staging directory into place ([withNoteDirAdoption]). A
+     * crash leaves either nothing of the import or all of it.
+     */
     suspend fun importFrom(inputStream: InputStream): NoteLibraryBackupImportResult {
-        val extractionRoot = File(context.cacheDir, "note-library-import-${UUID.randomUUID()}")
-        val createdNoteIds = mutableListOf<Long>()
-        extractionRoot.mkdirs()
-
+        removeUnfinishedNoteDirs()
+        // Keyed by the note's directory name in the archive, its archive ID.
+        val staged = linkedMapOf<String, StagedNoteDir>()
         try {
-            val manifest = extractArchive(inputStream = inputStream, extractionRoot = extractionRoot)
+            val manifest = extractArchive(inputStream = inputStream, staged = staged)
             validateLibrary(manifest)
             require(manifest.version < 3 || manifest.taskLibrary != null) { "Version 3 backup is missing task metadata" }
             require(manifest.version >= 3 || manifest.taskLibrary == null) { "Legacy backup contains unsupported task metadata" }
             val sourceTasks = manifest.taskLibrary?.toSnapshot()
-            val extractedNotesRoot = File(extractionRoot, NOTE_LIBRARY_BACKUP_NOTES_ROOT)
+            staged.values.forEach(StagedNoteDir::seal)
+            // Every exporter writes no entry for a note that had no directory, so this is not damage: the
+            // archive was checked to be complete. Reported, so a missing note is noticed.
+            val notesWithoutFiles = manifest.notes.count { it.id.toString() !in staged }
             var importedFolderCount = 0
             var importedNoteCount = 0
 
-            database.withTransaction {
+            database.withNoteDirAdoption(fileStore) { adoption ->
                 val localTasks = taskStore.snapshot()
                 val restoreInitialConfiguration = localTasks == TaskDefaults.snapshot() &&
                     noteDao.getAllNotesSnapshot().isEmpty() && noteDao.getAllFoldersSnapshot().isEmpty() &&
@@ -246,19 +258,13 @@ class NoteLibraryBackupService(
                         deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
                     )
                     val newNoteId = noteDao.insertNote(insertedNote)
-                    createdNoteIds += newNoteId
                     noteIdMap[archivedNote.id] = newNoteId
                     val identity = ObjectIdentity(ObjectKinds.NOTE, insertedNote.uuid)
                     targetIdentities[ObjectIdentity(ObjectKinds.LEGACY_NOTE, archivedNote.id.toString())] = identity
                     archivedNote.uuid?.let { targetIdentities[ObjectIdentity(ObjectKinds.NOTE, it)] = identity }
 
-                    val archivedNoteDir = File(extractedNotesRoot, archivedNote.id.toString())
-                    if (archivedNoteDir.exists()) {
-                        copyDirectoryContents(
-                            sourceDir = archivedNoteDir,
-                            targetDir = fileStore.ensureNoteDir(newNoteId),
-                        )
-                    }
+                    val stagedNote = staged[archivedNote.id.toString()]
+                    if (stagedNote != null) adoption.adopt(stagedNote, newNoteId) else adoption.claim(newNoteId)
 
                     val previewPath = archivedNote.previewFileName
                         ?.takeIf { it == NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME }
@@ -309,14 +315,22 @@ class NoteLibraryBackupService(
                 noteCount = importedNoteCount,
                 taskCount = sourceTasks?.tasks?.size ?: 0,
                 trashedFolderCount = manifest.folders.count { it.deletedAt != null },
+                notesWithoutFiles = notesWithoutFiles,
             )
-        } catch (throwable: Throwable) {
-            createdNoteIds.forEach { id ->
-                runCatching { fileStore.deleteNoteFiles(id) }.exceptionOrNull()?.let(throwable::addSuppressed)
-            }
-            throw throwable
         } finally {
-            extractionRoot.deleteRecursively()
+            // Adopted ones are no longer staged; this deletes the rest, including notes the manifest does not list.
+            staged.values.forEach { dir -> runCatching { dir.close() }.onFailure { Log.w(TAG, "Unable to remove ${dir.dir}", it) } }
+        }
+    }
+
+    /** Best effort: an import should not fail because files of an earlier one could not be removed. */
+    private suspend fun removeUnfinishedNoteDirs() {
+        try {
+            NoteDirStaging.removeLeftovers(fileStore) { noteDao.getNoteById(it) != null }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            Log.w(TAG, "Unable to remove unfinished note directories", failure)
         }
     }
 
@@ -364,12 +378,19 @@ class NoteLibraryBackupService(
         }
     }
 
-    private fun extractArchive(inputStream: InputStream, extractionRoot: File): NoteLibraryBackupManifest {
+    /**
+     * Writes each note's entries to a staging directory in [staged] and returns the manifest; the
+     * files are fsynced when each directory is sealed. Throws unless the archive is complete.
+     */
+    private fun extractArchive(inputStream: InputStream, staged: MutableMap<String, StagedNoteDir>): NoteLibraryBackupManifest {
         var manifestBytes: ByteArray? = null
+        val checked = ZipEndCheckingInputStream(inputStream)
+        var entries = 0
 
-        ZipInputStream(BufferedInputStream(inputStream)).use { zipInputStream ->
+        ZipInputStream(BufferedInputStream(checked)).use { zipInputStream ->
             while (true) {
                 val entry = zipInputStream.nextEntry ?: break
+                entries += 1
                 val entryName = entry.name
                 when {
                     entryName == NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY -> {
@@ -377,19 +398,28 @@ class NoteLibraryBackupService(
                         manifestBytes = zipInputStream.readBytes()
                     }
                     entryName.startsWith("$NOTE_LIBRARY_BACKUP_NOTES_ROOT/") -> {
-                        val target = resolveZipTarget(root = extractionRoot, relativeEntryPath = entryName)
-                        if (entry.isDirectory) {
-                            target.mkdirs()
-                        } else {
-                            target.parentFile?.mkdirs()
-                            FileOutputStream(target).use { fileOutputStream ->
-                                zipInputStream.copyTo(fileOutputStream)
+                        val inNotes = entryName.removePrefix("$NOTE_LIBRARY_BACKUP_NOTES_ROOT/")
+                        // The note's own segment too: `notes/../x` must fail, not become a note named "..".
+                        require(!inNotes.startsWith("/") && inNotes.split('/').none { it == "." || it == ".." }) {
+                            "Invalid archive entry: $entryName"
+                        }
+                        val noteKey = inNotes.substringBefore('/')
+                        if (noteKey.isNotEmpty()) {
+                            val noteDir = staged.getOrPut(noteKey) { NoteDirStaging.newDir(fileStore) }
+                            val relative = inNotes.substringAfter('/', missingDelimiterValue = "")
+                            val target = resolveZipTarget(root = noteDir.dir, relativeEntryPath = relative)
+                            if (entry.isDirectory) {
+                                target.mkdirs()
+                            } else if (relative.isNotEmpty()) {
+                                // fsynced when the note is sealed, together with its other files.
+                                noteDir.writeFile(relative, zipInputStream, overwrite = true)
                             }
                         }
                     }
                 }
                 zipInputStream.closeEntry()
             }
+            checked.requireCompleteArchive(entries)
         }
 
         val manifest = requireNotNull(manifestBytes) { "Backup archive is missing a manifest." }
@@ -422,18 +452,6 @@ class NoteLibraryBackupService(
         }
     }
 
-    private fun copyDirectoryContents(sourceDir: File, targetDir: File) {
-        targetDir.mkdirs()
-        sourceDir.listFiles().orEmpty().forEach { child ->
-            val target = File(targetDir, child.name)
-            if (child.isDirectory) {
-                copyDirectoryContents(child, target)
-            } else {
-                child.copyTo(target, overwrite = true)
-            }
-        }
-    }
-
     private fun resolveZipTarget(root: File, relativeEntryPath: String): File {
         require(!relativeEntryPath.startsWith("/")) { "Invalid archive entry: $relativeEntryPath" }
         require(relativeEntryPath.split('/').none { it == "." || it == ".." }) {
@@ -448,5 +466,9 @@ class NoteLibraryBackupService(
             "Invalid archive entry: $relativeEntryPath"
         }
         return normalizedTarget
+    }
+
+    private companion object {
+        const val TAG = "NoteLibraryBackup"
     }
 }
