@@ -672,7 +672,7 @@ class StorageBaselineDeviceTest {
             measure("copy-note", noteId, pageCount, emptySet(), captureIds, probePage, repeats = 3) {
                 val target = System.nanoTime() and Long.MAX_VALUE
                 noteIds += target
-                repository.copyNoteFiles(noteId, target)
+                repository.copyNoteFilesTo(noteId, fileStore.noteDir(target))
             }
             // Saves that ran a full asset scan on main. The note holds a 100-page
             // PDF and six images by now. Inputs are read before the timed block: the first window

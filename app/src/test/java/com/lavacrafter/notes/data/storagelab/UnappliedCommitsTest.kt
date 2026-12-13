@@ -127,7 +127,7 @@ class UnappliedCommitsTest {
     fun aCopiedNoteHasThem() {
         val copy = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
         try {
-            runBlocking { lab.newRepository().copyNoteFiles(lab.noteId, copy.noteId) }
+            runBlocking { lab.newRepository().copyNoteFilesTo(lab.noteId, lab.fileStore.noteDir(copy.noteId)) }
             val observed = copy.observe()
             assertTrue("expected $state, found $observed", state.matches(observed))
             copy.assertPageStoreMatchesLegacy()

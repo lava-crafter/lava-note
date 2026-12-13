@@ -69,6 +69,12 @@ internal enum class StorageWriteKind {
      * (an append to a new log, an asset's publication) is counted there instead.
      */
     DIRECTORY_SYNC,
+
+    /**
+     * A staged note directory renamed to `notes/<id>` inside the transaction that inserts the note
+     * ([NoteDirAdoption]). [StorageWriteEvent.file] is the note directory; the notes root is fsynced after.
+     */
+    NOTE_DIR_ADOPT,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */
@@ -77,7 +83,7 @@ internal val StorageWriteKind.isDeletion: Boolean
 
 /** Kinds that put a file's contents on disk. */
 internal val StorageWriteKind.writesFile: Boolean
-    get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC
+    get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC && this != StorageWriteKind.NOTE_DIR_ADOPT
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

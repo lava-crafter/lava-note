@@ -143,7 +143,7 @@ class FailedStrokeSaveTest {
         saveAndFail(listOf(add(3)))
         assertFalse(repository.trySaveStrokes(lab.noteId))
         try {
-            repository.copyNoteFiles(lab.noteId, copyId)
+            repository.copyNoteFilesTo(lab.noteId, lab.fileStore.noteDir(copyId))
             fail("the copy must fail")
         } catch (_: UnsavedStrokesException) {
         }
@@ -151,7 +151,7 @@ class FailedStrokeSaveTest {
 
         StorageWriteProbe.observer = null
         try {
-            repository.copyNoteFiles(lab.noteId, copyId)
+            repository.copyNoteFilesTo(lab.noteId, lab.fileStore.noteDir(copyId))
             assertEquals(
                 listOf(1, 2, 3),
                 BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf).readPageStrokeData(copyId, lab.branchId, pageId).map { it.id },

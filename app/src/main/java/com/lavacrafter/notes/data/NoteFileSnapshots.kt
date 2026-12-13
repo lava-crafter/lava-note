@@ -21,12 +21,12 @@ import java.util.UUID
  */
 interface NoteFileSnapshots {
     /**
-     * Copies [sourceNoteId]'s files into [targetNoteId]'s directory. The copy owns all its files
-     * except the immutable PDF and image assets, which may be hard links where the platform allows
-     * them. `quarantine/` is not copied: it records the source note's damage, not content of the copy.
-     * Throws when strokes of the source cannot be saved: the copy would lack them for good.
+     * Copies [sourceNoteId]'s files into [targetDir], each file and directory fsynced. The library
+     * passes a [StagedNoteDir], which no note owns yet. `quarantine/` is not copied: it records the
+     * source note's damage, not content of the copy. Throws when strokes of the source cannot be
+     * saved: the copy would lack them for good.
      */
-    suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long)
+    suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File)
 
     /**
      * Captures [noteId]'s files, including `quarantine/`, and runs [read] on the capture after the
@@ -104,8 +104,8 @@ class FrozenNoteFiles internal constructor(internal val scratch: File) : Closeab
 private class UnguardedNoteFileSnapshots(private val fileStore: NoteContentFileStore) : NoteFileSnapshots {
     private val freezer = NoteFileFreezer(fileStore)
 
-    override suspend fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
-        fileStore.copyNoteFiles(sourceNoteId, targetNoteId)
+    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File) {
+        fileStore.copyNoteFilesTo(sourceNoteId, targetDir)
     }
 
     override suspend fun <T> readFrozenNoteFiles(noteId: Long, read: suspend (FrozenNoteFiles) -> T): T? =
@@ -194,6 +194,8 @@ internal class NoteFileFreezer(
             if (relative.size == 2 && relative.first() in NoteContentFileStore.IMMUTABLE_ASSET_DIRECTORY_NAMES &&
                 ImportStaging.isStagingFileName(relative.last())
             ) return
+            // Exists only until the operation that put the note in place finishes; never content.
+            if (relative.size == 1 && relative.single() == NoteDirStaging.MARKER_NAME) return
             beforeCapture(file)
             if (!file.isFile) throw IOException("Note file vanished while it was captured: ${file.path}")
             if (held < maxHeldFiles && isReplacedOnlyByRename(relative)) {

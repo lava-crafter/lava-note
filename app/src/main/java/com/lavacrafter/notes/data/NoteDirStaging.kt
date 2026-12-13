@@ -1,0 +1,293 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.data
+
+import android.util.Log
+import androidx.room.withTransaction
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Puts a whole note directory in place together with the row of its note, so a crash leaves either
+ * no note or a complete one:
+ *
+ * 1. The files are written to a [StagedNoteDir] beside the notes, each fsynced, then a marker
+ *    ([MARKER_NAME]) and every directory of the tree ([StagedNoteDir.seal]).
+ * 2. Inside the Room transaction that inserts the row, [NoteDirAdoption.adopt] renames the staged
+ *    directory to `notes/<id>` and [NoteDirAdoption.syncNotesRoot] fsyncs the notes root.
+ * 3. After the commit, [NoteDirAdoption.finish] deletes the marker.
+ *
+ * A directory under `notes/` that still has the marker belongs to an operation that did not finish:
+ * without a row it is removed, with one only the marker is ([removeLeftovers]). Only this process
+ * writes these directories, and it registers each one before it exists, so a directory nobody here
+ * owns is a leftover of a process that died.
+ */
+internal object NoteDirStaging {
+    const val MARKER_NAME = "staged.pending"
+    private const val TAG = "NoteDirStaging"
+
+    /** Paths of directories operations of this process own, with how many own each (two can name the same `notes/<id>`). */
+    private val live = ConcurrentHashMap<String, Int>()
+
+    /** Held while deciding about, or moving, a directory that a leftover sweep could also take. */
+    internal val lock = Any()
+
+    fun newDir(fileStore: NoteContentFileStore): StagedNoteDir {
+        val dir = File(fileStore.noteStagingRoot(), UUID.randomUUID().toString()).absoluteFile
+        register(dir)
+        if (!dir.mkdirs()) {
+            unregister(dir)
+            throw IOException("Unable to create staging directory ${dir.path}")
+        }
+        return StagedNoteDir(dir)
+    }
+
+    internal fun register(dir: File) {
+        live.merge(dir.absolutePath, 1, Int::plus)
+    }
+
+    internal fun unregister(dir: File) {
+        live.computeIfPresent(dir.absolutePath) { _, owners -> if (owners <= 1) null else owners - 1 }
+    }
+
+    internal fun isLive(dir: File): Boolean = live.containsKey(dir.absolutePath)
+
+    /**
+     * Removes what operations of dead processes left: staging directories, and note directories
+     * with the marker and no row. A note directory with the marker and a row only loses the marker.
+     * Returns how many directories were removed. Safe to call while operations run.
+     */
+    suspend fun removeLeftovers(fileStore: NoteContentFileStore, noteExists: suspend (Long) -> Boolean): Int {
+        var removed = 0
+        fileStore.noteStagingRoot().listFiles().orEmpty().forEach { dir ->
+            synchronized(lock) {
+                if (!isLive(dir) && deleteTree(dir)) removed += 1
+            }
+        }
+        fileStore.noteDirectoryIds().forEach { noteId ->
+            val dir = fileStore.noteDir(noteId).absoluteFile
+            if (!File(dir, MARKER_NAME).exists() || isLive(dir)) return@forEach
+            // Asked before taking the lock: a row inserted meanwhile belongs to an operation that
+            // registers its directory first, which the check under the lock then sees.
+            val exists = noteExists(noteId)
+            synchronized(lock) {
+                val marker = File(dir, MARKER_NAME)
+                if (isLive(dir) || !marker.exists()) return@synchronized
+                if (exists) {
+                    StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) { marker.delete() }
+                } else {
+                    Log.w(TAG, "Removing note directory $noteId of an operation that did not finish")
+                    if (deleteTree(dir)) removed += 1
+                }
+            }
+        }
+        return removed
+    }
+
+    private fun deleteTree(dir: File): Boolean =
+        StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, dir) { dir.deleteRecursively() }
+}
+
+/** A note directory being written before its note row exists. [close] deletes it unless it was adopted. */
+internal class StagedNoteDir(val dir: File) : Closeable {
+    @Volatile
+    internal var adopted = false
+
+    private val unsynced = mutableListOf<File>()
+
+    /** Writes [input] to [relativePath] below the directory; [seal] fsyncs it, with the other files. */
+    fun writeFile(relativePath: String, input: InputStream, overwrite: Boolean = false) {
+        val target = File(dir, relativePath)
+        writeNewFile(target, input, overwrite)
+        unsynced += target
+    }
+
+    /**
+     * Call when every file is written: fsyncs the files [writeFile] wrote, writes the marker, then
+     * fsyncs every directory of the tree, deepest first. [directoriesSynced] says the files and
+     * directories below are already durable (a copy made them so), and only the marker's directory is.
+     */
+    fun seal(directoriesSynced: Boolean = false) {
+        syncFilesConcurrently(unsynced)
+        unsynced.clear()
+        val marker = File(dir, NoteDirStaging.MARKER_NAME)
+        StorageWriteProbe.bracket(StorageWriteKind.MARKER_WRITE, marker, fsyncs = 1) {
+            java.io.FileOutputStream(marker).use { it.fd.sync() }
+        }
+        if (directoriesSynced) syncDirectoriesDeepestFirst(listOf(dir))
+        else syncDirectoriesConcurrently(dir.walkTopDown().filter { it.isDirectory }.toList())
+    }
+
+    override fun close() {
+        if (adopted) return
+        try {
+            synchronized(NoteDirStaging.lock) {
+                StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, dir) { dir.deleteRecursively() }
+            }
+        } finally {
+            NoteDirStaging.unregister(dir)
+        }
+    }
+}
+
+/**
+ * The note directories one Room transaction puts in place. Call [claim] or [adopt] for every note the
+ * transaction inserts and [syncNotesRoot] before it commits; then [finish] after the commit, or
+ * [rollback] when it failed.
+ */
+internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
+    private val adopted = linkedMapOf<Long, File>()
+
+    /**
+     * Makes sure nothing is at `notes/<noteId>`, for a note the transaction inserts. A directory there
+     * was left by a crash: row IDs of a rolled-back insert are handed out again. It is moved to
+     * [NoteContentFileStore.noteOrphansRoot] rather than becoming part of the new note.
+     */
+    fun claim(noteId: Long) {
+        val target = fileStore.noteDir(noteId).absoluteFile
+        synchronized(NoteDirStaging.lock) {
+            if (!target.exists()) return
+            val orphansRoot = fileStore.noteOrphansRoot().absoluteFile.apply { mkdirs() }
+            val stamp = System.currentTimeMillis()
+            var moved = File(orphansRoot, "$noteId-$stamp")
+            var suffix = 1
+            while (moved.exists()) moved = File(orphansRoot, "$noteId-$stamp-${suffix++}")
+            if (!target.renameTo(moved)) {
+                if (target.exists()) throw IOException("Unable to move aside ${target.path}, which a new note needs")
+                return
+            }
+            Log.w(TAG, "Moved files found at the new note $noteId's directory to ${moved.path}")
+            fsyncDirectory(target.parentFile!!)
+            fsyncDirectory(orphansRoot)
+        }
+    }
+
+    /** Claims `notes/<noteId>` and renames [staged] to it. The rename is durable after [syncNotesRoot]. */
+    fun adopt(staged: StagedNoteDir, noteId: Long) {
+        claim(noteId)
+        val target = fileStore.noteDir(noteId).absoluteFile
+        NoteDirStaging.register(target)
+        synchronized(NoteDirStaging.lock) {
+            fileStore.notesRootDir().mkdirs()
+            var renamed = false
+            try {
+                StorageWriteProbe.bracket(StorageWriteKind.NOTE_DIR_ADOPT, target) { renamed = staged.dir.renameTo(target) }
+            } finally {
+                // Recorded however the call ends, so a rollback finds the directory once it moved.
+                if (renamed) {
+                    staged.adopted = true
+                    NoteDirStaging.unregister(staged.dir)
+                    adopted[noteId] = target
+                } else {
+                    NoteDirStaging.unregister(target)
+                }
+            }
+            if (!renamed) throw IOException("Unable to move ${staged.dir.path} to ${target.path}")
+        }
+    }
+
+    /** fsyncs the notes root, so every [adopt] survives a power cut. Call before the transaction commits. */
+    fun syncNotesRoot() {
+        if (adopted.isEmpty()) return
+        syncDirectoriesDeepestFirst(listOf(fileStore.notesRootDir()))
+    }
+
+    /** After the commit: deletes the markers. A marker that stays is removed by the next leftover sweep. */
+    fun finish() {
+        adopted.values.forEach { target ->
+            val marker = File(target, NoteDirStaging.MARKER_NAME)
+            try {
+                StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) {
+                    if (!marker.delete() && marker.exists()) Log.w(TAG, "Unable to delete ${marker.path}")
+                }
+            } finally {
+                NoteDirStaging.unregister(target)
+            }
+        }
+        adopted.clear()
+    }
+
+    /** The notes [adopt] put in place and [finish], [rollback] or [abandon] has not settled yet. */
+    internal val adoptedNoteIds: Set<Long> get() = adopted.keys.toSet()
+
+    /** Gives up the adopted directories without touching them; their markers leave them to the next leftover sweep. */
+    internal fun abandon() {
+        adopted.values.forEach(NoteDirStaging::unregister)
+        adopted.clear()
+    }
+
+    /**
+     * Deletes the adopted directories. Only inside the failing transaction, before it ends: once it has
+     * rolled back, SQLite can hand the same IDs to another note, whose directory this would then delete.
+     */
+    fun rollback(): Throwable? {
+        var failure: Throwable? = null
+        adopted.values.forEach { target ->
+            try {
+                synchronized(NoteDirStaging.lock) {
+                    val deleted = StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, target) { target.deleteRecursively() }
+                    if (!deleted) throw IOException("Unable to remove ${target.path}")
+                }
+            } catch (error: Exception) {
+                failure?.addSuppressed(error) ?: run { failure = error }
+            } finally {
+                NoteDirStaging.unregister(target)
+            }
+        }
+        adopted.clear()
+        return failure
+    }
+
+    private companion object {
+        const val TAG = "NoteDirAdoption"
+    }
+}
+
+/**
+ * Runs [block] in a Room transaction that puts note directories in place through the
+ * [NoteDirAdoption] it gets, fsyncs the notes root before the commit and finishes the adoption
+ * after it. When [block] fails, the adopted directories are deleted while the transaction still
+ * holds the write lock, so no other note can have been given their IDs yet. When the transaction
+ * fails after [block] returned (the commit failed, or a cancellation was noticed only after it), the
+ * adoption finishes if every adopted row is there, and otherwise the directories keep their markers
+ * for the leftover sweep: deleting them by ID could hit another note that was given a rolled-back ID.
+ */
+internal suspend fun <T> AppDatabase.withNoteDirAdoption(
+    fileStore: NoteContentFileStore,
+    block: suspend (NoteDirAdoption) -> T,
+): T {
+    val adoption = NoteDirAdoption(fileStore)
+    val result = try {
+        withTransaction {
+            try {
+                block(adoption).also { adoption.syncNotesRoot() }
+            } catch (failure: Throwable) {
+                adoption.rollback()?.let(failure::addSuppressed)
+                throw failure
+            }
+        }
+    } catch (failure: Throwable) {
+        withContext(NonCancellable) {
+            val adopted = adoption.adoptedNoteIds
+            if (adopted.isNotEmpty()) {
+                val committed = try {
+                    adopted.all { noteDao().getNoteById(it) != null }
+                } catch (error: Exception) {
+                    failure.addSuppressed(error)
+                    false
+                }
+                if (committed) adoption.finish() else adoption.abandon()
+            }
+        }
+        throw failure
+    }
+    adoption.finish()
+    return result
+}

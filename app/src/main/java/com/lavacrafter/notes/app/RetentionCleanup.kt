@@ -34,6 +34,8 @@ class RetentionCleanup(
     private val liveDraftSessions: () -> Set<String> = TaskEditorViewModel.Companion::liveSessionIds,
 ) {
     suspend fun run() {
+        // Not about age, so not held back by the clock check below.
+        step("unfinished note copy") { library.removeUnfinishedNoteDirs() }
         val wall = now()
         val last = lastSweepAt()
         if (last != null && wall < last) {

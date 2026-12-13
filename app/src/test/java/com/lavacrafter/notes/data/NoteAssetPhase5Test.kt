@@ -70,7 +70,7 @@ class NoteAssetPhase5Test {
         val events = mutableListOf<StorageWriteEvent>()
         StorageWriteProbe.observer = StorageWriteObserver { if (it.phase == StorageWritePhase.AFTER) events += it }
         try {
-            copyingStore.copyNoteFiles(sourceNoteId, targetNoteId)
+            copyingStore.copyNoteFilesTo(sourceNoteId, copyingStore.noteDir(targetNoteId))
         } finally {
             StorageWriteProbe.observer = null
         }
@@ -80,10 +80,11 @@ class NoteAssetPhase5Test {
         val copies = events.filter { it.kind == StorageWriteKind.COPY }
         assertTrue(copies.all { it.fsyncs == 1 })
         assertEquals(written, copies.map { it.file.relativeTo(notesRoot).invariantSeparatorsPath }.toSet())
-        // Every directory of the copy, and the notes root that gained it, after the last file.
+        // Every directory of the copy, after the last file. The directory holding the copy is the
+        // caller's: the library renames the copy into place and fsyncs the notes root then.
         val synced = events.filter { it.kind == StorageWriteKind.DIRECTORY_SYNC }
         assertEquals(
-            (targetDir.walkTopDown().filter { it.isDirectory } + notesRoot).map { it.absoluteFile }.toSet(),
+            targetDir.walkTopDown().filter { it.isDirectory }.map { it.absoluteFile }.toSet(),
             synced.map { it.file.absoluteFile }.toSet(),
         )
         assertTrue(events.indexOfLast { it.kind == StorageWriteKind.COPY } < events.indexOfFirst { it.kind == StorageWriteKind.DIRECTORY_SYNC })

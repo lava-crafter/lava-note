@@ -122,6 +122,22 @@ class NoteContentFileStore(
 
     fun ensurePdfImportPreviewDir(): File = pdfImportPreviewDir().also { it.mkdirs() }
 
+    /** The directory holding every note directory. */
+    fun notesRootDir(): File = notesRoot
+
+    /**
+     * Note directories written before their note row exists ([NoteDirStaging]). On the same file system as the
+     * notes, so putting one in place is a rename; with an overridden root (tests) it sits beside that root.
+     */
+    fun noteStagingRoot(): File = besideNotesRoot("note-staging")
+
+    /** Note directories found where a new note was about to be created, kept until retention removes them. */
+    fun noteOrphansRoot(): File = besideNotesRoot("note-orphans")
+
+    private fun besideNotesRoot(name: String): File =
+        if (notesRootOverride == null) File(context.noBackupFilesDir, name)
+        else notesRoot.absoluteFile.let { root -> File(root.parentFile, "${root.name}-$name") }
+
     fun ensureImageAssetsDir(noteId: Long): File {
         val directory = imageAssetsDir(noteId)
         directory.mkdirs()
@@ -168,59 +184,62 @@ class NoteContentFileStore(
         else File(notesRoot.absoluteFile.parentFile, "note-freeze")
 
     /**
-     * Copies a note's files without taking its lock: correct only while nothing writes the source.
-     * The app copies through [NoteContentRepository.copyNoteFiles], which holds the lock for the
-     * capture.
+     * Copies a note's files into [targetDir] without taking its lock: correct only while nothing
+     * writes the source. The app copies through [NoteContentRepository.copyNoteFilesTo], which holds
+     * the lock for the capture.
      */
-    internal fun copyNoteFiles(sourceNoteId: Long, targetNoteId: Long) {
-        requireDistinctNotes(sourceNoteId, targetNoteId)
+    internal fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File) {
+        requireDistinctDirectories(sourceNoteId, targetDir)
         NoteFileFreezer(this).freeze(sourceNoteId, NoteFileFreezer.Scope.COPY)?.use { frozen ->
-            copyFrozenNoteFiles(frozen, targetNoteId)
+            copyFrozenNoteFiles(frozen, targetDir)
         }
     }
 
-    internal fun requireDistinctNotes(sourceNoteId: Long, targetNoteId: Long) {
-        require(noteDir(sourceNoteId).canonicalFile != noteDir(targetNoteId).canonicalFile) {
+    internal fun requireDistinctDirectories(sourceNoteId: Long, targetDir: File) {
+        require(noteDir(sourceNoteId).canonicalFile != targetDir.canonicalFile) {
             "Source and target note directories must differ."
         }
     }
 
     /**
-     * Fills [targetNoteId]'s directory from a capture: every file is written from the capture (an
-     * asset from the descriptor held since then, so one collected meanwhile is still copied) and
-     * fsynced, then every directory written to, deepest first, up to the notes root, so the copy is
-     * durable before the caller records it. An asset never overwrites a file already there.
+     * Fills [targetDir] from a capture: every file is written from the capture (an asset from the
+     * descriptor held since then, so one collected meanwhile is still copied) and fsynced, then
+     * every directory written to, deepest first, up to [targetDir] itself. Making [targetDir]'s own
+     * entry durable is the caller's: the library renames it into place ([NoteDirAdoption]). An asset
+     * never overwrites a file already there.
      */
-    internal fun copyFrozenNoteFiles(frozen: FrozenNoteFiles, targetNoteId: Long) {
+    internal fun copyFrozenNoteFiles(frozen: FrozenNoteFiles, targetDir: File) {
         val started = android.os.SystemClock.elapsedRealtime()
-        val targetDir = noteDir(targetNoteId)
+        val root = targetDir.absoluteFile
         fun isAsset(entry: FrozenNoteFiles.Entry): Boolean =
             entry.path.substringBefore('/') in IMMUTABLE_ASSET_DIRECTORY_NAMES
         frozen.entries.filter { it !is FrozenNoteFiles.Entry.EmptyDirectory && isAsset(it) }.forEach { entry ->
-            val target = File(targetDir, entry.path)
+            val target = File(root, entry.path)
             if (target.exists()) throw IOException("Refusing to overwrite immutable asset: ${target.absolutePath}")
         }
-        targetDir.mkdirs()
-        val directories = linkedSetOf(targetDir.absoluteFile, notesRoot.absoluteFile)
+        root.mkdirs()
+        val directories = linkedSetOf(root)
         fun addParents(file: File) {
             var parent = file.absoluteFile.parentFile
-            while (parent != null && parent.path.startsWith(targetDir.absolutePath) && directories.add(parent)) parent = parent.parentFile
+            while (parent != null && parent.path.startsWith(root.path) && directories.add(parent)) parent = parent.parentFile
         }
-        var files = 0
+        val written = mutableListOf<File>()
         frozen.entries.forEach { entry ->
-            val target = File(targetDir, entry.path)
+            val target = File(root, entry.path)
             if (entry is FrozenNoteFiles.Entry.EmptyDirectory) {
                 target.mkdirs()
                 directories += target.absoluteFile
                 addParents(target)
                 return@forEach
             }
-            files += 1
-            frozen.open(entry).use { input -> writeNewFileDurably(target, input, overwrite = !isAsset(entry)) }
+            frozen.open(entry).use { input -> writeNewFile(target, input, overwrite = !isAsset(entry)) }
+            written += target
             addParents(target)
         }
-        syncDirectoriesDeepestFirst(directories)
-        AssetDiagnostics.noteCopy(targetNoteId, files, android.os.SystemClock.elapsedRealtime() - started)
+        // Written first and fsynced together: one fsync after another made the copy several times slower.
+        syncFilesConcurrently(written)
+        syncDirectoriesConcurrently(directories)
+        AssetDiagnostics.noteCopy(root.name, written.size, android.os.SystemClock.elapsedRealtime() - started)
     }
 
     internal companion object {
