@@ -111,13 +111,16 @@ A note directory that a copy or a restore creates is complete before its note ro
 1. The files are written to `no_backup/note-staging/<uuid>/`, each fsynced; then an empty marker
    `staged.pending` is written and every directory of the tree fsynced.
 2. One Room transaction inserts the row (a folder copy: every folder and note row; a restore:
-   the whole library), renames each staging directory to `notes/<id>/` and fsyncs `notes/`.
+   the whole library), renames each staging directory to `notes/<id>/` and fsyncs `notes/`; the
+   first time in a process it also fsyncs `files/`, as the first note may just have created `notes/`.
 3. After the commit the marker is deleted.
 
 A crash therefore leaves no row, or a row with all its files. A directory under `notes/` that
 still has the marker without a row is removed the next time the app is opened, or before the next restore;
-with a row only the marker is removed. Staging directories no running operation owns are removed
-at the same time. Backups and copies never include the marker.
+with a row only the marker is removed. If a copy or a restore put a note directory in place while
+the sweep looked up the row, it leaves the directory to the next sweep: the row may exist by then.
+Staging directories no running operation owns are removed at the same time. Backups and copies
+never include the marker.
 
 Every insert of a note row first makes sure `notes/<id>/` does not exist. SQLite hands out the ID
 of a rolled-back insert again, so a directory there was left by a crash; it is moved to

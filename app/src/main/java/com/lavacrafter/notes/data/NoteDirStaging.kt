@@ -13,6 +13,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Puts a whole note directory in place together with the row of its note, so a crash leaves either
@@ -39,6 +40,12 @@ internal object NoteDirStaging {
     /** Held while deciding about, or moving, a directory that a leftover sweep could also take. */
     internal val lock = Any()
 
+    /** Counts note directories registered by [registerAdoption], so a sweep sees one that came and went. */
+    private val adoptions = AtomicLong()
+
+    /** Roots whose entry in their parent this process has fsynced since they existed ([syncRoot]). */
+    private val durableRoots = ConcurrentHashMap.newKeySet<String>()
+
     fun newDir(fileStore: NoteContentFileStore): StagedNoteDir {
         val dir = File(fileStore.noteStagingRoot(), UUID.randomUUID().toString()).absoluteFile
         register(dir)
@@ -59,6 +66,24 @@ internal object NoteDirStaging {
 
     internal fun isLive(dir: File): Boolean = live.containsKey(dir.absolutePath)
 
+    /** Registers `notes/<id>` for an operation about to put a directory there; see [removeLeftovers]. */
+    internal fun registerAdoption(target: File) {
+        register(target)
+        adoptions.incrementAndGet()
+    }
+
+    /**
+     * fsyncs [root] and, the first time in this process, its parent: `mkdirs` may just have created
+     * [root], and its entry in the parent is not durable before that. Afterwards it exists until the
+     * process ends, as nothing removes these roots.
+     */
+    internal fun syncRoot(root: File) {
+        val path = root.absoluteFile
+        val parent = path.parentFile?.takeUnless { path.path in durableRoots }
+        syncDirectoriesDeepestFirst(listOfNotNull(path, parent))
+        if (parent != null) durableRoots += path.path
+    }
+
     /**
      * Removes what operations of dead processes left: staging directories, and note directories
      * with the marker and no row. A note directory with the marker and a row only loses the marker.
@@ -73,15 +98,22 @@ internal object NoteDirStaging {
         }
         fileStore.noteDirectoryIds().forEach { noteId ->
             val dir = fileStore.noteDir(noteId).absoluteFile
+            // The row is asked about before taking the lock, so the answer can be stale: a copy that
+            // reuses the ID can put its directory in place, commit and let go of it with the marker
+            // still there (its removal failed, or the check after a failed commit gave up). Such an
+            // operation registers the directory before the rename. Registered before the check below
+            // and live during it, it is skipped; gone before it, it ended before the query, which
+            // then sees its row; registered after it, it changed [adoptions] since this read.
+            val adoptionsBefore = adoptions.get()
             if (!File(dir, MARKER_NAME).exists() || isLive(dir)) return@forEach
-            // Asked before taking the lock: a row inserted meanwhile belongs to an operation that
-            // registers its directory first, which the check under the lock then sees.
             val exists = noteExists(noteId)
             synchronized(lock) {
                 val marker = File(dir, MARKER_NAME)
                 if (isLive(dir) || !marker.exists()) return@synchronized
                 if (exists) {
                     StorageWriteProbe.bracket(StorageWriteKind.MARKER_CLEAR, marker) { marker.delete() }
+                } else if (adoptions.get() != adoptionsBefore) {
+                    Log.i(TAG, "Leaving note directory $noteId to the next sweep: a note directory was put in place meanwhile")
                 } else {
                     Log.w(TAG, "Removing note directory $noteId of an operation that did not finish")
                     if (deleteTree(dir)) removed += 1
@@ -165,7 +197,7 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
             }
             Log.w(TAG, "Moved files found at the new note $noteId's directory to ${moved.path}")
             fsyncDirectory(target.parentFile!!)
-            fsyncDirectory(orphansRoot)
+            NoteDirStaging.syncRoot(orphansRoot)
         }
     }
 
@@ -173,7 +205,7 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
     fun adopt(staged: StagedNoteDir, noteId: Long) {
         claim(noteId)
         val target = fileStore.noteDir(noteId).absoluteFile
-        NoteDirStaging.register(target)
+        NoteDirStaging.registerAdoption(target)
         synchronized(NoteDirStaging.lock) {
             fileStore.notesRootDir().mkdirs()
             var renamed = false
@@ -193,10 +225,13 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
         }
     }
 
-    /** fsyncs the notes root, so every [adopt] survives a power cut. Call before the transaction commits. */
+    /**
+     * fsyncs the notes root, so every [adopt] survives a power cut, and its parent when [adopt] may
+     * have created it ([NoteDirStaging.syncRoot]). Call before the transaction commits.
+     */
     fun syncNotesRoot() {
         if (adopted.isEmpty()) return
-        syncDirectoriesDeepestFirst(listOf(fileStore.notesRootDir()))
+        NoteDirStaging.syncRoot(fileStore.notesRootDir())
     }
 
     /** After the commit: deletes the markers. A marker that stays is removed by the next leftover sweep. */

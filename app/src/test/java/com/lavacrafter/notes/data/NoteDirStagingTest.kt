@@ -108,6 +108,64 @@ class NoteDirStagingTest {
         adoption.finish()
     }
 
+    /**
+     * The sweep asks about the row before it takes the lock. A copy can reuse that ID meanwhile, put
+     * its directory in place, commit and let go of the directory with its marker still there (here:
+     * the check after a failed commit gave up). The sweep's answer is then stale and must not delete it.
+     */
+    @Test
+    fun theSweepLeavesADirectoryAdoptedWhileItAskedAboutTheRow() = runBlocking {
+        val leftover = fileStore.ensureNoteDir(7L)
+        File(leftover, "left.bin").writeText("left")
+        File(leftover, NoteDirStaging.MARKER_NAME).createNewFile()
+
+        val removed = NoteDirStaging.removeLeftovers(fileStore) { noteId ->
+            if (noteId == 7L) {
+                val adoption = NoteDirAdoption(fileStore)
+                adoption.adopt(staged("branches.bin"), 7L)
+                adoption.syncNotesRoot()
+                adoption.abandon()
+            }
+            false
+        }
+
+        assertEquals(0, removed)
+        assertTrue("the adopted copy was deleted", File(fileStore.noteDir(7L), "branches.bin").exists())
+    }
+
+    /** On a fresh install the notes root is created by the first adoption; its entry in the parent must be durable too. */
+    @Test
+    fun syncingAFreshNotesRootAlsoSyncsItsParentOnce() {
+        val first = staged("branches.bin")
+        val second = staged("branches.bin")
+        val synced = mutableListOf<File>()
+        StorageWriteProbe.observer = StorageWriteObserver { event ->
+            if (event.kind == StorageWriteKind.DIRECTORY_SYNC && event.phase == StorageWritePhase.AFTER) {
+                synchronized(synced) { synced += event.file.absoluteFile }
+            }
+        }
+        try {
+            val notesRoot = fileStore.notesRootDir().absoluteFile
+            assertFalse(notesRoot.exists())
+            NoteDirAdoption(fileStore).apply {
+                adopt(first, 1L)
+                syncNotesRoot()
+                finish()
+            }
+            assertEquals(listOf(notesRoot, notesRoot.parentFile), synced)
+
+            synced.clear()
+            NoteDirAdoption(fileStore).apply {
+                adopt(second, 2L)
+                syncNotesRoot()
+                finish()
+            }
+            assertEquals(listOf(notesRoot), synced)
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+    }
+
     /** A rolled-back ID can be given to another note: both operations then name the same `notes/<id>`. */
     @Test
     fun aDirectoryOwnedByTwoOperationsStaysLiveUntilBothLetGo() {
