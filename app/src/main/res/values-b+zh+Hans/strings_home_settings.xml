@@ -136,8 +136,7 @@
     <string name="settings_stroke_prediction_description">使用预测输入样本降低手写笔延迟</string>
     <string name="settings_categories">分类</string>
     <string name="settings_display">显示</string>
-    <string name="settings_dark_mode">深色模式</string>
-    <string name="settings_dark_mode_description">在整个应用中使用深色主题</string>
+    <string name="settings_theme">主题</string>
     <string name="settings_reading_keep_screen_on">阅读时保持屏幕常亮</string>
     <string name="settings_reading_keep_screen_on_description">最近有阅读交互时保持屏幕唤醒；省电模式和低电量始终优先</string>
     <string name="settings_reading_screen_timeout">阅读交互超时</string>
@@ -159,7 +158,6 @@
     <string name="settings_paper_style">纸张样式</string>
     <string name="settings_paper_style_description">选择新页面使用的背景样式</string>
     <string name="settings_accent_color">强调色</string>
-    <string name="settings_accent_color_description">选择用于控件和表面的通用强调色</string>
     <string name="settings_current_value">当前：%1$s</string>
     <string name="settings_canvas">画布</string>
     <string name="settings_default_canvas">默认画布</string>
@@ -176,12 +174,13 @@
     <string name="settings_paper_lined">横线</string>
     <string name="settings_paper_grid">网格</string>
     <string name="settings_paper_dots">点阵</string>
-    <string name="settings_select_accent_color">选择强调色</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_color_orange">橙色</string>
     <string name="settings_color_blue">蓝色</string>
-    <string name="settings_color_light_blue">浅蓝色</string>
-    <string name="settings_color_indigo_blue">靛蓝色</string>
-    <string name="settings_color_cyan_blue">青蓝色</string>
-    <string name="settings_color_deep_blue">深蓝色</string>
+    <string name="settings_color_purple">紫色</string>
+    <string name="settings_color_green">绿色</string>
     <string name="settings_canvas_infinite">无限</string>
     <string name="settings_canvas_a4_portrait">A4（纵向）</string>
     <string name="settings_canvas_a4_landscape">A4（横向）</string>
@@ -267,7 +266,7 @@
     <string name="settings_pressure_current">当前压力：%1$d%%</string>
     <string name="settings_pressure_min">最小压力：%1$d%%</string>
     <string name="settings_pressure_max">最大压力：%1$d%%</string>
-    <string name="settings_pressure_dead_zones">两端灰色部分为死区，粗细固定在对应的最小或最大值；蓝色区间内的粗细随压力线性变化。</string>
+    <string name="settings_pressure_dead_zones">两端灰色部分为死区，粗细固定在对应的最小或最大值；中间高亮区间内的粗细随压力线性变化。</string>
     <string name="settings_pressure_width">1 倍时的笔迹粗细</string>
     <string name="settings_pressure_width_min">最小粗细：%1$s</string>
     <string name="settings_pressure_width_max">最大粗细：%1$s</string>

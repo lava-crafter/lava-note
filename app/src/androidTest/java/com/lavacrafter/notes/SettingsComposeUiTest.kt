@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.HomeLanding
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -146,10 +148,16 @@ class SettingsComposeUiTest {
         composeRule.waitUntil(5_000) {
             runBlocking { preferences.uiShapeProfile.first() == UiShapeProfile.SQUARE }
         }
-        clickTaggedAction(AutomationTags.settingsDarkMode)
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.settings_theme_dark),
+        )
+            .assertHasClickAction()
+            .performSemanticsAction(SemanticsActions.OnClick) { action ->
+                assertTrue("Dark action must invoke its selection callback", action())
+            }
         composeRule.waitUntil(5_000) {
             runBlocking {
-                preferences.isDarkMode.first() && !preferences.isStylusOnly.first()
+                preferences.themeMode.first() == ThemeMode.DARK && !preferences.isStylusOnly.first()
             }
         }
 
@@ -262,17 +270,16 @@ class SettingsComposeUiTest {
         scrollCompactSettingsToDisplay()
 
         val colorResources = listOf(
+            R.string.settings_color_orange,
             R.string.settings_color_blue,
-            R.string.settings_color_light_blue,
-            R.string.settings_color_indigo_blue,
-            R.string.settings_color_cyan_blue,
-            R.string.settings_color_deep_blue,
+            R.string.settings_color_purple,
+            R.string.settings_color_green,
         )
-        colorResources.forEachIndexed { index, resourceId ->
+        colorResources.forEach { resourceId ->
             val option = composeRule.onNodeWithContentDescription(composeRule.activity.getString(resourceId))
                 .assertIsDisplayed()
                 .assertHasClickAction()
-            if (index == 0) {
+            if (resourceId == R.string.settings_color_blue) {
                 option.assertIsSelected()
             } else {
                 option.assertIsNotSelected()
@@ -338,7 +345,7 @@ class SettingsComposeUiTest {
 
     private fun setSettingsContent(width: Dp, fontScale: Float = 1f): MutableState<Dp> {
         val container = AppContainer(composeRule.activity.applicationContext)
-        runBlocking { container.appPreferences.setAccentColor("#1976D2") }
+        runBlocking { container.appPreferences.setColorFamily(ColorFamily.BLUE) }
         val settingsViewModel = SettingsViewModel(container.appPreferences)
         val backupViewModel = container.viewModelFactory.create(BackupViewModel::class.java)
         val hostWidth = mutableStateOf(width)
@@ -396,10 +403,12 @@ class SettingsComposeUiTest {
 
     private fun waitForContentDescription(description: String) {
         composeRule.waitUntil(5_000L) {
-            runCatching {
-                composeRule.onNodeWithContentDescription(description).assertIsDisplayed()
-            }.isSuccess
+            composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
         }
+        // The settings body scrolls, and on a short window an option can sit below the fold.
+        composeRule.onNodeWithContentDescription(description)
+            .performScrollTo()
+            .assertIsDisplayed()
     }
 
     private fun scrollCompactSettingsToDisplay() {

@@ -494,7 +494,8 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                                     width = metrics.statusIndicatorWidth,
                                     height = metrics.statusIndicatorMinThickness,
                                 )
-                                .background(MaterialTheme.colorScheme.primary),
+                                // On its container, since primary and its container can be one color.
+                                .background(MaterialTheme.colorScheme.onPrimaryContainer),
                         )
                     }
                 }
@@ -521,7 +522,8 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                             Modifier
                                 .size(metrics.quickColorDotSize)
                                 .clip(MaterialTheme.shapes.small)
-                                .background(MaterialTheme.colorScheme.secondary),
+                                // Secondary repeats primary, so the other colors are shown in grey.
+                                .background(MaterialTheme.colorScheme.outline),
                         )
                     }
                 }

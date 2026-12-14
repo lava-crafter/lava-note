@@ -6,7 +6,9 @@ package com.lavacrafter.notes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.HomeLanding
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.model.CanvasConfig
@@ -23,11 +25,11 @@ import kotlinx.coroutines.launch
 
 data class SettingsUiState(
     val isStylusOnly: Boolean = false,
-    val isDarkMode: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val gridType: String = "Blank",
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
-    val accentColor: String = "#1976D2",
+    val colorFamily: ColorFamily = ColorFamily.ORANGE,
     val postStrokeCorrectionEnabled: Boolean = false,
     val strokePredictionEnabled: Boolean = true,
     val uiShapeProfile: UiShapeProfile = UiShapeProfile.EXPRESSIVE,
@@ -44,11 +46,11 @@ class SettingsViewModel(
 ) : ViewModel() {
     val uiState: StateFlow<SettingsUiState> = combine(
         appPreferences.isStylusOnly,
-        appPreferences.isDarkMode,
+        appPreferences.themeMode,
         appPreferences.gridType,
         appPreferences.defaultCanvasConfig,
         appPreferences.toolbarConfig,
-        appPreferences.accentColor,
+        appPreferences.colorFamily,
         appPreferences.postStrokeCorrectionEnabled,
         appPreferences.strokePredictionEnabled,
         appPreferences.uiShapeProfile,
@@ -61,11 +63,11 @@ class SettingsViewModel(
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
-            isDarkMode = args[1] as Boolean,
+            themeMode = args[1] as ThemeMode,
             gridType = args[2] as String,
             defaultCanvasConfig = args[3] as CanvasConfig,
             toolbarConfig = args[4] as ToolbarLayoutConfig,
-            accentColor = args[5] as String,
+            colorFamily = args[5] as ColorFamily,
             postStrokeCorrectionEnabled = args[6] as Boolean,
             strokePredictionEnabled = args[7] as Boolean,
             uiShapeProfile = args[8] as UiShapeProfile,
@@ -88,9 +90,9 @@ class SettingsViewModel(
         }
     }
 
-    fun toggleDarkMode(enabled: Boolean) {
+    fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
-            appPreferences.setDarkMode(enabled)
+            appPreferences.setThemeMode(mode)
         }
     }
 
@@ -162,9 +164,9 @@ class SettingsViewModel(
         persistToolbarConfig(ToolbarLayoutConfig())
     }
 
-    fun setAccentColor(color: String) {
+    fun setColorFamily(family: ColorFamily) {
         viewModelScope.launch {
-            appPreferences.setAccentColor(color)
+            appPreferences.setColorFamily(family)
         }
     }
 

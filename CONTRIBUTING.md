@@ -176,7 +176,7 @@ Current prefixes:
 | Surface | Root | Examples |
 | --- | --- | --- |
 | Home | `home-root` | `home-action-new-note`, `home-folder-card:<id>` |
-| Settings | `settings-root` | `settings-action-dark-mode` |
+| Settings | `settings-root` | `settings-action-theme-mode` |
 | Canvas | `canvas-toolbar`, `canvas-surface` | `canvas-action-undo` |
 | Workspace | `workspace-root` | `workspace-tab:<id>`, `workspace-action-collapse-tabs` |
 | Reading | `reading-surface` | `reading-action-exit`, `reading-action-jump-to-page` |

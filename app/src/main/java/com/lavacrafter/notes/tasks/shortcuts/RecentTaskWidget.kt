@@ -7,11 +7,17 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
 import android.content.Intent
 import android.widget.RemoteViews
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.app.isDark
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.ui.design.lavaColorScheme
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -35,13 +41,31 @@ class RecentTaskWidget : AppWidgetProvider() {
         suspend fun views(context: Context): RemoteViews {
             val container = (context.applicationContext as LavaNoteApplication).appContainer
             val board = recentTaskBoard(container.taskRepository.snapshot(), container.taskViewPreferences.values.first())
-            val colors = lavaColorScheme(container.appPreferences.isDarkMode.first(), container.appPreferences.accentColor.first())
+            val mode = container.appPreferences.themeMode.first()
+            val family = container.appPreferences.colorFamily.first()
+            val systemIsDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            val current = lavaColorScheme(mode.isDark(systemIsDark), family)
+            // Following the system, API 31+ can carry both schemes and let the launcher switch them
+            // with the night mode; older launchers keep the current one until the next refresh.
+            val (day, night) = if (mode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT >= 31) {
+                lavaColorScheme(false, family) to lavaColorScheme(true, family)
+            } else {
+                current to current
+            }
             return RemoteViews(context.packageName, R.layout.recent_task_widget).apply {
                 setTextViewText(R.id.task_widget_board, board.name)
-                setTextColor(R.id.task_widget_board, colors.onSurface.toArgb())
-                setTextColor(R.id.task_widget_label, colors.onSurfaceVariant.toArgb())
-                setInt(R.id.task_widget_root, "setBackgroundColor", colors.surfaceContainer.toArgb())
-                setInt(R.id.task_widget_icon, "setColorFilter", colors.primary.toArgb())
+                fun color(viewId: Int, method: String, role: ColorScheme.() -> Color) {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        setColorInt(viewId, method, day.role().toArgb(), night.role().toArgb())
+                    } else {
+                        setInt(viewId, method, current.role().toArgb())
+                    }
+                }
+                color(R.id.task_widget_board, "setTextColor") { onSurface }
+                color(R.id.task_widget_label, "setTextColor") { onSurfaceVariant }
+                color(R.id.task_widget_root, "setBackgroundColor") { surfaceContainer }
+                color(R.id.task_widget_icon, "setColorFilter") { primary }
                 setOnClickPendingIntent(R.id.task_widget_root, taskShortcutPendingIntent(context))
             }
         }

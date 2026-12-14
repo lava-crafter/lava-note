@@ -37,6 +37,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.ui.design.LavaTheme
 import com.lavacrafter.notes.ui.design.lavaColorScheme
@@ -286,7 +287,7 @@ class LavaComponentsComposeUiTest {
 
         composeRule.setContent {
             LavaTheme(
-                colorScheme = lavaColorScheme(isDarkMode = false, accentValue = "#1976D2"),
+                colorScheme = lavaColorScheme(isDark = false, family = ColorFamily.ORANGE),
                 profile = lavaThemeProfile(profile),
             ) {
                 LavaSelectableIconButton(

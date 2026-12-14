@@ -10,6 +10,7 @@ import androidx.test.uiautomator.*
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.LavaNoteApplication
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.tasks.shortcuts.*
 import kotlinx.coroutines.*
@@ -37,14 +38,14 @@ class TaskShortcutDeviceTest {
     private val suffix = UUID.randomUUID().toString().take(8)
     private val created = mutableListOf<String>()
     private lateinit var previous: TaskViewPreferences
-    private var dark = false
+    private var themeMode = ThemeMode.SYSTEM
     @Before fun before() = runBlocking {
         previous = container.taskViewPreferences.values.first()
-        dark = container.appPreferences.isDarkMode.first()
+        themeMode = container.appPreferences.themeMode.first()
         compose.runOnUiThread { compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
     @After fun after() = runBlocking {
-        container.appPreferences.setDarkMode(dark)
+        container.appPreferences.setThemeMode(themeMode)
         val snapshot = repo.snapshot()
         snapshot.tasks.values.filter { it.title.contains(suffix) }.forEach { repo.delete(setOf(it.id)); repo.permanentlyDelete(setOf(it.id)) }
         created.forEach { board ->
@@ -111,11 +112,11 @@ class TaskShortcutDeviceTest {
         container.taskViewPreferences.selectBoard(board)
         repo.renameBoard(board, "Widget renamed $suffix")
         suspend fun rendered() = withContext(Dispatchers.Main) { RecentTaskWidget.views(context).apply(context, null) }
-        container.appPreferences.setDarkMode(false)
+        container.appPreferences.setThemeMode(ThemeMode.LIGHT)
         val light = rendered()
         assertEquals("Widget renamed $suffix", light.findViewById<android.widget.TextView>(R.id.task_widget_board).text.toString())
         val lightColor = light.findViewById<android.widget.TextView>(R.id.task_widget_board).currentTextColor
-        container.appPreferences.setDarkMode(true)
+        container.appPreferences.setThemeMode(ThemeMode.DARK)
         val darkView = rendered()
         assertNotEquals(lightColor, darkView.findViewById<android.widget.TextView>(R.id.task_widget_board).currentTextColor)
         Unit
@@ -161,7 +162,7 @@ class TaskShortcutDeviceTest {
             compose.waitUntil(10000) { device.currentPackageName == context.packageName }
             assertBoard("System entry $suffix")
             repo.renameBoard(id, "Updated $suffix")
-            container.appPreferences.setDarkMode(!dark)
+            container.appPreferences.setThemeMode(if (themeMode == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK)
             device.pressHome()
             assertNotNull(device.wait(Until.findObject(By.text("Updated $suffix")), 10000))
             capture("widget-updated")

@@ -51,6 +51,7 @@ import org.junit.Test
 import org.junit.Before
 import org.junit.After
 import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.ThemeMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
@@ -58,7 +59,7 @@ import kotlinx.coroutines.runBlocking
 class MainActivityCanvasImagePasteE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
-    private var originalDarkMode: Boolean? = null
+    private var originalThemeMode: ThemeMode? = null
 
     @Before fun applyRequestedTheme() = runBlocking {
         com.lavacrafter.notes.prepareUiPhase2Orientation()
@@ -70,14 +71,14 @@ class MainActivityCanvasImagePasteE2eTest {
         }
         val theme = arguments.getString("cropTheme") ?: return@runBlocking
         val preferences = AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
-        originalDarkMode = preferences.isDarkMode.first()
-        preferences.setDarkMode(theme == "dark")
+        originalThemeMode = preferences.themeMode.first()
+        preferences.setThemeMode(if (theme == "dark") ThemeMode.DARK else ThemeMode.LIGHT)
         composeRule.waitForIdle()
     }
 
     @After fun restoreTheme() {
         runBlocking {
-            originalDarkMode?.let { AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext).setDarkMode(it) }
+            originalThemeMode?.let { AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext).setThemeMode(it) }
         }
     }
 

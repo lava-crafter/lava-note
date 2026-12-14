@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.UiShapeProfile
 import com.lavacrafter.notes.references.TargetResolvers
 import com.lavacrafter.notes.tasks.domain.*
@@ -46,7 +47,7 @@ class TaskBrowserDeviceTest {
     )
     @androidx.compose.runtime.Composable
     private fun themed(content: @androidx.compose.runtime.Composable () -> Unit) = LavaTheme(
-        lavaColorScheme(false, ""), lavaThemeProfile(UiShapeProfile.EXPRESSIVE), content,
+        lavaColorScheme(false, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE), content,
     )
     private fun show(mode: TaskViewMode = TaskViewMode.BOARD, highlighted: Boolean = false,
                     edit: () -> Unit = {}) {

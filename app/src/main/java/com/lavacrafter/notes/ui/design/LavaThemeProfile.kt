@@ -8,13 +8,8 @@ import com.lavacrafter.notes.data.UiShapeProfile
 
 data class LavaThemeProfile(
     val shapeProfile: UiShapeProfile,
-    val colorStrategy: LavaColorStrategy = LavaColorStrategy.Accent,
     val typography: Typography = LavaTypography.default,
 )
-
-enum class LavaColorStrategy {
-    Accent,
-}
 
 fun lavaThemeProfile(shapeProfile: UiShapeProfile): LavaThemeProfile = LavaThemeProfile(
     shapeProfile = shapeProfile,

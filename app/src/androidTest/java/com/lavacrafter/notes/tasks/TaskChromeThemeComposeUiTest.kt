@@ -34,6 +34,8 @@ import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.captureUiPhase1Screenshot
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.ColorFamily
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.references.TargetPresentations
 import com.lavacrafter.notes.tasks.domain.TaskDefaults
 import com.lavacrafter.notes.tasks.domain.TaskTime
@@ -46,6 +48,7 @@ import com.lavacrafter.notes.tasks.ui.TaskManagementDialog
 import com.lavacrafter.notes.tasks.ui.TaskBatchDialog
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
+import com.lavacrafter.notes.ui.design.lavaColorScheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -68,7 +71,7 @@ class TaskChromeThemeComposeUiTest {
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 1.8f)) {
-                LavaNoteTheme(SettingsUiState(isDarkMode = true)) {
+                LavaNoteTheme(SettingsUiState(themeMode = ThemeMode.DARK)) {
                     Box(Modifier.requiredSize(360.dp, 320.dp)) {
                         TaskEditorScreen(detail, emptyList(), emptyList(), TargetPresentations(emptyList()), TaskTime(),
                             onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> },
@@ -81,6 +84,29 @@ class TaskChromeThemeComposeUiTest {
         compose.onNodeWithTag("task-editor-time").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("task-editor-create-material").performScrollTo().assertIsDisplayed()
         captureUiPhase1Screenshot("editor-large-font")
+    }
+
+    @Test fun followingTheSystemSwitchesWithTheSystemNightMode() {
+        val systemDarkState = mutableStateOf(false)
+        var surface = Color.Unspecified
+        compose.setContent {
+            val config = Configuration(LocalConfiguration.current).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    if (systemDarkState.value) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+            }
+            CompositionLocalProvider(LocalConfiguration provides config) {
+                LavaNoteTheme(SettingsUiState(themeMode = ThemeMode.SYSTEM, colorFamily = ColorFamily.ORANGE)) {
+                    val appSurface = MaterialTheme.colorScheme.surface
+                    SideEffect { surface = appSurface }
+                }
+            }
+        }
+        for (systemDark in listOf(false, true, false)) {
+            compose.runOnIdle { systemDarkState.value = systemDark }
+            compose.runOnIdle {
+                assertEquals("systemDark=$systemDark", lavaColorScheme(systemDark, ColorFamily.ORANGE).surface, surface)
+            }
+        }
     }
 
     private fun checkBackground(editor: Boolean) {
@@ -100,7 +126,7 @@ class TaskChromeThemeComposeUiTest {
             }
             CompositionLocalProvider(LocalConfiguration provides config) {
                 Box(Modifier.fillMaxSize().background(if (systemDark) Color.Black else Color.White)) {
-                    LavaNoteTheme(SettingsUiState(isDarkMode = appDark)) {
+                    LavaNoteTheme(SettingsUiState(themeMode = if (appDark) ThemeMode.DARK else ThemeMode.LIGHT)) {
                         val appSurface = MaterialTheme.colorScheme.surface
                         val appOnSurface = MaterialTheme.colorScheme.onSurface
                         SideEffect { surface = appSurface; onSurface = appOnSurface }
@@ -160,7 +186,7 @@ class TaskChromeThemeComposeUiTest {
                     if (systemDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             }
             CompositionLocalProvider(LocalConfiguration provides config) {
-                LavaNoteTheme(SettingsUiState(isDarkMode = appDark)) {
+                LavaNoteTheme(SettingsUiState(themeMode = if (appDark) ThemeMode.DARK else ThemeMode.LIGHT)) {
                     val appSurface = if (management) MaterialTheme.colorScheme.surface else AlertDialogDefaults.containerColor
                     SideEffect { surface = appSurface }
                     if (management) TaskManagementDialog(browser, {}, {})
