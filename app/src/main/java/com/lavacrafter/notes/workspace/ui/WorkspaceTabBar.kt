@@ -309,16 +309,21 @@ internal fun WorkspaceTabBar(
                                 }
                                 .shadow(lift, MaterialTheme.shapes.small)
                                 .background(
+                                    // The dark schemes give the secondary container the same grey as
+                                    // the surface variant, so hidden tabs take a lower container tone
+                                    // to stay apart from the tab each pane shows.
                                     when {
                                         focused -> MaterialTheme.colorScheme.primary
                                         visible -> MaterialTheme.colorScheme.secondaryContainer
-                                        else -> MaterialTheme.colorScheme.surfaceVariant
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                     },
                                     MaterialTheme.shapes.small,
                                 )
                                 .border(
                                     width = if (dropBefore) 2.dp else 1.dp,
                                     color = when {
+                                        // A primary drop border would vanish into the focused tab's fill.
+                                        dropBefore && focused -> MaterialTheme.colorScheme.onSurface
                                         dropBefore -> MaterialTheme.colorScheme.primary
                                         focused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
                                         else -> MaterialTheme.colorScheme.outlineVariant
@@ -513,9 +518,10 @@ internal fun WorkspaceTabBar(
 }
 
 // Secondary and tertiary repeat primary in the Lava schemes, so the other panes are told apart by
-// two greys of different weight rather than by hue.
+// two greys of different weight rather than by hue. The pane edges use it too, so a tab's marker
+// matches the edge of the pane it belongs to.
 @Composable
-private fun workspacePaneColor(slot: Int) = with(MaterialTheme.colorScheme) {
+internal fun workspacePaneColor(slot: Int) = with(MaterialTheme.colorScheme) {
     listOf(primary, onSurfaceVariant, outline)[slot.mod(3)]
 }
 

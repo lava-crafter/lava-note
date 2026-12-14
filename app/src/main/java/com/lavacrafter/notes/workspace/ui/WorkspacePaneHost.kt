@@ -106,9 +106,7 @@ internal fun WorkspacePaneHost(
     val scope = rememberCoroutineScope()
     val recentNoteIds by appPreferences.recentOpenedNoteIds.collectAsState(initial = emptyList())
     val noteBrowserState = rememberSaveableStateHolder()
-    val color = with(androidx.compose.material3.MaterialTheme.colorScheme) {
-        listOf(primary, tertiary, secondary)[pane.colorSlot.mod(3)]
-    }
+    val color = workspacePaneColor(pane.colorSlot)
     var currentPaneBounds by remember(paneId) { mutableStateOf<Rect?>(null) }
     var lastLoggedPaneTrace by remember(paneId) { mutableStateOf<String?>(null) }
     Box(

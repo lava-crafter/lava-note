@@ -383,7 +383,7 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
     val pendingReadingTimeout = readingTimeoutSlider.roundToInt()
     SettingsGroup(stringResource(R.string.settings_display)) {
         SettingsChoiceItem(
-            title = stringResource(R.string.settings_dark_mode),
+            title = stringResource(R.string.settings_theme),
             icon = Icons.Default.DarkMode,
         ) {
             LavaSegmentedSelector(

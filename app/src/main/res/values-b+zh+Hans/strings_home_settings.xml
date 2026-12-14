@@ -136,7 +136,7 @@
     <string name="settings_stroke_prediction_description">使用预测输入样本降低手写笔延迟</string>
     <string name="settings_categories">分类</string>
     <string name="settings_display">显示</string>
-    <string name="settings_dark_mode">深色模式</string>
+    <string name="settings_theme">主题</string>
     <string name="settings_reading_keep_screen_on">阅读时保持屏幕常亮</string>
     <string name="settings_reading_keep_screen_on_description">最近有阅读交互时保持屏幕唤醒；省电模式和低电量始终优先</string>
     <string name="settings_reading_screen_timeout">阅读交互超时</string>

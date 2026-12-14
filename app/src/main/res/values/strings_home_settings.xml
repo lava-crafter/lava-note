@@ -136,7 +136,7 @@
     <string name="settings_stroke_prediction_description">Reduce stylus latency with predicted input samples</string>
     <string name="settings_categories">Categories</string>
     <string name="settings_display">Display</string>
-    <string name="settings_dark_mode">Dark Mode</string>
+    <string name="settings_theme">Theme</string>
     <string name="settings_reading_keep_screen_on">Keep screen on while reading</string>
     <string name="settings_reading_keep_screen_on_description">Keep the display awake after recent reading interactions; power saver and low battery always override this option</string>
     <string name="settings_reading_screen_timeout">Reading activity timeout</string>
