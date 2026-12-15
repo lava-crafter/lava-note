@@ -226,6 +226,8 @@ internal fun CanvasScreen(
     mathRefreshToken: Long = 0L,
     onNavigateToMathPage: (MathEmbedReturnTarget) -> Unit = {},
     onNavigateBack: () -> Unit = {},
+    /** Copies this note, files as they are, under the given title; null where no library is at hand. */
+    onCopyNote: (suspend (title: String) -> Unit)? = null,
     handleSystemBack: Boolean = true,
     notesSidebarContent: (@Composable () -> Unit)? = null,
     tasksSidebarContent: (@Composable () -> Unit)? = null,
@@ -1042,10 +1044,13 @@ internal fun CanvasScreen(
         statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
+    var pageListUnreadable by remember(noteId, activeBranchId) { mutableStateOf(false) }
+    // Bumped after a page-list recovery, to load the note again.
+    var recoveryReloads by remember(noteId, activeBranchId) { mutableStateOf(0) }
     CanvasDocumentLoadEffect(
         noteId = noteId,
         activeBranchId = activeBranchId,
-        refreshToken = pdfImport.refreshToken,
+        refreshToken = pdfImport.refreshToken + recoveryReloads,
         retainedLoadCoordinator = retainedLoadCoordinator,
         loadController = loadController,
         loadUiResetController = loadUiResetController,
@@ -1057,7 +1062,24 @@ internal fun CanvasScreen(
             }
         },
         onLoadingChanged = { noteLoading = it },
+        onLoaded = { pageListUnreadable = it.pageListUnreadable },
     )
+    if (pageListUnreadable) {
+        val copyTitle = stringResource(R.string.canvas_page_list_recovery_copy_title)
+        com.lavacrafter.notes.canvas.ui.PageListRecoveryDialog(
+            canCopy = onCopyNote != null,
+            onBack = onNavigateBack,
+            recover = { copyFirst ->
+                if (copyFirst) {
+                    val title = noteDao.getNoteById(noteId)?.title.orEmpty()
+                    requireNotNull(onCopyNote)(copyTitle.format(title))
+                }
+                contentRepository.recoverPageListWithDefaults(noteId, activeBranchId)
+                pageListUnreadable = false
+                recoveryReloads += 1
+            },
+        )
+    }
     // The viewport is set once the note has loaded and the toolbar is measured, in either order.
     LaunchedEffect(noteId, activeBranchId, noteLoading, initialViewportSet) {
         if (!noteLoading && initialViewportSet) {

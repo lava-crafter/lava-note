@@ -114,11 +114,14 @@ internal fun CanvasDocumentLoadEffect(
     clearFinishedStrokeHandoff: () -> Unit,
     refreshMissingPreview: suspend (CanvasLoadResult) -> Unit,
     onLoadingChanged: (Boolean) -> Unit,
+    /** Every load result this effect applies, its own or a shared one. */
+    onLoaded: (CanvasLoadResult) -> Unit = {},
 ) {
     LaunchedEffect(noteId, activeBranchId, refreshToken) {
         onLoadingChanged(true)
         try {
             fun resetAfterLoad(loadResult: CanvasLoadResult) {
+                onLoaded(loadResult)
                 clearFinishedStrokeHandoff()
                 loadUiResetController.resetAfterLoad(
                     loadResult = loadResult,

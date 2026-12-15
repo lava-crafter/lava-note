@@ -205,6 +205,7 @@ internal fun WorkspacePaneHost(
                             )
                         },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
+                        onCopyNote = { title -> workspaceViewModel.copyNoteAs(noteId, title) },
                         handleSystemBack = false,
                         notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {
                             {

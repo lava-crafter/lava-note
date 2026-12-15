@@ -508,6 +508,13 @@ class LibraryRepository(
         copyNote(note, targetFolderId = targetFolderId, title = note.title)
     }
 
+    /** Copies the note with local ID [noteId], files as they are, into its own folder as [title]. */
+    suspend fun copyNoteAs(noteId: Long, title: String): Long {
+        val note = noteDao.getNoteById(noteId)?.takeIf { it.deletedAt == null }
+            ?: throw NoteBatchException(NoteBatchFailure.NOTE_UNAVAILABLE)
+        return copyNote(note, targetFolderId = note.folderId, title = title)
+    }
+
     suspend fun noteTitle(noteId: Long): String? = noteDao.getNoteById(noteId)?.title
 
     /** The identity task references use for the note with local ID [noteId], or null when there is no such note. */
