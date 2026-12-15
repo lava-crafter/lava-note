@@ -163,39 +163,6 @@ internal fun WorkspaceChromeHost(
             val toolbarRegionModifier = Modifier
                 .fillMaxSize()
                 .padding(top = workspaceTabsHeight)
-            val dockStripModifier = when (dockEdge) {
-                ToolbarDockEdge.TOP -> Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = workspaceTabsHeight)
-                    .fillMaxWidth()
-                    .height(dockedRegionThickness)
-                ToolbarDockEdge.BOTTOM -> Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(dockedRegionThickness)
-                ToolbarDockEdge.LEFT -> Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = workspaceTabsHeight)
-                    .width(dockedRegionThickness)
-                    .fillMaxHeight()
-                ToolbarDockEdge.RIGHT -> Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = workspaceTabsHeight)
-                    .width(dockedRegionThickness)
-                    .fillMaxHeight()
-                ToolbarDockEdge.NONE -> null
-            }
-            dockStripModifier?.let { modifier ->
-                Box(modifier = modifier) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                            ),
-                    )
-                }
-            }
             Box(modifier = toolbarRegionModifier) {
                 Box(
                     modifier = Modifier

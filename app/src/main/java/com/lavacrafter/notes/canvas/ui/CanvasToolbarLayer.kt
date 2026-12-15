@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -21,16 +22,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Functions
-import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -63,7 +58,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -85,8 +79,9 @@ import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
-import com.lavacrafter.notes.ui.toolbar.MaterialLassoSelect
-import com.lavacrafter.notes.ui.toolbar.MaterialInkEraser
+import com.lavacrafter.notes.ui.toolbar.toolbarGroupGapsBefore
+import com.lavacrafter.notes.ui.toolbar.ToolbarColors
+import com.lavacrafter.notes.ui.toolbar.getToolbarActionIcon
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
@@ -435,7 +430,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolbarAction.PEN -> {
                 val selectedPenPreset = penPresets.firstOrNull { it.id == selectedPenPresetId } ?: penPresets.first()
                 ToolButtonWithMenu(
-                    icon = ImageVector.vectorResource(com.lavacrafter.notes.R.drawable.ic_stylus_fountain_pen),
+                    icon = getToolbarActionIcon(ToolbarAction.PEN),
                     contentDescription = stringResource(
                         com.lavacrafter.notes.R.string.canvas_tool_fountain_pen_status,
                         formatRgbHex(selectedPenPreset.effectiveColor),
@@ -470,7 +465,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.HIGHLIGHTER -> {
                 ToolButtonWithMenu(
-                    icon = Icons.Default.Brush,
+                    icon = getToolbarActionIcon(ToolbarAction.HIGHLIGHTER),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_highlighter),
                     automationTag = AutomationTags.canvasActionHighlighter,
                     isSelected = selectedToolType == ToolType.HIGHLIGHTER,
@@ -499,7 +494,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.ERASER -> {
                 ToolButtonWithMenu(
-                    icon = MaterialInkEraser,
+                    icon = getToolbarActionIcon(ToolbarAction.ERASER),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_eraser),
                     automationTag = AutomationTags.canvasActionEraser,
                     isSelected = selectedToolType == ToolType.ERASER,
@@ -516,7 +511,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.ADD_PAGE -> {
                 ToolbarActionIconButton(
-                    icon = Icons.Default.Add,
+                    icon = getToolbarActionIcon(ToolbarAction.ADD_PAGE),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_add_next_page),
                     onClick = { performToolbarAction(ToolbarAction.ADD_PAGE) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionAddPage),
@@ -536,7 +531,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     }
                 } else {
                     ToolbarActionIconButton(
-                        icon = Icons.Filled.PictureAsPdf,
+                        icon = getToolbarActionIcon(ToolbarAction.PDF_IMPORT),
                         contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_import_pdf),
                         onClick = { performToolbarAction(ToolbarAction.PDF_IMPORT) },
                         modifier = Modifier.automationTag(AutomationTags.canvasActionImportPdf),
@@ -548,7 +543,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.LASSO -> {
                 ToolbarActionIconButton(
-                    icon = MaterialLassoSelect,
+                    icon = getToolbarActionIcon(ToolbarAction.LASSO),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_lasso),
                     selected = selectedToolType == ToolType.LASSO,
                     onClick = { performToolbarAction(ToolbarAction.LASSO) },
@@ -561,7 +556,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.MATH_PAGE -> {
                 ToolbarActionIconButton(
-                    icon = Icons.Default.Functions,
+                    icon = getToolbarActionIcon(ToolbarAction.MATH_PAGE),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_math_page),
                     onClick = { performToolbarAction(ToolbarAction.MATH_PAGE) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionMathPage),
@@ -574,7 +569,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.SHAPES -> {
                 ToolButtonWithMenu(
-                    icon = Icons.Default.Hexagon,
+                    icon = getToolbarActionIcon(ToolbarAction.SHAPES),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_shapes),
                     automationTag = AutomationTags.canvasActionShapes,
                     isSelected = selectedToolType == ToolType.SHAPES,
@@ -603,7 +598,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.UNDO -> {
                 ToolbarActionIconButton(
-                    icon = Icons.AutoMirrored.Filled.Undo,
+                    icon = getToolbarActionIcon(ToolbarAction.UNDO),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_undo),
                     onClick = { performToolbarAction(ToolbarAction.UNDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionUndo),
@@ -615,7 +610,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.REDO -> {
                 ToolbarActionIconButton(
-                    icon = Icons.AutoMirrored.Filled.Redo,
+                    icon = getToolbarActionIcon(ToolbarAction.REDO),
                     contentDescription = stringResource(com.lavacrafter.notes.R.string.canvas_tool_redo),
                     onClick = { performToolbarAction(ToolbarAction.REDO) },
                     modifier = Modifier.automationTag(AutomationTags.canvasActionRedo),
@@ -627,7 +622,7 @@ internal fun BoxScope.CanvasToolbarLayer(
 
             ToolbarAction.TWO_FINGER_SCROLL -> {
                 ToolbarActionIconButton(
-                    icon = Icons.Default.PanTool,
+                    icon = getToolbarActionIcon(ToolbarAction.TWO_FINGER_SCROLL),
                     contentDescription = stringResource(R.string.toolbar_action_two_finger_scroll),
                     selected = twoFingerScrollOnlyEnabled,
                     onClick = { performToolbarAction(ToolbarAction.TWO_FINGER_SCROLL) },
@@ -640,9 +635,12 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
         }
 
+        val groupGapsBefore = toolbarGroupGapsBefore(actions)
+
         @Composable
         fun Actions() {
             actions.forEachIndexed { index, action ->
+                if (groupGapsBefore[index]) Spacer(Modifier.size(metrics.groupGap))
                 ToolbarActionSlot(selected = action.toolType() == selectedToolType) {
                     ToolbarActionContent(action)
                 }
@@ -680,6 +678,7 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     onNavigateToMathPage: () -> Unit,
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
+    buttonSize: Dp = 48.dp,
 ) {
     var showMoreMenu by remember { mutableStateOf(false) }
     val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
@@ -705,13 +704,11 @@ internal fun BoxScope.CanvasMoreMenuLayer(
             LavaIconButton(
                 onClick = { if (!activeStylusStroke) showMoreMenu = true },
                 contentDescription = moreDescription,
-                containerColor = if (embedded) {
-                    androidx.compose.ui.graphics.Color.Transparent
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
+                containerColor = ToolbarColors.container,
+                minimumSize = buttonSize,
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(buttonSize)
+                    .border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small)
                     .automationTag(AutomationTags.canvasActionMore)
                     .gateCanvasFingerInteraction(activeStylusStroke)
                     .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
@@ -854,11 +851,9 @@ internal fun ToolButtonWithMenu(
                 selected = isSelected,
                 onClick = onClick,
                 contentDescription = description,
-                contentColor = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
+                contentColor = ToolbarColors.content,
+                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedBorderColor = ComposeColor.Transparent,
                 minimumSize = buttonSize,
                 visualInset = visualInset,
                 contentPadding = PaddingValues(0.dp),
@@ -925,7 +920,7 @@ private fun ToolbarActionIconButton(
                 onClick = onClick,
                 contentDescription = contentDescription,
                 enabled = enabled,
-                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentColor = ToolbarColors.content,
                 minimumSize = buttonSize,
                 contentPadding = PaddingValues(0.dp),
                 modifier = modifier,
@@ -942,11 +937,9 @@ private fun ToolbarActionIconButton(
                 onClick = onClick,
                 contentDescription = contentDescription,
                 enabled = enabled,
-                contentColor = if (selected) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
+                contentColor = ToolbarColors.content,
+                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedBorderColor = ComposeColor.Transparent,
                 minimumSize = buttonSize,
                 visualInset = visualInset,
                 contentPadding = PaddingValues(0.dp),

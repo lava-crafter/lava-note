@@ -47,6 +47,49 @@ class ToolbarPresentationTest {
     }
 
     @Test
+    fun theDefaultToolbarHasGapsBeforeUndoAndBeforeTwoFingerScroll() {
+        val actions = ToolbarLayoutConfig.defaultActions
+        val gaps = toolbarGroupGapsBefore(actions)
+
+        assertEquals(
+            listOf(ToolbarAction.UNDO, ToolbarAction.TWO_FINGER_SCROLL),
+            actions.filterIndexed { index, _ -> gaps[index] },
+        )
+    }
+
+    @Test
+    fun groupsFollowTheConfiguredOrderInsteadOfReorderingIt() {
+        val actions = listOf(
+            ToolbarAction.UNDO,
+            ToolbarAction.PEN,
+            ToolbarAction.ERASER,
+            ToolbarAction.ADD_PAGE,
+            ToolbarAction.REDO,
+        )
+
+        assertEquals(listOf(false, true, false, true, true), toolbarGroupGapsBefore(actions))
+        assertEquals(emptyList<Boolean>(), toolbarGroupGapsBefore(emptyList()))
+    }
+
+    @Test
+    fun everyActionBelongsToTheExpectedGroup() {
+        ToolbarAction.entries.forEach { action ->
+            val expected = when {
+                action.toolType() != null -> ToolbarActionGroup.TOOLS
+                action == ToolbarAction.UNDO || action == ToolbarAction.REDO -> ToolbarActionGroup.HISTORY
+                else -> ToolbarActionGroup.OTHER
+            }
+            assertEquals(action.name, expected, action.group)
+        }
+    }
+
+    @Test
+    fun groupGapScalesWithTheToolbar() {
+        assertEquals(6.8f, resolveToolbarMetrics(ToolbarLayoutConfig()).groupGap.value, 0.01f)
+        assertEquals(9.6f, resolveToolbarMetrics(ToolbarLayoutConfig(toolbarScale = 1.2f)).groupGap.value, 0.01f)
+    }
+
+    @Test
     fun defaultMetricsKeepCompactSlotsWhileUsingFullNominalGlyphs() {
         val metrics = resolveToolbarMetrics(ToolbarLayoutConfig())
         assertEquals(40.8f, metrics.actionSlotSize.value, 0.01f)

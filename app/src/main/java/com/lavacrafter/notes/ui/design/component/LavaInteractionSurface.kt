@@ -70,6 +70,8 @@ internal fun LavaInteractiveSurface(
     contentColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(LavaSpacing.small),
     visualInset: Dp = 0.dp,
+    selectedContainerColor: Color? = null,
+    selectedBorderColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -88,7 +90,7 @@ internal fun LavaInteractiveSurface(
     }
 
     val colorScheme = MaterialTheme.colorScheme
-    val selectedColor = colorScheme.primaryContainer
+    val selectedColor = selectedContainerColor ?: colorScheme.primaryContainer
     val baseColor = if (selected) selectedColor else containerColor
     val targetColor = if (isHovered) {
         baseColor.withInteractionOverlay(colorScheme.onSurface, LavaInteraction.defaults.hoveredContainerAlpha)
@@ -112,7 +114,7 @@ internal fun LavaInteractiveSurface(
     }
     val borderColor = when {
         isFocused -> colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
-        selected -> colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
+        selected -> selectedBorderColor ?: colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
         else -> Color.Transparent
     }
     val borderWidth = if (borderColor != Color.Transparent) 1.dp else 0.dp

@@ -28,6 +28,7 @@ import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 
 internal data class CanvasToolbarUiState(
@@ -184,6 +185,10 @@ internal fun BoxScope.CanvasToolbarChrome(
 ) {
     val isHorizontalDocked = toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
         toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
+    // Docked, the sidebar toggle and the more button sit at the ends of the dock band as buttons of
+    // their own, as thick as the band, with a small gap to the toolbar.
+    val dockButtonSize = resolveToolbarMetrics(toolbarUiState.toolbarConfig).dockedRegionThickness
+    val dockButtonInset = dockButtonSize + 4.dp
     CanvasToolbarLayer(
         toolbarConfig = toolbarUiState.toolbarConfig,
         toolbarDockPolicy = toolbarUiState.toolbarDockPolicy,
@@ -228,8 +233,8 @@ internal fun BoxScope.CanvasToolbarChrome(
         onAddPage = controller.toolbarActions.onAddPage,
         twoFingerScrollOnlyEnabled = toolbarUiState.twoFingerScrollOnlyEnabled,
         onTwoFingerScrollOnlyChange = toolbarUiState.onTwoFingerScrollOnlyChange,
-        horizontalDockLeadingInset = if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) 48.dp else 0.dp,
-        horizontalDockTrailingInset = if (isHorizontalDocked) 48.dp else 0.dp,
+        horizontalDockLeadingInset = if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) dockButtonInset else 0.dp,
+        horizontalDockTrailingInset = if (isHorizontalDocked) dockButtonInset else 0.dp,
     )
     if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) {
         CanvasSidebarToggle(
@@ -245,6 +250,7 @@ internal fun BoxScope.CanvasToolbarChrome(
                 },
             ),
             embedded = true,
+            buttonSize = dockButtonSize,
         )
     }
     if (isHorizontalDocked) {
@@ -268,6 +274,7 @@ internal fun BoxScope.CanvasToolbarChrome(
                 },
             ),
             embedded = true,
+            buttonSize = dockButtonSize,
         )
     }
 }

@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -38,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -69,43 +66,26 @@ internal data class ToolbarDragVisualState(
     val shadowElevationDp: Float,
 )
 
-internal fun resolveToolbarDragVisualState(
-    isDragging: Boolean,
-    isDocked: Boolean,
-): ToolbarDragVisualState {
-    if (!isDragging) {
-        return ToolbarDragVisualState(
+/**
+ * The toolbar looks the same floating and docked. At rest it keeps a minimal shadow and relies on
+ * a thin outline ([ToolbarColors.outline]); while it is being moved it lifts and shows a halo.
+ */
+internal fun resolveToolbarDragVisualState(isDragging: Boolean): ToolbarDragVisualState =
+    if (isDragging) {
+        ToolbarDragVisualState(
+            haloAlpha = 0.32f,
+            haloElevationDp = 8f,
+            tonalElevationDp = 6f,
+            shadowElevationDp = 10f,
+        )
+    } else {
+        ToolbarDragVisualState(
             haloAlpha = 0f,
             haloElevationDp = 0f,
-            tonalElevationDp = if (isDocked) 0f else 2f,
-            shadowElevationDp = if (isDocked) 0f else 3f,
+            tonalElevationDp = 0f,
+            shadowElevationDp = 1f,
         )
     }
-    return ToolbarDragVisualState(
-        haloAlpha = 0.32f,
-        haloElevationDp = 8f,
-        tonalElevationDp = if (isDocked) 2f else 6f,
-        shadowElevationDp = if (isDocked) 4f else 10f,
-    )
-}
-
-internal fun resolveToolbarCornerRadiusProgress(isDocked: Boolean): Float =
-    if (isDocked) 0f else 1f
-
-internal fun resolveToolbarCornerShape(
-    mediumShape: RoundedCornerShape,
-    cornerRadiusProgress: Float,
-): RoundedCornerShape {
-    val progress = cornerRadiusProgress.coerceIn(0f, 1f)
-    if (mediumShape == RoundedCornerShape(0.dp)) return mediumShape
-    return when (progress) {
-        0f -> RoundedCornerShape(0.dp)
-        1f -> mediumShape
-        // Lava's only non-square profile uses the 16dp medium corner.  Keep the
-        // interpolation explicit because Compose's shape lerp is internal.
-        else -> RoundedCornerShape((16f * progress).dp)
-    }
-}
 
 /**
  * The constrained content slot supplied by [FloatingNoteToolbar]. Placement owns the measured
@@ -243,16 +223,8 @@ fun FloatingNoteToolbar(
         }
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
-        val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
-        val animatedCornerRadiusProgress by animateFloatAsState(
-            targetValue = resolveToolbarCornerRadiusProgress(isDocked),
-            animationSpec = if (isDragging) snap() else motion.defaultCalmSpatial(),
-            label = "floatingToolbarCornerRadius",
-        )
-        val toolbarShape = resolveToolbarCornerShape(
-            mediumShape = MaterialTheme.shapes.medium as RoundedCornerShape,
-            cornerRadiusProgress = animatedCornerRadiusProgress,
-        )
+        val dragVisualState = resolveToolbarDragVisualState(isDragging)
+        val toolbarShape = MaterialTheme.shapes.medium
         val animatedHaloAlpha by animateFloatAsState(
             targetValue = dragVisualState.haloAlpha,
             animationSpec = if (isDragging) snap() else motion.defaultEffects(),
@@ -273,14 +245,8 @@ fun FloatingNoteToolbar(
             animationSpec = if (isDragging) snap() else motion.defaultEffects(),
             label = "floatingToolbarShadowElevation",
         )
-        val targetToolbarColor = if (isDocked) Color.Transparent else {
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
-        }
-        val toolbarColor by animateColorAsState(
-            targetValue = targetToolbarColor,
-            animationSpec = if (isDragging) snap() else motion.defaultEffects(),
-            label = "floatingToolbarBackground",
-        )
+        val toolbarColor = ToolbarColors.container
+        val toolbarOutline = ToolbarColors.outline
         val dockedCrossAxisModifier = if (!isDocked) {
             Modifier
         } else {
@@ -340,7 +306,7 @@ fun FloatingNoteToolbar(
                         if (isDragging || animatedHaloAlpha > 0f) {
                             Modifier.border(2.dp, primaryHalo, toolbarShape)
                         } else {
-                            Modifier
+                            Modifier.border(1.dp, toolbarOutline, toolbarShape)
                         }
                     )
                     .onSizeChanged { size ->

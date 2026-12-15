@@ -4,25 +4,39 @@
 package com.lavacrafter.notes.ui.toolbar
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.outlined.Redo
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.Functions
+import androidx.compose.material.icons.outlined.Hexagon
+import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import com.lavacrafter.notes.R
 
+/**
+ * The toolbar's icon for [action], used by the toolbar itself and by its settings. All are
+ * outlined, so the only filled marks on the toolbar are the ink colors.
+ */
+@Composable
 fun getToolbarActionIcon(action: ToolbarAction): ImageVector {
     return when (action) {
-        ToolbarAction.PEN -> Icons.Default.Draw
-        ToolbarAction.HIGHLIGHTER -> Icons.Default.Brush
+        ToolbarAction.PEN -> ImageVector.vectorResource(R.drawable.ic_stylus_fountain_pen)
+        ToolbarAction.HIGHLIGHTER -> Icons.Outlined.Brush
         ToolbarAction.ERASER -> MaterialInkEraser
         ToolbarAction.LASSO -> MaterialLassoSelect
-        ToolbarAction.ADD_PAGE -> Icons.Default.Add
-        ToolbarAction.PDF_IMPORT -> Icons.Default.PictureAsPdf
-        ToolbarAction.MATH_PAGE -> Icons.Default.Functions
-        ToolbarAction.MATH_EDITOR -> Icons.Default.Calculate
-        ToolbarAction.SHAPES -> Icons.Default.Hexagon
-        ToolbarAction.UNDO -> Icons.AutoMirrored.Filled.Undo
-        ToolbarAction.REDO -> Icons.AutoMirrored.Filled.Redo
-        ToolbarAction.TWO_FINGER_SCROLL -> Icons.Default.PanTool
+        ToolbarAction.ADD_PAGE -> Icons.Outlined.Add
+        ToolbarAction.PDF_IMPORT -> Icons.Outlined.PictureAsPdf
+        ToolbarAction.MATH_PAGE -> Icons.Outlined.Functions
+        ToolbarAction.MATH_EDITOR -> Icons.Outlined.Calculate
+        ToolbarAction.SHAPES -> Icons.Outlined.Hexagon
+        ToolbarAction.UNDO -> Icons.AutoMirrored.Outlined.Undo
+        ToolbarAction.REDO -> Icons.AutoMirrored.Outlined.Redo
+        ToolbarAction.TWO_FINGER_SCROLL -> Icons.Outlined.PanTool
     }
 }
 
