@@ -109,7 +109,7 @@ class PageOperationsTest {
     }
 
     @Test
-    fun interruptedLegacyPageWriteIsReplayedBeforePageBackedRead() = runBlocking {
+    fun aLegacyPageWriteThePageStoreNeverTookIsNotReplayed() = runBlocking {
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val original = repository.loadPage(noteId, branchId, 0).pageContent!!
         val second = original.copy(
@@ -117,14 +117,16 @@ class PageOperationsTest {
             pageIndex = 1,
             updatedAt = original.updatedAt + 1,
         )
-        // Simulate process death after the legacy page snapshot, before its page-store mirror.
+        // Process death after the legacy page snapshot, before its page-store write, in a version
+        // that left a pending-sync marker for it.
         fileStore.branchPageLegacySyncFile(noteId, branchId).writeText("1")
         pageStore.savePageContents(noteId, branchId, listOf(original, second))
 
         val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
-        assertEquals(listOf(original.pageId, second.pageId), reopened.loadNote(noteId, branchId).pageContents.map { it.pageId })
-        assertEquals(second.pageId, reopened.loadPage(noteId, branchId, 1).pageId)
-        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+        // The write was never acknowledged; the page store, the copy that counts, does not have it.
+        assertEquals(listOf(original.pageId), reopened.loadPageContents(noteId, branchId).map { it.pageId })
+        assertEquals(2, reopened.addStandardPage(noteId, branchId, null).pageContents.size)
+        assertFalse("the next write removes the leftover marker", fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
     }
 
     @Test
@@ -179,9 +181,9 @@ class PageOperationsTest {
         assertEquals(PageBackgroundKind.BLANK, replacement.background.kind)
     }
 
-    /** A batch whose commit record would not fit is taken by a rebuild from the legacy files. */
+    /** A batch whose commit record would not fit is committed in parts, without a rebuild. */
     @Test
-    fun aBatchTooLargeForOneCommitIsRebuiltFromLegacy() = runBlocking {
+    fun aBatchTooLargeForOneCommitIsCommittedInParts() = runBlocking {
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val small = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager(), null, maxPageCommitBytes = 64)
         val page = small.loadPage(noteId, branchId, 0).pageContent!!
@@ -191,8 +193,7 @@ class PageOperationsTest {
         small.appendMutations(noteId, (1..40).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
 
         assertEquals((1..40).toList(), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
-        assertTrue("a new generation", stored.readManifest(noteId, branchId).storageGeneration > generation)
-        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
+        assertEquals("no new generation", generation, stored.readManifest(noteId, branchId).storageGeneration)
         assertFalse("nothing was damaged", fileStore.quarantineDir(noteId).exists())
         small.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(7))))
         assertEquals((1..40).filter { it != 7 }, stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
@@ -214,11 +215,11 @@ class PageOperationsTest {
     }
 
     @Test
-    fun legacyStrokeHandoffRecoversBeforePageSessionReadAndNextMutation() = runBlocking {
+    fun aLegacyStrokeAppendThePageStoreNeverTookIsNotReplayed() = runBlocking {
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val page = repository.loadPage(noteId, branchId, 0)
         val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
-        marker.writeText("1") // Process died after the legacy append, before page-store publication.
+        marker.writeText("1") // Process died after the legacy append, before the page-store commit.
         StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).appendOperations(
             noteId,
             branchId,
@@ -233,20 +234,15 @@ class PageOperationsTest {
             ))),
         )
 
-        // A new repository/session must not return the previously published (empty) page.
         val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
         val session = requireNotNull(reopened.openDocumentSession(noteId, branchId))
         try {
             assertEquals(page.pageId, session.manifest(refresh = true).pages.single().pageId)
             val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-            assertEquals(listOf(51), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+            assertTrue("the batch was never acknowledged", stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
             assertFalse(marker.exists())
-            reopened.appendRemoveMany(noteId, branchId, listOf(51))
-            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
-            marker.writeText("1") // A second crash after both stores committed, before clearing the marker.
-            assertEquals(2, session.manifest(refresh = true).pendingOperationCount)
-            assertFalse(marker.exists())
-            assertTrue(stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
+            reopened.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(52, page.pageContent!!))))
+            assertEquals(listOf(52), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
         } finally {
             session.close()
         }

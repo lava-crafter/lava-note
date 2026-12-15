@@ -18,6 +18,7 @@ import com.lavacrafter.notes.data.NoteFileFreezer
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageWriteEvent
+import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
@@ -98,7 +99,7 @@ class NoteFileFreezeTest {
 
     /**
      * Starts a stroke batch that stops inside the note's lock just before its page-log append: the
-     * pending-sync marker and the legacy log already have the batch, the page store does not.
+     * legacy log already has the batch, the page store does not.
      */
     private inner class StalledWrite(repository: NoteContentRepository, page: PageContentData) {
         val reached = CountDownLatch(1)
@@ -127,7 +128,7 @@ class NoteFileFreezeTest {
             assertTrue("the write never reached the page log", reached.await(10, TimeUnit.SECONDS))
             assertTrue(
                 "the stalled write should be half done on disk",
-                lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists(),
+                StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId).containsKey(1),
             )
         }
 
@@ -217,7 +218,8 @@ class NoteFileFreezeTest {
         copier.join(10_000)
         copied.get()!!.getOrThrow()
         assertFalse(lab.fileStore.branchPageLegacySyncFile(targetNoteId, branchId).exists())
-        assertEquals(contents(lab.noteDir), contents(lab.fileStore.noteDir(targetNoteId)))
+        // A copy leaves out the page store's kept previous versions.
+        assertEquals(contents(lab.noteDir).filterKeys { !it.endsWith(".prev") }, contents(lab.fileStore.noteDir(targetNoteId)))
     }
 
     @Test

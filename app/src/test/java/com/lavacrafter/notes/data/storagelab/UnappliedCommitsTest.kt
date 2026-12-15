@@ -90,7 +90,10 @@ class UnappliedCommitsTest {
         assertEquals(4L, unapplied())
     }
 
-    /** Each applies on top of the unapplied commits, without a rebuild, and later batches on top of it. */
+    /**
+     * Each applies on top of the unapplied commits, and later batches on top of it. Only deleting page
+     * 1, which holds a global stroke, publishes a new generation.
+     */
     @Test
     fun everyOtherWriteKeepsThem() {
         val start = lab.capture()
@@ -107,20 +110,22 @@ class UnappliedCommitsTest {
             assertMatchesAfterRestart(op.label)
             apply(AddStrokes(0, listOf(100)), AddStrokes(2, listOf(101)))
             assertMatchesAfterRestart("${op.label}, then strokes")
-            assertEquals("${op.label} without a rebuild", generation, manifest().storageGeneration)
+            if (op.label != DeletePage(1).label) assertEquals("${op.label} without a rebuild", generation, manifest().storageGeneration)
         }
         start.dispose()
     }
 
+    /** A damaged manifest is repaired from `manifest.bin.prev` and the commit log, which still has them. */
     @Test
-    fun aRebuildKeepsThemAndItsRevisionIsHigher() {
+    fun aRepairKeepsThemAndItsRevisionIsHigher() {
         val before = manifest()
-        assertTrue(lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId).createNewFile())
-        assertMatchesAfterRestart("rebuild")
-        val rebuilt = manifest()
-        assertTrue(rebuilt.storageGeneration > before.storageGeneration)
-        assertTrue("${before.revision} then ${rebuilt.revision}", rebuilt.revision > before.revision)
+        lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId).writeText("damaged")
+        assertMatchesAfterRestart("repair")
+        val repaired = manifest()
+        assertTrue(repaired.storageGeneration > before.storageGeneration)
+        assertTrue("${before.revision} then ${repaired.revision}", repaired.revision > before.revision)
         assertEquals(0L, unapplied())
+        assertTrue(lab.fileStore.quarantineDir(lab.noteId).listFiles().orEmpty().any { "page-store-repair" in it.name })
     }
 
     @Test
@@ -182,12 +187,13 @@ class UnappliedCommitsTest {
     }
 
     /**
-     * Only the commit log says what the last batch changed. When its record is damaged and the batch was
-     * acknowledged (no pending marker), the legacy strokes still have it: nothing may be lost, come
-     * back, or have its ID given to a new stroke.
+     * Only the commit log says what the last batch changed. A last commit record that is not whole
+     * reads as an append cut short: its batch does not count, whether or not it was acknowledged
+     * before the damage (the one loss of the commit log that is not detected). Nothing else may be
+     * lost or come back, and new strokes get IDs above what is there.
      */
     @Test
-    fun aDamagedLastCommitIsRecoveredFromTheLegacyStrokes() {
+    fun aDamagedLastCommitDropsOnlyItsBatch() {
         val start = lab.capture()
         val before = state
         listOf(AddStrokes(0, listOf(57)), RemoveStrokes(listOf(2)), ClearStrokes).forEach { op ->
@@ -196,21 +202,25 @@ class UnappliedCommitsTest {
             apply(op)
             val log = lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId)
             log.writeBytes(log.readBytes().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 0x55).toByte() })
+            state = before
 
             newStrokesGetIdsAboveTheirs()
-            assertMatchesAfterRestart(op.label)
+            // The legacy log has the batch; nothing reads it back.
+            val recovered = lab.observe()
+            assertTrue("${op.label}: expected $state, found $recovered", state.matches(recovered))
             apply(AddStrokes(0, listOf(100)))
-            assertMatchesAfterRestart("${op.label}, then strokes")
+            val observed = lab.observe()
+            assertTrue("${op.label}, then strokes: expected $state, found $observed", state.matches(observed))
         }
         start.dispose()
     }
 
     /**
      * Later batches do not write the manifest again, so one that lists a page or makes it written must
-     * be durable before the marker goes: a power cut may keep the deletion and lose the rename.
+     * be durable before the operation returns: a power cut may keep later commits and lose the rename.
      */
     @Test
-    fun aManifestIsDurableBeforeThePendingMarkerGoes() {
+    fun aManifestIsDurableBeforeTheOperationReturns() {
         val start = lab.capture()
         val before = state
         val manifestFile = lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId)
@@ -223,11 +233,10 @@ class UnappliedCommitsTest {
             val (_, stats) = lab.recording { apply(op) }
             val done = stats.events.filter { it.phase == StorageWritePhase.AFTER }
             val written = done.indexOfLast { it.kind == StorageWriteKind.SNAPSHOT && it.file == manifestFile }
-            val cleared = done.indexOfLast { it.kind == StorageWriteKind.MARKER_CLEAR }
-            assertTrue("${op.label}: $done", written in 0 until cleared)
+            assertTrue("${op.label}: $done", written >= 0)
             assertTrue(
                 "${op.label}: the manifest's directory is not fsynced: $done",
-                done.subList(written, cleared).any { it.kind == StorageWriteKind.DIRECTORY_SYNC && it.file == manifestFile.parentFile },
+                done.drop(written).any { it.kind == StorageWriteKind.DIRECTORY_SYNC && it.file == manifestFile.parentFile },
             )
         }
         start.dispose()

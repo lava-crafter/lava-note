@@ -40,6 +40,14 @@ interface NoteDocumentReader {
      * page-backed session.
      */
     fun openDocumentSession(noteId: Long, branchId: String): DocumentSession? = null
+
+    /**
+     * For a branch whose load failed with [PageStoreNeedsDegradedRecovery], once the user allowed
+     * it: rebuilds its page list from the page directories, in ID order and with default page
+     * settings, keeping each page's content. The damaged files are kept in quarantine.
+     */
+    suspend fun recoverPageListWithDefaults(noteId: Long, branchId: String): Unit =
+        throw UnsupportedOperationException("No page store to recover")
 }
 
 interface StrokeMutationStore {

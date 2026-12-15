@@ -188,24 +188,24 @@ class StorageIdAllocationTest {
     }
 
     @Test
-    fun aRebuildFromLegacyMovesTheCounterPastTheImagesItFinds() = runBlocking {
+    fun aMigrationFromLegacyMovesTheCounterPastTheImagesItFinds() = runBlocking {
         val repository = NoteContentRepository(context, StrokeManager())
         val repoFiles = NoteContentFileStore(context)
         val note = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         try {
             val page = repository.loadPageContents(note, DEFAULT_NOTE_BRANCH_ID).single()
-            repository.loadNote(note, DEFAULT_NOTE_BRANCH_ID)
             assertEquals(1L, repository.imageObjectIdFloor(note))
-            // An interrupted write by an older version: its image reached the legacy file, the counter never moved.
+            // Written by an older version before this branch had a page store: the counter never moved.
             ImageBranchStore(repoFiles, ProtoBuf).writeImageObjects(
                 note, DEFAULT_NOTE_BRANCH_ID,
                 listOf(ImageObjectData(id = 80L, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png",
                     xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f)),
             )
-            repoFiles.branchPageLegacySyncFile(note, DEFAULT_NOTE_BRANCH_ID).apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1)) }
+            BranchPageStore(repoFiles, StrokeManager(), ProtoBuf).delete(note, DEFAULT_NOTE_BRANCH_ID)
 
-            assertEquals(listOf(80L), repository.loadNote(note, DEFAULT_NOTE_BRANCH_ID).imageObjects.map { it.id })
-            assertEquals(81L, repository.imageObjectIdFloor(note))
+            val reopened = NoteContentRepository(context, StrokeManager())
+            assertEquals(listOf(80L), reopened.loadNote(note, DEFAULT_NOTE_BRANCH_ID).imageObjects.map { it.id })
+            assertEquals(81L, reopened.imageObjectIdFloor(note))
         } finally {
             repoFiles.deleteNoteFiles(note)
         }

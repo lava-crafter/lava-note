@@ -434,9 +434,14 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
 
     fun observe(): Observation {
         var openError: String? = null
-        val session = newRepository().openDocumentSession(noteId, branchId)
+        val repository = newRepository()
+        val session = repository.openDocumentSession(noteId, branchId)
         try {
-            runBlocking { session.manifest(refresh = true) }
+            runBlocking {
+                session.manifest(refresh = true)
+                // Reading every page, as scrolling through the note does, repairs what is damaged.
+                repository.readAllPages(noteId, branchId)
+            }
         } catch (failure: Throwable) {
             openError = "${failure::class.simpleName}: ${failure.message}"
         } finally {

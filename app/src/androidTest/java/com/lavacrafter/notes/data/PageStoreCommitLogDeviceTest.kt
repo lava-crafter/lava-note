@@ -387,9 +387,9 @@ class PageStoreCommitLogDeviceTest {
     private fun writeTransactionFile(noteId: Long, transaction: OldTransaction) =
         snapshots.write(File(transactionsDir(noteId), "${transaction.sequence}.bin"), OldTransaction.serializer(), transaction)
 
-    /** A damaged commit log found by the next batch: the page store is rebuilt from the legacy files. */
+    /** A damaged commit log found by the next batch: the page store is repaired from its own files, then takes the batch. */
     @Test
-    fun aDamagedCommitLogIsRebuiltWhenTheNextBatchArrives() = runBlocking {
+    fun aDamagedCommitLogIsRepairedWhenTheNextBatchArrives() = runBlocking {
         val (noteId, first, second) = noteWithInk()
         appendUndecodableRecord(commitLog(noteId))
 
@@ -399,14 +399,13 @@ class PageStoreCommitLogDeviceTest {
             mapOf(first.pageId to (1..8).toList(), second.pageId to (101..109).toList()),
             open(noteId, first.pageId, second.pageId),
         )
-        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branch).exists())
         assertEquals(listOf("page"), quarantineReasons(noteId))
-        assertTrue("the rebuild left the log empty and readable", commits(noteId).isEmpty())
+        assertEquals("the repair emptied the log; it holds the batch alone", 1, commits(noteId).size)
     }
 
-    /** A damaged commit log found when the note is opened: rebuilt, and every page opens with its ink. */
+    /** A damaged commit log found when the note is opened: repaired, and every page opens with its ink. */
     @Test
-    fun aDamagedCommitLogIsRebuiltWhenTheNoteIsOpened() = runBlocking {
+    fun aDamagedCommitLogIsRepairedWhenTheNoteIsOpened() = runBlocking {
         val (noteId, first, second) = noteWithInk()
         val generation = storedManifest(noteId).storageGeneration
         appendUndecodableRecord(commitLog(noteId))
@@ -417,7 +416,7 @@ class PageStoreCommitLogDeviceTest {
         )
         assertNotEquals("rebuilt into a new generation", generation, storedManifest(noteId).storageGeneration)
         assertEquals(listOf("page"), quarantineReasons(noteId))
-        assertTrue("the rebuild left the log empty and readable", commits(noteId).isEmpty())
+        assertTrue("the repair left the log empty and readable", commits(noteId).isEmpty())
     }
 
     /** `commit.log` and the page-log record as the app declares them (private there). */

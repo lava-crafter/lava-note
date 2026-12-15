@@ -99,9 +99,9 @@ class PdfImportFromPageStoreTest {
     }
 
     @Test
-    fun withAPendingMarkerTheInsertionPointComesFromTheLegacyList() {
-        // The legacy list is the newer one: the commit rebuilds the page store from it, so the
-        // insertion point must be read from it too, not from the page store's stale order.
+    fun aLeftoverPendingMarkerDoesNotMakeTheLegacyListTheStart() {
+        // An older version's marker says the legacy list may be newer. Nothing replays it now: the
+        // insertion point comes from the page store, whose order differs here.
         run(AddPage(null))
         val pages = store.readManifest(lab.noteId, lab.branchId).pages
         store.applyPageList(lab.noteId, lab.branchId, pages.reversed().mapIndexed { index, page -> page.copy(pageIndex = index) })
@@ -110,11 +110,12 @@ class PdfImportFromPageStoreTest {
         val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), 1) }
 
         assertEquals(1, result?.insertedPageStart)
-        val ids = legacyPageIds()
-        assertEquals(listOf(pages.first().pageId), ids.take(1))
-        assertEquals(pages.drop(1).map { it.pageId }, ids.takeLast(2))
-        assertEquals(ids, pageStorePageIds())
-        lab.assertPageStoreMatchesLegacy("after the import:")
+        val ids = pageStorePageIds()
+        assertEquals(listOf(pages.last().pageId), ids.take(1))
+        assertEquals(listOf(pages.first().pageId), ids.takeLast(1))
+        assertEquals(pages.size + 2, ids.size)
+        assertFalse(marker().exists())
+        assertEquals(ids, legacyPageIds())
     }
 
     @Test
@@ -188,48 +189,47 @@ class PdfImportFromPageStoreTest {
     }
 
     @Test
-    fun aPageListWriteThatFailedBeforeLandingKeepsTheMarkerAndDropsThePdf() {
+    fun aPageListWriteThatFailedBeforeLandingDropsThePdf() {
         StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.BEFORE)
         val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null) }
         StorageWriteProbe.observer = null
 
         assertNull(result)
-        assertTrue("the marker stays", marker().exists())
+        assertFalse(marker().exists())
         assertEquals(emptyList<String>(), publishedPdfs())
         lab.activatePageStore()
-        assertFalse(marker().exists())
         assertEquals(state.pages, pageStorePageIds())
         assertEquals(state.pages, legacyPageIds())
         lab.assertPageStoreMatchesLegacy("after reopening:")
     }
 
+    /**
+     * The legacy list took the pages, the page store did not: the import failed, and the page store,
+     * the copy that counts, is as before. The PDF stays while the legacy list names it.
+     */
     @Test
-    fun aPageListWriteThatFailedAfterLandingKeepsTheMarkerAndThePdf() {
+    fun aPageListWriteThatFailedAfterLandingLeavesThePageStoreAsItWas() {
         StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.AFTER)
         val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null) }
         StorageWriteProbe.observer = null
 
         assertNull(result)
-        assertTrue("the marker stays", marker().exists())
+        assertFalse(marker().exists())
         assertEquals(1, publishedPdfs().size)
         lab.activatePageStore()
-        assertFalse(marker().exists())
-        val ids = pageStorePageIds()
-        assertEquals("the pages the legacy list got are in the page store", 4, ids.size)
-        assertEquals(ids, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after reopening:")
+        assertEquals(state.pages, pageStorePageIds())
+        assertEquals("the legacy list is one write ahead", 4, legacyPageIds().size)
     }
 
     @Test
-    fun aFailedReplaceKeepsTheMarker() {
+    fun aFailedReplaceLeavesThePageStoreAsItWas() {
         StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.AFTER)
         assertNull(replace(1))
         StorageWriteProbe.observer = null
 
-        assertTrue(marker().exists())
+        assertFalse(marker().exists())
         lab.activatePageStore()
-        assertEquals(legacyPageIds(), pageStorePageIds())
-        assertFalse(state.pageAt(1) in pageStorePageIds())
-        lab.assertPageStoreMatchesLegacy("after reopening:")
+        assertEquals(state.pages, pageStorePageIds())
+        assertFalse(state.pageAt(1) in legacyPageIds())
     }
 }

@@ -196,6 +196,8 @@ internal class NoteFileFreezer(
             ) return
             // Exists only until the operation that put the note in place finishes; never content.
             if (relative.size == 1 && relative.single() == NoteDirStaging.MARKER_NAME) return
+            // The page store's kept previous versions are for recovery on this device, not content.
+            if (isRedundantPreviousFile(file)) return
             beforeCapture(file)
             if (!file.isFile) throw IOException("Note file vanished while it was captured: ${file.path}")
             if (held < maxHeldFiles && isReplacedOnlyByRename(relative)) {

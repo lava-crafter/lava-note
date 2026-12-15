@@ -100,27 +100,6 @@ class ReadsFromPageStoreTest {
     }
 
     @Test
-    fun mathIdsOfABatchThePendingReplayCouldNotPublishAreReserved() {
-        val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
-        val high = nextMathWidgetId() + 10_000_000L
-        // The page-store half of a math save failed: the widget is only in the legacy file, under a
-        // pending marker.
-        BranchMathEmbedStore(lab.fileStore, ProtoBuf).writeWidgets(lab.noteId, lab.branchId, listOf(StorageLab.mathWidget(high, "high", page.pageId, 0)))
-        val marker = lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId)
-        marker.apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1)) }
-        // An unreadable legacy page list (every copy) fails the replay on open before it reads the math.
-        val pageList = lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId)
-        listOf(".new", ".bak", ".tmp").forEach { File(pageList.path + it).delete() }
-        pageList.writeBytes(byteArrayOf(1, 2, 3))
-
-        openSession()
-
-        assertTrue("the replay failed", marker.exists())
-        // A writer's replay publishes the widget later; a new one must not take its ID first.
-        assertTrue("past the pending widget", nextMathWidgetId() > high)
-    }
-
-    @Test
     fun aBranchWhoseMathIsPlacedIsNotReadAgainForPlacement() = runBlocking {
         val repository = lab.newRepository()
         val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
@@ -183,7 +162,8 @@ class ReadsFromPageStoreTest {
         repository.addStandardPage(lab.noteId, lab.branchId, null)
         repository.appendMutations(lab.noteId, listOf(add(1, 0), add(2, 1)))
         assertTrue("commits not yet compacted", lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId).length() > 0L)
-        val sourceFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, lab.branchId))
+        // Kept previous versions are this branch's recovery aid; a copy does not take them.
+        val sourceFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, lab.branchId)).filterKeys { !it.endsWith(".prev") }
 
         val copy = lab.newRepository().duplicateNoteBranch(lab.noteId, lab.branchId, "copy").branchId
 
