@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
@@ -76,19 +78,18 @@ class CanvasToolbarBehaviorRobolectricTest {
     }
 
     @Test
-    fun undoAndRedoInTheOverflowMenuFollowTheSameState() {
+    fun aNarrowToolbarKeepsUndoAndRedoOnTheBarWithTheSameState() {
         val harness = setToolbar(
             visibleActions = ToolbarLayoutConfig.defaultActions,
             toolbarWidth = 192.dp,
         )
         harness.canUndo.value = true
 
-        composeRule.onNodeWithContentDescription(
+        composeRule.onAllNodesWithContentDescription(
             composeRule.activity.getString(R.string.canvas_more_options),
-        ).performClick()
-
-        composeRule.onNodeWithTag(overflowTag(ToolbarAction.UNDO)).assertIsEnabled()
-        composeRule.onNodeWithTag(overflowTag(ToolbarAction.REDO)).assertIsNotEnabled()
+        ).assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performScrollTo().assertIsEnabled()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).performScrollTo().assertIsNotEnabled()
     }
 
     @Test
@@ -268,6 +269,4 @@ class CanvasToolbarBehaviorRobolectricTest {
         return harness
     }
 
-    private fun overflowTag(action: ToolbarAction): String =
-        "lava-menu-item:toolbar-overflow-${action.name.lowercase()}"
 }

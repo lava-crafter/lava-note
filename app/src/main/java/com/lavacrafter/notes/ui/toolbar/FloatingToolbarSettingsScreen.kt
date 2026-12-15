@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -62,7 +62,6 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
@@ -426,7 +425,7 @@ fun PositionSlider(label: String, value: Float, onValueChange: (Float) -> Unit) 
     }
 }
 
-/** Preview shares metrics and presentation capacity with the real toolbar, but no canvas behavior. */
+/** Preview shares metrics and layout with the real toolbar, but no canvas behavior. */
 @Composable
 fun ToolbarPreview(config: ToolbarLayoutConfig) {
     val metrics = resolveToolbarMetrics(config)
@@ -437,21 +436,10 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
             .heightIn(max = 176.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val availableAxis = if (orientation == ToolbarOrientation.HORIZONTAL) maxWidth else maxHeight
-        val plan = resolveToolbarPresentation(
-            configuredActions = config.visibleActions,
-            selectedToolType = ToolType.PEN,
-            availableMainAxis = availableAxis,
-            slotSize = metrics.actionSlotSize,
-        )
-        val quickColorCount = resolveQuickColorIndices(
-            presentation = plan.quickColorPresentation,
-            colorCount = 5,
-            selectedIndex = 0,
-        ).size
-        val lastWritingActionIndex = plan.inlineActions.indexOfLast {
-            it == ToolbarAction.PEN || it == ToolbarAction.HIGHLIGHTER
-        }
+        val actions = config.visibleActions
+        val quickColorCount = if (quickColorAnchorIndex(actions) >= 0) TOOLBAR_QUICK_COLOR_LIMIT else 0
+        val lastWritingActionIndex = quickColorAnchorIndex(actions)
+        val scrollState = rememberScrollState()
         val containerModifier = when (orientation) {
             ToolbarOrientation.HORIZONTAL -> Modifier.widthIn(max = maxWidth)
             ToolbarOrientation.VERTICAL -> Modifier.heightIn(max = maxHeight)
@@ -528,30 +516,25 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                     }
                 }
             }
+            val content: @Composable () -> Unit = {
+                actions.forEachIndexed { index, action ->
+                    slot(action, index)
+                    if (index == lastWritingActionIndex) {
+                        repeat(quickColorCount) { quickColorSlot(it) }
+                    }
+                }
+            }
+            val fade = Modifier.toolbarScrollFade(scrollState, orientation, metrics.actionSlotSize / 2)
             if (orientation == ToolbarOrientation.HORIZONTAL) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    plan.inlineActions.forEachIndexed { index, action ->
-                        slot(action, index)
-                        if (index == lastWritingActionIndex) {
-                            repeat(quickColorCount) { quickColorSlot(it) }
-                        }
-                    }
-                    if (plan.overflowActions.isNotEmpty()) {
-                        Icon(Icons.Default.MoreHoriz, null, Modifier.size(metrics.glyphSize()))
-                    }
-                }
+                Row(
+                    modifier = fade.horizontalScroll(scrollState),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { content() }
             } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    plan.inlineActions.forEachIndexed { index, action ->
-                        slot(action, index)
-                        if (index == lastWritingActionIndex) {
-                            repeat(quickColorCount) { quickColorSlot(it) }
-                        }
-                    }
-                    if (plan.overflowActions.isNotEmpty()) {
-                        Icon(Icons.Default.MoreHoriz, null, Modifier.size(metrics.glyphSize()))
-                    }
-                }
+                Column(
+                    modifier = fade.verticalScroll(scrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) { content() }
             }
         }
     }

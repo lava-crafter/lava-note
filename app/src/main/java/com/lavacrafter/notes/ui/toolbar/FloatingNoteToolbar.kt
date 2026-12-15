@@ -116,6 +116,8 @@ class FloatingToolbarContentScope internal constructor(
     val availableMainAxis: androidx.compose.ui.unit.Dp,
     val config: ToolbarLayoutConfig,
     val metrics: ToolbarMetrics,
+    /** True while the toolbar is being moved; content should not start its own gestures then. */
+    val isDragging: Boolean,
 )
 
 @Composable
@@ -526,6 +528,7 @@ fun FloatingNoteToolbar(
                             availableMainAxis = measuredMainAxis,
                             config = presentationConfig,
                             metrics = metrics,
+                            isDragging = isDragging,
                         ),
                     ) {
                         content()

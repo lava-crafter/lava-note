@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.ui.toolbar
+
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
+
+/**
+ * Fades the toolbar content out over [length] at each end where more of it is scrolled out of
+ * view, so a cut-off toolbar shows that it continues. Apply before the scroll modifier: the fade
+ * stays at the edges of the visible part.
+ */
+internal fun Modifier.toolbarScrollFade(
+    scrollState: ScrollState,
+    orientation: ToolbarOrientation,
+    length: Dp,
+): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val fade = length.toPx()
+        val extent = if (orientation == ToolbarOrientation.HORIZONTAL) size.width else size.height
+        if (fade <= 0f || extent <= 0f) return@drawWithContent
+        fun end(atStart: Boolean) {
+            val from = if (atStart) 0f else extent
+            val to = if (atStart) fade else extent - fade
+            val (start, stop) = if (orientation == ToolbarOrientation.HORIZONTAL) {
+                Offset(from, 0f) to Offset(to, 0f)
+            } else {
+                Offset(0f, from) to Offset(0f, to)
+            }
+            drawRect(
+                brush = Brush.linearGradient(listOf(Color.Transparent, Color.Black), start, stop),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+        if (scrollState.canScrollBackward) end(atStart = true)
+        if (scrollState.canScrollForward) end(atStart = false)
+    }
+
+/**
+ * Holds one toolbar action. When [selected] becomes true, for example when leaving the lasso
+ * returns to a tool that is scrolled out of view, the toolbar scrolls to show it.
+ */
+@Composable
+internal fun ToolbarActionSlot(
+    selected: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) {
+        if (selected) requester.bringIntoView()
+    }
+    Box(Modifier.bringIntoViewRequester(requester)) { content() }
+}
