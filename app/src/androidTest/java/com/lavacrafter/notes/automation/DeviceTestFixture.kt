@@ -216,8 +216,14 @@ class DeviceTestFixture(
     }
 
     /** Writes all [strokes] (page-0 coordinates) in one snapshot; ids start at [firstId]. */
-    fun seedStrokes(noteId: Long, strokes: List<List<Offset>>, firstId: Int = 7_101, width: Float = 6f): Int = runBlocking {
-        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+    fun seedStrokes(
+        noteId: Long,
+        strokes: List<List<Offset>>,
+        firstId: Int = 7_101,
+        width: Float = 6f,
+        pageIndex: Int = 0,
+    ): Int = runBlocking {
+        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single { it.pageIndex == pageIndex }
         val seeded = strokes.mapIndexed { strokeIndex, points ->
             require(points.size >= 2)
             StrokeData(
@@ -226,7 +232,7 @@ class DeviceTestFixture(
                 color = Color.BLACK,
                 width = width,
                 toolType = android.view.MotionEvent.TOOL_TYPE_STYLUS,
-                pageIndex = 0,
+                pageIndex = pageIndex,
                 pageId = page.pageId,
             )
         }

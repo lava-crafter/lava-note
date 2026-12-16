@@ -294,7 +294,9 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
                 lastMaterializedSnapshots[index] === materialization.readyPages[index]
             }
         ) return false
-        val nextStrokes = withLiveStrokeInstances(materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id))
+        val nextStrokes = inLiveOrderIfSamePages(
+            withLiveStrokeInstances(materialization.readyPages.flatMap { it.strokes }.distinctBy(Stroke::id)),
+        )
         val loadedMath = materialization.readyPages.flatMap { it.mathWidgets }.distinctBy(MathWidget::id)
         // Placed as the scene will show them, so math that did not change compares equal.
         val nextMath = placedOn(loadedMath, manifest.pages)
@@ -354,6 +356,19 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
         return loaded.map { stroke ->
             live[stroke.id]?.takeIf { it !== stroke && it.hasSameStoredContentAs(stroke) } ?: stroke
         }
+    }
+
+    /**
+     * [loaded] comes page by page, while live strokes are in the order they were written across pages. Only the order
+     * inside a page is drawn, so when every page holds the same strokes in the same order the live list stands.
+     * Otherwise the first stroke on any page but the last one counts as a content change when that page is re-read,
+     * and history drops the tiles on screen for an unchanged document.
+     */
+    private fun inLiveOrderIfSamePages(loaded: List<Stroke>): List<Stroke> {
+        val live = synchronized(drawingData.lock) { drawingData.strokes.toList() }
+        if (live.size != loaded.size) return loaded
+        fun byPage(strokes: List<Stroke>) = strokes.groupBy { it.pageId to it.pageIndex }
+        return if (byPage(live) == byPage(loaded)) live else loaded
     }
 
     /** A page load started before a local edit must never replace that edit with older disk data. */

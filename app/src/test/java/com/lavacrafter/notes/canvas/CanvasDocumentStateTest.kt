@@ -227,6 +227,45 @@ class CanvasDocumentStateTest {
     }
 
     @Test
+    fun reReadAfterAStrokeOnAnEarlierPageIsNotAContentChange() {
+        // Live strokes are in writing order across pages; a re-read delivers them page by page.
+        val state = CanvasDocumentState()
+        val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))
+        fun stroke(id: Int, pageIndex: Int) = Stroke(
+            id = id,
+            brush = Brush(type = ToolType.PEN, color = 0xff000000.toInt(), size = 4f),
+            inkStroke = allocateWithoutConstructor(InkStroke::class.java),
+            points = listOf(com.lavacrafter.notes.manager.StrokePoint(id.toFloat(), 1f, 1f, 0L)),
+            pageIndex = pageIndex,
+            pageId = pageIndex + 1L,
+        )
+        fun materialization(revision: Long, first: List<Stroke>, second: List<Stroke>): DocumentMaterialization {
+            val ready = listOf(first, second).mapIndexed { index, strokes ->
+                DocumentPageSnapshot(pageId = index + 1L, pageIndex = index, pageContent = pages[index], strokes = strokes)
+            }
+            return DocumentMaterialization(
+                NoteManifest(1L, "main", revision, pages, emptyList(), 0),
+                ready,
+                ready.associate { it.pageId to DocumentPageState.Ready(it, 0L, revision) },
+            )
+        }
+        val onFirst = stroke(1, 0)
+        val onSecond = stroke(2, 1)
+        state.applyMaterialization(materialization(1L, listOf(onFirst), listOf(onSecond)))
+        val written = stroke(3, 0)
+        synchronized(state.drawingData.lock) { state.drawingData.strokes.add(written) }
+        val contentRevision = state.drawingData.contentRevision
+
+        assertFalse(state.applyMaterialization(materialization(2L, listOf(onFirst, written), listOf(onSecond))))
+        assertEquals(contentRevision, state.drawingData.contentRevision)
+        assertEquals(listOf(1, 2, 3), state.drawingData.strokes.map(Stroke::id))
+
+        // The order inside a page is what is drawn on top, so a change there is still applied.
+        assertTrue(state.applyMaterialization(materialization(3L, listOf(written, onFirst), listOf(onSecond))))
+        assertEquals(listOf(3, 1, 2), state.drawingData.strokes.map(Stroke::id))
+    }
+
+    @Test
     fun repeatedDemandForSamePagesDoesNotInvalidateContentOrHistory() {
         val state = CanvasDocumentState()
         val pages = listOf(PageContentData(pageId = 1L, pageIndex = 0), PageContentData(pageId = 2L, pageIndex = 1))

@@ -307,6 +307,7 @@ internal class HistoryRenderCoordinator(
                 moveResidentLeaseLocked(source, target)
             }
         }
+        val untouched = untouchedFallbackTargetsLocked(pages)
         highCache.keys().forEach { source ->
             val targetPage = pages[source.pageIdentity] ?: return@forEach
             val target = source.copy(pageIdentity = targetPage)
@@ -314,11 +315,37 @@ internal class HistoryRenderCoordinator(
                 moveResidentLeaseLocked(source, target)
             }
         }
-        committedHighKeys = committedHighKeys.mapTo(linkedSetOf()) { source ->
-            pages[source.pageIdentity]?.let { source.copy(pageIdentity = it) } ?: source
+        // After the exact tiles, which win over an older copy of the same tile.
+        untouched.forEach { (source, target) ->
+            if (!highCache.contains(target) && highCache.rekey(source, target) { it.copy(key = target) }) {
+                moveResidentLeaseLocked(source, target)
+            }
         }
-        fallbackHighKeys = fallbackHighKeys.mapTo(linkedSetOf()) { source ->
-            pages[source.pageIdentity]?.let { source.copy(pageIdentity = it) } ?: source
+        fun moved(source: HistoryHighKey): HistoryHighKey =
+            pages[source.pageIdentity]?.let { source.copy(pageIdentity = it) } ?: untouched[source] ?: source
+        committedHighKeys = committedHighKeys.mapTo(linkedSetOf(), ::moved)
+        fallbackHighKeys = fallbackHighKeys.mapTo(linkedSetOf(), ::moved)
+    }
+
+    /**
+     * While writing, demand holds no visible HIGH, so an unfinished transition still shows the tiles from before the
+     * edit under their older content identity. Outside the transition's dirty bounds they hold exactly what the
+     * verified page holds and cross with it; otherwise a page demand that ends right after a stroke would evict every
+     * HIGH tile on screen, and none could be rastered again until the pen rests.
+     */
+    private fun untouchedFallbackTargetsLocked(
+        pages: Map<HistoryPageIdentity, HistoryPageIdentity>,
+    ): Map<HistoryHighKey, HistoryHighKey> {
+        val transition = currentDemand?.takeIf { mutationTransitionKind.isBoundedTransition } ?: return emptyMap()
+        return buildMap {
+            fallbackHighKeys.forEach { source ->
+                if (source.pageIdentity in pages) return@forEach
+                val (_, targetPage) = pages.entries.firstOrNull { it.key.sameStablePage(source.pageIdentity) } ?: return@forEach
+                // The padded bitmap, as in HistoryTileDemand.mutationDirtyVisibleHighKeys.
+                val rastered = highCache.inspect(source)?.renderDocumentRect ?: return@forEach
+                val dirty = transition.mutationDirtyBoundsByPageId[source.pageIdentity.pageId].orEmpty()
+                if (dirty.none(rastered::intersects)) put(source, source.copy(pageIdentity = targetPage))
+            }
         }
     }
 
