@@ -1046,7 +1046,7 @@ internal fun CanvasScreen(
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
     var pageListUnreadable by remember(noteId, activeBranchId) { mutableStateOf(false) }
     // Bumped after a page-list recovery, to load the note again.
-    var recoveryReloads by remember(noteId, activeBranchId) { mutableStateOf(0) }
+    var recoveryReloads by remember(noteId, activeBranchId) { mutableIntStateOf(0) }
     CanvasDocumentLoadEffect(
         noteId = noteId,
         activeBranchId = activeBranchId,
