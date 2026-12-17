@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 The Lava Note Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+TOOLS = Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location("storage_baseline_log", TOOLS / "storage_baseline_log.py")
+storage_baseline_log = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(storage_baseline_log)
+
+
+def line(message, tag="STORAGE_BASELINE"):
+    return f"12-15 02:28:48.927 32025 32044 I {tag}: {message}"
+
+
+class ExtractTest(unittest.TestCase):
+    def test_keeps_only_the_measurements(self):
+        logcat = "\n".join((
+            "--------- beginning of main", line('{"kind":"a"}'), line("{}", tag="OtherTag"), "", line('{"kind":"b"}')))
+        self.assertEqual(['{"kind":"a"}', '{"kind":"b"}'], storage_baseline_log.extract(logcat))
+
+    def test_joins_pieces_whatever_is_logged_between_them(self):
+        logcat = "\n".join((
+            line('~0:0/2:{"kind":"lo'), line('~1:0/2:{"kind":'), line('{"kind":"short"}'), line('~0:1/2:ng"}'), line('~1:1/2:"x: y"}')))
+        self.assertEqual(['{"kind":"short"}', '{"kind":"long"}', '{"kind":"x: y"}'], storage_baseline_log.extract(logcat))
+
+    def test_a_lost_piece_is_reported_not_joined(self):
+        logcat = "\n".join((line('~3:0/3:{"kind"'), line('~3:2/3:"}')))
+        self.assertEqual([{"kind": "truncated-line", "id": 3}],
+                         [json.loads(x) for x in storage_baseline_log.extract(logcat)])
+
+
+class ScriptTest(unittest.TestCase):
+    """Runs the script against a project whose gradlew records its arguments and leaves a logcat.txt."""
+
+    def run_script(self, *args, exit_code=0, artifacts=True):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            run = project / "run"
+            run.mkdir()
+            (run / "logcat.txt").write_text(line('{"kind":"a"}') + "\n", encoding="utf-8")
+            report = f'echo "Artifacts: {run}"' if artifacts else ":"
+            gradlew = project / "gradlew"
+            gradlew.write_text(f'#!/bin/sh\necho "$@" > args.txt\n{report}\nexit {exit_code}\n', encoding="utf-8")
+            gradlew.chmod(0o755)
+            result = subprocess.run(
+                [str(TOOLS / "run_storage_baseline.sh"), *args], cwd=project, text=True, capture_output=True,
+                env={**os.environ, "PROJECT_DIR": str(project)}, check=False)
+            output = project / "out.jsonl"
+            return result, (project / "args.txt").read_text(encoding="utf-8").split(), output.read_text() if output.is_file() else None
+
+    def test_runs_the_method_through_device_acceptance_with_the_options(self):
+        result, gradle, output = self.run_script("measureBaseline", "out.jsonl", "-Pserial=s", "-PnoDeviceSettings=true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest#measureBaseline",
+                          "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
+        self.assertEqual('{"kind":"a"}\n', output)
+
+    def test_a_failed_run_keeps_its_lines_and_its_status(self):
+        result, _, output = self.run_script("measureBaseline", "out.jsonl", exit_code=3)
+        self.assertEqual(3, result.returncode)
+        self.assertEqual('{"kind":"a"}\n', output)
+
+    def test_a_run_without_artifacts_fails(self):
+        result, _, output = self.run_script("measureBaseline", "out.jsonl", artifacts=False)
+        self.assertEqual(1, result.returncode)
+        self.assertIsNone(output)
+
+
+if __name__ == "__main__":
+    unittest.main()
