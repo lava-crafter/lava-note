@@ -216,6 +216,12 @@ internal fun BoxScope.CanvasToolbarLayer(
     LaunchedEffect(activeMenuTool) {
         if (activeMenuTool == null) colorEditTarget = null
     }
+    // The tool the user last selected with a tap on the bar itself, where the bar must not scroll away
+    // under the finger. Leaving the lasso is not one: the tool it returns to can be out of view.
+    var toolSelectedInPlace by remember { mutableStateOf<ToolType?>(null) }
+    LaunchedEffect(selectedToolType) {
+        if (toolSelectedInPlace != selectedToolType) toolSelectedInPlace = null
+    }
     val displayedWritingToolType = quickColorToolType(selectedToolType, lastWritingToolType)
         .takeIf { it == ToolType.PEN || it == ToolType.HIGHLIGHTER }
         ?: ToolType.PEN
@@ -304,6 +310,7 @@ internal fun BoxScope.CanvasToolbarLayer(
             ToolTapResult.SelectOnly -> {
                 onActiveMenuToolChange(null)
                 if (tappedTool == ToolType.SHAPES) onShapesModeEnabled()
+                toolSelectedInPlace = tappedTool
                 onSelectedToolTypeChange(tappedTool)
             }
 
@@ -330,6 +337,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                 if (previous == ToolType.SHAPES) onShapesModeEnabled()
                 onSelectedToolTypeChange(previous)
             } else {
+                toolSelectedInPlace = ToolType.LASSO
                 onSelectedToolTypeChange(ToolType.LASSO)
             }
             ToolbarAction.ADD_PAGE -> onAddPage()
@@ -380,8 +388,9 @@ internal fun BoxScope.CanvasToolbarLayer(
         // Moving the toolbar is a long-press drag on the whole bar, so scrolling stops while it
         // moves: otherwise the scroll would take the drag.
         val scrollState = rememberScrollState()
+        val fadeLength = metrics.actionSlotSize / 2
         val mainAxisModifier = Modifier
-            .toolbarScrollFade(scrollState, orientation, metrics.actionSlotSize / 2)
+            .toolbarScrollFade(scrollState, orientation, fadeLength)
             .then(
                 if (orientation == ToolbarOrientation.HORIZONTAL) {
                     Modifier.horizontalScroll(scrollState, enabled = !isDragging)
@@ -406,6 +415,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                     QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
                 }
                 onQuickColorSelect(quickColorFamily, colorIndex)
+                toolSelectedInPlace = displayedWritingToolType
                 onSelectedToolTypeChange(displayedWritingToolType)
             }
         }
@@ -641,7 +651,13 @@ internal fun BoxScope.CanvasToolbarLayer(
         fun Actions() {
             actions.forEachIndexed { index, action ->
                 if (groupGapsBefore[index]) Spacer(Modifier.size(metrics.groupGap))
-                ToolbarActionSlot(selected = action.toolType() == selectedToolType) {
+                ToolbarActionSlot(
+                    selected = action.toolType() == selectedToolType,
+                    keepScrollPosition = toolSelectedInPlace == selectedToolType,
+                    orientation = orientation,
+                    slotSize = metrics.actionSlotSize,
+                    fadeLength = fadeLength,
+                ) {
                     ToolbarActionContent(action)
                 }
                 if (index == quickColorAnchor) QuickColors()

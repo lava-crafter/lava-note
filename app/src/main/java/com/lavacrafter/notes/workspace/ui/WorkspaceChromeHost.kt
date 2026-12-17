@@ -33,6 +33,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.canvas.ui.CANVAS_DESK_COLOR
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
@@ -143,6 +144,20 @@ internal fun WorkspaceChromeHost(
                 ),
             content = content,
         )
+
+        // The content leaves the docked region free, so nothing there covers the window background,
+        // which follows the system theme. Continue the desk colour around the pages instead.
+        val dockedRegionModifier = when (dockEdge) {
+            ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
+                .fillMaxWidth().height(dockedRegionThickness)
+            ToolbarDockEdge.BOTTOM -> Modifier.align(Alignment.BottomStart).fillMaxWidth().height(dockedRegionThickness)
+            ToolbarDockEdge.LEFT -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
+                .width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.RIGHT -> Modifier.align(Alignment.TopEnd).padding(top = workspaceTabsHeight)
+                .width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.NONE -> null
+        }
+        dockedRegionModifier?.let { Box(it.background(CANVAS_DESK_COLOR)) }
 
         if (tabBarExpanded) {
             Box(

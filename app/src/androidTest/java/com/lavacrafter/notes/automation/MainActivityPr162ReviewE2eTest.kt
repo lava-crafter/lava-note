@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -80,7 +81,7 @@ class MainActivityPr162ReviewE2eTest {
         Log.i(TAG, "R1 before: row=$rowY runs=$before")
         assertEquals("all seeded strokes visible near page 1's bottom", STROKES, before)
 
-        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performScrollTo().performClick()
         composeRule.waitForIdle()
         val pen = Pen()
         val y = bottom - 25f
@@ -106,7 +107,7 @@ class MainActivityPr162ReviewE2eTest {
         val xs = (0 until STROKES).map { 200f + it * 50f }
         fixture.seedStrokes(noteId, xs.map { x -> listOf(Offset(x, 120f), Offset(x, 200f), Offset(x, 280f)) }, width = 3f)
         openNote()
-        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performScrollTo().performClick()
         composeRule.waitForIdle()
 
         val workspace = composeRule.runOnIdle {
@@ -182,7 +183,7 @@ class MainActivityPr162ReviewE2eTest {
             }
         }, width = 3f)
         openNote()
-        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performScrollTo().performClick()
         composeRule.waitForIdle()
         val shot = screenshot()
         val center = Offset(shot.width * 0.45f, shot.height * 0.55f)

@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
@@ -56,7 +57,7 @@ class MainActivityToolPanelFirstStrokeE2eTest {
         composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
 
         // The pen is already selected, so one tap opens its panel.
-        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performScrollTo().performClick()
         composeRule.waitUntil(5_000L) { penPanelShown() }
 
         // Low on the page, clear of the panel under the toolbar.
@@ -76,12 +77,12 @@ class MainActivityToolPanelFirstStrokeE2eTest {
         composeRule.waitUntil(5_000L) { enabled(AutomationTags.canvasActionUndo) }
         composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
 
-        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performScrollTo().performClick()
         composeRule.waitUntil(5_000L) { enabled(AutomationTags.canvasActionRedo) }
         composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).assertIsNotEnabled()
         composeRule.waitUntil(15_000L) { runCatching { fixture.strokeCount(noteId) }.getOrDefault(-1) == 0 }
 
-        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).performScrollTo().performClick()
         composeRule.waitUntil(5_000L) { enabled(AutomationTags.canvasActionUndo) }
         composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).assertIsNotEnabled()
         composeRule.waitUntil(15_000L) { runCatching { fixture.strokeCount(noteId) }.getOrDefault(0) == 1 }

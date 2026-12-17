@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.AppPreferences
@@ -68,7 +69,7 @@ class MainActivityEraserSweepE2eTest {
         Log.i(TAG, "row=$row runs=${runs.size} at ${runs.map { it.first }}")
         assertEquals("all seeded strokes visible on one row", STROKES, runs.size)
 
-        composeRule.onNodeWithTag("canvas-action-eraser").performClick()
+        composeRule.onNodeWithTag("canvas-action-eraser").performScrollTo().performClick()
         composeRule.waitForIdle()
         // DOWN left of the first stroke, ONE move past the last, UP: the samples are far further apart than the eraser.
         val start = Offset(runs.first().first - 40f, row.toFloat())
@@ -83,7 +84,7 @@ class MainActivityEraserSweepE2eTest {
         Log.i(TAG, "after sweep runs=${erased.size}")
         assertTrue("every stroke between the samples is erased: ${erased.map { it.first }}", erased.isEmpty())
 
-        composeRule.onNodeWithTag("canvas-action-undo").performClick()
+        composeRule.onNodeWithTag("canvas-action-undo").performScrollTo().performClick()
         composeRule.waitForIdle()
         SystemClock.sleep(1_500L)
         val restored = inkRuns(screenshot(), row)

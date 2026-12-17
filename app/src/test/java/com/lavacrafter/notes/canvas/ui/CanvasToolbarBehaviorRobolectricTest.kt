@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -33,8 +36,10 @@ import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,6 +95,55 @@ class CanvasToolbarBehaviorRobolectricTest {
         ).assertCountEquals(0)
         composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performScrollTo().assertIsEnabled()
         composeRule.onNodeWithTag(AutomationTags.canvasActionRedo).performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun tappingAQuickColorDoesNotMoveTheBarUnderTheFinger() {
+        val harness = setToolbar(
+            visibleActions = ToolbarLayoutConfig.defaultActions,
+            toolbarWidth = 192.dp,
+            initialTool = ToolType.ERASER,
+        )
+        val color = composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_quick_color_number, 5),
+        )
+        composeRule.onNodeWithTag(AutomationTags.canvasActionEraser).performScrollTo()
+        val before = color.getUnclippedBoundsInRoot()
+
+        color.performClick()
+
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.selectedToolType) }
+        assertEquals(before, color.getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun aToolSelectedOutOfViewIsShownClearOfTheFade() {
+        val harness = setToolbar(visibleActions = ToolbarLayoutConfig.defaultActions, toolbarWidth = 192.dp)
+        val fade = resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize / 2
+        fun assertClear(tag: String) {
+            val bar = composeRule.onNodeWithTag(AutomationTags.canvasToolbar).getUnclippedBoundsInRoot()
+            val tool = composeRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertTrue("$tag $tool in $bar", tool.left >= bar.left + fade - 1.dp && tool.right <= bar.right - fade + 1.dp)
+        }
+
+        harness.state.selectedToolType = ToolType.SHAPES
+        composeRule.waitForIdle()
+        assertClear(AutomationTags.canvasActionShapes)
+
+        harness.state.selectedToolType = ToolType.HIGHLIGHTER
+        composeRule.waitForIdle()
+        assertClear(AutomationTags.canvasActionHighlighter)
+    }
+
+    @Test
+    fun leavingLassoScrollsBackToTheToolItReturnsTo() {
+        val harness = setToolbar(visibleActions = ToolbarLayoutConfig.defaultActions, toolbarWidth = 192.dp)
+        val lasso = composeRule.onNodeWithTag(AutomationTags.canvasActionLasso)
+        lasso.performScrollTo().performClick()
+        lasso.performClick()
+
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.selectedToolType) }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).assertIsDisplayed()
     }
 
     @Test

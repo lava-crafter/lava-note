@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.CanvasController
 import com.lavacrafter.notes.PdfImportInsertionPoint
@@ -30,6 +31,9 @@ import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+
+/** The desk behind and around the pages, the same in every theme, as the paper is. */
+internal val CANVAS_DESK_COLOR = Color(0xFFE8E8EA)
 
 internal data class CanvasToolbarUiState(
     val toolbarConfig: ToolbarLayoutConfig,

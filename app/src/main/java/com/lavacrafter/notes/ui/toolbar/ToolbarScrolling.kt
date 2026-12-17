@@ -13,11 +13,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 
 /**
@@ -55,16 +57,33 @@ internal fun Modifier.toolbarScrollFade(
 
 /**
  * Holds one toolbar action. When [selected] becomes true, for example when leaving the lasso
- * returns to a tool that is scrolled out of view, the toolbar scrolls to show it.
+ * returns to a tool that is scrolled out of view, the toolbar scrolls to show it clear of the
+ * fade of [fadeLength] at its ends. It stays where it is when [keepScrollPosition] is true: the
+ * user just tapped something on the bar, and a second tap there must not meet another button.
  */
 @Composable
 internal fun ToolbarActionSlot(
     selected: Boolean,
+    keepScrollPosition: Boolean,
+    orientation: ToolbarOrientation,
+    slotSize: Dp,
+    fadeLength: Dp,
     content: @Composable () -> Unit,
 ) {
     val requester = remember { BringIntoViewRequester() }
+    val density = LocalDensity.current
     LaunchedEffect(selected) {
-        if (selected) requester.bringIntoView()
+        if (!selected || keepScrollPosition) return@LaunchedEffect
+        val fade = with(density) { fadeLength.toPx() }
+        val side = with(density) { slotSize.toPx() }
+        val slot = Rect(0f, 0f, side, side)
+        requester.bringIntoView(
+            if (orientation == ToolbarOrientation.HORIZONTAL) {
+                slot.copy(left = slot.left - fade, right = slot.right + fade)
+            } else {
+                slot.copy(top = slot.top - fade, bottom = slot.bottom + fade)
+            },
+        )
     }
     Box(Modifier.bringIntoViewRequester(requester)) { content() }
 }

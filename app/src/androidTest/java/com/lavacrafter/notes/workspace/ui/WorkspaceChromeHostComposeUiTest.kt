@@ -28,8 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -45,7 +48,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.canvas.ui.CANVAS_DESK_COLOR
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.workspace.SplitOrientation
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
@@ -103,6 +108,35 @@ class WorkspaceChromeHostComposeUiTest {
                 if (dock == ToolbarDockEdge.TOP) assertTrue(reveal.top >= toolbar.bottom)
                 else assertTrue(reveal.right <= toolbar.left)
             }
+        }
+    }
+
+    @Test
+    fun dockedRegionContinuesTheDeskColourOnEveryEdge() {
+        var edge by mutableStateOf(ToolbarDockEdge.TOP)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState(themeMode = ThemeMode.DARK)) {
+                WorkspaceChromeHost(
+                    sidebarContent = null,
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = edge, dockedRegionThickness = 64.dp, toolbarContent = {}, overlayContent = {},
+                    ),
+                    modifier = Modifier.size(300.dp).testTag("docked-region-host"),
+                    content = {},
+                )
+            }
+        }
+        for (dock in listOf(ToolbarDockEdge.TOP, ToolbarDockEdge.BOTTOM, ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT)) {
+            composeRule.runOnIdle { edge = dock }
+            val pixels = composeRule.onNodeWithTag("docked-region-host").captureToImage().toPixelMap()
+            val inset = pixels.width / 20
+            val (x, y) = when (dock) {
+                ToolbarDockEdge.TOP -> pixels.width / 2 to inset
+                ToolbarDockEdge.BOTTOM -> pixels.width / 2 to pixels.height - inset
+                ToolbarDockEdge.LEFT -> inset to pixels.height / 2
+                else -> pixels.width - inset to pixels.height / 2
+            }
+            assertEquals("$dock", CANVAS_DESK_COLOR.toArgb(), pixels[x, y].toArgb())
         }
     }
 
