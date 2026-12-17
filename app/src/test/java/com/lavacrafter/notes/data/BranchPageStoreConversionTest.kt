@@ -18,6 +18,7 @@ import kotlinx.serialization.protobuf.ProtoType
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -129,6 +130,29 @@ class BranchPageStoreConversionTest {
         assertEquals(mapOf(1 to 101L, 2 to 101L, 3 to 101L, 5 to 101L), manifest.strokePageIndex)
         val stored = snapshots.read(fileStore.branchPageManifestFile(noteId, branchId), PageStoreManifestSnapshot.serializer())
         assertEquals(2, (stored as SnapshotReadResult.Present).value.version)
+    }
+
+    @Test
+    fun `a damaged transaction file costs no stroke of the branch`() {
+        writeOldBranch()
+        File(transactionsDir, "2.bin").writeText("damaged")
+        assertThrows(StorageCorruptionException::class.java) { store().readManifest(noteId, branchId) }
+
+        store().repairFromOwnFiles(noteId, branchId)
+
+        // Stroke 9 was never committed. Stroke 1's transaction cannot say whether it was: it is taken.
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertFalse(transactionsDir.exists())
+    }
+
+    @Test
+    fun `a repair keeps the transaction files in quarantine`() {
+        writeOldBranch()
+        val quarantine = NoteQuarantine(fileStore)
+        BranchPageStore(fileStore, strokeManager, ProtoBuf, quarantine = quarantine).quarantineForRepair(noteId, branchId, "test")
+
+        val kept = fileStore.quarantineDir(noteId).walkTopDown().map(File::getName).toList()
+        assertTrue("$kept", (1..4).all { n -> kept.any { it.endsWith("page_transactions_$n.bin") } })
     }
 
     @Test

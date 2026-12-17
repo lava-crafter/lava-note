@@ -68,7 +68,19 @@ class FrozenNoteFiles internal constructor(internal val scratch: File) : Closeab
     }
 
     private val mutableEntries = mutableListOf<Entry>()
-    val entries: List<Entry> get() = mutableEntries
+
+    /**
+     * Without the page store's kept previous versions, which are for recovery on this device, except
+     * where the current file is missing or damaged. Finding that out reads the file, so it waits
+     * for the first use, when the note is no longer locked.
+     */
+    val entries: List<Entry> by lazy {
+        val byPath = mutableEntries.associateBy(Entry::path)
+        mutableEntries.filterNot { entry ->
+            entry.path.endsWith(PREVIOUS_FILE_SUFFIX) &&
+                byPath[entry.path.removeSuffix(PREVIOUS_FILE_SUFFIX)]?.let { current -> isWholeSnapshot { open(current) } } == true
+        }
+    }
 
     internal fun add(entry: Entry) {
         mutableEntries += entry
@@ -196,8 +208,6 @@ internal class NoteFileFreezer(
             ) return
             // Exists only until the operation that put the note in place finishes; never content.
             if (relative.size == 1 && relative.single() == NoteDirStaging.MARKER_NAME) return
-            // The page store's kept previous versions are for recovery on this device, not content.
-            if (isRedundantPreviousFile(file)) return
             beforeCapture(file)
             if (!file.isFile) throw IOException("Note file vanished while it was captured: ${file.path}")
             if (held < maxHeldFiles && isReplacedOnlyByRename(relative)) {
@@ -283,6 +293,10 @@ internal class NoteFileFreezer(
             "strokes.snapshot",
             "objects.bin",
             "math.bin",
+            // Kept by a rename. manifest.bin.prev is written in place.
+            "strokes.snapshot.prev",
+            "objects.bin.prev",
+            "math.bin.prev",
         )
 
         /** [relative] is the path below the note directory, one element per segment. */

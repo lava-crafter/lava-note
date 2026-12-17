@@ -22,6 +22,14 @@ internal open class StorageCorruptionException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
+/**
+ * [file] could not be read, but nothing says its content is damaged: a newer version of the app wrote
+ * it, or there was no memory or file descriptor to read it with. A repair would replace it with less,
+ * so nothing is repaired because of it, and no repair of other damage goes past it.
+ */
+internal class UnreadableUndamagedFileException(file: File, message: String, cause: Throwable? = null) :
+    StorageCorruptionException(file, message, cause)
+
 /** Thrown before an append writes anything: records after a corrupt one could never be read back. */
 internal class CorruptOperationLogException(file: File, message: String, cause: Throwable? = null) :
     StorageCorruptionException(file, message, cause)

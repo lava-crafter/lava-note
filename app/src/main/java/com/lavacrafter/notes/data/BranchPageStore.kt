@@ -27,12 +27,24 @@ internal const val PREVIOUS_FILE_SUFFIX = ".prev"
 internal fun previousFile(file: File): File = File(file.parentFile, file.name + PREVIOUS_FILE_SUFFIX)
 
 /**
- * True for a kept previous version whose current file exists: backups and copies leave it out.
- * Without the current file (a crash between keeping it and installing the new one) it is the copy
- * recovery needs.
+ * True for a kept previous version whose current file is whole: backups and copies leave it out.
+ * Without the current file (a crash between keeping it and installing the new one), or with a damaged
+ * one, it is the copy recovery needs.
  */
-internal fun isRedundantPreviousFile(file: File): Boolean =
-    file.name.endsWith(PREVIOUS_FILE_SUFFIX) && File(file.parentFile, file.name.removeSuffix(PREVIOUS_FILE_SUFFIX)).exists()
+internal fun isRedundantPreviousFile(file: File): Boolean {
+    if (!file.name.endsWith(PREVIOUS_FILE_SUFFIX)) return false
+    val current = File(file.parentFile, file.name.removeSuffix(PREVIOUS_FILE_SUFFIX))
+    return current.isFile && isWholeSnapshot { current.inputStream() }
+}
+
+/** Whether the snapshot [open] reads is as it was written, by the checksum its compression keeps. */
+internal fun isWholeSnapshot(open: () -> java.io.InputStream): Boolean = try {
+    val buffer = ByteArray(64 * 1024)
+    java.util.zip.GZIPInputStream(open().buffered()).use { input -> while (input.read(buffer) >= 0) Unit }
+    true
+} catch (_: IOException) {
+    false
+}
 
 /** One page as stored, its ink not yet built. */
 internal class PageStoreReadPage(
@@ -128,6 +140,10 @@ private data class PageStrokeOperationRecord(
     @ProtoType(ProtoIntegerType.FIXED)
     val transactionNonce: Long = 0L,
 )
+
+/** The start of a [PageStrokeOperationRecord], for a pass over a log that needs no stroke. */
+@Serializable
+private data class PageStrokeOperationHeader(val version: Int = 1, val transactionSequence: Long)
 
 @Serializable
 private data class RoutedPageOperation(
@@ -265,7 +281,13 @@ internal class BranchPageStore(
     }
 
     /** `commit.log` as last read or written, by path; reused while its length and mtime are unchanged. */
-    private class CommitLogState(val length: Long, val lastModified: Long, val commits: List<PageStoreCommit>) {
+    private class CommitLogState(
+        val length: Long,
+        val lastModified: Long,
+        val commits: List<PageStoreCommit>,
+        /** [requireNoCommitsLost] has compared the shard logs with it; what this store appends or resets keeps that true. */
+        @Volatile var checkedForLostCommits: Boolean = false,
+    ) {
         val nonces: Map<Long, Long> = commits.associate { it.sequence to it.nonce }
         private val committedEnds: Map<Long, OperationLog.CommittedEnds> by lazy {
             commits.flatMap(PageStoreCommit::logs).groupBy(CommittedLog::pageId).mapValues { (_, logs) ->
@@ -298,6 +320,12 @@ internal class BranchPageStore(
         name = "page op",
         encode = { record: PageStrokeOperationRecord -> proto.encodeToByteArray(PageStrokeOperationRecord.serializer(), record) },
         decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationRecord.serializer(), bytes) },
+        syncBeforeFirstAppend = false,
+    )
+    private val operationHeaderLog = OperationLog(
+        name = "page op header",
+        encode = { header: PageStrokeOperationHeader -> proto.encodeToByteArray(PageStrokeOperationHeader.serializer(), header) },
+        decode = { bytes -> proto.decodeFromByteArray(PageStrokeOperationHeader.serializer(), bytes) },
         syncBeforeFirstAppend = false,
     )
     private val commitLog = OperationLog(
@@ -430,14 +458,16 @@ internal class BranchPageStore(
         require(pages.isNotEmpty() && pages.all { it.pageId > 0L })
         val generation = maxOf(previous?.storageGeneration ?: 0L, highestGenerationOnDisk(noteId, branchId)) + 1L
         val clearEpoch = (previous?.clearEpoch ?: -1L) + 1L
+        val revisionSeen = revisionsSeen[fileStore.branchPageManifestFile(noteId, branchId).absolutePath] ?: 0L
         val previousRevision = when {
-            previous != null -> previous.revision
+            // A repair's [previous] lacks the commits the log lost; open sessions hold the revision with them.
+            previous != null -> maxOf(previous.revision, revisionSeen)
             // Sessions hold the old revision and require it never to move backwards; counters
             // advance by one per write, so the wall clock is far above any of them, unless an
             // earlier rebuild like this one used a clock that has since gone back.
             unreadablePrevious -> maxOf(
                 unknownRevisionFloor(),
-                revisionsSeen[fileStore.branchPageManifestFile(noteId, branchId).absolutePath] ?: 0L,
+                revisionSeen,
                 1L,
             )
             else -> 0L
@@ -467,14 +497,16 @@ internal class BranchPageStore(
         val imagesByPage = images.filter { it.pageId in validPageIds }.groupBy(ImageObjectData::pageId)
         val mathByPage = mathWidgets.filter { it.notePageId in validPageIds }.groupBy { requireNotNull(it.notePageId) }
 
-        orderedPages.forEach { page ->
-            val directory = pageGenerationDir(noteId, branchId, page.pageId, generation)
-            writeStrokeSnapshot(directory, clearEpoch, pageLocalStrokes[page.pageId].orEmpty())
-            writeImages(directory, imagesByPage[page.pageId].orEmpty())
-            writeMath(directory, mathByPage[page.pageId].orEmpty())
+        // The global shard goes last: a generation that has one is complete ([newestCompleteGeneration]).
+        deletingGenerationOnFailure(noteId, branchId, generation) {
+            orderedPages.forEach { page ->
+                val directory = pageGenerationDir(noteId, branchId, page.pageId, generation)
+                writeStrokeSnapshot(directory, clearEpoch, pageLocalStrokes[page.pageId].orEmpty())
+                writeImages(directory, imagesByPage[page.pageId].orEmpty())
+                writeMath(directory, mathByPage[page.pageId].orEmpty())
+            }
+            writeStrokeSnapshot(globalGenerationDir(noteId, branchId, generation), clearEpoch, globalStrokes)
         }
-        val globalDirectory = globalGenerationDir(noteId, branchId, generation)
-        writeStrokeSnapshot(globalDirectory, clearEpoch, globalStrokes)
 
         val manifest = PageStoreManifestSnapshot(
             branchId = branchId,
@@ -499,12 +531,15 @@ internal class BranchPageStore(
             compactedThroughSequence = transactionWatermark,
         )
 
-        verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
+        deletingGenerationOnFailure(noteId, branchId, generation) {
+            verifyGeneration(noteId, branchId, manifest, normalizedStrokes, images, mathWidgets)
+        }
         // The old generation and its commits are dropped below, so the new one must be durable first:
         // its files, the directories made for them, and the manifest. A first generation replaces none.
         val replacesGeneration = previous != null || unreadablePrevious || isActive(noteId, branchId)
         if (replacesGeneration) syncGenerationDirectories(noteId, branchId, orderedPages, generation)
-        writeManifest(noteId, branchId, manifest)
+        // An unreadable manifest must not push out the `.prev` that the repair may just have used.
+        writeManifest(noteId, branchId, manifest, keepPrevious = !unreadablePrevious)
         if (replacesGeneration) syncManifest(noteId, branchId)
         afterGenerationPublished?.invoke()
         deleteTree(fileStore.branchPageTransactionsDir(noteId, branchId))
@@ -820,6 +855,7 @@ internal class BranchPageStore(
                 "page commit of ${updates.size} index updates is $commitBytes bytes, over $maxCommitBytes noteId=$noteId branchId=$branchId",
             )
         }
+        requireNoCommitsLost(noteId, branchId, manifest)
         beforeLogs()
         val committed = commitLogState(noteId, branchId)
         val logs = byPage.mapNotNull { (pageId, routed) ->
@@ -1114,6 +1150,8 @@ internal class BranchPageStore(
      */
     fun compact(noteId: Long, branchId: String): PageStoreCompaction {
         val manifest = readManifest(noteId, branchId)
+        // Before any log is emptied: one shard's log alone may not show that commits are lost.
+        requireNoCommitsLost(noteId, branchId, manifest)
         val shards = manifest.pages.map(PageContentData::pageId).filter { it !in manifest.unwrittenPageIds } + GLOBAL_PAGE_ID
         val skipped = mutableListOf<StorageCorruptionException>()
         val folded = mutableListOf<File>()
@@ -1161,26 +1199,39 @@ internal class BranchPageStore(
 
     /**
      * Replaces [branchId]'s page store with a new generation built from its own files, for damage
-     * in any of them. The caller has kept them first ([quarantineForRepair]). Then:
+     * in any of them, which the caller keeps in [beforeReplacing] ([quarantineForRepair]):
      *
      * - The page list is the manifest's, else `manifest.bin.prev`'s (one write older): pages whose
      *   directory is gone are dropped, directories it does not list are added at the end. With
      *   neither readable, [allowDegraded] lists every page directory by ID with default page
      *   settings; without it this throws [PageStoreNeedsDegradedRecovery].
+     * - The commits are those of `commit.log` and, in a branch still in the older format, of its
+     *   transaction files; the records of a damaged one are taken.
      * - A shard is its snapshot, else its `.prev` (one compaction older), else empty, plus the
      *   records of its log that count: committed ones, and, when the commit log lost commits
      *   ([commitsLost]), every record above `compactedThroughSequence` whose sequence it does not
      *   name at all (an interrupted append's are taken too). A stroke found in several shards stays
-     *   in the one whose record for it is newest.
-     * - Images and math are the page's files, else their `.prev` (one save older), else none.
+     *   in the one whose record for it is newest; a shard that removed it has no say in the others.
+     * - Images and math are the page's files, else their `.prev` (one save older, less what another
+     *   page's file has now), else none.
+     *
+     * A file that is whole but cannot be read ([UnreadableUndamagedFileException]) stops the repair.
+     * Everything is read first; [beforeReplacing] then runs, and only after it is anything written.
      *
      * Returns what could not be brought back as it was.
      */
-    fun repairFromOwnFiles(noteId: Long, branchId: String, allowDegraded: Boolean = false): PageStoreRepair {
+    fun repairFromOwnFiles(
+        noteId: Long,
+        branchId: String,
+        allowDegraded: Boolean = false,
+        beforeReplacing: () -> Unit = {},
+    ): PageStoreRepair {
         val losses = mutableListOf<String>()
         val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
         val stored = try {
             readManifestWithoutRecovery(noteId, branchId)
+        } catch (undamaged: UnreadableUndamagedFileException) {
+            throw undamaged
         } catch (failure: IOException) {
             losses += "manifest unreadable: ${failure.message}"
             null
@@ -1190,12 +1241,16 @@ internal class BranchPageStore(
             throw PageStoreNeedsDegradedRecovery(manifestFile, "Page manifest and its previous version are unreadable noteId=$noteId branchId=$branchId")
         }
         val commitFile = fileStore.branchPageCommitLogFile(noteId, branchId)
-        val salvagedCommits = commitLog.salvage(commitFile)
-        val commits = salvagedCommits.records.groupBy(PageStoreCommit::sequence).mapValues { (_, list) -> list.last() }
+        // See [convertTransactionFiles]: next to a version 1 manifest, a commit log is a leftover.
+        val olderFormat = stored != null && stored.version < MANIFEST_VERSION
+        val salvagedCommits = if (olderFormat) OperationLog.Salvaged(emptyList(), damaged = false) else commitLog.salvage(commitFile)
+        val transactions = salvageTransactionFiles(noteId, branchId, losses)
+        val commits = (transactions.committed.map { it.toCommit() } + salvagedCommits.records)
+            .groupBy(PageStoreCommit::sequence).mapValues { (_, list) -> list.last() }
         val base = (stored ?: previous)?.let { manifest ->
             applyTransactions(manifest, commits.values.filter { it.sequence > manifest.lastAppliedTransactionSequence }.sortedBy(PageStoreCommit::sequence))
         }
-        val generation = base?.storageGeneration ?: highestGenerationOnDisk(noteId, branchId)
+        val generation = base?.storageGeneration ?: newestCompleteGeneration(noteId, branchId)
         val pageDirIds = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty()
             .filter { File(it, "g$generation").isDirectory }.mapNotNull { it.name.toLongOrNull() }.toSet()
         val pages: List<PageContentData> = when {
@@ -1213,7 +1268,9 @@ internal class BranchPageStore(
         }.mapIndexed { index, page -> page.copy(pageIndex = index) }
         if (pages.isEmpty()) throw StorageCorruptionException(manifestFile, "No page left to rebuild noteId=$noteId branchId=$branchId")
         val unwritten = base?.unwrittenPageIds.orEmpty()
-        val compactedThrough = (stored ?: previous)?.compactedThroughSequence ?: PageStoreManifestSnapshot.UNKNOWN_SEQUENCE
+        // Transaction files leave gaps that are no loss, as [convertTransactionFiles] explains.
+        val compactedThrough = (stored ?: previous)?.compactedThroughSequence?.takeUnless { olderFormat }
+            ?: PageStoreManifestSnapshot.UNKNOWN_SEQUENCE
 
         // The shard logs, read whole whatever the commit log says. An unwritten page's files are an
         // interrupted first write, unless lost commits made it written.
@@ -1221,38 +1278,45 @@ internal class BranchPageStore(
         val maybeWrittenIds = pages.map(PageContentData::pageId).filter { it in unwritten && it in pageDirIds }
         val logs = (writtenIds + maybeWrittenIds).associateWith { pageId ->
             val file = operationFile(noteId, branchId, generation, pageId)
-            operationLog.salvage(file).also { if (it.damaged) losses += "log of shard $pageId damaged" }.records
+            val records = operationLog.salvage(file).also { if (it.damaged) losses += "log of shard $pageId damaged" }.records
+            // As the conversion does: a transaction the manifest lacks may hold the only copy of its records.
+            val missing = transactions.committed.filter { it.sequence > ((stored ?: previous)?.lastAppliedTransactionSequence ?: Long.MAX_VALUE) }
+                .filter { transaction -> records.none { it.transactionSequence == transaction.sequence && it.transactionNonce == transaction.nonce } }
+                .flatMap { transaction -> transaction.records.filter { it.pageId == pageId }.map(RoutedPageOperation::record) }
+            if (missing.isEmpty()) records else (records + missing).sortedBy(PageStrokeOperationRecord::transactionSequence)
         }
         val lost = commitsLost(
             salvagedCommits.damaged, commits.keys, compactedThrough,
-            base?.nextTransactionSequence ?: ((commits.keys.maxOrNull() ?: compactedThrough) + 1L), logs.values.flatten(),
+            base?.nextTransactionSequence ?: ((commits.keys.maxOrNull() ?: compactedThrough) + 1L),
+            logs.values.flatten().map(PageStrokeOperationRecord::transactionSequence),
         )
         if (lost) losses += "commit log lost commits; uncommitted records taken"
         fun counts(record: PageStrokeOperationRecord): Boolean {
             val nonce = commits[record.transactionSequence]?.nonce
             return if (nonce != null) nonce == record.transactionNonce
-            else lost && record.transactionSequence > compactedThrough
+            else (lost && record.transactionSequence > compactedThrough) || record.transactionSequence in transactions.damagedSequences
         }
         val counted = logs.mapValues { (_, records) -> records.filter(::counts) }
         // A manifest older than the last write (manifest.bin.prev, or none) may still list a page as
         // unwritten that has been written since: then its files count.
         val shardIds = writtenIds + maybeWrittenIds.filter { stored == null || counted.getValue(it).isNotEmpty() }
 
-
         val shardSnapshots = shardIds.associateWith { pageId ->
-            readWithPrevious(File(shardDir(noteId, branchId, pageId, generation), "strokes.snapshot"), losses, ::readStrokeSnapshotFile)
+            readWithPrevious(File(shardDir(noteId, branchId, pageId, generation), "strokes.snapshot"), losses, ::readStrokeSnapshotFile)?.content
         }
-        // Without a manifest the clear epoch is the newest one any shard has.
+        // Without the current manifest the clear epoch is the newest one anything has: a compaction
+        // since `manifest.bin.prev` may have folded the clear into the snapshots and emptied the commit log.
+        val snapshotEpoch = if (stored != null) 0L else shardSnapshots.values.filterNotNull().maxOfOrNull(PageStrokeSnapshot::clearEpoch) ?: 0L
         val epoch = maxOf(
-            base?.clearEpoch ?: (shardSnapshots.values.filterNotNull().maxOfOrNull(PageStrokeSnapshot::clearEpoch) ?: 0L),
+            maxOf(base?.clearEpoch ?: 0L, snapshotEpoch),
             counted.values.flatten().maxOfOrNull(PageStrokeOperationRecord::clearEpoch) ?: 0L,
         )
 
         // Stroke ID -> (sequence of its newest record, shard, stroke); a snapshot counts as sequence 0.
-        val newest = hashMapOf<Int, Triple<Long, Long, StrokeData?>>()
+        val newest = hashMapOf<Int, Triple<Long, Long, StrokeData>>()
         var salvagedRecords = 0
-        val images = mutableListOf<ImageObjectData>()
-        val math = mutableListOf<MathWidget>()
+        val images = linkedMapOf<Long, ReadOrPrevious<List<ImageObjectData>>>()
+        val math = linkedMapOf<Long, ReadOrPrevious<List<MathWidget>>>()
         shardIds.forEach { pageId ->
             val directory = shardDir(noteId, branchId, pageId, generation)
             val snapshot = shardSnapshots.getValue(pageId)
@@ -1267,29 +1331,32 @@ internal class BranchPageStore(
                 }
             }
             shard.forEach { (id, change) ->
+                // A removal only says that the stroke left this shard. The sequence of the add that
+                // put it in another one is gone once that shard is folded, so the two cannot be compared.
                 val (sequence, stroke) = change
+                if (stroke == null) return@forEach
                 val known = newest[id]
-                // A move removes and adds in one transaction: the add wins the tie.
-                if (known == null || sequence > known.first || (sequence == known.first && stroke != null)) {
+                if (known == null || sequence > known.first || (sequence == known.first && base?.strokePageIndex?.get(id) == pageId)) {
                     newest[id] = Triple(sequence, pageId, stroke)
                 }
             }
             if (pageId != GLOBAL_PAGE_ID) {
-                images += readWithPrevious(File(directory, "objects.bin"), losses, ::readImagesFile).orEmpty()
-                math += readWithPrevious(File(directory, "math.bin"), losses, ::readMathFile).orEmpty()
+                readWithPrevious(File(directory, "objects.bin"), losses, ::readImagesFile)?.let { images[pageId] = it }
+                readWithPrevious(File(directory, "math.bin"), losses, ::readMathFile)?.let { math[pageId] = it }
             }
         }
         val strokes = newest.values.mapNotNull { (_, pageId, stroke) ->
             val page = pages.firstOrNull { it.pageId == pageId }
             when {
-                stroke == null -> null
                 pageId == GLOBAL_PAGE_ID -> stroke
                 page != null -> stroke.copy(pageId = page.pageId, pageIndex = page.pageIndex)
                 else -> null
             }
         }
+        beforeReplacing()
         publishGeneration(
-            noteId, branchId, pages, strokes, images, math,
+            noteId, branchId, pages, strokes,
+            images.values.withoutMovedItems(ImageObjectData::id), math.values.withoutMovedItems(MathWidget::id),
             pendingOperationCount = base?.pendingOperationCount ?: 0,
             previous = stored?.let { base },
             unreadablePrevious = stored == null,
@@ -1300,7 +1367,7 @@ internal class BranchPageStore(
 
     /**
      * Copies what [repairFromOwnFiles] reads into a new quarantine entry: the manifest and its
-     * `.prev`, the commit log, and every file of every shard directory, with their path in the
+     * `.prev`, the commit log, transaction files of the older format, and every file of every shard directory, with their path in the
      * branch as name. To be done before the repair, which replaces them.
      */
     fun quarantineForRepair(noteId: Long, branchId: String, reason: String) {
@@ -1309,7 +1376,8 @@ internal class BranchPageStore(
         val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
         val shardFiles = (fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().toList() + fileStore.branchGlobalShardDir(noteId, branchId))
             .flatMap { it.walkTopDown().filter(File::isFile).toList() }
-        val files = listOf(manifestFile, previousFile(manifestFile), fileStore.branchPageCommitLogFile(noteId, branchId)).filter(File::isFile) + shardFiles
+        val files = listOf(manifestFile, previousFile(manifestFile), fileStore.branchPageCommitLogFile(noteId, branchId)).filter(File::isFile) +
+            fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty().filter(File::isFile) + shardFiles
         val entry = quarantine.newEntry(noteId, "page-store-repair", "branch=$branchId $reason")
         files.forEach { file -> quarantine.copyFile(entry, file, file.relativeTo(branchDir).path.replace(File.separatorChar, '_')) }
     }
@@ -1328,22 +1396,57 @@ internal class BranchPageStore(
         commits: Set<Long>,
         compactedThrough: Long,
         nextSequence: Long,
-        records: List<PageStrokeOperationRecord>,
+        recordSequences: List<Long>,
     ): Boolean {
         if (damaged) return true
         if (compactedThrough == PageStoreManifestSnapshot.UNKNOWN_SEQUENCE) return false
-        return records.any { it.transactionSequence > compactedThrough && it.transactionSequence !in commits && it.transactionSequence != nextSequence }
+        return recordSequences.any { it > compactedThrough && it !in commits && it != nextSequence }
+    }
+
+    /**
+     * Throws when the shard logs together show that `commit.log` lost commits ([commitsLost]). To be
+     * called before anything takes the next sequence or empties a log, as both would destroy
+     * records a repair can still take. Reads every shard log once for each commit log that this store did not
+     * write itself. A damaged shard log shows nothing here and fails its page alone.
+     */
+    private fun requireNoCommitsLost(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
+        val state = commitLogState(noteId, branchId)
+        if (state.checkedForLostCommits) return
+        if (manifest.compactedThroughSequence != PageStoreManifestSnapshot.UNKNOWN_SEQUENCE) {
+            // Unwritten pages too: the commit that made one written may be among the lost.
+            val sequences = (manifest.pages.map(PageContentData::pageId) + GLOBAL_PAGE_ID).flatMap { pageId ->
+                val file = operationFile(noteId, branchId, manifest.storageGeneration, pageId)
+                if (file.length() == 0L) return@flatMap emptyList()
+                try {
+                    operationHeaderLog.read(file, state.committedEnds(pageId)).records.map(PageStrokeOperationHeader::transactionSequence)
+                } catch (damaged: StorageCorruptionException) {
+                    Log.w(TAG, "not checked for lost commits: ${damaged.message}")
+                    emptyList()
+                }
+            }
+            if (commitsLost(false, state.nonces.keys, manifest.compactedThroughSequence, manifest.nextTransactionSequence, sequences)) {
+                throw StorageCorruptionException(
+                    fileStore.branchPageCommitLogFile(noteId, branchId),
+                    "Commit log lacks commits of shard records noteId=$noteId branchId=$branchId",
+                )
+            }
+        }
+        state.checkedForLostCommits = true
     }
 
     /** [read] of [file], else of its `.prev` (noted in [losses]), else null (noted too). */
-    private fun <T> readWithPrevious(file: File, losses: MutableList<String>, read: (File) -> T): T? {
+    private fun <T> readWithPrevious(file: File, losses: MutableList<String>, read: (File) -> T): ReadOrPrevious<T>? {
         try {
-            return read(file)
+            return ReadOrPrevious(read(file), fromPrevious = false)
+        } catch (undamaged: UnreadableUndamagedFileException) {
+            throw undamaged
         } catch (damage: IOException) {
             val previous = previousFile(file)
             if (previous.isFile) {
                 try {
-                    return read(previous).also { losses += "${file.parentFile?.parentFile?.name}/${file.name} from ${previous.name}" }
+                    return ReadOrPrevious(read(previous), fromPrevious = true).also { losses += "${file.parentFile?.parentFile?.name}/${file.name} from ${previous.name}" }
+                } catch (undamaged: UnreadableUndamagedFileException) {
+                    throw undamaged
                 } catch (_: IOException) {
                 }
             }
@@ -1352,12 +1455,49 @@ internal class BranchPageStore(
         }
     }
 
+    private class ReadOrPrevious<T>(val content: T, val fromPrevious: Boolean)
+
+    /**
+     * The items of every page. A page read from its `.prev` can still hold one that has moved to another
+     * page since, which then is in that page's current file: it stays only there.
+     */
+    private fun <T> Collection<ReadOrPrevious<List<T>>>.withoutMovedItems(id: (T) -> Long): List<T> {
+        val current = filterNot { it.fromPrevious }.flatMapTo(hashSetOf()) { it.content.map(id) }
+        return flatMap { page -> if (page.fromPrevious) page.content.filter { id(it) !in current } else page.content }
+    }
+
+    /** [damagedSequences]: transactions that cannot say whether they were committed. */
+    private class SalvagedTransactions(val committed: List<PageStoreTransaction>, val damagedSequences: Set<Long>)
+
+    /** The transaction files a branch of the older format still has, the damaged ones by their names. */
+    private fun salvageTransactionFiles(noteId: Long, branchId: String, losses: MutableList<String>): SalvagedTransactions {
+        val damaged = mutableSetOf<Long>()
+        val readable = fileStore.branchPageTransactionsDir(noteId, branchId).listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".bin") }
+            .mapNotNull { file ->
+                try {
+                    readTransaction(file)
+                } catch (undamaged: UnreadableUndamagedFileException) {
+                    throw undamaged
+                } catch (failure: IOException) {
+                    losses += "transaction file ${file.name} damaged; its records taken"
+                    file.name.removeSuffix(".bin").toLongOrNull()?.let(damaged::add)
+                    null
+                }
+            }
+        return SalvagedTransactions(readable.filter(PageStoreTransaction::committed).sortedBy(PageStoreTransaction::sequence), damaged)
+    }
+
     /** `manifest.bin.prev` when it belongs to this branch and its generation is still on disk. */
     private fun readPreviousManifest(noteId: Long, branchId: String): PageStoreManifestSnapshot? {
         val file = previousFile(fileStore.branchPageManifestFile(noteId, branchId))
         if (!file.isFile) return null
-        val manifest = (snapshots.read(file, PageStoreManifestSnapshot.serializer(), PageStoreManifestSnapshot::version, READABLE_MANIFEST_VERSIONS)
-            as? SnapshotReadResult.Present)?.value ?: return null
+        val manifest = when (val result = snapshots.read(file, PageStoreManifestSnapshot.serializer(), PageStoreManifestSnapshot::version, READABLE_MANIFEST_VERSIONS)) {
+            is SnapshotReadResult.Present -> result.value
+            SnapshotReadResult.Missing -> return null
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page manifest version=${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> if (result.cause.saysNothingOfTheFile()) throw unreadable(file, "Unreadable page manifest ${file.path}", result.cause) else return null
+        }
         val generationPresent = fileStore.branchGlobalShardDir(noteId, branchId).resolve("g${manifest.storageGeneration}").isDirectory
         return manifest.takeIf { it.branchId == branchId && it.version == MANIFEST_VERSION && generationPresent }
     }
@@ -1439,7 +1579,7 @@ internal class BranchPageStore(
         val commits = commitLogState(noteId, branchId)
         val committed = commits.nonces
         val records = readRecords(File(directory, "strokes.ops"), commits.committedEnds(pageId))
-        if (commitsLost(false, committed.keys, manifest.compactedThroughSequence, manifest.nextTransactionSequence, records)) {
+        if (commitsLost(false, committed.keys, manifest.compactedThroughSequence, manifest.nextTransactionSequence, records.map(PageStrokeOperationRecord::transactionSequence))) {
             throw StorageCorruptionException(
                 fileStore.branchPageCommitLogFile(noteId, branchId),
                 "Commit log lacks commits of records in ${directory.path}",
@@ -1558,7 +1698,7 @@ internal class BranchPageStore(
             throw failure
         }
         // A torn tail the append cut held no commit this store read: reads stop before it.
-        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), before.commits + commits)
+        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), before.commits + commits, before.checkedForLostCommits)
         // The append's fsync covered the whole file.
         syncedCommitLogLengths[file.absolutePath] = file.length()
     }
@@ -1582,7 +1722,7 @@ internal class BranchPageStore(
             Log.e(TAG, "dropped the torn tail of ${file.path}: it could not be quarantined", failure)
         }
         commitLog.reset(file, sync = false)
-        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), emptyList())
+        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), emptyList(), checkedForLostCommits = true)
     }
 
     /**
@@ -1643,8 +1783,8 @@ internal class BranchPageStore(
         return when (val result = snapshots.read(file, PageStoreTransaction.serializer(), PageStoreTransaction::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> null
-            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page transaction ${result.version} ${file.path}")
-            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page transaction ${file.path}", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page transaction ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw unreadable(file, "Unreadable page transaction ${file.path}", result.cause)
         }
     }
 
@@ -1671,8 +1811,8 @@ internal class BranchPageStore(
                 revisionsSeen.merge(file.absolutePath, it.revision, ::maxOf)
             }
             SnapshotReadResult.Missing -> throw IOException("Missing page manifest noteId=$noteId branchId=$branchId")
-            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page manifest version=${result.version} ${file.path}")
-            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page manifest noteId=$noteId branchId=$branchId", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page manifest version=${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw unreadable(file, "Unreadable page manifest noteId=$noteId branchId=$branchId", result.cause)
         }
     }
 
@@ -1684,10 +1824,10 @@ internal class BranchPageStore(
      * one is damaged. A manifest can apply commits that an earlier process appended to `commit.log`
      * without its fsync; that log is fsynced first, so that the manifest cannot outlive them.
      */
-    private fun writeManifest(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
+    private fun writeManifest(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, keepPrevious: Boolean = true) {
         val file = fileStore.branchPageManifestFile(noteId, branchId)
         syncCommitLogOnce(noteId, branchId)
-        keepPreviousByCopy(file)
+        if (keepPrevious) keepPreviousByCopy(file)
         snapshots.write(file, PageStoreManifestSnapshot.serializer(), manifest.copy(version = MANIFEST_VERSION))
         revisionsSeen.merge(file.absolutePath, manifest.revision, ::maxOf)
     }
@@ -1770,8 +1910,8 @@ internal class BranchPageStore(
         return when (val result = snapshots.read(file, PageStrokeSnapshot.serializer(), PageStrokeSnapshot::version, setOf(1))) {
             is SnapshotReadResult.Present -> result.value
             SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page stroke snapshot ${file.path}")
-            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page stroke snapshot ${result.version} ${file.path}")
-            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page stroke snapshot ${file.path}", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page stroke snapshot ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw unreadable(file, "Unreadable page stroke snapshot ${file.path}", result.cause)
         }
     }
 
@@ -1814,8 +1954,8 @@ internal class BranchPageStore(
             // Every published generation writes objects.bin for every page; reading a missing one
             // as "no images" would let the next write make the loss permanent.
             SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page objects ${file.path}")
-            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page objects ${result.version} ${file.path}")
-            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page objects ${file.path}", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page objects ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw unreadable(file, "Unreadable page objects ${file.path}", result.cause)
         }
     }
 
@@ -1838,8 +1978,8 @@ internal class BranchPageStore(
         return when (val result = snapshots.read(file, MathSnapshot.serializer(), MathSnapshot::version, READABLE_MATH_SNAPSHOT_VERSIONS)) {
             is SnapshotReadResult.Present -> result.value.widgets.map { it.toMathWidget() }
             SnapshotReadResult.Missing -> throw StorageCorruptionException(file, "Missing page math ${file.path}")
-            is SnapshotReadResult.UnsupportedVersion -> throw StorageCorruptionException(file, "Unsupported page math ${result.version} ${file.path}")
-            is SnapshotReadResult.Unreadable -> throw StorageCorruptionException(file, "Unreadable page math ${file.path}", result.cause)
+            is SnapshotReadResult.UnsupportedVersion -> throw UnreadableUndamagedFileException(file, "Unsupported page math ${result.version} ${file.path}")
+            is SnapshotReadResult.Unreadable -> throw unreadable(file, "Unreadable page math ${file.path}", result.cause)
         }
     }
 
@@ -1888,12 +2028,38 @@ internal class BranchPageStore(
             .forEach(::syncInstalledSnapshots)
     }
 
+    /** Runs [write], which writes files of [generation]; if it cannot, none of them stay: they take space and are no use. */
+    private inline fun deletingGenerationOnFailure(noteId: Long, branchId: String, generation: Long, write: () -> Unit) {
+        try {
+            write()
+        } catch (failure: IOException) {
+            generationDirs(noteId, branchId).filter { it.name == "g$generation" }.forEach(::deleteTree)
+            throw failure
+        }
+    }
+
+    private fun generationDirs(noteId: Long, branchId: String): List<File> =
+        fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().flatMap { it.listFiles().orEmpty().toList() } +
+            fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
+
+    /**
+     * For a repair without any manifest: the newest generation with a global shard, which
+     * [publishGeneration] writes last. A newer one without it is what a write that never finished left.
+     */
+    private fun newestCompleteGeneration(noteId: Long, branchId: String): Long =
+        fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
+            .filter { directory -> File(directory, "strokes.snapshot").let { it.isFile || previousFile(it).isFile } }
+            .mapNotNull { it.name.removePrefix("g").toLongOrNull() }
+            .maxOrNull() ?: highestGenerationOnDisk(noteId, branchId)
+
+    /** True for failures to read that come from the process, not from the bytes of the file. */
+    private fun Throwable.saysNothingOfTheFile(): Boolean = this is Error || this is java.io.FileNotFoundException
+
+    private fun unreadable(file: File, message: String, cause: Throwable): StorageCorruptionException =
+        if (cause.saysNothingOfTheFile()) UnreadableUndamagedFileException(file, message, cause) else StorageCorruptionException(file, message, cause)
+
     private fun cleanupOldGenerations(noteId: Long, branchId: String, retainedGeneration: Long) {
-        val old = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().flatMap { pageDir ->
-            pageDir.listFiles().orEmpty().filter { it.name != "g$retainedGeneration" }
-        } + fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty()
-            .filter { it.name != "g$retainedGeneration" }
-        old.forEach { directory ->
+        generationDirs(noteId, branchId).filter { it.name != "g$retainedGeneration" }.forEach { directory ->
             // The new generation is already published: failing to keep the dropped log tails must not
             // fail the write that published it. Their directory stays for a later cleanup.
             try {
@@ -1918,10 +2084,7 @@ internal class BranchPageStore(
     private fun highestGenerationOnDisk(noteId: Long, branchId: String): Long {
         fun generationOf(directory: File): Long = directory.name.removePrefix("g").toLongOrNull()
             ?.takeIf { directory.name.startsWith("g") } ?: 0L
-        val pageGenerations = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty()
-            .flatMap { it.listFiles().orEmpty().toList() }
-        val globalGenerations = fileStore.branchGlobalShardDir(noteId, branchId).listFiles().orEmpty().toList()
-        return (pageGenerations + globalGenerations).maxOfOrNull(::generationOf) ?: 0L
+        return generationDirs(noteId, branchId).maxOfOrNull(::generationOf) ?: 0L
     }
 
     private fun highestTransactionSequenceOnDisk(noteId: Long, branchId: String): Long =

@@ -15,6 +15,7 @@ import com.lavacrafter.notes.data.DocumentPageDemand
 import com.lavacrafter.notes.data.DocumentPagePinReason
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteBranchMeta
+import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -124,16 +125,16 @@ internal class NoteBranchController(
                 )
             }
             val fallbackActiveBranchId = fallbackBranchId
-            val pendingOperationCount = loadBranchState(fallbackActiveBranchId, updatedBranches)
+            val pendingOperationCount = loadBranchStateOrLeaveToRecovery(fallbackActiveBranchId, updatedBranches)
             onBranchMetadataChanged(updatedBranches)
             onBranchActivated(fallbackActiveBranchId)
-            persistenceController.setPendingOperationCount(pendingOperationCount)
+            persistenceController.setPendingOperationCount(pendingOperationCount ?: 0)
             clearTransientEditState()
-            refreshPreview(fallbackActiveBranchId, "active branch deleted noteId=$noteId")
+            if (pendingOperationCount != null) refreshPreview(fallbackActiveBranchId, "active branch deleted noteId=$noteId")
             NoteBranchSwitchResult(
                 branches = updatedBranches,
                 activeBranchId = fallbackActiveBranchId,
-                pendingOperationCount = pendingOperationCount,
+                pendingOperationCount = pendingOperationCount ?: 0,
             )
         }
     }
@@ -141,17 +142,29 @@ internal class NoteBranchController(
     private suspend fun loadAndApply(branchId: String): NoteBranchSwitchResult {
         val updatedBranches = contentRepository.setActiveNoteBranch(noteId, branchId)
         val activeBranchId = updatedBranches.firstOrNull { it.isActive }?.branchId ?: branchId
-        val pendingOperationCount = loadBranchState(activeBranchId, updatedBranches)
+        val pendingOperationCount = loadBranchStateOrLeaveToRecovery(activeBranchId, updatedBranches)
         onBranchMetadataChanged(updatedBranches)
         onBranchActivated(activeBranchId)
-        persistenceController.setPendingOperationCount(pendingOperationCount)
+        persistenceController.setPendingOperationCount(pendingOperationCount ?: 0)
         clearTransientEditState()
-        refreshPreview(activeBranchId, "active branch switched noteId=$noteId")
+        if (pendingOperationCount != null) refreshPreview(activeBranchId, "active branch switched noteId=$noteId")
         return NoteBranchSwitchResult(
             branches = updatedBranches,
             activeBranchId = activeBranchId,
-            pendingOperationCount = pendingOperationCount,
+            pendingOperationCount = pendingOperationCount ?: 0,
         )
+    }
+
+    /**
+     * [loadBranchState], or null when the branch's page list can only be recovered with the user's
+     * consent. The branch is activated all the same: its canvas then meets the same failure when it
+     * loads, and offers the recovery.
+     */
+    private suspend fun loadBranchStateOrLeaveToRecovery(branchId: String, branches: List<NoteBranchMeta>): Int? = try {
+        loadBranchState(branchId, branches)
+    } catch (failure: Exception) {
+        if (generateSequence<Throwable>(failure) { it.cause }.none { it is PageStoreNeedsDegradedRecovery }) throw failure
+        null
     }
 
     private suspend fun loadBranchState(branchId: String, branches: List<NoteBranchMeta>): Int {

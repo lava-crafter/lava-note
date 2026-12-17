@@ -1878,24 +1878,30 @@ class NoteContentRepository internal constructor(
 
     /**
      * Replaces [branchId]'s page store with a new generation built from its own files
-     * ([BranchPageStore.repairFromOwnFiles]), which copies them into quarantine first.
+     * ([BranchPageStore.repairFromOwnFiles]), which are copied into quarantine once it is known that
+     * the repair can be made, and before it replaces them.
      */
     private fun repairPageStoreLocked(noteId: Long, branchId: String, damage: StorageCorruptionException, allowDegraded: Boolean = false) {
+        // Nothing is wrong with the file; a repair would lose what it holds.
+        if (damage is UnreadableUndamagedFileException) throw damage
         val key = damage.file.absolutePath
         val signature = damage.file.length() to damage.file.lastModified()
         // Until the damaged file changes, another attempt meets the same damage.
         if (!allowDegraded && failedRebuilds[key] == signature) throw damage
         android.util.Log.w(TAG, "Repairing page store noteId=$noteId branchId=$branchId: ${damage.message}")
-        // A retry after a failure that was not damage keeps the copy it already made. If keeping
-        // them fails, nothing is repaired: the repair replaces them.
-        if (quarantinedDamage[key] != signature) {
-            branchPageStore.quarantineForRepair(noteId, branchId, damage.message ?: damage.file.name)
-            quarantinedDamage[key] = signature
-        }
         val repair = try {
-            branchPageStore.repairFromOwnFiles(noteId, branchId, allowDegraded)
+            branchPageStore.repairFromOwnFiles(noteId, branchId, allowDegraded) {
+                // A retry after a failure that was not damage keeps the copy it already made. If keeping
+                // them fails, nothing is repaired: the repair replaces them.
+                if (quarantinedDamage[key] != signature) {
+                    branchPageStore.quarantineForRepair(noteId, branchId, damage.message ?: damage.file.name)
+                    quarantinedDamage[key] = signature
+                }
+            }
         } catch (failure: Throwable) {
-            if (failure is StorageCorruptionException && failure !is PageStoreNeedsDegradedRecovery) failedRebuilds[key] = signature
+            if (failure is StorageCorruptionException && failure !is PageStoreNeedsDegradedRecovery &&
+                failure !is UnreadableUndamagedFileException
+            ) failedRebuilds[key] = signature
             throw failure
         }
         failedRebuilds.remove(key)

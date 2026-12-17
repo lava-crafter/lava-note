@@ -102,8 +102,9 @@ files that writers only ever replace by rename or delete (snapshots, the preview
 and image assets) are opened and held, so later writes cannot change what is read; everything else
 (operation logs, markers, `.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied into
 `no_backup/note-freeze/<uuid>/` under the lock. Hard links are not used: Android denies them to
-apps. A page-store file's `.prev` is left out while the file itself exists; without it (a crash
-between keeping the old file and installing the new one) it is the copy recovery needs, and is kept. The capture is a crash-consistent state, so recovery files are kept. Backups include
+apps. A page-store file's `.prev` is left out while the file itself is whole, by the checksum of
+its compression; with the file damaged or missing (a crash between keeping the old file and installing
+the new one) it is the copy recovery needs, and is kept. The capture is a crash-consistent state, so recovery files are kept. Backups include
 `quarantine/`; copying a note leaves it out. The scratch directory is removed after each use and,
 for captures a killed process left behind, once it is a day old.
 
@@ -215,7 +216,8 @@ Rules:
   moves it past the images it finds. An imported or copied image's ID is also above every image of
   its branch in the legacy file, so a counter that fell behind cannot repeat one.
 - Creating or duplicating a branch copies the source branch's directory file by file, page store
-  and commit log included; markers and the page store's `.prev` files are not copied.
+  and commit log included; markers are not copied, nor the page store's `.prev` files unless the
+  file they belong to is damaged or missing.
   Page, stroke, image and math IDs stay as they are, so two branches of a note can have pages with
   the same ID. Only `manifest.bin`, which names its branch, is written again: the source's stored
   manifest naming the new branch, its version and transaction sequences unchanged, so the copied
@@ -424,7 +426,9 @@ Lost commits are found from the shard logs. A transaction's sequence is the mani
 an attempt that dies before its commit leaves that sequence to the next attempt. So a shard-log record
 above `compactedThroughSequence` whose sequence `commit.log` does not name, and that is not the next
 sequence, had a commit that is gone: `commit.log` was damaged, emptied or deleted. The page store is
-then repaired (below). The loss of the last commit alone is not detected: its batch reads as never
+then repaired (below). One shard's log alone may not show the loss, so before an append takes the next
+sequence and before a compaction empties any log, all shard logs are checked, once for each
+`commit.log` the process did not write itself. The loss of the last commit alone is not detected: its batch reads as never
 committed. Without `compactedThroughSequence` nothing is concluded. A missing or empty `operation.bin`
 is not detected.
 
@@ -434,8 +438,8 @@ read the magic as a negative size and refuse the log.
 
 ## Damage and quarantine
 
-A damaged page-store file is repaired from the page store's own files: everything the repair reads is
-copied to a `quarantine/` entry first, then a new generation is published with
+A damaged page-store file is repaired from the page store's own files: they are read, everything the
+repair read is copied to a `quarantine/` entry, then a new generation is published with
 
 - the page list of `manifest.bin`, else of `manifest.bin.prev` (one manifest write older: page
   directories it does not list are added at the end, listed pages whose directory is gone are
@@ -443,8 +447,21 @@ copied to a `quarantine/` entry first, then a new generation is published with
 - each shard's snapshot, else its `strokes.snapshot.prev` (the strokes the last compaction folded in
   are lost), else none, with the records of its log that count: committed ones, and, when commits were
   lost, every record above `compactedThroughSequence` whose sequence `commit.log` does not name. A
-  stroke found in several shards stays in the one whose record of it is newest;
-- each page's `objects.bin` and `math.bin`, else their `.prev` (the last save is lost), else none.
+  stroke found in several shards stays in the one whose record of it is newest; a removal counts only
+  in its own shard, as the add that moved the stroke to another one may be folded there already;
+- each page's `objects.bin` and `math.bin`, else their `.prev` (the last save is lost), without the
+  items that another page's file has now, else none.
+
+Without a readable `manifest.bin` the clear epoch is the newest one in the previous manifest, the
+snapshots and the records. In a branch still in version 1, the transaction files give the commits; of
+a damaged one, the records in the shard logs are taken.
+
+The repair does not keep the unreadable manifest as `manifest.bin.prev`, so the previous one stays
+until the new one is installed. A generation that could not be written whole is deleted. Its global
+shard is written last, so without any manifest the newest generation that has one is used.
+
+A file that a newer version of the app wrote, or that could not be opened or decoded for lack of
+file descriptors or memory, is not damaged: its page fails to load, and nothing is repaired or replaced.
 
 If neither `manifest.bin` nor `manifest.bin.prev` can be read, the app asks before it lists the pages
 from their directories, in ID order and with default page settings (size, background, PDF binding),
