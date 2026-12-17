@@ -166,7 +166,10 @@ Ownership rules:
 - `BranchPageStore` publishes the migrated page manifest and independently
   readable stable-page-ID shards. A generation/manifest publication protocol and
   committed transaction records cover migration, compaction, and cross-page
-  crash recovery.
+  crash recovery. Once a branch has a page store, the legacy files are still written
+  but never read back: damage is repaired from the page store's own files, and the
+  canvas asks first when the page list itself is unreadable (see
+  [storage-format.md](storage-format.md#damage-and-quarantine)).
 - Page-list changes (inserting, moving and deleting pages, PDF imports, saving the
   whole list) start from the page store's list when the branch has one, write the
   legacy page list, and give the page store the list as written there.

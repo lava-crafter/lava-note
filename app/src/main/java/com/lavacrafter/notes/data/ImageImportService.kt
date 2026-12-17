@@ -80,8 +80,8 @@ internal class ImageImportService(
      * has it, and places it on [page] with [imageId]. [writePageImages] writes the page's images,
      * [pageImages] plus the new one, to [branchId]'s legacy files. The caller holds the note lock,
      * has ensured the branch registry, and has allocated [imageId] above every image ID of the branch. Nothing
-     * here suspends: the caller runs it after writing the pending-sync marker, and a cancellation in
-     * between would leave that marker set. Returns the page's images after the import with the result.
+     * here suspends: a cancellation between the legacy write and the caller's page-store write would
+     * leave the legacy files one change ahead. Returns the page's images after the import with the result.
      */
     fun commitLocked(
         staged: StagedImage,

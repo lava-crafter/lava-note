@@ -110,8 +110,8 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
  */
 /**
  * An import's page-list write failed and may still have replaced the file, so whether the legacy
- * list holds the imported pages is not known. The import is not reported; the page store is not
- * written, and the pending marker the caller set leaves it to a rebuild from the legacy files.
+ * list holds the imported pages is not known. The import is not reported, and the page store, whose list
+ * is the one that counts, is not written; the published PDF stays, as the legacy list may name it.
  */
 internal class UncertainPageListWriteException(noteId: Long, branchId: String, cause: Throwable) :
     java.io.IOException("Page-list write of an import may have landed noteId=$noteId branchId=$branchId", cause)
