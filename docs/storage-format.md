@@ -323,7 +323,9 @@ The page-demand format adds:
   names; later commits are applied to it when it is read. Manifests written before
   `compactedThroughSequence` existed, and those converted from version 1, lack it.
 - `manifest.bin.prev` → the manifest the last manifest write replaced, copied before that write and
-  not fsynced. It is only read to recover from a damaged `manifest.bin`.
+  not fsynced. A new generation, a duplicated branch and the first append of a branch without one copy
+  the current manifest instead, as stroke batches do not write it. It is only read to recover from a
+  damaged `manifest.bin`.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
@@ -427,7 +429,7 @@ an attempt that dies before its commit leaves that sequence to the next attempt.
 above `compactedThroughSequence` whose sequence `commit.log` does not name, and that is not the next
 sequence, had a commit that is gone: `commit.log` was damaged, emptied or deleted. The page store is
 then repaired (below). One shard's log alone may not show the loss, so before an append takes the next
-sequence and before a compaction empties any log, all shard logs are checked, once for each
+sequence, before a compaction empties any log and before a page delete removes one, all shard logs are checked, once for each
 `commit.log` the process did not write itself. The loss of the last commit alone is not detected: its batch reads as never
 committed. Without `compactedThroughSequence` nothing is concluded. A missing or empty `operation.bin`
 is not detected.
@@ -448,9 +450,16 @@ repair read is copied to a `quarantine/` entry, then a new generation is publish
   are lost), else none, with the records of its log that count: committed ones, and, when commits were
   lost, every record above `compactedThroughSequence` whose sequence `commit.log` does not name. A
   stroke found in several shards stays in the one whose record of it is newest; a removal counts only
-  in its own shard, as the add that moved the stroke to another one may be folded there already;
+  in its own shard, as the add that moved the stroke to another one may be folded there already. Strokes
+  from a `.prev` that a readable manifest no longer lists were erased since and are left out. Every shard
+  keeps the order of its strokes, which is the order they are drawn in;
 - each page's `objects.bin` and `math.bin`, else their `.prev` (the last save is lost), without the
-  items that another page's file has now, else none.
+  items that another page's file has now and without images whose file is gone (asset cleanup does not
+  count a `.prev` as a reference), else none. A page taken from `manifest.bin.prev` that was never
+  written on and whose background file is gone is left out for the same reason.
+
+A repair that may have lost content is reported to the user. One that fails keeps its quarantine copy for
+the next attempt, which makes a new copy in its place when any file has changed since.
 
 Without a readable `manifest.bin` the clear epoch is the newest one in the previous manifest, the
 snapshots and the records. In a branch still in version 1, the transaction files give the commits; of
@@ -465,12 +474,14 @@ file descriptors or memory, is not damaged: its page fails to load, and nothing 
 
 If neither `manifest.bin` nor `manifest.bin.prev` can be read, the app asks before it lists the pages
 from their directories, in ID order and with default page settings (size, background, PDF binding),
-each with its content. The legacy files are never read for a branch that has a page store; damaged
+each with its content. Pages that were never written on have no directory and are lost; with none left,
+a blank page is added. The legacy files are never read for a branch that has a page store; damaged
 legacy stroke files are repaired from the page store. Before that repair overwrites anything, the
 damaged files are copied to `quarantine/`. Reconciliation also writes content whose page is not
 in the page list there (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
 `math.bin` = `MathSnapshot`, uncompressed protobuf), and log tails an append drops go there as
-`<log>.dropped-<offset>`. Nothing reads quarantine back or deletes it.
+`<log>.dropped-<offset>`. Nothing reads quarantine back, and only
+a failed repair's copy is ever deleted, once a newer copy has replaced it.
 
 ## Current Room metadata
 

@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
@@ -41,9 +42,17 @@ class MainActivityPageListRecoveryE2eTest {
     private class Damaged(val noteId: Long, val pageIds: List<Long>, val strokes: Int)
 
     /** Three pages with ink on the first, in the page store, then both manifests damaged. */
-    private fun damagedNote(testId: String): Damaged {
+    private fun damagedNote(testId: String): Damaged = wholeNote(testId, pageCount = 3).also(::damageManifests)
+
+    private fun damageManifests(note: Damaged) {
+        val manifest = fixture.fileStore.branchPageManifestFile(note.noteId, branch)
+        manifest.writeText("damaged")
+        previousFile(manifest).writeText("damaged too")
+    }
+
+    private fun wholeNote(testId: String, pageCount: Int): Damaged {
         fixture.reset(TestRun.runId, testId)
-        val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, title, pageCount = 3)
+        val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, title, pageCount = pageCount)
         val strokes = fixture.seedStrokes(
             noteId,
             List(4) { index -> listOf(Offset(100f, 100f + index * 40f), Offset(300f, 100f + index * 40f)) },
@@ -51,9 +60,6 @@ class MainActivityPageListRecoveryE2eTest {
         // Opening migrates the note to the page store.
         runBlocking { NoteContentRepository(fixture.context, StrokeManager()).loadNote(noteId, branch) }
         val pageIds = pageStore().readManifest(noteId, branch).pages.sortedBy { it.pageIndex }.map { it.pageId }
-        val manifest = fixture.fileStore.branchPageManifestFile(noteId, branch)
-        manifest.writeText("damaged")
-        previousFile(manifest).writeText("damaged too")
         return Damaged(noteId, pageIds, strokes)
     }
 
@@ -127,6 +133,38 @@ class MainActivityPageListRecoveryE2eTest {
         val copy = runBlocking { fixture.database.noteDao().getAllNotesSnapshot() }.single { it.id != note.noteId }
         assertEquals(composeRule.activity.getString(R.string.canvas_page_list_recovery_copy_title, title), copy.title)
         assertEquals("the copy keeps the damaged manifest", "damaged", fixture.fileStore.branchPageManifestFile(copy.id, branch).readText())
+    }
+
+    /** Pages that come into view ask for the page list again. */
+    @Test
+    fun aPageListDamagedWhileTheNoteIsOpenOffersTheRecovery() {
+        val note = wholeNote("PAGE-LIST-RECOVERY-WHILE-OPEN", pageCount = 8)
+        composeRule.waitUntil(15_000L) { exists("library-entry:note:${note.noteId}") }
+        composeRule.onNodeWithTag("library-entry:note:${note.noteId}").performClick()
+        composeRule.waitUntil(30_000L) { exists("canvas-surface") }
+        composeRule.waitForIdle()
+        damageManifests(note)
+
+        val start = android.os.SystemClock.uptimeMillis()
+        while (!exists(ROOT) && android.os.SystemClock.uptimeMillis() - start < 30_000L) {
+            // Two fingers: one could draw.
+            composeRule.onNodeWithTag("canvas-surface").performTouchInput {
+                val (left, right) = Offset(centerX - 60f, bottom - 200f) to Offset(centerX + 60f, bottom - 200f)
+                down(0, left)
+                down(1, right)
+                repeat(10) { step ->
+                    updatePointerTo(0, left - Offset(0f, (step + 1) * height * 0.06f))
+                    updatePointerTo(1, right - Offset(0f, (step + 1) * height * 0.06f))
+                    move()
+                }
+                up(0)
+                up(1)
+            }
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithTag(OPEN_ANYWAY).performClick()
+
+        assertRecovered(note)
     }
 
     private companion object {

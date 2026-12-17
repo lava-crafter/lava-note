@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
+import com.lavacrafter.notes.data.previousFile
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.nextMathWidgetId
 import java.io.File
@@ -162,13 +163,14 @@ class ReadsFromPageStoreTest {
         repository.addStandardPage(lab.noteId, lab.branchId, null)
         repository.appendMutations(lab.noteId, listOf(add(1, 0), add(2, 1)))
         assertTrue("commits not yet compacted", lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId).length() > 0L)
-        // Kept previous versions are this branch's recovery aid; a copy does not take them.
+        // Kept previous versions are this branch's recovery aid; a copy does not take them, and gets a manifest.bin.prev of its own.
         val sourceFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, lab.branchId)).filterKeys { !it.endsWith(".prev") }
 
         val copy = lab.newRepository().duplicateNoteBranch(lab.noteId, lab.branchId, "copy").branchId
 
         val copiedFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, copy))
-        assertEquals(sourceFiles.keys, copiedFiles.keys)
+        assertEquals(sourceFiles.keys + "manifest.bin.prev", copiedFiles.keys)
+        assertTrue(copiedFiles.getValue("manifest.bin").contentEquals(copiedFiles.getValue("manifest.bin.prev")))
         // Byte for byte, but the manifest: it names its branch.
         (sourceFiles - "manifest.bin").forEach { (path, bytes) -> assertTrue(path, bytes.contentEquals(copiedFiles.getValue(path))) }
         val raw = com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore(ProtoBuf)
@@ -257,8 +259,9 @@ class ReadsFromPageStoreTest {
         val manifest = lab.fileStore.branchPageManifestFile(lab.noteId, copy).absoluteFile
         val done = stats.events.filter { it.phase == StorageWritePhase.AFTER }
         val copied = done.filter { it.kind == StorageWriteKind.COPY }
-        // Every file but the manifest, which is written for the copy (a snapshot install, fsynced).
-        assertEquals(branchDir.walkTopDown().filter { it.isFile }.map { it.absoluteFile }.toSet() - manifest, copied.map { it.file.absoluteFile }.toSet())
+        // Every file but the manifest, which is written for the copy (a snapshot install, fsynced), and
+        // its own previous version, a copy of it that only fails to help when it is lost.
+        assertEquals(branchDir.walkTopDown().filter { it.isFile }.map { it.absoluteFile }.toSet() - manifest - previousFile(manifest), copied.map { it.file.absoluteFile }.toSet())
         assertTrue(copied.all { it.fsyncs == 1 })
         assertTrue(done.any { it.kind == StorageWriteKind.SNAPSHOT && it.file.absoluteFile == manifest })
         val synced = done.filter { it.kind == StorageWriteKind.DIRECTORY_SYNC }.map { it.file.absoluteFile }.toSet()

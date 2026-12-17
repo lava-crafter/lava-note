@@ -508,11 +508,14 @@ class LibraryRepository(
         copyNote(note, targetFolderId = targetFolderId, title = note.title)
     }
 
-    /** Copies the note with local ID [noteId], files as they are, into its own folder as [title]. */
+    /**
+     * Copies the note with local ID [noteId], its files as they are on disk, into its own folder as
+     * [title]. For a note about to be recovered: strokes that cannot be saved before that are not in it.
+     */
     suspend fun copyNoteAs(noteId: Long, title: String): Long {
         val note = noteDao.getNoteById(noteId)?.takeIf { it.deletedAt == null }
             ?: throw NoteBatchException(NoteBatchFailure.NOTE_UNAVAILABLE)
-        return copyNote(note, targetFolderId = note.folderId, title = title)
+        return copyNote(note, targetFolderId = note.folderId, title = title, asOnDisk = true)
     }
 
     suspend fun noteTitle(noteId: Long): String? = noteDao.getNoteById(noteId)?.title
@@ -533,8 +536,9 @@ class LibraryRepository(
         note: NoteEntity,
         targetFolderId: Long?,
         title: String,
+        asOnDisk: Boolean = false,
     ): Long {
-        val staged = stageNoteCopy(note.id)
+        val staged = stageNoteCopy(note.id, asOnDisk)
         try {
             return database.withNoteDirAdoption(contentFileStore) { adoption ->
                 requireActiveDestination(targetFolderId)
@@ -546,10 +550,10 @@ class LibraryRepository(
     }
 
     /** The source's files, captured under its lock, in a sealed staging directory. */
-    private suspend fun stageNoteCopy(sourceNoteId: Long): StagedNoteDir = withContext(ioDispatcher) {
+    private suspend fun stageNoteCopy(sourceNoteId: Long, asOnDisk: Boolean = false): StagedNoteDir = withContext(ioDispatcher) {
         val staged = NoteDirStaging.newDir(contentFileStore)
         try {
-            noteFiles.copyNoteFilesTo(sourceNoteId, staged.dir)
+            noteFiles.copyNoteFilesTo(sourceNoteId, staged.dir, asOnDisk)
             staged.seal(directoriesSynced = true)
             staged
         } catch (failure: Throwable) {

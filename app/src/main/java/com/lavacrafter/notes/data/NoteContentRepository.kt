@@ -28,7 +28,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -86,8 +89,9 @@ class NoteContentRepository internal constructor(
      * recorded: the next attempt may succeed.
      */
     private val failedRebuilds = ConcurrentHashMap<String, Pair<Long, Long>>()
-    /** Damaged page-store files whose repair already copied the branch into quarantine, keyed as [failedRebuilds]. */
-    private val quarantinedDamage = ConcurrentHashMap<String, Pair<Long, Long>>()
+    /** The quarantine copy of a repair that then failed, by the path of the branch's manifest. */
+    private val repairQuarantines = ConcurrentHashMap<String, BranchPageStore.RepairQuarantine>()
+    private val repairedWithLosses = MutableStateFlow<Set<Long>>(emptySet())
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
         scanner = NoteAssetReferenceScanner(
@@ -181,6 +185,11 @@ class NoteContentRepository internal constructor(
 
     /** Notes with strokes that could not be saved so far; they are kept in memory and retried. */
     val notesWithUnsavedStrokes: StateFlow<Set<Long>> get() = unsavedStrokes.failingNotes
+
+    /** Notes repaired since the app started that may lack some content now, until [acknowledgeRepairLosses]. */
+    val notesRepairedWithLosses: StateFlow<Set<Long>> = repairedWithLosses.asStateFlow()
+
+    fun acknowledgeRepairLosses(noteIds: Set<Long>) = repairedWithLosses.update { it - noteIds }
 
     private fun mutexFor(noteId: Long): NoteLock = synchronized(appendMutexByNote) {
         appendMutexByNote.getOrPut(noteId) { NoteLock(noteId) }
@@ -1777,9 +1786,9 @@ class NoteContentRepository internal constructor(
      * copy itself runs after the lock is released. [targetDir] belongs to no note yet, so it needs
      * no lock.
      */
-    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File) = withContext(Dispatchers.IO) {
+    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File, asOnDisk: Boolean) = withContext(Dispatchers.IO) {
         fileStore.requireDistinctDirectories(sourceNoteId, targetDir)
-        unsavedStrokes.retry(sourceNoteId)
+        if (!asOnDisk) unsavedStrokes.retry(sourceNoteId)
         val frozen = mutexFor(sourceNoteId).readLocked {
             noteFileFreezer.freeze(sourceNoteId, NoteFileFreezer.Scope.COPY)
         }
@@ -1886,17 +1895,19 @@ class NoteContentRepository internal constructor(
         if (damage is UnreadableUndamagedFileException) throw damage
         val key = damage.file.absolutePath
         val signature = damage.file.length() to damage.file.lastModified()
+        val branchKey = fileStore.branchPageManifestFile(noteId, branchId).absolutePath
         // Until the damaged file changes, another attempt meets the same damage.
         if (!allowDegraded && failedRebuilds[key] == signature) throw damage
         android.util.Log.w(TAG, "Repairing page store noteId=$noteId branchId=$branchId: ${damage.message}")
         val repair = try {
-            branchPageStore.repairFromOwnFiles(noteId, branchId, allowDegraded) {
-                // A retry after a failure that was not damage keeps the copy it already made. If keeping
-                // them fails, nothing is repaired: the repair replaces them.
-                if (quarantinedDamage[key] != signature) {
-                    branchPageStore.quarantineForRepair(noteId, branchId, damage.message ?: damage.file.name)
-                    quarantinedDamage[key] = signature
-                }
+            branchPageStore.repairFromOwnFiles(
+                noteId, branchId, allowDegraded,
+                newPageId = { pageMetadataStore.allocatePageIds(noteId, 1).single() },
+            ) {
+                // If keeping them fails, nothing is repaired: the repair replaces them.
+                repairQuarantines[branchKey] = branchPageStore.quarantineForRepair(
+                    noteId, branchId, damage.message ?: damage.file.name, earlier = repairQuarantines[branchKey],
+                )
             }
         } catch (failure: Throwable) {
             if (failure is StorageCorruptionException && failure !is PageStoreNeedsDegradedRecovery &&
@@ -1905,7 +1916,9 @@ class NoteContentRepository internal constructor(
             throw failure
         }
         failedRebuilds.remove(key)
-        quarantinedDamage.remove(key)
+        repairQuarantines.remove(branchKey)
+        // The user who allowed the degraded recovery was told what it does.
+        if (repair.contentMayBeMissing && !allowDegraded) repairedWithLosses.update { it + noteId }
         if (repair.losses.isNotEmpty()) {
             android.util.Log.e(TAG, "Page store repaired with losses noteId=$noteId branchId=$branchId: ${repair.losses}")
         }

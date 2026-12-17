@@ -16,6 +16,7 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
+import com.lavacrafter.notes.data.UnsavedStrokesException
 import com.lavacrafter.notes.data.previousFile
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
@@ -270,5 +271,211 @@ class PageStoreRepairEdgeCasesTest {
 
         assertTrue(open.readManifest(noteId, branchId).revision > held)
         assertFalse(commitLog().length() > 0L)
+    }
+
+    /** A repair writes every page of the branch again; overlapping ink must stay as it was layered. */
+    @Test
+    fun aRepairKeepsTheStrokesInTheOrderTheyWereDrawn() {
+        apply(AddStrokes(0, listOf(40, 7, 300, 8)), Compact, AddStrokes(0, listOf(5, 260)))
+        val page = state.pageAt(0)
+        val drawn = store.readPageStrokeData(noteId, branchId, page).map { it.id }
+        shardFile(state.pageAt(1), "math.bin").writeText("damaged")
+
+        assertRecovered("another page damaged")
+        assertEquals(drawn, store.readPageStrokeData(noteId, branchId, page).map { it.id })
+    }
+
+    /** Erased and drawn again, a stroke is on top. */
+    @Test
+    fun aRepairKeepsAStrokeThatCameBackOnTop() {
+        apply(AddStrokes(0, listOf(3, 4)))
+        val page = state.pageAt(0)
+        runBlocking {
+            lab.newRepository().appendMutations(
+                noteId,
+                listOf(
+                    BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(3)),
+                    BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(3, page, 0)),
+                ),
+            )
+        }
+        assertEquals(listOf(1, 4, 3), store.readPageStrokeData(noteId, branchId, page).map { it.id })
+        shardFile(state.pageAt(1), "math.bin").writeText("damaged")
+
+        assertRecovered("another page damaged")
+        assertEquals(listOf(1, 4, 3), store.readPageStrokeData(noteId, branchId, page).map { it.id })
+    }
+
+    @Test
+    fun strokesErasedBeforeTheLastCompactionStayErased() {
+        apply(AddStrokes(0, listOf(3, 4)), Compact, RemoveStrokes(listOf(3)), Compact)
+        shardFile(state.pageAt(0), "strokes.snapshot").writeText("damaged")
+
+        assertRecovered("snapshot damaged after an erase was folded in")
+    }
+
+    /** The deleted page's log is the one that shows the loss. */
+    @Test
+    fun aPageDeleteFindsLostCommitsBeforeItDeletesTheLog() {
+        apply(AddStrokes(0, listOf(3)), AddStrokes(1, listOf(4)))
+        commitLog().writeBytes(ByteArray(0))
+
+        apply(DeletePage(1), AddStrokes(0, listOf(5)))
+        assertRecovered("page deleted after the commit log was emptied")
+    }
+
+    @Test
+    fun aMigratedNoteHasAPreviousManifestAtOnce() {
+        StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE).let { fresh ->
+            try {
+                fresh.initializeNote()
+                fresh.activatePageStore()
+                val pages = fresh.observe().pages
+                fresh.fileStore.branchPageManifestFile(fresh.noteId, branchId).writeText("damaged")
+                val observed = fresh.observe()
+                assertEquals("$observed", pages, observed.pages)
+            } finally {
+                fresh.close()
+            }
+        }
+    }
+
+    @Test
+    fun aRepairedNoteHasAPreviousManifestAtOnce() {
+        apply(MovePage(0, 1))
+        shardFile(state.pageAt(0), "math.bin").writeText("damaged")
+        assertRecovered("first damage")
+        apply(AddStrokes(0, listOf(3)))
+        manifestFile.writeText("damaged")
+
+        assertRecovered("manifest damaged after the repair")
+    }
+
+    @Test
+    fun aDuplicatedBranchHasAPreviousManifestAtOnce() {
+        apply(MovePage(0, 1))
+        val repository = lab.newRepository()
+        val copy = runBlocking { repository.duplicateNoteBranch(noteId, branchId, "copy") }.branchId
+        lab.fileStore.branchPageManifestFile(noteId, copy).writeText("damaged")
+
+        runBlocking { lab.newRepository().readAllPages(noteId, copy) }
+        assertEquals(state.pages, store.readManifest(noteId, copy).pages.sortedBy { it.pageIndex }.map { it.pageId })
+    }
+
+    /** A store of an older version, or one restored from a backup or copied, comes without one. */
+    @Test
+    fun theFirstAppendKeepsAPreviousManifestWhenThereIsNone() {
+        apply(MovePage(0, 1))
+        assertTrue(previousFile(manifestFile).delete())
+        apply(AddStrokes(0, listOf(3)))
+        manifestFile.writeText("damaged")
+
+        assertRecovered("manifest damaged")
+    }
+
+    /** Its file went with the last reference to it; `objects.bin.prev` does not count as one. */
+    @Test
+    fun anImageWhoseFileIsGoneDoesNotComeBack() {
+        apply(ImportImage(0))
+        val page = state.pageAt(0)
+        val source = store.readPageImages(noteId, branchId, store.readManifest(noteId, branchId), page).single().sourcePath
+        runBlocking { lab.newRepository().saveImageObjects(noteId, branchId, emptyList()) }
+        state = state.copy(images = emptyMap())
+        assertTrue(File(lab.noteDir, source).delete())
+        shardFile(page, "objects.bin").writeText("damaged")
+
+        assertRecovered("objects damaged after the image was deleted")
+    }
+
+    @Test
+    fun aRetriedRepairKeepsWhatWasWrittenSinceTheFirstAttempt() {
+        val repository = lab.newRepository()
+        val (damaged, other) = state.pageAt(0) to state.pageAt(1)
+        shardFile(damaged, "math.bin").writeText("damaged")
+        assertThrows(IOException::class.java) {
+            observing({ event ->
+                if (event.kind == StorageWriteKind.SNAPSHOT && event.phase == StorageWritePhase.BEFORE) throw IOException("No space left on device")
+            }) { runBlocking { repository.readAllPages(noteId, branchId) } }
+        }
+        runBlocking { state = AddStrokes(1, listOf(9)).let { it.expected(state, it.run(repository, lab, state)) } }
+        val written = shardFile(other, "strokes.ops").readBytes()
+        assertTrue(written.isNotEmpty())
+
+        runBlocking { repository.readAllPages(noteId, branchId) }
+
+        val entry = lab.fileStore.quarantineDir(noteId).listFiles().orEmpty().single { "page-store-repair" in it.name }
+        val kept = entry.listFiles().orEmpty().single { "_${other}_" in it.name && it.name.endsWith("strokes.ops") }
+        assertTrue("the copy is of the first attempt", written.contentEquals(kept.readBytes()))
+        assertRecovered("second attempt")
+    }
+
+    /** Its only page was inserted and never written on, so no directory names it. */
+    @Test
+    fun aNoteWithoutAnyWrittenPageOpensWithABlankOne() {
+        apply(AddPage(null), DeletePage(0), DeletePage(0))
+        val last = state.pages.single()
+        damageBothManifests()
+
+        runBlocking { lab.newRepository().recoverPageListWithDefaults(noteId, branchId) }
+
+        val observed = lab.observe()
+        assertEquals("$observed", 1, observed.pages.size)
+        assertTrue("a page ID is never used again", observed.pages.single() > last)
+    }
+
+    /** The batch waits for the recovery, so "make a copy and open" cannot wait for the batch. */
+    @Test
+    fun aNoteToBeRecoveredCanBeCopiedWhileStrokesWaitForTheRecovery() {
+        val repository = lab.newRepository()
+        damageBothManifests()
+        val added = BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(3, state.pageAt(0), 0))
+        assertThrows(UnsavedStrokesException::class.java) { runBlocking { repository.saveStrokes(noteId, listOf(added)) } }
+        val copy = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
+        try {
+            val target = lab.fileStore.noteDir(copy.noteId)
+            assertThrows(UnsavedStrokesException::class.java) { runBlocking { repository.copyNoteFilesTo(noteId, target) } }
+            runBlocking { repository.copyNoteFilesTo(noteId, target, asOnDisk = true) }
+            assertEquals("damaged", copy.fileStore.branchPageManifestFile(copy.noteId, branchId).readText())
+        } finally {
+            copy.close()
+        }
+
+        runBlocking {
+            repository.recoverPageListWithDefaults(noteId, branchId)
+            repository.retryUnsavedStrokes(noteId)
+        }
+        state = state.copy(strokes = state.strokes + (3 to state.pageAt(0)))
+        assertRecovered("strokes saved after the recovery")
+    }
+
+    @Test
+    fun theUserIsToldOnlyWhenARepairMayHaveLostContent() {
+        val repository = lab.newRepository()
+        apply(AddStrokes(0, listOf(3)), AddStrokes(1, listOf(4)))
+        commitLog().writeBytes(ByteArray(0))
+        runBlocking { repository.readAllPages(noteId, branchId) }
+        assertEquals(1, repairs())
+        assertEquals("every record was taken", emptySet<Long>(), repository.notesRepairedWithLosses.value)
+
+        shardFile(state.pageAt(0), "strokes.snapshot").writeText("damaged")
+        runBlocking { repository.readAllPages(noteId, branchId) }
+        assertEquals(setOf(noteId), repository.notesRepairedWithLosses.value)
+
+        repository.acknowledgeRepairLosses(setOf(noteId))
+        assertEquals(emptySet<Long>(), repository.notesRepairedWithLosses.value)
+    }
+
+    /** The previous manifest still lists the PDF's page, which the user deleted and never wrote on. */
+    @Test
+    fun aDeletedPdfPageWhoseFileIsGoneDoesNotComeBack() {
+        val before = state
+        apply(ImportPdf(null, 1))
+        val imported = state.pages.single { it !in before.pages }
+        val pdf = store.readManifest(noteId, branchId).pages.single { it.pageId == imported }.background.assetPath!!
+        apply(DeletePage(state.indexOf(imported)))
+        File(lab.noteDir, pdf).delete()
+        manifestFile.writeText("damaged")
+
+        assertRecovered("manifest damaged after the page was deleted")
     }
 }

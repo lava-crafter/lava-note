@@ -17,6 +17,7 @@ import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.DocumentSessionClosedException
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
+import com.lavacrafter.notes.data.defaultNoteBranch
 
 internal data class CanvasLoadResult(
     val savedCanvasWidth: Float?,
@@ -32,6 +33,10 @@ internal data class CanvasLoadResult(
      */
     val pageListUnreadable: Boolean = false,
 )
+
+/** The page list and its previous version are unreadable; see [CanvasLoadResult.pageListUnreadable]. */
+internal fun Throwable.needsPageListRecovery(): Boolean =
+    generateSequence(this) { it.cause }.any { it is PageStoreNeedsDegradedRecovery }
 
 internal class CanvasLoadController(
     private val noteId: Long,
@@ -58,6 +63,7 @@ internal class CanvasLoadController(
         private set
 
     suspend fun loadNote(): CanvasLoadResult {
+        val branchId = currentBranchId()
         val noteEntity = noteDao.getNoteById(noteId)
         val savedCanvasWidth = noteEntity?.canvasWidth
         val savedCanvasHeight = noteEntity?.canvasHeight
@@ -108,9 +114,15 @@ internal class CanvasLoadController(
                 throw t
             }
             Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
-            pageListUnreadable = generateSequence(t) { it.cause }.any { it is PageStoreNeedsDegradedRecovery }
+            pageListUnreadable = t.needsPageListRecovery()
             Triple(
-                NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0),
+                NoteLoadResult(
+                    strokes = emptyList(),
+                    // The recovery, and a later load, must work on the branch that failed.
+                    noteBranches = documentState.noteBranches.toList().ifEmpty { listOf(defaultNoteBranch()) },
+                    activeNoteBranchId = branchId,
+                    pendingOperationCount = 0,
+                ),
                 null,
                 false,
             )

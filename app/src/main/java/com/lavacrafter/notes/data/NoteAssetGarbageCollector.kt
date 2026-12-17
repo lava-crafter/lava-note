@@ -210,6 +210,23 @@ private fun MutableMap<String, Int>.incrementReference(path: String) {
     this[path] = (this[path] ?: 0) + 1
 }
 
+/**
+ * True when [path], as a page or image names its file, is one of the note's assets and the file is not
+ * there. [directoryName] is where a path without a directory belongs.
+ */
+internal fun isAssetFileMissing(fileStore: NoteContentFileStore, noteId: Long, path: String, directoryName: String): Boolean {
+    val (directory, key) = path.explicitAssetKey("pdf")?.let { "pdf" to it }
+        ?: path.explicitAssetKey("images")?.let { "images" to it }
+        ?: path.assetKeyForDirectory(directoryName)?.let { directoryName to it }
+        ?: return false
+    return !File(File(fileStore.noteDir(noteId), directory), key).exists()
+}
+
+internal fun isBackgroundFileMissing(fileStore: NoteContentFileStore, noteId: Long, page: PageContentData): Boolean {
+    val path = page.background.assetPath?.takeIf { it.isNotBlank() } ?: return false
+    return isAssetFileMissing(fileStore, noteId, path, if (page.background.kind == PageBackgroundKind.CUSTOM_IMAGE) "images" else "pdf")
+}
+
 private fun String?.explicitAssetKey(directoryName: String): String? {
     val normalized = normalizedAssetPath() ?: return null
     val prefix = "$directoryName/"

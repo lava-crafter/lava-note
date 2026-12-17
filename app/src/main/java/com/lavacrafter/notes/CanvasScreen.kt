@@ -74,6 +74,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
 import com.lavacrafter.notes.canvas.launchCanvasPersistenceWork
+import com.lavacrafter.notes.canvas.needsPageListRecovery
 import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
 import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
@@ -2417,6 +2418,7 @@ internal fun CanvasScreen(
                             // Loaded ones stay shown, but nothing could save their ink now.
                             android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
                             documentState.markManifestUnreadable(visibleDemandPageIds)
+                            if (failure.needsPageListRecovery()) pageListUnreadable = true
                             demandProbe?.finish("failed")
                             return@LaunchedEffect
                         }

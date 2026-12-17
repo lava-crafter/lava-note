@@ -81,7 +81,7 @@ class AppContainer(context: Context) {
         fileStore = contentFileStore,
         noteFiles = noteContentRepository,
     )
-    private val libraryRepository = LibraryRepository(
+    val libraryRepository = LibraryRepository(
         noteDao = noteDao,
         contentFileStore = contentFileStore,
         appPreferences = appPreferences,

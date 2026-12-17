@@ -24,9 +24,10 @@ interface NoteFileSnapshots {
      * Copies [sourceNoteId]'s files into [targetDir], each file and directory fsynced. The library
      * passes a [StagedNoteDir], which no note owns yet. `quarantine/` is not copied: it records the
      * source note's damage, not content of the copy. Throws when strokes of the source cannot be
-     * saved: the copy would lack them for good.
+     * saved: the copy would lack them for good. With [asOnDisk] it copies what is on disk without saving
+     * them first: before a recovery that has to happen before they can be saved.
      */
-    suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File)
+    suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File, asOnDisk: Boolean = false)
 
     /**
      * Captures [noteId]'s files, including `quarantine/`, and runs [read] on the capture after the
@@ -116,7 +117,7 @@ class FrozenNoteFiles internal constructor(internal val scratch: File) : Closeab
 private class UnguardedNoteFileSnapshots(private val fileStore: NoteContentFileStore) : NoteFileSnapshots {
     private val freezer = NoteFileFreezer(fileStore)
 
-    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File) {
+    override suspend fun copyNoteFilesTo(sourceNoteId: Long, targetDir: File, asOnDisk: Boolean) {
         fileStore.copyNoteFilesTo(sourceNoteId, targetDir)
     }
 

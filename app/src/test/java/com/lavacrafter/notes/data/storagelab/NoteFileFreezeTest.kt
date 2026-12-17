@@ -231,7 +231,7 @@ class NoteFileFreezeTest {
 
         repository.readFrozenNoteFiles(noteId) { frozen ->
             val captured = contents(frozen)
-            assertEquals(contents(lab.noteDir), captured)
+            assertEquals(contents(lab.noteDir).filterKeys { !it.endsWith(".prev") }, captured)
             // Garbage collection unlinks an asset; the held descriptor keeps its bytes.
             assertTrue(asset.delete())
             // Appends grow both logs in place; page-store compaction installs a new snapshot and
@@ -375,7 +375,8 @@ class NoteFileFreezeTest {
         cleanup += lab.fileStore.noteDir(targetNoteId)
         repository.copyNoteFilesTo(noteId, lab.fileStore.noteDir(targetNoteId))
 
-        val sourceFiles = lab.noteDir.walkTopDown().filter { it.isFile }.toList()
+        // Without the kept previous versions, see [isRedundantPreviousFile].
+        val sourceFiles = lab.noteDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".prev") }.toList()
         assertTrue(sourceFiles.isNotEmpty())
         sourceFiles.forEach { source ->
             val target = File(lab.fileStore.noteDir(targetNoteId), source.relativeTo(lab.noteDir).path)
