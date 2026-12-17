@@ -1367,8 +1367,8 @@ internal class BranchPageStore(
 
     /**
      * Copies what [repairFromOwnFiles] reads into a new quarantine entry: the manifest and its
-     * `.prev`, the commit log, transaction files of the older format, and every file of every shard directory, with their path in the
-     * branch as name. To be done before the repair, which replaces them.
+     * `.prev`, the commit log, transaction files of the older format, and every file of every shard
+     * directory, with their path in the branch as name. To be done before the repair, which replaces them.
      */
     fun quarantineForRepair(noteId: Long, branchId: String, reason: String) {
         val quarantine = checkNotNull(quarantine) { "A repair needs a quarantine" }

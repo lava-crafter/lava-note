@@ -64,6 +64,8 @@ class MainActivityPageListRecoveryE2eTest {
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(30_000L) { exists(ROOT) }
         composeRule.waitForIdle()
+        // The dialog window's own fade-in is not Compose's to wait for.
+        android.os.SystemClock.sleep(1_000L)
         screenshot("dialog")
     }
 
