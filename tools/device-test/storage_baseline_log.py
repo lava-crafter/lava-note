@@ -23,7 +23,8 @@ def extract(logcat: str) -> list[str]:
     """Return the measurements in `logcat -v threadtime` text in the order they were completed.
 
     A line with a lost piece is reported as a `truncated-line` object instead of being joined wrongly.
-    Ids restart in every test method, so a first piece, a different piece count or a repeated piece
+    The test starts its ids from the clock in every method, so they do not repeat; for logs of older
+    versions, whose ids restart at 0, a first piece, a different piece count or a repeated piece
     starts a new line under the same id and reports the unfinished one.
     """
     lines: list[str] = []

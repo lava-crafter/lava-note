@@ -53,7 +53,11 @@ class StorageBaselineDeviceTest {
 
     /** Fresh id per probe stroke, so every probe adds a stroke instead of replacing an earlier one. */
     private var nextProbeStrokeId = 900_000
-    private var nextChunkedLine = 0
+    /**
+     * Ids of split lines. Every test method gets a new instance, so a fixed start would repeat the
+     * ids of earlier methods and let a lost piece be joined with another line's pieces.
+     */
+    private var nextChunkedLine = System.nanoTime() and Long.MAX_VALUE
 
     @Before
     fun setUp() {

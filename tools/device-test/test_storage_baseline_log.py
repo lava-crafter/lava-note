@@ -54,9 +54,14 @@ class ExtractTest(unittest.TestCase):
 class ScriptTest(unittest.TestCase):
     """Runs the script against a project whose gradlew records its arguments and leaves a logcat.txt."""
 
-    def run_script(self, *args, exit_code=0, artifacts=True):
+    def run_script(self, *args, exit_code=0, artifacts=True, settings_option=True):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
+            (project / "tools/device-test").mkdir(parents=True)
+            (project / "app").mkdir()
+            option = "--no-device-settings" if settings_option else ""
+            (project / "tools/device-test/run.py").write_text(f"# {option}\n", encoding="utf-8")
+            (project / "app/build.gradle.kts").write_text("// noDeviceSettings\n", encoding="utf-8")
             run = project / "run"
             run.mkdir()
             (run / "logcat.txt").write_text(line('{"kind":"a"}') + "\n", encoding="utf-8")
@@ -71,28 +76,42 @@ class ScriptTest(unittest.TestCase):
             if not output.is_file():
                 defaults = sorted((project / "build/storage-baseline").glob("run-*.jsonl"))
                 output = defaults[0] if defaults else output
-            return result, (project / "args.txt").read_text(encoding="utf-8").split(), output.read_text() if output.is_file() else None
+            called = project / "args.txt"
+            gradle = called.read_text(encoding="utf-8").split() if called.is_file() else None
+            return result, gradle, output.read_text() if output.is_file() else None
 
     def test_runs_the_method_through_device_acceptance_with_the_options(self):
         result, gradle, output = self.run_script("measureBaseline", "out.jsonl", "-Pserial=s", "-PnoDeviceSettings=true")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest#measureBaseline",
-                          "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
+                          "-PnoDeviceSettings=true", "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
         self.assertEqual('{"kind":"a"}\n', output)
 
     def test_options_alone_keep_the_default_method_and_output(self):
         result, gradle, output = self.run_script("-Pserial=s", "-PnoDeviceSettings=true")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest",
-                          "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
+                          "-PnoDeviceSettings=true", "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
         self.assertEqual('{"kind":"a"}\n', output)
 
     def test_a_method_followed_by_options_keeps_the_default_output(self):
         result, gradle, output = self.run_script("measureBaseline", "-PnoDeviceSettings=true")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest#measureBaseline",
-                          "-PnoDeviceSettings=true"], gradle)
+                          "-PnoDeviceSettings=true", "-PnoDeviceSettings=true"], gradle)
         self.assertEqual('{"kind":"a"}\n', output)
+
+    def test_device_settings_are_left_alone_unless_an_option_given_later_says_otherwise(self):
+        result, gradle, _ = self.run_script("measureBaseline", "out.jsonl", "-PnoDeviceSettings=false")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["-PnoDeviceSettings=true", "-PnoDeviceSettings=false"], gradle[2:])
+
+    def test_a_checkout_that_cannot_leave_the_settings_alone_is_refused(self):
+        result, gradle, output = self.run_script("measureBaseline", "out.jsonl", settings_option=False)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("refusing", result.stderr)
+        self.assertIsNone(gradle)
+        self.assertIsNone(output)
 
     def test_a_failed_run_keeps_its_lines_and_its_status(self):
         result, _, output = self.run_script("measureBaseline", "out.jsonl", exit_code=3)
