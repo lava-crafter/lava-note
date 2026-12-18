@@ -210,4 +210,11 @@
     <string name="pdf_import_preview_loading">Reading PDF…</string>
     <string name="pdf_import_preview_failed">This file could not be read as a PDF.</string>
     <string name="pdf_import_preview_page_description">Preview of PDF page %1$d</string>
+    <string name="canvas_page_list_recovery_title">This note\'s page list is damaged</string>
+    <string name="canvas_page_list_recovery_message">The list of this note\'s pages and its previous version can\'t be read. Pages you wrote on are still there: they can be listed again, each with its ink, images and math, but in the order they were created, at the default page size, and without templates or PDF backgrounds. Pages with nothing on them, such as PDF pages without notes, can be missing. The damaged files are kept either way.</string>
+    <string name="canvas_page_list_recovery_back">Back</string>
+    <string name="canvas_page_list_recovery_copy_and_open">Make a copy and open</string>
+    <string name="canvas_page_list_recovery_open_anyway">I know what I\'m doing!</string>
+    <string name="canvas_page_list_recovery_failed">The note couldn\'t be recovered. Try again, or go back.</string>
+    <string name="canvas_page_list_recovery_copy_title">%1$s (before recovery)</string>
 </resources>

@@ -36,7 +36,12 @@ class WorkspaceViewModel(
     private val workspaceRepository: WorkspaceRepository,
     val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
     onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
+    /** Copies a note, files as they are, into its folder under a new title. */
+    private val copyNote: suspend (noteId: Long, title: String) -> Unit = { _, _ -> throw UnsupportedOperationException("No library") },
 ) : ViewModel() {
+    /** See [copyNote]. */
+    suspend fun copyNoteAs(noteId: Long, title: String) = copyNote(noteId, title)
+
     private data class ViewportSessionOwner(
         val workspaceId: WorkspaceId?,
         val paneId: PaneId?,

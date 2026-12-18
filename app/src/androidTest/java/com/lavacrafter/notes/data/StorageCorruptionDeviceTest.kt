@@ -103,10 +103,13 @@ class StorageCorruptionDeviceTest {
     private fun quarantineReasons(noteId: Long): List<String> =
         fileStore.quarantineDir(noteId).list().orEmpty().map { it.substringAfter('-').substringBefore('-') }.sorted()
 
+    /** The snapshot before the last compaction is kept: only what that compaction folded in is lost. */
     @Test
-    fun damagedSnapshotIsRebuiltWithItsInk() = runBlocking {
+    fun damagedSnapshotFallsBackToTheOneBeforeTheLastCompaction() = runBlocking {
         val (noteId, first, second) = noteWithInk()
         repository().compact(noteId, branch, emptyList()) // ink now lives in strokes.snapshot
+        repository().appendMutations(noteId, listOf(add(109, second), add(110, second)))
+        repository().compact(noteId, branch, emptyList())
         shard(noteId, second.pageId, "strokes.snapshot").writeText("not a snapshot")
 
         val states = open(noteId, first.pageId, second.pageId)
@@ -116,16 +119,18 @@ class StorageCorruptionDeviceTest {
     }
 
     @Test
-    fun pageThatNoCopyCanRebuildFailsAlone() = runBlocking {
+    fun aSnapshotWithoutAnEarlierOneComesBackWithoutItsInk() = runBlocking {
         val (noteId, first, second) = noteWithInk()
+        // The only compaction: the snapshot it replaced held nothing.
         repository().compact(noteId, branch, emptyList())
         shard(noteId, second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        // The legacy files are not read for a branch with a page store.
         fileStore.branchSnapshotFile(noteId, branch).writeText("not a legacy snapshot")
 
         val states = open(noteId, first.pageId, second.pageId)
 
-        assertEquals((1..8).toList(), states[first.pageId])
-        assertTrue("$states", states[second.pageId].toString().startsWith("Failed"))
+        assertEquals(mapOf(first.pageId to (1..8).toList(), second.pageId to emptyList<Int>()), states)
+        assertEquals(listOf("page"), quarantineReasons(noteId))
     }
 
     @Test

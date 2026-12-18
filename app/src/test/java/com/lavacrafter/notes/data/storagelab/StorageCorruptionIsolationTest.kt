@@ -118,17 +118,18 @@ class StorageCorruptionIsolationTest {
     // --- A3 ------------------------------------------------------------------------------------
 
     @Test
-    fun a3_damagedShardIsRebuiltFromLegacyAndKeptInQuarantine() {
+    fun a3_damagedShardIsRepairedAndKeptInQuarantine() {
         val (first, second) = twoPages()
         val damaged = shardFile(second.pageId, "strokes.snapshot")
+        val kept = "pages_${second.pageId}_${damaged.parentFile!!.name}_strokes.snapshot"
         damaged.writeText("not a snapshot")
 
         val states = demand(first.pageId, second.pageId)
 
         assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
         assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
-        val entry = quarantineEntries("page-store").single()
-        assertEquals("not a snapshot", File(entry, "strokes.snapshot").readText())
+        val entry = quarantineEntries("page-store-repair").single()
+        assertEquals("not a snapshot", File(entry, kept).readText())
         assertTrue(lab.observe().openable)
     }
 
@@ -157,11 +158,11 @@ class StorageCorruptionIsolationTest {
         assertEquals(mapOf(1 to first.pageId, 2 to second.pageId, 3 to second.pageId), lab.observe().strokes)
     }
 
+    /** No previous version to fall back on: the page comes back without the damaged file's content. */
     @Test
-    fun a3_pageThatNoCopyCanRebuildFailsAloneAndIsNotRetriedOnEveryDemand() {
+    fun a3_aShardWithoutAPreviousVersionIsRepairedOnce() {
         val (first, second) = twoPages()
-        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
-        lab.fileStore.branchSnapshotFile(noteId, branchId).writeText("not a legacy snapshot")
+        shardFile(second.pageId, "math.bin").writeText("not math")
 
         val repository = lab.newRepository()
         val session = repository.openDocumentSession(noteId, branchId)
@@ -170,19 +171,15 @@ class StorageCorruptionIsolationTest {
                 val demand = DocumentPageDemand("pane", setOf(first.pageId, second.pageId), motion = DocumentViewportMotion.PowerSaver)
                 val states = session.updateDemand(demand).states
                 assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
-                val failed = states[second.pageId] as DocumentPageState.Failed
-                assertTrue(failed.cause is StorageCorruptionException)
-                // The same demand again keeps the result instead of reading and rebuilding again.
-                assertTrue(session.updateDemand(demand).states[second.pageId] === failed)
-
-                // A write elsewhere retries the page, but not the rebuild that already failed.
+                assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
                 repository.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = listOf(77))))
-                assertTrue(session.updateDemand(demand).states[second.pageId] is DocumentPageState.Failed)
+                assertTrue(session.updateDemand(demand).states[second.pageId] is DocumentPageState.Ready)
             }
         } finally {
             session.close()
         }
-        assertEquals(1, quarantineEntries("page-store").size)
+        assertTrue(lab.observe().openable)
+        assertEquals(1, quarantineEntries("page-store-repair").size)
     }
 
     @Test
@@ -213,44 +210,19 @@ class StorageCorruptionIsolationTest {
         assertEquals(1, quarantineEntries("page-store").size)
     }
 
+    /** Nothing falls back to the legacy files: a page store that cannot be repaired fails the read. */
     @Test
-    fun a3_branchContentFallsBackToLegacyWhenThePageStoreCannotBeRebuilt() {
-        val (first, second) = twoPages()
-        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
-        // The rebuild cannot write its new generation; the legacy files still read.
-        val pageDir = File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.pageId.toString())
-        assertTrue(pageDir.setWritable(false))
-        try {
-            val content = runBlocking { lab.newRepository().loadNoteBranchContent(noteId, branchId) }
-            assertEquals(listOf(first.pageId, second.pageId), content.pageContents.sortedBy { it.pageIndex }.map { it.pageId })
-        } finally {
-            pageDir.setWritable(true)
-        }
-    }
-
-    @Test
-    fun a3_strokeIdsOfABatchThePendingReplayCouldNotPublishAreReserved() {
+    fun a3_branchContentFailsWhenThePageStoreCannotBeRepaired() {
         val (_, second) = twoPages()
-        // The page-store half of this write fails: the batch is only in the legacy log, under a
-        // pending marker. The page directory stays read-only, so the replay on open fails too.
+        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
+        // The repair cannot write its new generation: a plain I/O failure, as with a full disk.
         val pageDir = File(lab.fileStore.branchPageShardsDir(noteId, branchId), second.pageId.toString())
-        val pageLog = shardFile(second.pageId, "strokes.ops")
         assertTrue(pageDir.setWritable(false))
-        assertTrue(pageLog.setWritable(false))
         try {
             assertThrows(java.io.IOException::class.java) {
-                runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(7, second))) }
+                runBlocking { lab.newRepository().loadNoteBranchContent(noteId, branchId) }
             }
-            assertTrue(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
-
-            val strokeManager = StrokeManager()
-            val repository = NoteContentRepository(RuntimeEnvironment.getApplication(), strokeManager)
-            repository.openDocumentSession(noteId, branchId).use { runBlocking { it.manifest(refresh = true) } }
-
-            // A writer's replay publishes stroke 7 later; a new stroke must not take its ID first.
-            assertTrue(strokeManager.allocateStrokeId() > 7)
         } finally {
-            pageLog.setWritable(true)
             pageDir.setWritable(true)
         }
     }
@@ -316,22 +288,23 @@ class StorageCorruptionIsolationTest {
     }
 
     @Test
-    fun a3_compactionWithAnUnreadableFirstPageStillCompactsTheOthers() {
+    fun a3_compactionWithAnUnreadableFirstPageCompactsTheOthersAndRepairsIt() {
         val (first, second) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, second))) }
         shardFile(first.pageId, "strokes.snapshot").writeText("not a snapshot")
-        // The legacy strokes still compact, but a damaged legacy page list fails the rebuild.
+        // The legacy page list is not needed for the repair.
         lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
 
-        val result = runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
+        runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
 
-        assertTrue("$result", result is NotePreviewGenerationResult.Failed)
         assertEquals(0L, shardFile(second.pageId, "strokes.ops").length())
         assertEquals(listOf(1), pageStore().readPageStrokeData(noteId, branchId, second.pageId).map { it.id })
+        assertTrue(pageStore().readPageStrokeData(noteId, branchId, first.pageId).isEmpty())
+        assertEquals(1, quarantineEntries("page-store-repair").size)
     }
 
     @Test
-    fun a3_compactionWithBothCopiesDamagedLeavesNoMarkerAndOnlyThatPageFails() {
+    fun a3_compactionWithBothCopiesDamagedLeavesNoMarkerAndRepairsThePage() {
         val (first, second) = twoPages()
         shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
         lab.fileStore.branchSnapshotFile(noteId, branchId).writeText("not a legacy snapshot")
@@ -342,13 +315,13 @@ class StorageCorruptionIsolationTest {
         assertFalse(lab.fileStore.branchLegacyCompactionFile(noteId, branchId).exists())
         val states = demand(first.pageId, second.pageId)
         assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
-        assertTrue("$states", states[second.pageId] is DocumentPageState.Failed)
+        assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
         assertEquals(1, pageStore().readPageStrokeData(noteId, branchId, first.pageId).single().id)
     }
 
     @Test
-    fun a3_interruptedLegacyCompactionWithADamagedShardStillOpensTheOtherPages() {
+    fun a3_interruptedLegacyCompactionWithADamagedShardStillOpensEveryPage() {
         val (first, second) = twoPages()
         val marker = lab.fileStore.branchLegacyCompactionFile(noteId, branchId)
         marker.parentFile!!.mkdirs()
@@ -359,12 +332,12 @@ class StorageCorruptionIsolationTest {
         val states = demand(first.pageId, second.pageId)
 
         assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
-        assertTrue("$states", states[second.pageId] is DocumentPageState.Failed)
-        // The legacy strokes may repeat a folded log, so they neither rebuild the shard nor get
-        // overwritten from a page store that cannot be read in full.
+        assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
+        // The legacy strokes may repeat a folded log: they are not overwritten from a page store that
+        // could not be read in full, and a reader does not retry that.
         assertTrue(marker.exists())
         assertTrue(legacySnapshot.contentEquals(lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()))
-        assertTrue(quarantineEntries("page-store").isEmpty())
+        assertEquals(1, quarantineEntries("page-store-repair").size)
     }
 
     @Test
@@ -450,19 +423,19 @@ class StorageCorruptionIsolationTest {
         marker.writeBytes(byteArrayOf(1))
     }
 
-    /** The new generation is already published, and failing would leave the old one on disk with every retry. */
+    /** A commit log ending in bytes that are not a whole commit: an append cut short, which the next one drops. */
     @Test
-    fun aRebuildDoesNotNeedTheDroppedTailOfTheCommitLog() {
+    fun aTornCommitLogTailIsDroppedByTheNextAppend() {
         val (first, _) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
+        val generation = pageStore().readManifest(noteId, branchId).storageGeneration
         tear(lab.fileStore.branchPageCommitLogFile(noteId, branchId))
-        mark(lab.fileStore.branchPageLegacySyncFile(noteId, branchId))
-        blockQuarantine()
 
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
 
         assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
-        assertEquals(1, File(lab.fileStore.branchPageShardsDir(noteId, branchId), first.pageId.toString()).list()!!.size)
+        assertEquals("no repair", generation, pageStore().readManifest(noteId, branchId).storageGeneration)
+        assertEquals(1, quarantineEntries("dropped-tail").size)
     }
 
     /** The page store has every acknowledged stroke. */
@@ -519,26 +492,31 @@ class StorageCorruptionIsolationTest {
 
     @Test
     fun aDroppedTailThatCannotBeQuarantinedKeepsItsGenerationWithoutFailingTheWrite() {
-        val (first, _) = twoPages()
+        val (first, second) = twoPages()
         val oldGeneration = shardFile(first.pageId, "strokes.ops").parentFile!!
         File(oldGeneration, "strokes.ops.dropped-5").writeBytes(byteArrayOf(1, 2, 3))
         val quarantineRoot = lab.fileStore.quarantineDir(noteId)
         assertTrue(quarantineRoot.mkdirs() || quarantineRoot.isDirectory)
-        assertTrue(quarantineRoot.setWritable(false))
-        // A rebuild from the legacy files writes a new generation and cleans up the old one. A
-        // pending marker makes the next open rebuild. (Page operations no longer rebuild.)
-        fun republish() {
-            markPendingSync()
-            lab.activatePageStore()
+        // Deleting a page that holds a global stroke publishes a new generation and cleans up the old one.
+        val repository = lab.newRepository()
+        runBlocking {
+            repository.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(9, second.pageId, second.pageIndex, com.lavacrafter.notes.model.StrokeCoordinateSpace.DocumentGlobal))))
         }
+        assertTrue(quarantineRoot.setWritable(false))
         try {
-            republish()
+            runBlocking { repository.deletePage(noteId, branchId, second.pageId) }
             assertTrue(oldGeneration.isDirectory)
         } finally {
             quarantineRoot.setWritable(true)
         }
 
-        republish()
+        // The next new generation cleans it up.
+        runBlocking {
+            val third = repository.addStandardPage(noteId, branchId, null).affectedPageId
+            val page = pageStore().readManifest(noteId, branchId).pages.single { it.pageId == third }
+            repository.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.ADD, StorageLab.stroke(10, page.pageId, page.pageIndex, com.lavacrafter.notes.model.StrokeCoordinateSpace.DocumentGlobal))))
+            repository.deletePage(noteId, branchId, third)
+        }
 
         assertFalse(oldGeneration.exists())
         val entry = quarantineEntries("dropped-tail").single()
@@ -595,10 +573,10 @@ class StorageCorruptionIsolationTest {
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first), add(2, second))) }
 
         // A legacy page list that lost a page, e.g. cut short by damage or a bad merge, and a
-        // rebuild from it. (Saving a page list through the repository no longer rebuilds.)
+        // migration from it: the branch has no page store (as one an older version never opened).
         BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
             .savePageContents(noteId, branchId, listOf(first))
-        markPendingSync()
+        pageStore().delete(noteId, branchId)
 
         assertEquals(mapOf(1 to first.pageId), lab.observe().strokes)
         val entry = quarantineEntries("orphans").single()

@@ -74,6 +74,7 @@ import androidx.ink.authoring.InProgressStrokesView
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.canvas.CanvasLifecyclePersistenceBridge
 import com.lavacrafter.notes.canvas.launchCanvasPersistenceWork
+import com.lavacrafter.notes.canvas.needsPageListRecovery
 import com.lavacrafter.notes.canvas.DocumentPageMotionTracker
 import com.lavacrafter.notes.data.DocumentPageDemandDebugDiagnostics
 import com.lavacrafter.notes.canvas.CanvasLoadUiResetController
@@ -225,6 +226,8 @@ internal fun CanvasScreen(
     mathRefreshToken: Long = 0L,
     onNavigateToMathPage: (MathEmbedReturnTarget) -> Unit = {},
     onNavigateBack: () -> Unit = {},
+    /** Copies this note, files as they are, under the given title; null where no library is at hand. */
+    onCopyNote: (suspend (title: String) -> Unit)? = null,
     handleSystemBack: Boolean = true,
     notesSidebarContent: (@Composable () -> Unit)? = null,
     tasksSidebarContent: (@Composable () -> Unit)? = null,
@@ -1041,10 +1044,13 @@ internal fun CanvasScreen(
         statusBarHeightPx = if (applySystemBarsInsets) statusBarHeight else 0f
     }
     CanvasWindowExperienceEffect(activity, manageWindowExperience)
+    var pageListUnreadable by remember(noteId, activeBranchId) { mutableStateOf(false) }
+    // Bumped after a page-list recovery, to load the note again.
+    var recoveryReloads by remember(noteId, activeBranchId) { mutableIntStateOf(0) }
     CanvasDocumentLoadEffect(
         noteId = noteId,
         activeBranchId = activeBranchId,
-        refreshToken = pdfImport.refreshToken,
+        refreshToken = pdfImport.refreshToken + recoveryReloads,
         retainedLoadCoordinator = retainedLoadCoordinator,
         loadController = loadController,
         loadUiResetController = loadUiResetController,
@@ -1056,7 +1062,24 @@ internal fun CanvasScreen(
             }
         },
         onLoadingChanged = { noteLoading = it },
+        onLoaded = { pageListUnreadable = it.pageListUnreadable },
     )
+    if (pageListUnreadable) {
+        val copyTitle = stringResource(R.string.canvas_page_list_recovery_copy_title)
+        com.lavacrafter.notes.canvas.ui.PageListRecoveryDialog(
+            canCopy = onCopyNote != null,
+            onBack = onNavigateBack,
+            recover = { copyFirst ->
+                if (copyFirst) {
+                    val title = noteDao.getNoteById(noteId)?.title.orEmpty()
+                    requireNotNull(onCopyNote)(copyTitle.format(title))
+                }
+                contentRepository.recoverPageListWithDefaults(noteId, activeBranchId)
+                pageListUnreadable = false
+                recoveryReloads += 1
+            },
+        )
+    }
     // The viewport is set once the note has loaded and the toolbar is measured, in either order.
     LaunchedEffect(noteId, activeBranchId, noteLoading, initialViewportSet) {
         if (!noteLoading && initialViewportSet) {
@@ -2394,10 +2417,12 @@ internal fun CanvasScreen(
                             // Loaded ones stay shown, but nothing could save their ink now.
                             android.util.Log.e("CanvasScreen", "page demand failed noteId=$noteId", failure)
                             documentState.markManifestUnreadable(visibleDemandPageIds)
+                            if (failure.needsPageListRecovery()) pageListUnreadable = true
                             demandProbe?.finish("failed")
                             return@LaunchedEffect
                         }
                         demandProbe?.stage("demand-returned")
+                        if (materialization.needsPageListRecovery()) pageListUnreadable = true
                         val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
                         if (changed == null) {
                             demandProbe?.stage("stale-retry")

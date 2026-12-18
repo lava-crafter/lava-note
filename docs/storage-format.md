@@ -102,7 +102,9 @@ files that writers only ever replace by rename or delete (snapshots, the preview
 and image assets) are opened and held, so later writes cannot change what is read; everything else
 (operation logs, markers, `.new`/`.bak`/`.tmp` leftovers, quarantine, unknown files) is copied into
 `no_backup/note-freeze/<uuid>/` under the lock. Hard links are not used: Android denies them to
-apps. The capture is a crash-consistent state, so recovery files are kept. Backups include
+apps. A page-store file's `.prev` is left out while the file itself is whole, by the checksum of
+its compression; with the file damaged or missing (a crash between keeping the old file and installing
+the new one) it is the copy recovery needs, and is kept. The capture is a crash-consistent state, so recovery files are kept. Backups include
 `quarantine/`; copying a note leaves it out. The scratch directory is removed after each use and,
 for captures a killed process left behind, once it is a day old.
 
@@ -166,13 +168,18 @@ notes/<noteId>/
     image_objects.bin
     note_math_embeds.bin
     manifest.bin
+    manifest.bin.prev
     pages/<pageId>/g<generation>/
       strokes.snapshot
+      strokes.snapshot.prev
       strokes.ops
       objects.bin
+      objects.bin.prev
       math.bin
+      math.bin.prev
     global/g<generation>/
       strokes.snapshot
+      strokes.snapshot.prev
       strokes.ops
     commit.log
     page_transactions/<sequence>.bin   (older format, converted on open)
@@ -181,13 +188,14 @@ notes/<noteId>/
 Rules:
 
 - Before migration, `branches/<branchId>/page_content.bin` is the legacy source of truth.
-- Once `manifest.bin` has been atomically published, it is the page-demand read authority. The
-  legacy aggregate files remain compatibility mirrors for operations that still require aggregate
-  branch semantics.
+- Once `manifest.bin` has been atomically published, the page store is the only copy that counts:
+  reads, and recovery from damage, use it alone (see [Damage and quarantine](#damage-and-quarantine)).
+  The legacy aggregate files are still written, each change before the page store's, but never read
+  back for such a branch; after a crash or a failed write they can be one change ahead of it.
 - Page-list operations (inserting, moving and deleting a page, PDF imports, saving the whole page
   list) start from the manifest's page list. They write the legacy page list, then the manifest
-  with the list as written there. If the legacy write fails, the page store is rebuilt from the
-  legacy files at the next access. Deleting a page removes from the legacy files the content that
+  with the list as written there. If either write fails, the operation fails and the page store
+  keeps the list it had. Deleting a page removes from the legacy files the content that
   the manifest's list places on it. Other legacy content is kept as it is, except that content
   naming its page only by index gets that page's ID, so it stays on its page as indexes change;
   content on no page waits for the next reconciliation.
@@ -204,11 +212,12 @@ Rules:
   was; the page store gets the pages whose content changed.
 - `page_id_allocator.bin` also holds the image ID counter, which is kept above every image ID saved
   in the note: it is written, with its directory fsynced, before an image with a new ID is
-  written, whether the ID was allocated or chosen by a canvas, and a rebuild from the legacy files
+  written, whether the ID was allocated or chosen by a canvas, and a migration from the legacy files
   moves it past the images it finds. An imported or copied image's ID is also above every image of
   its branch in the legacy file, so a counter that fell behind cannot repeat one.
 - Creating or duplicating a branch copies the source branch's directory file by file, page store
-  and commit log included, after any pending replay has run; the pending markers are not copied.
+  and commit log included; markers are not copied, nor the page store's `.prev` files unless the
+  file they belong to is damaged or missing.
   Page, stroke, image and math IDs stay as they are, so two branches of a note can have pages with
   the same ID. Only `manifest.bin`, which names its branch, is written again: the source's stored
   manifest naming the new branch, its version and transaction sequences unchanged, so the copied
@@ -308,8 +317,15 @@ version 13 file instead of drawing page bounds as document coordinates. Math wor
 The page-demand format adds:
 
 - `manifest.bin` (version 2) → stable page IDs, current order, generation, clear epoch, stroke-to-page
-  index, pending operation count, transaction sequence, and the pages never written. It is as of the
-  last transaction it names; later commits are applied to it when it is read.
+  index, pending operation count, transaction sequence, the pages never written, and
+  `compactedThroughSequence`: the highest transaction already folded into the shard snapshots, set
+  whenever `commit.log` is emptied (compaction, a new generation). It is as of the last transaction it
+  names; later commits are applied to it when it is read. Manifests written before
+  `compactedThroughSequence` existed, and those converted from version 1, lack it.
+- `manifest.bin.prev` → the manifest the last manifest write replaced, copied before that write and
+  not fsynced. A new generation, a duplicated branch, a branch converted from version 1 and the first
+  append of a branch without one copy the current manifest instead, as stroke batches do not write it.
+  It is only read to recover from a damaged `manifest.bin`.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
@@ -325,11 +341,15 @@ fsynced, then appends one record to `commit.log` (fsynced). It does not write th
 record is the only commit point: a shard record counts only when `commit.log` holds its
 transaction's sequence with the same nonce, so the records of an attempt that died before its commit
 stay dead even when the next attempt reuses the sequence with a new nonce. An append to an empty log
-also fsyncs the log's directory, because nothing else holds a copy of a committed record. Reading the
+also fsyncs the log's directory, because nothing else holds a copy of a committed record. A batch whose
+commit record would exceed the largest log record is committed as several transactions in order,
+each a prefix of the batch. Reading the
 manifest applies, in memory, every commit with a sequence above the last one it names; each counts as
 one content revision. Everything else that writes the manifest (page operations, image and math
 saves, compaction, a rebuild) writes it with those commits applied. Page operations, image and math saves
-then fsync the branch directory, so that no later commit outlives the manifest it builds on.
+then fsync the branch directory, so that no later commit outlives the manifest it builds on. Before a
+process first writes a manifest over a `commit.log` it did not write all of, it fsyncs that log: an
+earlier process may have appended a commit and died before its fsync.
 
 The commit record names, for each shard log it wrote, the log's run (see [Log records](#log-records))
 and its length after the append. Anything missing from a log of that run before that length is
@@ -346,7 +366,8 @@ directory; every step can be redone after a crash. Old backups contain such bran
 conversion stays. A reader that predates version 2 refuses the manifest and rebuilds the page store
 from the legacy files.
 
-Page-store compaction consumes one shard at a time. No log is emptied before the files that replace
+Page-store compaction consumes one shard at a time. The snapshot it replaces is renamed to
+`strokes.snapshot.prev` first. No log is emptied before the files that replace
 it are durable: all new shard snapshots are installed and their directories fsynced, then the
 manifest is written and the branch directory fsynced, and only then are the shard logs emptied.
 Replay after interruption remains idempotent. The legacy snapshot's directory is likewise fsynced
@@ -354,7 +375,7 @@ before `operation.bin` is emptied, and a rebuild's new generation and manifest b
 generation's commits and files go. When no shard was skipped, `commit.log`
 is truncated last; a power cut that undoes some of these truncations leaves records that read
 either as already in their snapshot or as uncommitted. A shard that cannot be read is skipped; its
-log and `commit.log` stay until the shard is rebuilt. A rebuild from the legacy files publishes a
+log and `commit.log` stay until the shard is repaired. A repair or a migration publishes a
 new generation whose transaction sequences start above any on disk, then truncates `commit.log`.
 
 Every page has `strokes.snapshot`, `objects.bin` and `math.bin` in the current generation, except
@@ -367,8 +388,10 @@ other page is damage, not an empty page. `strokes.ops` exists only once somethin
 operation log with a corrupt record refuses appends.
 
 Page operations do not rebuild a generation: inserting, moving and importing PDF
-pages write only the manifest; deleting a page removes its global strokes by a transaction,
-publishes the manifest, then deletes `pages/<pageId>/`. Saving the whole page list writes only the
+pages write only the manifest; deleting a page publishes the manifest, then deletes
+`pages/<pageId>/`. Deleting a page that global strokes belong to publishes a new generation without
+them instead, so that they go together with the page. Saving a page's images or math renames the
+file it replaces to `objects.bin.prev` or `math.bin.prev` first. Saving the whole page list writes only the
 manifest when it keeps every page, and otherwise treats each page it drops as deleted, after moving
 that page's legacy strokes, images and math to quarantine; copying writes the copy's shard files and,
 for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
@@ -398,12 +421,18 @@ only the last append can be incomplete. The first frame that is not whole ends t
 - In `strokes.ops`, the commit records decide, as described above.
 - In `operation.bin` and `commit.log` it is damage if a whole frame of a later append follows
   it. Otherwise it is an interrupted append, which the next append or compaction drops after copying
-  it to `quarantine/`. Damage within the last append of `operation.bin` is not told apart from that.
-  In `commit.log` it is when no write was pending: then that append had finished, and the page store
-  is rebuilt from the legacy files.
+  it to `quarantine/`. Damage within the last append is not told apart from that.
 - A whole frame whose record cannot be decoded is damage.
 
-A log that is missing or empty although it had records is not detected.
+Lost commits are found from the shard logs. A transaction's sequence is the manifest's next one, and
+an attempt that dies before its commit leaves that sequence to the next attempt. So a shard-log record
+above `compactedThroughSequence` whose sequence `commit.log` does not name, and that is not the next
+sequence, had a commit that is gone: `commit.log` was damaged, emptied or deleted. The page store is
+then repaired (below). One shard's log alone may not show the loss, so before an append takes the next
+sequence, before a compaction empties any log and before a page delete removes one, all shard logs are checked, once for each
+`commit.log` the process did not write itself. The loss of the last commit alone is not detected: its batch reads as never
+committed. Without `compactedThroughSequence` nothing is concluded. A missing or empty `operation.bin`
+is not detected.
 
 Logs of older versions have only a 4-byte size before each record. A log that does not start with a
 frame is read that way and appended to that way until it is emptied. Versions that predate frames
@@ -411,12 +440,49 @@ read the magic as a negative size and refuse the log.
 
 ## Damage and quarantine
 
-Damaged page-store files are rebuilt from the legacy files (a new generation), damaged legacy
-stroke files from the page store. Before either rebuild deletes or overwrites anything, the
+A damaged page-store file is repaired from the page store's own files: they are read, everything the
+repair read is copied to a `quarantine/` entry, then a new generation is published with
+
+- the page list of `manifest.bin`, else of `manifest.bin.prev` (one manifest write older: page
+  directories it does not list are added at the end, listed pages whose directory is gone are
+  dropped);
+- each shard's snapshot, else its `strokes.snapshot.prev` (the strokes the last compaction folded in
+  are lost), else none, with the records of its log that count: committed ones, and, when commits were
+  lost, every record above `compactedThroughSequence` whose sequence `commit.log` does not name. A
+  stroke found in several shards stays in the one whose record of it is newest; a removal counts only
+  in its own shard, as the add that moved the stroke to another one may be folded there already. Strokes
+  from a `.prev` that a readable manifest no longer lists were erased since and are left out. Every shard
+  keeps the order of its strokes, which is the order they are drawn in;
+- each page's `objects.bin` and `math.bin`, else their `.prev` (the last save is lost), without the
+  items that another page's file has now and without images whose file is gone (asset cleanup does not
+  count a `.prev` as a reference), else none. A page taken from `manifest.bin.prev` that was never
+  written on and whose background file is gone is left out for the same reason.
+
+A repair that may have lost content is reported to the user. One that fails keeps its quarantine copy for
+the next attempt, which makes a new copy in its place when any file has changed since. A copy that
+cannot be finished (no space) is removed: the attempt after the next write starts it again.
+
+Without a readable `manifest.bin` the clear epoch is the newest one in the previous manifest, the
+snapshots and the records. In a branch still in version 1, the transaction files give the commits; of
+a damaged one, the records in the shard logs are taken.
+
+The repair does not keep the unreadable manifest as `manifest.bin.prev`, so the previous one stays
+until the new one is installed. A generation that could not be written whole is deleted. Its global
+shard is written last, so without any manifest the newest generation that has one is used.
+
+A file that a newer version of the app wrote, or that could not be opened or decoded for lack of
+file descriptors or memory, is not damaged: its page fails to load, and nothing is repaired or replaced.
+
+If neither `manifest.bin` nor `manifest.bin.prev` can be read, the app asks before it lists the pages
+from their directories, in ID order and with default page settings (size, background, PDF binding),
+each with its content. Pages that were never written on have no directory and are lost; with none left,
+a blank page is added. The legacy files are never read for a branch that has a page store; damaged
+legacy stroke files are repaired from the page store. Before that repair overwrites anything, the
 damaged files are copied to `quarantine/`. Reconciliation also writes content whose page is not
 in the page list there (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
 `math.bin` = `MathSnapshot`, uncompressed protobuf), and log tails an append drops go there as
-`<log>.dropped-<offset>`. Nothing reads quarantine back or deletes it.
+`<log>.dropped-<offset>`. Nothing reads quarantine back, and only
+a failed repair's copy is ever deleted, once a newer copy has replaced it.
 
 ## Current Room metadata
 

@@ -179,16 +179,32 @@ class BranchPageStoreTest {
 
     /** Each index update costs about 15 bytes here, so 150 000 of them exceed the 2 MiB record limit. */
     @Test
-    fun `a batch too large for one commit record writes nothing`() {
+    fun `a batch too large for one commit record is committed in parts, in order`() {
         val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
-        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, maxCommitBytes = 64)
         store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val before = store.readManifest(noteId, branchId)
-        val batch = (0 until 150_000).map { BranchNoteMutation(branchId, OpType.ADD, testStroke(1_000_000_000 + it, page)) }
+
+        store.appendMutations(noteId, branchId, (1..40).map { BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)) })
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.REMOVE_MANY, targetIds = (1..30).toList())))
+
+        val after = BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branchId)
+        assertEquals((31..40).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+        assertTrue("several commits", after.lastAppliedTransactionSequence - before.lastAppliedTransactionSequence > 2)
+        assertEquals("the same generation", before.storageGeneration, after.storageGeneration)
+        assertEquals("each change counted once", 41, after.pendingOperationCount - before.pendingOperationCount)
+    }
+
+    @Test
+    fun `a single change too large for a commit record writes nothing`() {
+        val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
+        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, maxCommitBytes = 8)
+        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val before = store.readManifest(noteId, branchId)
 
         try {
-            store.appendMutations(noteId, branchId, batch)
-            throw AssertionError("expected the batch to be refused")
+            store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1_000_000_000, page))))
+            throw AssertionError("expected the change to be refused")
         } catch (_: PageStoreCommitTooLargeException) {
         }
 

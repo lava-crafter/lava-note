@@ -123,7 +123,7 @@ internal class NoteBranchService(
         fun isManifest(file: File) = file.parentFile == manifest.parentFile && file.name.startsWith(manifest.name)
         try {
             copyTreeDurably(fileStore.branchDir(noteId, sourceBranchId), fileStore.branchDir(noteId, targetBranchId)) {
-                it.absoluteFile in markers || isManifest(it.absoluteFile)
+                it.absoluteFile in markers || isManifest(it.absoluteFile) || isRedundantPreviousFile(it)
             }
             if (withPageStore) branchPageStore.writeCopiedManifest(noteId, sourceBranchId, targetBranchId)
         } catch (error: Throwable) {

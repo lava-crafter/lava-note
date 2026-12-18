@@ -16,6 +16,10 @@ import com.lavacrafter.notes.data.DocumentPagePinReason
 import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.DocumentSessionClosedException
 import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.DocumentMaterialization
+import com.lavacrafter.notes.data.DocumentPageState
+import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
+import com.lavacrafter.notes.data.defaultNoteBranch
 
 internal data class CanvasLoadResult(
     val savedCanvasWidth: Float?,
@@ -25,7 +29,23 @@ internal data class CanvasLoadResult(
     val previewMissing: Boolean,
     val previewStale: Boolean = false,
     val contentLoaded: Boolean,
+    /**
+     * The branch's page list and its previous version are both unreadable: nothing was loaded, and
+     * only a rebuild with default page settings, which the user has to allow, can open it.
+     */
+    val pageListUnreadable: Boolean = false,
 )
+
+/** The page list and its previous version are unreadable; see [CanvasLoadResult.pageListUnreadable]. */
+internal fun Throwable.needsPageListRecovery(): Boolean =
+    generateSequence(this) { it.cause }.any { it is PageStoreNeedsDegradedRecovery }
+
+/**
+ * A page that came into view could not be read because the page list is unreadable. The session
+ * keeps the manifest it read while nothing is written, so this shows up only as a failed page.
+ */
+internal fun DocumentMaterialization.needsPageListRecovery(): Boolean =
+    states.values.any { (it as? DocumentPageState.Failed)?.cause?.needsPageListRecovery() == true }
 
 internal class CanvasLoadController(
     private val noteId: Long,
@@ -52,11 +72,13 @@ internal class CanvasLoadController(
         private set
 
     suspend fun loadNote(): CanvasLoadResult {
+        val branchId = currentBranchId()
         val noteEntity = noteDao.getNoteById(noteId)
         val savedCanvasWidth = noteEntity?.canvasWidth
         val savedCanvasHeight = noteEntity?.canvasHeight
         val savedCanvasPageHeight = noteEntity?.canvasPageHeight
 
+        var pageListUnreadable = false
         val (loadResult, materialization, contentLoaded) = try {
             try {
                 val pageSession = documentSession
@@ -101,8 +123,15 @@ internal class CanvasLoadController(
                 throw t
             }
             Log.e("CanvasScreen", "loadNote failed noteId=$noteId", t)
+            pageListUnreadable = t.needsPageListRecovery()
             Triple(
-                NoteLoadResult(strokes = emptyList(), mathWidgets = emptyList(), pageContents = emptyList(), imageObjects = emptyList(), pendingOperationCount = 0),
+                NoteLoadResult(
+                    strokes = emptyList(),
+                    // The recovery, and a later load, must work on the branch that failed.
+                    noteBranches = documentState.noteBranches.toList().ifEmpty { listOf(defaultNoteBranch()) },
+                    activeNoteBranchId = branchId,
+                    pendingOperationCount = 0,
+                ),
                 null,
                 false,
             )
@@ -131,6 +160,7 @@ internal class CanvasLoadController(
             previewMissing = noteEntity?.previewPath == null,
             previewStale = contentLoaded && contentRepository.isPreviewStale(noteId),
             contentLoaded = contentLoaded,
+            pageListUnreadable = pageListUnreadable,
         )
     }
 }

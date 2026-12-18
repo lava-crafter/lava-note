@@ -69,7 +69,8 @@ class PageDeleteCopyTest {
         assertTrue(pageDir.isDirectory)
         val generation = manifest().storageGeneration
         apply(DeletePage(1))
-        assertEquals("deleted without a rebuild", generation, manifest().storageGeneration)
+        // Its global stroke and the page list change at once: a new generation.
+        assertEquals("deleted with its global strokes in one step", generation + 1, manifest().storageGeneration)
         assertFalse(pageDir.exists())
         assertEquals(mapOf(4 to state.pageAt(0)), manifest().strokePageIndex)
         assertMatchesAfterRestart()

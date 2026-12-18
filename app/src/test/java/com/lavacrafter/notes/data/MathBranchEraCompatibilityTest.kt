@@ -86,7 +86,8 @@ class MathBranchEraCompatibilityTest {
         assertTrue(reopened.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).isEmpty())
         // What could not be read was kept, not just dropped.
         val kept = fileStore.quarantineDir(noteId).listFiles().orEmpty().map { it.name }
-        assertTrue("$kept", kept.any { "unreadable-math-source" in it } && kept.any { "unreadable-branch-math" in it })
+        // The page's math.bin is the page store's to repair; the legacy branch math is no longer read.
+        assertTrue("$kept", kept.any { "unreadable-math-source" in it } && kept.any { "page-store-repair" in it })
         // The note keeps working: new math saves and reads back.
         val math = reopened.ensureDefaultMathWorkspacePage(noteId)!!
         reopened.saveMathWidgets(noteId, listOf(workspace.copy(workspaceId = math.workspaceId, workspacePageId = math.workspacePageId)))

@@ -67,7 +67,8 @@ class NoteAssetPhase5Test {
             writeText("preview")
         }
 
-        val events = mutableListOf<StorageWriteEvent>()
+        // The copies are fsynced, and reported, on several threads.
+        val events = java.util.Collections.synchronizedList(mutableListOf<StorageWriteEvent>())
         StorageWriteProbe.observer = StorageWriteObserver { if (it.phase == StorageWritePhase.AFTER) events += it }
         try {
             copyingStore.copyNoteFilesTo(sourceNoteId, copyingStore.noteDir(targetNoteId))

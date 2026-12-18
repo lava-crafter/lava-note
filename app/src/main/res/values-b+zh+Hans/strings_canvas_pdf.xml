@@ -210,4 +210,11 @@
     <string name="pdf_import_preview_loading">正在读取 PDF…</string>
     <string name="pdf_import_preview_failed">无法将此文件作为 PDF 读取。</string>
     <string name="pdf_import_preview_page_description">PDF 第 %1$d 页预览</string>
+    <string name="canvas_page_list_recovery_title">这本笔记的页面列表已损坏</string>
+    <string name="canvas_page_list_recovery_message">这本笔记的页面列表和它的上一个版本都无法读取。写过内容的页面还在，可以重新列出来，笔迹、图片和数学内容都保留；但页面会按创建顺序排列，使用默认页面大小，模板和 PDF 背景都没有了。没有写过内容的页面（例如没有批注的 PDF 页）可能会丢失。无论选哪一项，损坏的文件都会保留。</string>
+    <string name="canvas_page_list_recovery_back">返回</string>
+    <string name="canvas_page_list_recovery_copy_and_open">复制一份并打开</string>
+    <string name="canvas_page_list_recovery_open_anyway">我知道我正在做什么！</string>
+    <string name="canvas_page_list_recovery_failed">无法恢复这本笔记。请重试，或返回。</string>
+    <string name="canvas_page_list_recovery_copy_title">%1$s（恢复前）</string>
 </resources>

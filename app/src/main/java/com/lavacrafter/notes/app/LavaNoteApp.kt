@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -17,9 +19,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -185,21 +189,36 @@ fun LavaNoteApp(
                 modifier = Modifier.align(Alignment.BottomStart),
             )
             val unsavedNotes by appContainer.noteContentRepository.notesWithUnsavedStrokes.collectAsState()
-            if (unsavedNotes.isNotEmpty()) {
-                UnsavedStrokesNotice(
-                    onRetry = {
-                        unsavedNotes.forEach { noteId ->
-                            scope.launch {
-                                try {
-                                    appContainer.noteContentRepository.retryUnsavedStrokes(noteId)
-                                } catch (_: UnsavedStrokesException) {
-                                    // The notice stays.
+            val repairedNotes by appContainer.noteContentRepository.notesRepairedWithLosses.collectAsState()
+            val repairedTitles by produceState(emptyList<String>(), repairedNotes) {
+                value = repairedNotes.mapNotNull { appContainer.libraryRepository.noteTitle(it) }
+            }
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (repairedNotes.isNotEmpty() && repairedTitles.isNotEmpty()) {
+                    RepairLossesNotice(
+                        titles = repairedTitles,
+                        onDismiss = { appContainer.noteContentRepository.acknowledgeRepairLosses(repairedNotes) },
+                    )
+                }
+                if (unsavedNotes.isNotEmpty()) {
+                    UnsavedStrokesNotice(
+                        onRetry = {
+                            unsavedNotes.forEach { noteId ->
+                                scope.launch {
+                                    try {
+                                        appContainer.noteContentRepository.retryUnsavedStrokes(noteId)
+                                    } catch (_: UnsavedStrokesException) {
+                                        // The notice stays.
+                                    }
                                 }
                             }
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                        },
+                    )
+                }
             }
         }
     }

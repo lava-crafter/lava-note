@@ -183,6 +183,32 @@ class NoteBranchControllerTest {
         assertEquals("feature", featureState.activeNoteBranchId)
     }
 
+    /** The canvas then loads the branch, fails the same way and offers the recovery. */
+    @Test
+    fun aBranchWhosePageListNeedsRecoveryIsStillActivated() {
+        val mainState = CanvasDocumentState("main").apply {
+            noteBranches.addAll(previewBranches(activeBranchId = "main"))
+        }
+        val repository = PreviewBranchDocumentSource(
+            loadFailure = java.io.IOException("load", com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery(java.io.File("manifest.bin"), "unreadable")),
+        )
+        val activated = mutableListOf<String>()
+        val refreshedBranches = mutableListOf<String>()
+        val controller = previewController(
+            documentState = mainState,
+            repository = repository,
+            branchDocumentStateProvider = { branchId -> if (branchId == "main") mainState else CanvasDocumentState(branchId) },
+            refreshPreview = { branchId, _ -> refreshedBranches += branchId },
+            onBranchActivated = { activated += it },
+        )
+
+        val result = runBlocking { controller.switchTo("feature") }
+
+        assertEquals("feature", result?.activeBranchId)
+        assertEquals(listOf("feature"), activated)
+        assertTrue("nothing to preview", refreshedBranches.isEmpty())
+    }
+
     @Test
     fun deletingBranchesRefreshesOnlyWhenActiveBranchChanges() {
         val documentState = CanvasDocumentState("main").apply {
@@ -246,6 +272,7 @@ class NoteBranchControllerTest {
         repository: DocumentSource,
         branchDocumentStateProvider: (String) -> CanvasDocumentState,
         refreshPreview: suspend (String, String) -> Unit,
+        onBranchActivated: (String) -> Unit = {},
     ): NoteBranchController {
         val persistenceController = CanvasPersistenceController(
             noteId = NOTE_ID,
@@ -271,6 +298,7 @@ class NoteBranchControllerTest {
             persistenceController = persistenceController,
             historyCanvasViewProvider = { null },
             branchDocumentStateProvider = branchDocumentStateProvider,
+            onBranchActivated = onBranchActivated,
             refreshPreview = refreshPreview,
         )
     }
@@ -374,7 +402,7 @@ class NoteBranchControllerTest {
         override fun deleteNoteFiles(noteId: Long) = Unit
     }
 
-    private class PreviewBranchDocumentSource : DocumentSource {
+    private class PreviewBranchDocumentSource(private val loadFailure: java.io.IOException? = null) : DocumentSource {
         val deletedBranches = mutableListOf<String>()
 
         override suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> =
@@ -387,7 +415,7 @@ class NoteBranchControllerTest {
         }
 
         override suspend fun loadNoteBranchContent(noteId: Long, branchId: String): NoteBranchContent =
-            NoteBranchContent(branchId = branchId)
+            loadFailure?.let { throw it } ?: NoteBranchContent(branchId = branchId)
 
         override suspend fun loadNote(noteId: Long): NoteLoadResult = throw UnsupportedOperationException()
 

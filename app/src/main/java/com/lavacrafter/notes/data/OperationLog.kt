@@ -448,6 +448,63 @@ internal class OperationLog<T>(
             null
         }
 
+    /**
+     * What [salvage] found. [damaged]: bytes that are not a whole record lie between records, so
+     * records acknowledged before later ones are lost. [tornTail]: the log ends in bytes that are not
+     * a whole record, as an interrupted append leaves them.
+     */
+    class Salvaged<T>(val records: List<T>, val damaged: Boolean, val tornTail: Boolean = false)
+
+    /**
+     * Every whole record of [file] in file order, also those after damage, for recovery when the
+     * rules of [read] would stop early or the commits that vouch for records are lost. It does not
+     * know what was acknowledged, so it also returns what an interrupted append left. A log of the
+     * older format gives the records before its first unusable one.
+     */
+    fun salvage(file: File): Salvaged<T> {
+        val length = if (file.isFile) file.length() else 0L
+        if (length == 0L) return Salvaged(emptyList(), damaged = false)
+        if (!startsWithFrame(file) && findFrame(file, 0L, length) { true } == null) {
+            val records = ArrayList<T>()
+            return try {
+                Salvaged(records, damaged = false, tornTail = walkUnframed(file, length) { records += it } < length)
+            } catch (_: IOException) {
+                Salvaged(records, damaged = true)
+            }
+        }
+        val records = ArrayList<T>()
+        var damaged = false
+        var tornTail = false
+        RandomAccessFile(file, "r").use { raf ->
+            val frames = FrameCodec()
+            var offset = 0L
+            while (length - offset >= FRAME_HEADER_BYTES) {
+                raf.seek(offset)
+                raf.readFully(frames.bytes, 0, FRAME_HEADER_BYTES)
+                var frame = frames.parseHeader(offset)?.takeIf { it.end <= length }
+                var payload = frame?.let { ByteArray(it.size).also(raf::readFully) }
+                if (frame == null || payload == null || frames.payloadCrc(payload) != frame.payloadCrc) {
+                    frame = findFrame(file, offset + 1, length) { true }
+                    if (frame == null) {
+                        tornTail = true
+                        break
+                    }
+                    damaged = true
+                    raf.seek(frame.position + FRAME_HEADER_BYTES)
+                    payload = ByteArray(frame.size).also(raf::readFully)
+                }
+                try {
+                    records += decode(payload)
+                } catch (_: Exception) {
+                    damaged = true
+                }
+                offset = frame.end
+            }
+            if (offset < length) tornTail = true
+        }
+        return Salvaged(records, damaged, tornTail)
+    }
+
     /** False for an empty log and for one of the older format. */
     fun startsWithFrame(file: File): Boolean = runOfFirstFrame(file) != 0L
 

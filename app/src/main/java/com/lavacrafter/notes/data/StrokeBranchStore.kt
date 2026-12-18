@@ -106,7 +106,7 @@ class StrokeBranchStore internal constructor(
         }
         ensureBranchParent(noteId, branchId)
         val operationFile = branchFiles(noteId, branchId).operationFile
-        // Durable before the page store publishes the batch and the sync marker is cleared.
+        // Durable before the page store publishes the batch.
         // A corrupt log refuses the batch.
         val quarantine = quarantine
         val bytes = operationLog.append(

@@ -13,11 +13,15 @@ import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.DocumentSessionClosedException
 import com.lavacrafter.notes.data.DocumentSource
+import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteLoadResult
 import com.lavacrafter.notes.data.NoteManifest
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
+import com.lavacrafter.notes.data.defaultNoteBranch
 import com.lavacrafter.notes.ink.HistoryInvalidationScope
+import java.io.File
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +68,7 @@ class CanvasLoadControllerTest {
             }
         } as DocumentSession
 
-    private fun controller(session: DocumentSession?) = CanvasLoadController(
+    private fun controller(session: DocumentSession?, branchId: () -> String = { "main" }) = CanvasLoadController(
         noteId = 1L,
         noteDao = Proxy.newProxyInstance(NoteDao::class.java.classLoader, arrayOf(NoteDao::class.java)) { _, _, _ -> null } as NoteDao,
         contentRepository = source,
@@ -82,7 +86,7 @@ class CanvasLoadControllerTest {
             currentActiveStrokeId = { null },
             snapshotCurrentStrokes = { emptyList() },
         ),
-        currentBranchId = { "main" },
+        currentBranchId = branchId,
         historyCanvasViewProvider = { null },
         documentSession = session,
     )
@@ -110,6 +114,38 @@ class CanvasLoadControllerTest {
         val controller = controller(null)
         assertTrue(controller.loadNote().contentLoaded)
         assertFalse(controller.pageSessionServedLastLoad)
+    }
+
+    /** The recovery works on the branch the document state names. */
+    @Test
+    fun aBranchWhosePageListIsUnreadableStaysTheActiveOne() = runBlocking {
+        val feature = NoteBranchMeta("feature", "Feature", 1L, 1L)
+        documentState.applyLoadResult(
+            NoteLoadResult(
+                strokes = emptyList(), noteBranches = listOf(defaultNoteBranch(), feature),
+                activeNoteBranchId = "feature", pendingOperationCount = 0,
+            ),
+        )
+        val unreadable = Proxy.newProxyInstance(DocumentSession::class.java.classLoader, arrayOf(DocumentSession::class.java)) { _, _, _ ->
+            throw PageStoreNeedsDegradedRecovery(File("manifest.bin"), "unreadable")
+        } as DocumentSession
+
+        val result = controller(unreadable) { documentState.activeNoteBranchId }.loadNote()
+
+        assertTrue(result.pageListUnreadable)
+        assertEquals("feature", documentState.activeNoteBranchId)
+        assertEquals(listOf("main", "feature"), documentState.noteBranches.map { it.branchId })
+    }
+
+    @Test
+    fun aPageThatFailsOnAnUnreadablePageListAsksForTheRecovery() {
+        fun materialization(vararg states: DocumentPageState) =
+            DocumentMaterialization(manifest, emptyList(), states.withIndex().associate { (index, state) -> index.toLong() to state })
+        val unreadable = PageStoreNeedsDegradedRecovery(File("manifest.bin"), "unreadable")
+
+        assertTrue(materialization(DocumentPageState.Failed(RuntimeException("wrapped", unreadable), 1L)).needsPageListRecovery())
+        assertFalse(materialization(DocumentPageState.Failed(java.io.IOException("read error"), 1L)).needsPageListRecovery())
+        assertFalse(materialization(DocumentPageState.Unloaded).needsPageListRecovery())
     }
 
     private object NoOpHistoryRedrawScheduler : HistoryRedrawScheduler {

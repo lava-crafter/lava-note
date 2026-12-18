@@ -75,6 +75,20 @@ internal enum class StorageWriteKind {
      * ([NoteDirAdoption]). [StorageWriteEvent.file] is the note directory; the notes root is fsynced after.
      */
     NOTE_DIR_ADOPT,
+
+    /**
+     * An existing file fsynced before something is built on it: a commit log that an earlier process
+     * may have appended to without its fsync.
+     */
+    FILE_SYNC,
+
+    /**
+     * A file kept as `<file>.prev` before it is replaced: renamed (shard snapshots and objects) or
+     * copied (the page manifest). Never fsynced on its own; it is a recovery aid, not a commit. Not
+     * counted as a written file ([writesFile]): it keeps bytes already on disk; a copy's are in
+     * [StorageWriteEvent.bytes].
+     */
+    KEEP_PREVIOUS,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */
@@ -83,7 +97,8 @@ internal val StorageWriteKind.isDeletion: Boolean
 
 /** Kinds that put a file's contents on disk. */
 internal val StorageWriteKind.writesFile: Boolean
-    get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC && this != StorageWriteKind.NOTE_DIR_ADOPT
+    get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC && this != StorageWriteKind.NOTE_DIR_ADOPT &&
+        this != StorageWriteKind.FILE_SYNC && this != StorageWriteKind.KEEP_PREVIOUS
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

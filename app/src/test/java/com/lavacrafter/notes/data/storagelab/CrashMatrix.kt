@@ -54,8 +54,10 @@ internal class MatrixResult(
  *  1. The note opens.
  *  2. Everything acknowledged before the crashed op is still there.
  *  3. The crashed op is atomic: before, after, or - for stroke batches - a prefix of the batch.
- *  4. The legacy files (still the authoritative copy) agree with the page store.
- *  5. A stroke written after recovery survives a second reboot, and nothing else appears.
+ *  4. A stroke written after recovery survives a second reboot, and nothing else appears.
+ *
+ * The legacy files are still written, but nothing recovers from them: after a crash they may be one
+ * change ahead of the page store, and that is not judged.
  *
  * Without a crash, every op must also leave the page store item for item as a rebuild from the
  * legacy files would ([StorageLab.pageStoreDifferencesFromRebuild]); the next crash recovery
@@ -213,17 +215,8 @@ internal class CrashMatrix(private val lab: StorageLab) {
             }
             return
         }
-        if (recovered.legacyStrokes != null && recovered.legacyStrokes != recovered.strokes) {
-            report(if (kind == CrashKind.POWER_LOSS) "A6" else "A?legacy", "legacy ${recovered.legacyStrokes} differs from page store ${recovered.strokes}")
-        }
-        if (recovered.legacyImages != null && recovered.legacyImages != recovered.images) {
-            report("A?legacy", "legacy images ${recovered.legacyImages} differ from page store ${recovered.images}")
-        }
-        if (recovered.legacyMath != null && recovered.legacyMath != recovered.math) {
-            report("A?legacy", "legacy math ${recovered.legacyMath} differs from page store ${recovered.math}")
-        }
-        // Keep working after recovery. A stroke acknowledged now, followed by a page operation
-        // (which rebuilds the page store from the legacy files), must survive another reboot.
+        // Keep working after recovery. A stroke acknowledged now, followed by a page operation, must
+        // survive another reboot.
         val page = recovered.pages.first()
         val repository = lab.newRepository()
         runCatching {
