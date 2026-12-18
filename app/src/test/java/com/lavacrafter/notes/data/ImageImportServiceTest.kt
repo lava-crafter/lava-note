@@ -56,7 +56,7 @@ class ImageImportServiceTest {
             imageBranchStore = imageStore,
             branchPageContentStore = pageStore,
         )
-        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After

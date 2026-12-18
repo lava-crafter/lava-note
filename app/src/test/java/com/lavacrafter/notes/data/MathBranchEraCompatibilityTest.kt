@@ -53,7 +53,7 @@ class MathBranchEraCompatibilityTest {
     private val fileStore = NoteContentFileStore(context)
     private val noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
 
-    @Before fun setUp() { PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults()) }
+    @Before fun setUp() { initializeLegacyNote(fileStore, noteId) }
     @After fun tearDown() { fileStore.deleteNoteFiles(noteId) }
 
     private fun rewriteAsBranchEra(file: File) {

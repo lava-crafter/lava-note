@@ -9,7 +9,7 @@ import android.net.Uri
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
-import com.lavacrafter.notes.data.BranchMathEmbedStore
+import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.MathSnapshot
 import com.lavacrafter.notes.data.NoteContentRepository
@@ -66,20 +66,26 @@ class MainActivityMathPageBoundsUpgradeE2eTest {
             pageIndex = notePageIndexToStoredMathPageIndex(0),
         )
         runBlocking { repository.saveMathWidgets(noteId, branchId, listOf(legacy)) }
-        val embedFile = fixture.fileStore.branchMathEmbedFile(noteId, branchId)
-        assertEquals("written as an older version writes it", 7, storedVersion(embedFile))
+        // The page's math.bin in the page store's current generation, which a rewrite may replace.
+        fun embedFile(): File {
+            val manifest = BranchPageStore(fixture.fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, branchId)
+            return File(fixture.fileStore.branchPageShardsDir(noteId, branchId), "${page.pageId}/g${manifest.storageGeneration}/math.bin")
+        }
+        assertEquals("written as an older version writes it", 7, storedVersion(embedFile()))
 
         openNote(noteId)
-        fun stored() = BranchMathEmbedStore(fixture.fileStore, ProtoBuf).readWidgets(noteId, branchId).single { it.id == legacy.id }
+        fun stored() = BranchPageStore(fixture.fileStore, StrokeManager(), ProtoBuf).let { store ->
+            store.readPageMathWidgets(noteId, branchId, store.readManifest(noteId, branchId), page.pageId).single { it.id == legacy.id }
+        }
         try {
             compose.waitUntil(30_000) { runCatching { stored().pagePlacement != null }.getOrDefault(false) }
         } catch (error: Throwable) {
             screenshot("stuck-rewrite.png")
-            throw AssertionError("not rewritten: version ${storedVersion(embedFile)} bounds ${stored().bounds}", error)
+            throw AssertionError("not rewritten: version ${storedVersion(embedFile())} bounds ${stored().bounds}", error)
         }
         screenshot("opened.png")
 
-        assertEquals(13, storedVersion(embedFile))
+        assertEquals(13, storedVersion(embedFile()))
         assertEquals("the same place on the page", onPage, stored().bounds)
         val pageMath = runBlocking { repository.loadPage(noteId, branchId, 0) }.mathWidgets.single { it.id == legacy.id }
         assertNotNull("the page store has it relative to the page too", pageMath.pagePlacement)

@@ -71,6 +71,7 @@ class PdfViewportPerformanceE2eTest {
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
                 branchPageContentStore = pageStore,
+                readPageList = { _, _ -> null },
             ).importBlocking(
                 noteId = noteId,
                 branchId = DEFAULT_NOTE_BRANCH_ID,

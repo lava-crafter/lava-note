@@ -57,10 +57,7 @@ internal class NoteBranchService(
     suspend fun createEmpty(noteId: Long, displayName: String): NoteBranchMeta {
         val created = branchStore.createBranchDraft(noteId, displayName)
         try {
-            branchPageContentStore.initializeEmptyBranch(noteId, created.branchId)
-            strokeBranchStore.initializeEmptyBranch(noteId, created.branchId)
-            imageBranchStore.initializeEmptyBranchImages(noteId, created.branchId)
-            branchMathEmbedStore.initializeEmptyBranch(noteId, created.branchId)
+            branchPageStore.initializeEmpty(noteId, created.branchId, branchPageContentStore.emptyBranchPages(noteId))
         } catch (error: Throwable) {
             fileStore.deleteBranchDir(noteId, created.branchId)
             throw error
@@ -123,7 +120,8 @@ internal class NoteBranchService(
         fun isManifest(file: File) = file.parentFile == manifest.parentFile && file.name.startsWith(manifest.name)
         try {
             copyTreeDurably(fileStore.branchDir(noteId, sourceBranchId), fileStore.branchDir(noteId, targetBranchId)) {
-                it.absoluteFile in markers || isManifest(it.absoluteFile) || isRedundantPreviousFile(it)
+                it.absoluteFile in markers || isManifest(it.absoluteFile) || isRedundantPreviousFile(it) ||
+                    it.absoluteFile.startsWith(fileStore.branchLegacyRetiredDir(noteId, sourceBranchId).absoluteFile)
             }
             if (withPageStore) branchPageStore.writeCopiedManifest(noteId, sourceBranchId, targetBranchId)
         } catch (error: Throwable) {

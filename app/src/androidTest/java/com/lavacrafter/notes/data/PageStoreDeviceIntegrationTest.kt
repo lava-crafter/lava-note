@@ -46,10 +46,9 @@ class PageStoreDeviceIntegrationTest {
     @Test
     fun pageOnlyReadSurvivesCorruptUnrequestedShard() = runBlocking {
         val pages = createTwoPages()
-        StrokeBranchStore(fileStore, strokeManager, ProtoBuf).writeSnapshot(
+        repository.appendMutations(
             noteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(strokeData(1, pages[0]), strokeData(2, pages[1])),
+            listOf(strokeData(1, pages[0]), strokeData(2, pages[1])).map { BranchNoteMutation(DEFAULT_NOTE_BRANCH_ID, OpType.ADD, requireNotNull(strokeManager.buildStrokeFromData(it))) },
         )
 
         assertEquals(listOf(1), repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0).strokes.map { it.id })
@@ -65,10 +64,9 @@ class PageStoreDeviceIntegrationTest {
     @Test
     fun crossPageMoveRemoveAndClearRecoverFromPageShards() = runBlocking {
         val pages = createTwoPages()
-        StrokeBranchStore(fileStore, strokeManager, ProtoBuf).writeSnapshot(
+        repository.appendMutations(
             noteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(strokeData(1, pages[0]), strokeData(2, pages[0])),
+            listOf(strokeData(1, pages[0]), strokeData(2, pages[0])).map { BranchNoteMutation(DEFAULT_NOTE_BRANCH_ID, OpType.ADD, requireNotNull(strokeManager.buildStrokeFromData(it))) },
         )
         repository.loadPage(noteId, DEFAULT_NOTE_BRANCH_ID, 0)
 

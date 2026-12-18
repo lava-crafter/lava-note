@@ -65,7 +65,7 @@ class NoteDocumentLoaderTest {
             sharedContentStore = sharedStore,
             strokeManager = strokeManager,
         )
-        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After

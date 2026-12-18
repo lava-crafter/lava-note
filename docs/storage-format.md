@@ -183,41 +183,45 @@ notes/<noteId>/
       strokes.ops
     commit.log
     page_transactions/<sequence>.bin   (older format, converted on open)
+    legacy_retired/                    (the legacy files above, moved here once the page store stands alone)
 ```
 
 Rules:
 
-- Before migration, `branches/<branchId>/page_content.bin` is the legacy source of truth.
+- Before migration, `branches/<branchId>/page_content.bin` is the legacy source of truth. A note
+  or branch made now has no legacy files: its page store is written when it is created.
 - Once `manifest.bin` has been atomically published, the page store is the only copy that counts:
-  reads, and recovery from damage, use it alone (see [Damage and quarantine](#damage-and-quarantine)).
-  The legacy aggregate files are still written, each change before the page store's, but never read
-  back for such a branch; after a crash or a failed write they can be one change ahead of it.
+  reads, writes and recovery from damage use it alone (see [Damage and quarantine](#damage-and-quarantine)).
+  Legacy files are no longer written. The first access to such a branch moves its legacy files
+  (`snapshot.bin`, `operation.bin`, `page_content.bin`, `image_objects.bin`, `note_math_embeds.bin`
+  and the `.bak`/`.new`/`.tmp` files their writes may have left) into `legacy_retired/`, renaming
+  each, then fsyncs both directories; an access after a crash moves the rest. A legacy file of the
+  same name already there is replaced. Before that, the image ID counter is moved past the images
+  in `image_objects.bin`. Retired files are neither read nor written, and backups and copies leave
+  them out; the asset GC still keeps what they name. The two markers older versions wrote
+  (`page_legacy_sync.pending`, `legacy_compaction.pending`) are removed when found.
+- Every change to a branch without a page store migrates it first. If the migration fails, the
+  change fails and nothing is written; reads of that branch still use its legacy files.
 - Page-list operations (inserting, moving and deleting a page, PDF imports, saving the whole page
-  list) start from the manifest's page list. They write the legacy page list, then the manifest
-  with the list as written there. If either write fails, the operation fails and the page store
-  keeps the list it had. Deleting a page removes from the legacy files the content that
-  the manifest's list places on it. Other legacy content is kept as it is, except that content
-  naming its page only by index gets that page's ID, so it stays on its page as indexes change;
-  content on no page waits for the next reconciliation.
+  list) start from the manifest's page list and write the manifest. If that write fails, the
+  operation fails; a PDF import whose write may have landed is not reported, and its PDF stays
+  exactly when the page list names it.
 - Copying a page reads the source page's strokes, images and math from the page store. The copy
   gets new IDs: stroke and math IDs from the counters that opening a note moves past every
-  branch's content, with stroke IDs also past the branch's legacy strokes, and image IDs as for an
-  imported image (below). A copy the page store would refuse fails before anything is written.
-  The legacy files get the copy added, with the rest of their content kept as for a delete, except
-  that content on no page that names its page only by index goes to quarantine (the longer list
-  would put it on the last page); then the page list. The page store then takes the same copy.
+  branch's content, and image IDs as for an imported image (below). A copy the page store would
+  refuse fails before anything is written.
 - Image and math changes (importing an image, saving images, saving math, placing older math on
   its pages, deleting a math workspace or workspace page) read the pages they change from the page
-  store. The legacy branch file gets those pages' new content, with every other entry kept as it
-  was; the page store gets the pages whose content changed.
+  store, which gets the pages whose content changed.
 - `page_id_allocator.bin` also holds the image ID counter, which is kept above every image ID saved
   in the note: it is written, with its directory fsynced, before an image with a new ID is
   written, whether the ID was allocated or chosen by a canvas, and a migration from the legacy files
   moves it past the images it finds. An imported or copied image's ID is also above every image of
-  its branch in the legacy file, so a counter that fell behind cannot repeat one.
+  its page. A lost counter is recovered from every branch's page list and page directories, and
+  from legacy page lists, retired or not.
 - Creating or duplicating a branch copies the source branch's directory file by file, page store
-  and commit log included; markers are not copied, nor the page store's `.prev` files unless the
-  file they belong to is damaged or missing.
+  and commit log included; markers and `legacy_retired/` are not copied, nor the page store's
+  `.prev` files unless the file they belong to is damaged or missing.
   Page, stroke, image and math IDs stay as they are, so two branches of a note can have pages with
   the same ID. Only `manifest.bin`, which names its branch, is written again: the source's stored
   manifest naming the new branch, its version and transaction sequences unchanged, so the copied
@@ -370,8 +374,7 @@ Page-store compaction consumes one shard at a time. The snapshot it replaces is 
 `strokes.snapshot.prev` first. No log is emptied before the files that replace
 it are durable: all new shard snapshots are installed and their directories fsynced, then the
 manifest is written and the branch directory fsynced, and only then are the shard logs emptied.
-Replay after interruption remains idempotent. The legacy snapshot's directory is likewise fsynced
-before `operation.bin` is emptied, and a rebuild's new generation and manifest before the old
+Replay after interruption remains idempotent. A rebuild's new generation and manifest are fsynced before the old
 generation's commits and files go. When no shard was skipped, `commit.log`
 is truncated last; a power cut that undoes some of these truncations leaves records that read
 either as already in their snapshot or as uncommitted. A shard that cannot be read is skipped; its
@@ -392,8 +395,7 @@ pages write only the manifest; deleting a page publishes the manifest, then dele
 `pages/<pageId>/`. Deleting a page that global strokes belong to publishes a new generation without
 them instead, so that they go together with the page. Saving a page's images or math renames the
 file it replaces to `objects.bin.prev` or `math.bin.prev` first. Saving the whole page list writes only the
-manifest when it keeps every page, and otherwise treats each page it drops as deleted, after moving
-that page's legacy strokes, images and math to quarantine; copying writes the copy's shard files and,
+manifest when it keeps every page, and otherwise treats each page it drops as deleted; copying writes the copy's shard files and,
 for global strokes, a transaction, then the manifest. Page directories of pages no longer in the
 manifest are removed by compaction. Each page's images are stored in ID order.
 
@@ -476,10 +478,9 @@ file descriptors or memory, is not damaged: its page fails to load, and nothing 
 If neither `manifest.bin` nor `manifest.bin.prev` can be read, the app asks before it lists the pages
 from their directories, in ID order and with default page settings (size, background, PDF binding),
 each with its content. Pages that were never written on have no directory and are lost; with none left,
-a blank page is added. The legacy files are never read for a branch that has a page store; damaged
-legacy stroke files are repaired from the page store. Before that repair overwrites anything, the
-damaged files are copied to `quarantine/`. Reconciliation also writes content whose page is not
-in the page list there (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
+a blank page is added. The legacy files are never read for a branch that has a page store. When a
+branch without one is migrated, reconciliation writes content whose page is not in its legacy page
+list to `quarantine/` (`strokes.bin` = `NoteSnapshot`, `images.bin` = `ImageObjectSnapshot`,
 `math.bin` = `MathSnapshot`, uncompressed protobuf), and log tails an append drops go there as
 `<log>.dropped-<offset>`. Nothing reads quarantine back, and only
 a failed repair's copy is ever deleted, once a newer copy has replaced it.

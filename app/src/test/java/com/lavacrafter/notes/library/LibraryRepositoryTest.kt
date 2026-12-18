@@ -125,9 +125,9 @@ class LibraryRepositoryTest {
 
         assertEquals("Created", note.title)
         assertTrue(fileStore.branchesFile(noteId).isFile)
-        assertTrue(fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
-        assertTrue(fileStore.branchSnapshotFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
-        assertTrue(fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+        // A page store from the start; no legacy file.
+        assertTrue(fileStore.branchPageManifestFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+        assertTrue(fileStore.branchLegacyFiles(noteId, DEFAULT_NOTE_BRANCH_ID).none { it.exists() })
     }
 
     @Test

@@ -29,13 +29,16 @@ class ImageBranchStore(
         }
     }
 
-    internal fun readImageObjectsForAssetScan(noteId: Long, branchId: String): List<ImageObjectData>? {
-        val imageObjectFile = fileStore.branchImageObjectFile(noteId, branchId)
+    internal fun readImageObjectsForAssetScan(noteId: Long, branchId: String): List<ImageObjectData>? =
+        readImageObjectsForAssetScan(fileStore.branchImageObjectFile(noteId, branchId))
+
+    /** As [readImageObjectsForAssetScan], from [imageObjectFile] wherever it is (a retired legacy file). */
+    internal fun readImageObjectsForAssetScan(imageObjectFile: File): List<ImageObjectData>? {
         return when (val result = snapshots.read(imageObjectFile, ImageObjectSnapshot.serializer(), ImageObjectSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.objects
             SnapshotReadResult.Missing -> null
             else -> {
-                Log.w(TAG, "asset scan skipped unreadable image state noteId=$noteId branchId=$branchId result=$result")
+                Log.w(TAG, "asset scan skipped unreadable image state file=$imageObjectFile result=$result")
                 null
             }
         }

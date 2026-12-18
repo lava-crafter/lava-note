@@ -227,6 +227,8 @@ class NoteBranchStore(
             return emptyList()
         }
         branchIds.forEach { branchId ->
+            // A page store's manifest says the branch is one; reading it is left to the branch's own reads.
+            if (fileStore.branchPageManifestFile(noteId, branchId).isFile) return@forEach
             when (val pages = snapshots.read(
                 fileStore.branchPageContentFile(noteId, branchId),
                 PageContentSnapshot.serializer(),

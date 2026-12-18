@@ -5,9 +5,8 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import android.graphics.RectF
-import com.lavacrafter.notes.data.BranchMathEmbedStore
+import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DrawingData
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 import com.lavacrafter.notes.model.PageLayout
@@ -60,19 +59,20 @@ class StalePageIndexPreviewTest {
         }
         val inserted = state.pageAt(0)
         val old = state.pageAt(1)
-        // The single-page save keeps the other pages' legacy math as stored.
+        // The single-page save keeps the other pages' math as stored.
         runBlocking { repository.saveMathWidgets(lab.noteId, lab.branchId, 0, listOf(StorageLab.mathWidget(9_001, "b", inserted, 0))) }
 
-        // What the preview is painted from.
-        val legacyStrokes = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(lab.noteId, lab.branchId).values
-        val legacyMath = resolveMathEmbedWidgets(BranchMathEmbedStore(lab.fileStore, ProtoBuf).readWidgets(lab.noteId, lab.branchId))
-        assertEquals("the legacy stroke keeps the index it was written with", listOf(old to 0), legacyStrokes.map { it.pageId to it.pageIndex })
+        // What the preview is painted from: every page's strokes and math as stored, indexes as written.
+        val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        val manifest = store.readManifest(lab.noteId, lab.branchId)
+        val storedStrokes = manifest.pages.flatMap { store.readPageStrokeData(lab.noteId, lab.branchId, manifest, it.pageId) }
+        val storedMath = resolveMathEmbedWidgets(manifest.pages.flatMap { store.readPageMathWidgets(lab.noteId, lab.branchId, manifest, it.pageId) })
 
-        val drawing = DrawingData().apply { strokes.addAll(legacyStrokes.map { StorageLab.stroke(it.id, it.pageId, it.pageIndex) }) }
+        val drawing = DrawingData().apply { strokes.addAll(storedStrokes.map { StorageLab.stroke(it.id, it.pageId, it.pageIndex) }) }
         val pageRect = RectF(0f, 0f, 1000f, 1000f)
         fun math(pageId: Long, pageIndex: Int) =
             resolveRenderableMathWidgetsForPage(
-                legacyMath, pageId, pageIndex, pageRect,
+                storedMath, pageId, pageIndex, pageRect,
                 PageLayout.build(emptyList(), 1f, 1f, pageGapPx = 0f, minimumPageCount = 0),
             ).map(StorageLab::mathLabel)
 

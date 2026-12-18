@@ -64,15 +64,16 @@ class WriteProbeBaselineTest {
         stats.files.filter { "/pages/$pageId/" in it }.mapTo(sortedSetOf()) { it.substringAfterLast('/') }
 
     @Test
-    fun strokeBatchWritesOnlyItsPageAndThreeFsyncs() {
+    fun strokeBatchWritesOnlyItsPageAndTwoFsyncs() {
         val (lab, repository, state) = noteWithPages(8)
         val op = AddStrokes(3, listOf(777))
         val (_, stats) = lab.recording { runBlocking { op.run(repository, lab, state) } }
         println("BASELINE stroke-batch pages=8: $stats")
         val others = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         assertEquals("a stroke batch must not touch other pages' shards", 0, others)
-        // Legacy log, page log, commit log. Not the manifest, and no pending-sync marker any more.
-        assertEquals(3, stats.fsyncs)
+        // Page log and commit log. Not the manifest, and no legacy log any more.
+        assertEquals(2, stats.fsyncs)
+        assertEquals("no legacy file: ${stats.files}", 0, stats.writesTo { it.endsWith("/operation.bin") || it.endsWith("/snapshot.bin") })
         assertEquals(0, stats.count(StorageWriteKind.SNAPSHOT))
     }
 

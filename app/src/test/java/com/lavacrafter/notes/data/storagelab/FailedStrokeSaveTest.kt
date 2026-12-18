@@ -101,8 +101,8 @@ class FailedStrokeSaveTest {
             if (!failed) break
             failAt++
         }
-        // Before and after each of the legacy log, the page log and the commit log.
-        assertEquals("$events", 6, events.count { it.first == StorageWriteKind.APPEND })
+        // Before and after each of the page log and the commit log.
+        assertEquals("$events", 4, events.count { it.first == StorageWriteKind.APPEND })
     }
 
     @Test

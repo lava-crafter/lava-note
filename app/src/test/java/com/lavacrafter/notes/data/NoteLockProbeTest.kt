@@ -41,7 +41,7 @@ class NoteLockProbeTest {
         repository = NoteContentRepository(context, StrokeManager())
         fileStore = NoteContentFileStore(context)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After

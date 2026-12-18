@@ -43,7 +43,7 @@ class PdfImportServiceTest {
         fileStore = NoteContentFileStore(context, notesRoot)
         pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
         pageStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
-        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After
@@ -171,7 +171,7 @@ class PdfImportServiceTest {
             service.commitLocked(
                 staged, DEFAULT_NOTE_BRANCH_ID, pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID),
                 insertAtPageIndex = 0, sourcePageIndexes = listOf(2, 0),
-            ).result
+            ) { written -> pageStore.writeCanonicalPageContents(noteId, DEFAULT_NOTE_BRANCH_ID, written) }
         }
 
         assertEquals(2, requireNotNull(result).insertedPageCount)
@@ -249,7 +249,7 @@ class PdfImportServiceTest {
                 ): PdfImportResult? = service.stage(noteId, sourceUri)?.use { staged ->
                     service.commitLocked(
                         staged, branchId, pageStore.loadPageContents(noteId, branchId), insertAtPageIndex = null, replacePageId = replacePageId,
-                    ).result
+                    ) { written -> pageStore.writeCanonicalPageContents(noteId, branchId, written) }
                 }
             },
             pageOperations = object : NotePageOperations {
@@ -285,6 +285,7 @@ class PdfImportServiceTest {
             fileStore = fileStore,
             pageMetadataStore = pageMetadataStore,
             branchPageContentStore = pageStore,
+            readPageList = { noteId, branchId -> pageStore.readPageContentsForAssetScan(noteId, branchId) },
             sourceInspector = inspector,
         )
     }

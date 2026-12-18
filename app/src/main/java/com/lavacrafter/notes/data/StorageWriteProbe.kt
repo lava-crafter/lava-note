@@ -89,6 +89,13 @@ internal enum class StorageWriteKind {
      * [StorageWriteEvent.bytes].
      */
     KEEP_PREVIOUS,
+
+    /**
+     * A legacy file renamed into `legacy_retired/` once its branch's page store stands alone
+     * ([NoteContentFileStore.branchLegacyRetiredDir]). [StorageWriteEvent.file] is the new name. Not
+     * counted as a written file: it keeps bytes already on disk.
+     */
+    RETIRE,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */
@@ -98,7 +105,7 @@ internal val StorageWriteKind.isDeletion: Boolean
 /** Kinds that put a file's contents on disk. */
 internal val StorageWriteKind.writesFile: Boolean
     get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC && this != StorageWriteKind.NOTE_DIR_ADOPT &&
-        this != StorageWriteKind.FILE_SYNC && this != StorageWriteKind.KEEP_PREVIOUS
+        this != StorageWriteKind.FILE_SYNC && this != StorageWriteKind.KEEP_PREVIOUS && this != StorageWriteKind.RETIRE
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

@@ -148,7 +148,7 @@ class ContentNamedAssetTest {
     fun aFailedPdfImportKeepsTheAssetAnotherBranchUses() {
         val used = File(lab.noteDir, requireNotNull(importPdf()).sourcePath)
         val other = emptyBranch()
-        assertNull(failingToWrite("page_content.bin") { importPdf(other) })
+        assertNull(failingToWrite("manifest.bin") { importPdf(other) })
         assertArrayEquals(bytes(lab.pdfSource(1)), used.readBytes())
         assertEquals(1, files("pdf").size)
     }
@@ -157,7 +157,7 @@ class ContentNamedAssetTest {
     fun aFailedImageImportKeepsTheAssetAnotherBranchUses() {
         val used = File(lab.noteDir, requireNotNull(importImage()).sourcePath)
         val other = emptyBranch()
-        val failure = runCatching { failingToWrite("image_objects.bin") { importImage(branchId = other) } }.exceptionOrNull()
+        val failure = runCatching { failingToWrite("objects.bin") { importImage(branchId = other) } }.exceptionOrNull()
         assertTrue("$failure", failure is IOException)
         assertArrayEquals(bytes(lab.imageSource()), used.readBytes())
         assertEquals(1, files("images").size)
@@ -165,8 +165,8 @@ class ContentNamedAssetTest {
 
     @Test
     fun aFailedFirstImportLeavesNoAsset() {
-        assertNull(failingToWrite("page_content.bin") { importPdf() })
-        assertTrue(runCatching { failingToWrite("image_objects.bin") { importImage() } }.isFailure)
+        assertNull(failingToWrite("manifest.bin") { importPdf() })
+        assertTrue(runCatching { failingToWrite("objects.bin") { importImage() } }.isFailure)
         assertEquals(emptyList<String>(), files("pdf") + files("images"))
     }
 
@@ -175,7 +175,7 @@ class ContentNamedAssetTest {
     fun aDamagedAssetIsSetAsideAndReplacedEvenWhenTheCommitFails() {
         val used = File(lab.noteDir, requireNotNull(importPdf()).sourcePath).apply { writeText("cut") }
         val other = emptyBranch()
-        assertNull(failingToWrite("page_content.bin") { importPdf(other) })
+        assertNull(failingToWrite("manifest.bin") { importPdf(other) })
         assertArrayEquals(bytes(lab.pdfSource(1)), used.readBytes())
         val entry = File(lab.noteDir, "quarantine").listFiles().orEmpty().single { it.name.endsWith("-asset") }
         assertEquals("cut", File(entry, used.name).readText())

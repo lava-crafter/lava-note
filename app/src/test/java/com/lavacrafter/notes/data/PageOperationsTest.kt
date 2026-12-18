@@ -55,7 +55,7 @@ class PageOperationsTest {
         fileStore = NoteContentFileStore(context)
         pageStore = BranchPageContentStore(context, fileStore, PageMetadataStore(fileStore), ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After
@@ -208,7 +208,9 @@ class PageOperationsTest {
             assertEquals(1, pages.size)
             assertTrue(pages.single().pageId > 0L)
             assertTrue(fileStore.branchesFile(freshNoteId).isFile)
-            assertTrue(fileStore.branchPageContentFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+            // A new note is a page store from the start.
+            assertTrue(fileStore.branchPageManifestFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).isFile)
+            assertFalse(fileStore.branchPageContentFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).exists())
         } finally {
             fileStore.deleteNoteFiles(freshNoteId)
         }
@@ -256,13 +258,17 @@ class PageOperationsTest {
         val third = repository.addStandardPage(noteId).pageContents.last()
         val otherBranch = repository.createEmptyNoteBranch(noteId, "Other")
         val otherPage = repository.loadPageContents(noteId, otherBranch.branchId).single()
-        val legacy = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
-        // Empty input points keep this metadata/routing test independent of the device-only Ink JNI.
-        legacy.writeSnapshot(noteId, branchId, listOf(
-            strokeData(2, first).copy(points = emptyList()),
-            strokeData(100, third).copy(points = emptyList()),
-        ))
-        legacy.writeSnapshot(noteId, otherBranch.branchId, listOf(strokeData(200, otherPage).copy(points = emptyList())))
+        // Written behind the repository's back, so this process's counter has not seen them. Empty
+        // input points keep this metadata/routing test independent of the device-only Ink JNI.
+        val writer = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+        writer.replaceFromLegacy(
+            noteId, branchId, writer.readManifest(noteId, branchId).pages,
+            listOf(strokeData(2, first), strokeData(100, third)).map { it.copy(points = emptyList()) }, emptyList(), emptyList(), 0,
+        )
+        writer.replaceFromLegacy(
+            noteId, otherBranch.branchId, writer.readManifest(noteId, otherBranch.branchId).pages,
+            listOf(strokeData(200, otherPage).copy(points = emptyList())), emptyList(), emptyList(), 0,
+        )
 
         val reopenedManager = StrokeManager()
         val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), reopenedManager)
@@ -316,8 +322,9 @@ class PageOperationsTest {
             repository.saveMathWidgetsForPages(noteId, branchId, setOf(first.pageId), emptyList())
             assertTrue(repository.loadPage(noteId, branchId, 0).mathWidgets.isEmpty())
             assertEquals(listOf(30L), repository.loadPage(noteId, branchId, third.pageIndex).mathWidgets.map { it.id })
-            assertEquals(listOf(30L), BranchMathEmbedStore(fileStore, ProtoBuf)
-                .readWidgets(noteId, branchId).map { it.id })
+            val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+            val manifest = stored.readManifest(noteId, branchId)
+            assertEquals(listOf(30L), manifest.pages.flatMap { stored.readPageMathWidgets(noteId, branchId, manifest, it.pageId) }.map { it.id })
             assertEquals(listOf(40L), repository.loadMathWorkspaceWidgets(
                 noteId, DEFAULT_MATH_WORKSPACE_ID, DEFAULT_MATH_WORKSPACE_PAGE_ID,
             ).map { it.id })
@@ -392,38 +399,6 @@ class PageOperationsTest {
         }
     }
 
-    @Test
-    fun pageStoreCompactionAlsoBoundsLegacyLogAndCanRecoverInterruptedLegacyRewrite() = runBlocking {
-        val branchId = DEFAULT_NOTE_BRANCH_ID
-        val first = repository.loadPageContents(noteId).single()
-        val legacy = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
-        legacy.appendOperations(noteId, branchId, listOf(
-            NoteOperation(OpType.CLEAR),
-            NoteOperation(OpType.ADD, stroke = strokeData(72, first).copy(points = emptyList())),
-        ))
-        repository.loadPage(noteId, branchId, 0) // Migrate to page storage.
-        assertTrue(fileStore.branchOperationFile(noteId, branchId).length() > 0L)
-
-        repository.compact(noteId, branchId, emptyList())
-
-        assertEquals(0L, fileStore.branchOperationFile(noteId, branchId).length())
-        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, branchId).keys.toList())
-        assertEquals(listOf(72), BranchPageStore(fileStore, strokeManager, ProtoBuf)
-            .readPageStrokeData(noteId, branchId, first.pageId).map { it.id })
-
-        // Simulate a crash after a legacy snapshot write but before its log was safely reset.
-        val marker = fileStore.branchLegacyCompactionFile(noteId, branchId)
-        marker.writeText("1")
-        legacy.writeSnapshot(noteId, branchId, emptyList())
-        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
-        val copied = reopened.duplicateNoteBranch(noteId, branchId, "After crash")
-        assertFalse(marker.exists())
-        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, branchId).keys.toList())
-        assertEquals(listOf(72), legacy.readMergedStrokeData(noteId, copied.branchId).keys.toList())
-        assertEquals(listOf(72), BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-            .readPageStrokeData(noteId, branchId, first.pageId).map { it.id })
-    }
-
     private fun strokeData(id: Int, page: PageContentData) = StrokeData(
         id = id,
         points = listOf(PointData(1f, 2f, 1f, 1L), PointData(3f, 4f, 1f, 2L)),
@@ -469,7 +444,7 @@ class PageOperationsTest {
                 ),
             ),
         )
-        pageStore.savePageContents(
+        repository.savePageContents(
             noteId,
             DEFAULT_NOTE_BRANCH_ID,
             listOf(remainingPage.copy(pageIndex = 0)),

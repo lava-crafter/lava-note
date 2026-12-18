@@ -191,7 +191,10 @@ class StorageKnownIssuesTest {
 
     @Test
     fun a1_legacyLogTornTailDoesNotSwallowLaterRecords() {
+        // The legacy log is still read when a branch without a page store is migrated.
         val legacy = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        legacy.writeSnapshot(noteId, branchId, emptyList())
+        lab.fileStore.branchOperationFile(noteId, branchId).writeBytes(ByteArray(0))
         val page = PageContentData(pageId = 1L, pageIndex = 0)
         fun op(id: Int) = NoteOperation(OpType.ADD, stroke = strokeData(id, page))
         (1..3).forEach { legacy.appendOperations(noteId, branchId, listOf(op(it))) }

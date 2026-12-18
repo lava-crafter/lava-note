@@ -155,10 +155,13 @@ internal class NoteFileFreezer(
     private val beforeCapture: (File) -> Unit = {},
 ) {
     enum class Scope {
-        /** Everything, including `quarantine/`: a backup is the only copy left after a restore. */
+        /**
+         * Everything but branches' `legacy_retired/`, including `quarantine/`: a backup is the only
+         * copy left after a restore.
+         */
         BACKUP,
 
-        /** Leaves out `quarantine/`, which belongs to the source note. */
+        /** Leaves out `quarantine/`, which belongs to the source note, and branches' `legacy_retired/`. */
         COPY,
     }
 
@@ -197,6 +200,9 @@ internal class NoteFileFreezer(
         fun capture(file: File, relative: List<String>) {
             val path = relative.joinToString("/")
             if (file.isDirectory) {
+                // A branch's retired legacy files are a fallback on this device only (see
+                // [NoteContentFileStore.branchLegacyRetiredDir]): neither backups nor copies take them.
+                if (relative.size == 3 && relative.first() == "branches" && relative.last() == NoteContentFileStore.LEGACY_RETIRED_DIR) return
                 val children = file.children()
                 if (children.isEmpty()) frozen.add(FrozenNoteFiles.Entry.EmptyDirectory(path))
                 children.forEach { capture(it, relative + it.name) }

@@ -4,10 +4,11 @@
 package com.lavacrafter.notes.data.storagelab
 
 import com.lavacrafter.notes.data.BranchNoteMutation
-import com.lavacrafter.notes.data.ImageBranchStore
+import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.OpType
+import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.nextMathWidgetId
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import kotlinx.serialization.protobuf.ProtoBuf
@@ -349,7 +350,7 @@ internal class SaveMath(private val pageIndex: Int, private val labels: List<Str
 
 /**
  * Saves [pageIndex]'s images as a canvas does after deleting all but the one with the lowest ID.
- * That image is read from the legacy file, which every image write updates.
+ * That image is read from the page store.
  */
 internal class SaveImages(private val pageIndex: Int) : Op {
     override val label get() = "save images p$pageIndex (keep first)"
@@ -360,7 +361,8 @@ internal class SaveImages(private val pageIndex: Int) : Op {
         val page = before.pageAt(pageIndex)
         val keep = before.imagesOn(page).firstOrNull()
         @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-        val kept = ImageBranchStore(lab.fileStore, ProtoBuf).readImageObjects(lab.noteId, lab.branchId).filter { it.id == keep }
+        val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        val kept = store.readPageImages(lab.noteId, lab.branchId, store.readManifest(lab.noteId, lab.branchId), page).filter { it.id == keep }
         repository.saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(page), kept)
         return OpResult()
     }

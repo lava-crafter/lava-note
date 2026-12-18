@@ -18,16 +18,18 @@ import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageStoreManifestSnapshot
-import com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore
 import com.lavacrafter.notes.data.PdfSourceInspector
 import com.lavacrafter.notes.data.PdfSourcePageSize
+import com.lavacrafter.notes.data.RecoverableCompressedSnapshotStore
 import com.lavacrafter.notes.data.StorageWriteEvent
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.data.StrokeBranchStore
+import com.lavacrafter.notes.data.initializeLegacyNote
 import com.lavacrafter.notes.data.isDeletion
+import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.data.writesFile
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
@@ -35,7 +37,6 @@ import com.lavacrafter.notes.manager.StrokePoint
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
-import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.model.Brush
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.model.ToolType
@@ -351,7 +352,16 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     val noteDir: File get() = fileStore.noteDir(noteId)
     private val scratch: File = Files.createTempDirectory("storage-lab").toFile()
 
+    /**
+     * The note as versions before the page store left a new one: legacy files only. The first open
+     * ([activatePageStore]) migrates it and retires them, which every lab test thus starts with.
+     */
     fun initializeNote() {
+        initializeLegacyNote(fileStore, noteId)
+    }
+
+    /** The note as the app creates one now: its page store only. */
+    fun initializeNewNote() {
         PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
     }
 
@@ -487,16 +497,18 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
      * content from the shards) and compares the two item by item: page list with metadata, stroke
      * index, and each page's strokes, images and math as the read paths return them. A repair that
      * reports losses is a difference too. Empty when the manifest and the shards agree and nothing is
-     * damaged, so that the next crash recovery would not change what the user sees.
+     * damaged, so that the next crash recovery would not change what the user sees. [onlyBranches]:
+     * those branches only (all when empty).
      */
-    fun pageStoreDifferencesFromRepair(): List<String> {
+    fun pageStoreDifferencesFromRepair(vararg onlyBranches: String): List<String> {
         val differences = mutableListOf<String>()
         val copyId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         val copyDir = fileStore.noteDir(copyId)
         try {
             noteDir.copyRecursively(copyDir, overwrite = true)
             val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-            fileStore.existingBranchIds(noteId).filter { store.isActive(noteId, it) }.forEach { branch ->
+            fileStore.existingBranchIds(noteId)
+                .filter { store.isActive(noteId, it) && (onlyBranches.isEmpty() || it in onlyBranches) }.forEach { branch ->
                 if (fileStore.branchPageLegacySyncFile(noteId, branch).exists()) {
                     differences += "branch=$branch: pending-sync marker left behind"
                 }

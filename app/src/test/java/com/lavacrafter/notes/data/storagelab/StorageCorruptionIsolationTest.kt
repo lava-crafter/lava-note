@@ -16,13 +16,14 @@ import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.OperationLog
-import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.StorageCorruptionException
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
+import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
 import java.io.FileOutputStream
@@ -327,16 +328,13 @@ class StorageCorruptionIsolationTest {
         marker.parentFile!!.mkdirs()
         marker.writeBytes(byteArrayOf(1))
         shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
-        val legacySnapshot = lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()
 
         val states = demand(first.pageId, second.pageId)
 
         assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
         assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
-        // The legacy strokes may repeat a folded log: they are not overwritten from a page store that
-        // could not be read in full, and a reader does not retry that.
-        assertTrue(marker.exists())
-        assertTrue(legacySnapshot.contentEquals(lab.fileStore.branchSnapshotFile(noteId, branchId).readBytes()))
+        // An older version's marker: the legacy strokes it covers are retired, never restored.
+        assertFalse(marker.exists())
         assertEquals(1, quarantineEntries("page-store-repair").size)
     }
 
@@ -386,25 +384,6 @@ class StorageCorruptionIsolationTest {
 
         val observation = lab.observe()
         assertEquals(mapOf(1 to second.pageId, 2 to second.pageId), observation.strokes)
-        assertEquals(observation.strokes, observation.legacyStrokes)
-        assertFalse(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
-    }
-
-    @Test
-    fun appendToACorruptLegacyLogRepairsItFromThePageStore() {
-        val (first, _) = twoPages()
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        val legacyLog = lab.fileStore.branchOperationFile(noteId, branchId)
-        appendUndecodableRecord(legacyLog)
-        val damaged = legacyLog.readBytes()
-
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
-
-        val observation = lab.observe()
-        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), observation.strokes)
-        assertEquals(observation.strokes, observation.legacyStrokes)
-        val entry = quarantineEntries("legacy-strokes").single()
-        assertTrue(damaged.contentEquals(File(entry, "operation.bin").readBytes()))
         assertFalse(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
     }
 
@@ -438,20 +417,19 @@ class StorageCorruptionIsolationTest {
         assertEquals(1, quarantineEntries("dropped-tail").size)
     }
 
-    /** The page store has every acknowledged stroke. */
+    /** An older version's legacy compaction marker: nothing is restored from it, it just goes. */
     @Test
-    fun restoringTheLegacyStrokesDoesNotNeedTheDroppedTailOfTheirLog() {
+    fun aLeftoverLegacyCompactionMarkerIsCleared() {
         val (first, _) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        tear(lab.fileStore.branchOperationFile(noteId, branchId))
-        mark(lab.fileStore.branchLegacyCompactionFile(noteId, branchId))
+        val marker = lab.fileStore.branchLegacyCompactionFile(noteId, branchId)
+        mark(marker)
         blockQuarantine()
 
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
 
-        val observation = lab.observe()
-        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), observation.strokes)
-        assertEquals(observation.strokes, observation.legacyStrokes)
+        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
+        assertFalse(marker.exists())
     }
 
     /** Nothing after the committed end of a page log was ever acknowledged. */
@@ -469,7 +447,7 @@ class StorageCorruptionIsolationTest {
 
     @Test
     fun droppedTailsOfTheOtherLogsGoToQuarantine() {
-        val logs = listOf(lab.fileStore.branchOperationFile(noteId, branchId), lab.fileStore.branchPageCommitLogFile(noteId, branchId))
+        val logs = listOf(lab.fileStore.branchPageCommitLogFile(noteId, branchId))
         val (first, _) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
         val writes = listOf<suspend (NoteContentRepository) -> Unit>(
@@ -570,13 +548,19 @@ class StorageCorruptionIsolationTest {
     @Test
     fun a5_reconciliationKeepsContentWhosePageLeftTheListInQuarantine() {
         val (first, second) = twoPages()
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first), add(2, second))) }
 
-        // A legacy page list that lost a page, e.g. cut short by damage or a bad merge, and a
-        // migration from it: the branch has no page store (as one an older version never opened).
+        // A branch an older version never opened, so it has no page store, whose legacy page list
+        // lost a page (cut short by damage or a bad merge), and a migration from it.
+        pageStore().delete(noteId, branchId)
+        lab.fileStore.branchLegacyRetiredDir(noteId, branchId).listFiles()!!.forEach { retired ->
+            assertTrue(retired.renameTo(File(lab.fileStore.branchDir(noteId, branchId), retired.name)))
+        }
+        StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).writeSnapshot(
+            noteId, branchId,
+            listOf(add(1, first), add(2, second)).map { StrokeManager().toStrokeData(requireNotNull(it.stroke)) },
+        )
         BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
             .savePageContents(noteId, branchId, listOf(first))
-        pageStore().delete(noteId, branchId)
 
         assertEquals(mapOf(1 to first.pageId), lab.observe().strokes)
         val entry = quarantineEntries("orphans").single()

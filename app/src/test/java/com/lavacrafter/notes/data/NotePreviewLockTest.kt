@@ -71,7 +71,7 @@ class NotePreviewLockTest {
             NotePreviewGenerator(context, store, painter, preparer::prepare) { MathRenderConfig.Default }
         }
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
         firstPage = repository.loadPageContents(noteId, branch).single()
         repository.loadPage(noteId, branch, 0) // Migrate to page storage.
         assertTrue(repository.saveMathWidgets(noteId, branch, 0, listOf(widget(1L))) is NotePreviewGenerationResult.Generated)

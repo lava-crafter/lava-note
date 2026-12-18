@@ -52,8 +52,8 @@ class LibraryPdfImportTest {
         previewOperations = repository,
     )
 
-    private fun pageContentWrites(stats: WriteStats) =
-        stats.events.count { it.kind == StorageWriteKind.SNAPSHOT && it.phase.name == "AFTER" && it.file.name.startsWith("page_content") }
+    private fun manifestWrites(stats: WriteStats) =
+        stats.events.count { it.kind == StorageWriteKind.SNAPSHOT && it.phase.name == "AFTER" && it.file.name == "manifest.bin" }
 
     private fun assertReplacedInOneCommit(activated: Boolean) {
         if (activated) lab.activatePageStore()
@@ -63,9 +63,10 @@ class LibraryPdfImportTest {
             runBlocking { gateway(repository).importPdf(lab.noteId, lab.branchId, lab.pdfSource(3)) }
         }
         assertNotNull(result)
-        assertEquals("one page-list write: $stats", 1, pageContentWrites(stats))
-        assertEquals("only the page list and allocator change in the legacy files: ${stats.files}", 0,
-            stats.writesTo { it.endsWith("snapshot.bin") || it.endsWith("image_objects.bin") || it.contains("math") })
+        // Without a page store the import migrates first, which publishes a manifest of its own.
+        if (activated) assertEquals("one page-list write: $stats", 1, manifestWrites(stats))
+        assertEquals("no legacy file is written: ${stats.files}", 0,
+            stats.writesTo { name -> listOf("/snapshot.bin", "/operation.bin", "/page_content.bin", "/image_objects.bin", "/note_math_embeds.bin").any(name::endsWith) })
         assertFalse("no GC mark", lab.fileStore.assetGcPendingFile(lab.noteId).exists())
         val pages = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }
         assertEquals(List(3) { NotePageKind.PDF }, pages.map { it.pageKind })

@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.data
 
+import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -31,11 +32,8 @@ class PageMetadataStore(
             createdAt = now,
             updatedAt = now,
         )
-        writeCompressedAtomically(
-            target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID),
-            serializer = PageContentSnapshot.serializer(),
-            value = PageContentSnapshot(entries = listOf(page)),
-        )
+        // The branch first: a note whose registry is missing is rebuilt from its branch directories.
+        BranchPageStore(fileStore, StrokeManager(), proto).initializeEmpty(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(page))
         writeCompressedAtomically(
             target = fileStore.branchesFile(noteId),
             serializer = NoteBranchSnapshot.serializer(),
@@ -43,25 +41,6 @@ class PageMetadataStore(
                 activeBranchId = DEFAULT_NOTE_BRANCH_ID,
                 branches = listOf(defaultNoteBranch(now)),
             ),
-        )
-        writeCompressedAtomically(
-            target = fileStore.branchSnapshotFile(noteId, DEFAULT_NOTE_BRANCH_ID),
-            serializer = NoteSnapshot.serializer(),
-            value = NoteSnapshot(strokes = emptyList()),
-        )
-        val operationFile = fileStore.branchOperationFile(noteId, DEFAULT_NOTE_BRANCH_ID)
-        StorageWriteProbe.bracket(StorageWriteKind.TRUNCATE, operationFile) {
-            FileOutputStream(operationFile, false).use { }
-        }
-        writeCompressedAtomically(
-            target = fileStore.branchImageObjectFile(noteId, DEFAULT_NOTE_BRANCH_ID),
-            serializer = ImageObjectSnapshot.serializer(),
-            value = ImageObjectSnapshot(),
-        )
-        writeCompressedAtomically(
-            target = fileStore.branchMathEmbedFile(noteId, DEFAULT_NOTE_BRANCH_ID),
-            serializer = MathSnapshot.serializer(),
-            value = MathSnapshot(),
         )
         return page
     }
@@ -218,15 +197,31 @@ class PageMetadataStore(
             is SnapshotReadResult.Present -> return value
             SnapshotReadResult.Missing, is SnapshotReadResult.Unreadable, is SnapshotReadResult.UnsupportedVersion -> Unit
         }
-        val pages = fileStore.branchesDir(noteId).listFiles().orEmpty()
+        val pageIds = fileStore.branchesDir(noteId).listFiles().orEmpty()
             .filter { it.isDirectory }
-            .flatMap { directory ->
-                when (val result = snapshots.read(File(directory, "page_content.bin"), PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))) {
-                    is SnapshotReadResult.Present -> result.value.entries
-                    SnapshotReadResult.Missing -> throw IOException("Cannot recover page ID allocator: missing page snapshot in ${directory.name}")
-                    else -> throw IOException("Cannot recover page ID allocator: unreadable page snapshot in ${directory.name}")
-                }
-            }
-        return PageIdAllocatorState((pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+            .flatMap { directory -> recoverablePageIds(noteId, directory) }
+        return PageIdAllocatorState((pageIds.maxOrNull() ?: 0L) + 1L)
+    }
+
+    /**
+     * Every page ID a branch directory shows: its page store's list and page directories, and the
+     * legacy page list, retired or not. Throws when none of them can be read.
+     */
+    private fun recoverablePageIds(noteId: Long, directory: File): List<Long> {
+        val branchId = directory.name
+        val listed = if (!fileStore.branchPageManifestFile(noteId, branchId).isFile) null else try {
+            BranchPageStore(fileStore, StrokeManager(), proto).readManifest(noteId, branchId).pages.map(PageContentData::pageId)
+        } catch (failure: IOException) {
+            null
+        }
+        val shardIds = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().mapNotNull { it.name.toLongOrNull() }
+        val legacy = listOf(directory, File(directory, NoteContentFileStore.LEGACY_RETIRED_DIR)).mapNotNull { dir ->
+            (snapshots.read(File(dir, "page_content.bin"), PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))
+                as? SnapshotReadResult.Present)?.value?.entries?.map(PageContentData::pageId)
+        }
+        if (listed == null && shardIds.isEmpty() && legacy.isEmpty()) {
+            throw IOException("Cannot recover page ID allocator: no readable page list in ${directory.name}")
+        }
+        return listed.orEmpty() + shardIds + legacy.flatten()
     }
 }

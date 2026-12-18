@@ -78,10 +78,11 @@ internal class ImageImportService(
     /**
      * Publishes [staged] as `images/<sha256>.<extension>`, or reuses that file when the note already
      * has it, and places it on [page] with [imageId]. [writePageImages] writes the page's images,
-     * [pageImages] plus the new one, to [branchId]'s legacy files. The caller holds the note lock,
-     * has ensured the branch registry, and has allocated [imageId] above every image ID of the branch. Nothing
-     * here suspends: a cancellation between the legacy write and the caller's page-store write would
-     * leave the legacy files one change ahead. Returns the page's images after the import with the result.
+     * [pageImages] plus the new one; the caller passes the page store's write. If it fails,
+     * [isAssetReferenced] tells whether the write landed anyway, so that a file it created and nothing
+     * names goes. The caller holds the note lock, has ensured the branch registry, and has allocated
+     * [imageId] above every image ID of the page. Nothing here suspends. Returns the page's images
+     * after the import with the result.
      */
     fun commitLocked(
         staged: StagedImage,
@@ -94,6 +95,7 @@ internal class ImageImportService(
         centerXOnPage: Float? = null,
         centerYOnPage: Float? = null,
         placement: ImageObjectData? = null,
+        isAssetReferenced: (sourcePath: String) -> Boolean,
         writePageImages: (List<ImageObjectData>) -> Unit,
     ): Pair<ImageImportResult, List<ImageObjectData>> {
         val noteId = staged.noteId
@@ -140,11 +142,8 @@ internal class ImageImportService(
         } catch (error: Throwable) {
             // A file that was there before stays: other placements use it.
             staged.asset.created?.let { created ->
-                // The snapshot write can fail after its own rename; only then is the asset referenced.
-                // The page store is written after this, so the legacy file is the only place that can name it.
-                val referenced = runCatching {
-                    imageBranchStore.readImageObjectsForAssetScan(noteId, branchId).orEmpty().any { it.sourcePath == centeredImageObject.sourcePath }
-                }.getOrDefault(true)
+                // The write can fail after its own rename; only then is the asset referenced.
+                val referenced = runCatching { isAssetReferenced(centeredImageObject.sourcePath) }.getOrDefault(true)
                 if (!referenced) created.delete()
             }
             throw error
@@ -157,8 +156,10 @@ internal class ImageImportService(
     }
 
     /**
-     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check, the page
-     * store or the image ID counter (the ID is the branch's largest plus one). Tests only; production imports go through [NoteContentRepository.importImage].
+     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
+     * image ID counter (the ID is the branch's largest plus one), on the legacy files, which stand in
+     * for the page store. Tests of this service only; production imports go through
+     * [NoteContentRepository.importImage].
      */
     @VisibleForTesting
     suspend fun import(
@@ -187,6 +188,9 @@ internal class ImageImportService(
                 imageId = (existing.maxOfOrNull { it.id } ?: 0L) + 1L,
                 pageWidthPx = pageWidthPx, pageHeightPx = pageHeightPx,
                 centerXOnPage = centerXOnPage, centerYOnPage = centerYOnPage, placement = placement,
+                isAssetReferenced = { path ->
+                    imageBranchStore.readImageObjectsForAssetScan(noteId, branchId)?.any { it.sourcePath == path } ?: true
+                },
             ) { after -> imageBranchStore.writeImageObjects(noteId, branchId, others + after) }.first
         }
     }

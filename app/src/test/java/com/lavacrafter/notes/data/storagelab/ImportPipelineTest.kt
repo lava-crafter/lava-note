@@ -378,7 +378,8 @@ class ImportPipelineTest {
         val done = stats.events.filter { it.phase == StorageWritePhase.AFTER }
         val stage = done.indexOfFirst { it.kind == StorageWriteKind.ASSET_STAGE }
         val publish = done.indexOfFirst { it.kind == StorageWriteKind.ASSET_PUBLISH }
-        val pageList = done.indexOfFirst { it.kind == StorageWriteKind.SNAPSHOT && it.file.name.startsWith("page_content") }
+        // The last manifest write is the page list's; an earlier one is the migration's.
+        val pageList = done.indexOfLast { it.kind == StorageWriteKind.SNAPSHOT && it.file.name == "manifest.bin" }
         assertTrue("events: ${done.map { "${it.kind} ${it.file.name}" }}", stage in 0 until publish && publish < pageList)
         assertEquals(1, done[stage].fsyncs)
         assertEquals(1, done[publish].fsyncs)
