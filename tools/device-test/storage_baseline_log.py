@@ -23,9 +23,15 @@ def extract(logcat: str) -> list[str]:
     """Return the measurements in `logcat -v threadtime` text in the order they were completed.
 
     A line with a lost piece is reported as a `truncated-line` object instead of being joined wrongly.
+    Ids restart in every test method, so a first piece, a different piece count or a repeated piece
+    starts a new line under the same id and reports the unfinished one.
     """
     lines: list[str] = []
-    pieces: dict[str, dict[int, str]] = {}
+    pieces: dict[str, tuple[int, dict[int, str]]] = {}
+
+    def truncated(line_id: str) -> str:
+        return json.dumps({"kind": "truncated-line", "id": int(line_id)})
+
     for raw in logcat.splitlines():
         tagged = TAG_LINE.match(raw)
         if not tagged:
@@ -35,12 +41,18 @@ def extract(logcat: str) -> list[str]:
             lines.append(tagged[1])
             continue
         line_id, index, count, text = piece[1], int(piece[2]), int(piece[3]), piece[4]
-        parts = pieces.setdefault(line_id, {})
+        pending = pieces.get(line_id)
+        if pending is not None and (index == 0 or pending[0] != count or index in pending[1]):
+            lines.append(truncated(line_id))
+            pending = None
+        if pending is None:
+            pending = pieces[line_id] = (count, {})
+        parts = pending[1]
         parts[index] = text
         if len(parts) == count:
             lines.append("".join(parts[i] for i in range(count)))
             del pieces[line_id]
-    lines += [json.dumps({"kind": "truncated-line", "id": int(line_id)}) for line_id in pieces]
+    lines += [truncated(line_id) for line_id in pieces]
     return lines
 
 

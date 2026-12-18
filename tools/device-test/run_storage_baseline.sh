@@ -9,7 +9,7 @@
 #   TestMethod: measureBaseline | measureStrokeBatches | measureCompaction | measurePreviewContention |
 #     measureRestore | reproduceIssue129 | reproduceIssue129Variants (default: all)
 #   Gradle options are those of deviceAcceptance: -Pserial=<serial> -PnoDeviceSettings=true
-#     -PtimeoutMinutes=<n>
+#     -PtimeoutMinutes=<n>. They may also come first, which keeps the default method and output.
 #
 # PROJECT_DIR=<checkout> measures another checkout of this repository, for example the version to
 # compare with, using the tools of this one. A relative output path is taken from the current directory.
@@ -19,9 +19,12 @@
 set -euo pipefail
 tools="$(cd "$(dirname "$0")" && pwd)"
 project="$(cd "${PROJECT_DIR:-$tools/../..}" && pwd)"
-method="${1:-}"
-out="$(realpath -m "${2:-$project/build/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}")"
-shift $(( $# < 2 ? $# : 2 ))
+# The positional arguments end at the first option, so Gradle options alone keep both defaults.
+method=""
+out=""
+if [[ $# -gt 0 && "$1" != -* ]]; then method="$1"; shift; fi
+if [[ $# -gt 0 && "$1" != -* ]]; then out="$1"; shift; fi
+out="$(realpath -m "${out:-$project/build/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}")"
 class="com.lavacrafter.notes.data.StorageBaselineDeviceTest"
 [[ -n "$method" ]] && class="$class#$method"
 console="$(mktemp)"

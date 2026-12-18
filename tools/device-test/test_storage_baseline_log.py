@@ -36,6 +36,20 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual([{"kind": "truncated-line", "id": 3}],
                          [json.loads(x) for x in storage_baseline_log.extract(logcat)])
 
+    def test_a_lost_piece_is_not_joined_with_the_next_method_s_line_of_the_same_id(self):
+        # Ids restart in every test method: line ~0 of the first method lost its middle piece.
+        logcat = "\n".join((
+            line('~0:0/3:{"a":'), line('~0:2/3:"A"}'),
+            line('~0:0/3:{"b":'), line('~0:1/3:"B'), line('~0:2/3:"}')))
+        self.assertEqual([{"kind": "truncated-line", "id": 0}, {"b": "B"}],
+                         [json.loads(x) for x in storage_baseline_log.extract(logcat)])
+
+    def test_a_line_of_another_piece_count_is_not_joined_with_the_last_one(self):
+        # A two-piece line lost its end, the next three-piece line of the same id lost its start.
+        logcat = "\n".join((line('~0:0/2:{"a":'), line('~0:1/3:"B'), line('~0:2/3:"}')))
+        self.assertEqual([{"kind": "truncated-line", "id": 0}] * 2,
+                         [json.loads(x) for x in storage_baseline_log.extract(logcat)])
+
 
 class ScriptTest(unittest.TestCase):
     """Runs the script against a project whose gradlew records its arguments and leaves a logcat.txt."""
@@ -54,6 +68,9 @@ class ScriptTest(unittest.TestCase):
                 [str(TOOLS / "run_storage_baseline.sh"), *args], cwd=project, text=True, capture_output=True,
                 env={**os.environ, "PROJECT_DIR": str(project)}, check=False)
             output = project / "out.jsonl"
+            if not output.is_file():
+                defaults = sorted((project / "build/storage-baseline").glob("run-*.jsonl"))
+                output = defaults[0] if defaults else output
             return result, (project / "args.txt").read_text(encoding="utf-8").split(), output.read_text() if output.is_file() else None
 
     def test_runs_the_method_through_device_acceptance_with_the_options(self):
@@ -61,6 +78,20 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest#measureBaseline",
                           "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
+        self.assertEqual('{"kind":"a"}\n', output)
+
+    def test_options_alone_keep_the_default_method_and_output(self):
+        result, gradle, output = self.run_script("-Pserial=s", "-PnoDeviceSettings=true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest",
+                          "-Pserial=s", "-PnoDeviceSettings=true"], gradle)
+        self.assertEqual('{"kind":"a"}\n', output)
+
+    def test_a_method_followed_by_options_keeps_the_default_output(self):
+        result, gradle, output = self.run_script("measureBaseline", "-PnoDeviceSettings=true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["deviceAcceptance", "-Psuite=com.lavacrafter.notes.data.StorageBaselineDeviceTest#measureBaseline",
+                          "-PnoDeviceSettings=true"], gradle)
         self.assertEqual('{"kind":"a"}\n', output)
 
     def test_a_failed_run_keeps_its_lines_and_its_status(self):
