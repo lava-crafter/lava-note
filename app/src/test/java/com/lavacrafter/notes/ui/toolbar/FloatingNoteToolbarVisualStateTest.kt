@@ -28,4 +28,13 @@ class FloatingNoteToolbarVisualStateTest {
         assertEquals(0f, idle.tonalElevationDp)
         assertEquals(1f, idle.shadowElevationDp)
     }
+
+    @Test
+    fun dockedAtRestTheToolbarHasNoShadowBecauseItIsPartOfTheBand() {
+        val docked = resolveToolbarDragVisualState(isDragging = false, isDocked = true)
+
+        assertEquals(0f, docked.haloAlpha)
+        assertEquals(0f, docked.shadowElevationDp)
+        assertTrue(resolveToolbarDragVisualState(isDragging = true, isDocked = true).haloAlpha > 0f)
+    }
 }

@@ -784,10 +784,11 @@ internal fun BoxScope.CanvasSidebarToggle(
                     if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
                 },
                 contentDescription = description,
-                containerColor = ToolbarColors.container,
+                containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
                 minimumSize = buttonSize,
                 modifier = Modifier
-                    .border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small)
+                    // Docked, the button sits on the band, without a background or an edge of its own.
+                    .then(if (embedded) Modifier else Modifier.border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small))
                     .gateCanvasFingerInteraction(activeStylusStroke)
                     .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) }
                     .automationTag(AutomationTags.canvasActionToggleSidebar),

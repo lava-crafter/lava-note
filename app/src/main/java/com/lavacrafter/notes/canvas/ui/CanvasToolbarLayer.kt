@@ -720,11 +720,12 @@ internal fun BoxScope.CanvasMoreMenuLayer(
             LavaIconButton(
                 onClick = { if (!activeStylusStroke) showMoreMenu = true },
                 contentDescription = moreDescription,
-                containerColor = ToolbarColors.container,
+                containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
                 minimumSize = buttonSize,
                 modifier = Modifier
                     .size(buttonSize)
-                    .border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small)
+                    // Docked, the button sits on the band, without a background or an edge of its own.
+                    .then(if (embedded) Modifier else Modifier.border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small))
                     .automationTag(AutomationTags.canvasActionMore)
                     .gateCanvasFingerInteraction(activeStylusStroke)
                     .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },

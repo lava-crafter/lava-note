@@ -67,10 +67,11 @@ internal data class ToolbarDragVisualState(
 )
 
 /**
- * The toolbar looks the same floating and docked. At rest it keeps a minimal shadow and relies on
- * a thin outline ([ToolbarColors.outline]); while it is being moved it lifts and shows a halo.
+ * Floating at rest, the toolbar keeps a minimal shadow and relies on a thin outline
+ * ([ToolbarColors.outline]). Docked at rest it has neither: it is part of the docked band, which is
+ * painted in the toolbar's color. While it is being moved it lifts and shows a halo.
  */
-internal fun resolveToolbarDragVisualState(isDragging: Boolean): ToolbarDragVisualState =
+internal fun resolveToolbarDragVisualState(isDragging: Boolean, isDocked: Boolean = false): ToolbarDragVisualState =
     if (isDragging) {
         ToolbarDragVisualState(
             haloAlpha = 0.32f,
@@ -83,7 +84,7 @@ internal fun resolveToolbarDragVisualState(isDragging: Boolean): ToolbarDragVisu
             haloAlpha = 0f,
             haloElevationDp = 0f,
             tonalElevationDp = 0f,
-            shadowElevationDp = 1f,
+            shadowElevationDp = if (isDocked) 0f else 1f,
         )
     }
 
@@ -223,7 +224,7 @@ fun FloatingNoteToolbar(
         }
         val offsetX = toolbarPosition.x.roundToInt()
         val offsetY = toolbarPosition.y.roundToInt()
-        val dragVisualState = resolveToolbarDragVisualState(isDragging)
+        val dragVisualState = resolveToolbarDragVisualState(isDragging, isDocked)
         val toolbarShape = MaterialTheme.shapes.medium
         val animatedHaloAlpha by animateFloatAsState(
             targetValue = dragVisualState.haloAlpha,
@@ -305,6 +306,8 @@ fun FloatingNoteToolbar(
                     .then(
                         if (isDragging || animatedHaloAlpha > 0f) {
                             Modifier.border(2.dp, primaryHalo, toolbarShape)
+                        } else if (isDocked) {
+                            Modifier
                         } else {
                             Modifier.border(1.dp, toolbarOutline, toolbarShape)
                         }

@@ -32,20 +32,28 @@ internal object ToolbarColors {
         @Composable @ReadOnlyComposable
         get() = toolbarContainerColor(MaterialTheme.colorScheme)
 
-    /** The thin outline that replaces most of the shadow at rest. */
+    /** The docked band, the toolbar's whole edge of the window. */
+    val band: Color
+        @Composable @ReadOnlyComposable
+        get() = toolbarBandColor(MaterialTheme.colorScheme)
+
+    /** The thin outline of a floating toolbar, and the line between the docked band and the page. */
     val outline: Color
         @Composable @ReadOnlyComposable
         get() = MaterialTheme.colorScheme.outlineVariant
 }
 
 /**
- * In the light theme the toolbar is white: the desk around the page and the docked region
- * ([com.lavacrafter.notes.canvas.ui.CANVAS_DESK_COLOR]) are the same light grey as
- * `surfaceContainerHigh`, so a toolbar in that grey had no visible edge there. In the dark theme
+ * The toolbar's own color, opaque: the whole docked band is painted in it, so a docked toolbar is
+ * one strip with the band, like a system bar. White in the light theme, because the desk around
+ * the page ([com.lavacrafter.notes.canvas.ui.CANVAS_DESK_COLOR]) is the same light grey as
+ * `surfaceContainerHigh`, and a toolbar in that grey had no visible edge there. In the dark theme
  * the dark container already stands out from the light desk.
  */
-internal fun toolbarContainerColor(scheme: ColorScheme): Color {
+internal fun toolbarBandColor(scheme: ColorScheme): Color {
     val isLight = scheme.surface.luminance() > 0.5f
-    val base = if (isLight) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh
-    return base.copy(alpha = 0.94f)
+    return if (isLight) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh
 }
+
+/** The floating toolbar's background: the band color, slightly see-through. */
+internal fun toolbarContainerColor(scheme: ColorScheme): Color = toolbarBandColor(scheme).copy(alpha = 0.94f)
