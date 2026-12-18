@@ -90,6 +90,9 @@ them. Build the older version's debug APKs first (for example in a separate
 `-PupgradeFromAppApk=<app-debug.apk> -PupgradeFromTestApk=<app-debug-androidTest.apk>`,
 either absolute or relative to the directory you run Gradle from.
 
+For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
+database to the current schema and checks it again in a new process.
+
 For changes to stylus input, prediction or stroke hand-off, also run the
 guided stylus check. It opens a test note and asks you to write and report
 what you saw:

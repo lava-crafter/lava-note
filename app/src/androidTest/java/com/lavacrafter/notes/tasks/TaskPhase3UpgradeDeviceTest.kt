@@ -58,15 +58,10 @@ class TaskPhase3UpgradeDeviceTest {
         assertTrue(context.getDatabasePath(NAME).isFile)
     }
 
-    companion object {
-        const val NAME = "ui-phase3-version9-upgrade.db"
-        const val RAW = "# Original plain text\n**Keep bytes** 📝  \n"
-        const val BODY = "# Materials\n[Guide](https://example.com)\n"
-    }
-
-    @Test fun upgradeVersion9AndPreserveHiddenMaterialsOnReopen() = runBlocking {
-        context.deleteDatabase(NAME)
-        val file = context.getDatabasePath(NAME)
+    /** Copies the version 9 fixture to [name], replacing any database there. */
+    private fun copyVersion9Fixture(name: String) {
+        context.deleteDatabase(name)
+        val file = context.getDatabasePath(name)
         file.parentFile?.mkdirs()
         InstrumentationRegistry.getInstrumentation().context.assets.open("databases/ui-phase3-version9.db").use { input ->
             file.outputStream().use { output -> input.copyTo(output) }
@@ -74,9 +69,29 @@ class TaskPhase3UpgradeDeviceTest {
         android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use {
             assertEquals("Fixture must have been created by version 9", 9, it.version)
         }
-        fun open() = Room.databaseBuilder(context, AppDatabase::class.java, NAME)
-            .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
-        val db = open()
+    }
+
+    private fun openUpgraded(name: String) = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
+
+    /** Turns materials off through the editor, as a user would. */
+    private suspend fun hideMaterials(repository: TaskRepository, id: String) {
+        val base = com.lavacrafter.notes.tasks.editor.TaskEditValues.from(repository.snapshot(), id)
+        val result = repository.saveEditor(com.lavacrafter.notes.tasks.editor.TaskEditorSession("hide-$id", id, "unused", baseline = base,
+            value = base.copy(materialsEnabled = false)))
+        assertTrue(result is com.lavacrafter.notes.tasks.editor.EditorCommit.Saved)
+    }
+
+    companion object {
+        const val NAME = "ui-phase3-version9-upgrade.db"
+        const val BACKUP_SOURCE_NAME = "ui-phase3-version9-backup-source.db"
+        const val RAW = "# Original plain text\n**Keep bytes** 📝  \n"
+        const val BODY = "# Materials\n[Guide](https://example.com)\n"
+    }
+
+    @Test fun upgradeVersion9AndPreserveHiddenMaterialsOnReopen() = runBlocking {
+        copyVersion9Fixture(NAME)
+        val db = openUpgraded(NAME)
         try {
             val store = RoomTaskStore(db)
             val before = store.snapshot()
@@ -88,12 +103,7 @@ class TaskPhase3UpgradeDeviceTest {
             assertEquals("Retained note", db.noteDao().getNoteById(1)?.title)
             assertEquals("User board", before.boards.getValue(before.roles.globalBoardId).name)
             val repository = TaskRepository(store, targets = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(db.noteDao()))
-            for (id in listOf("body", "link")) {
-                val base = com.lavacrafter.notes.tasks.editor.TaskEditValues.from(repository.snapshot(), id)
-                val result = repository.saveEditor(com.lavacrafter.notes.tasks.editor.TaskEditorSession("hide-$id", id, "unused", baseline = base,
-                    value = base.copy(materialsEnabled = false)))
-                assertTrue(result is com.lavacrafter.notes.tasks.editor.EditorCommit.Saved)
-            }
+            for (id in listOf("body", "link")) hideMaterials(repository, id)
             val copied = repository.copy("body", before.roles.globalBoardId)
             val copy = repository.snapshot().tasks.getValue(copied)
             assertFalse(copy.materialsEnabled)
@@ -104,7 +114,7 @@ class TaskPhase3UpgradeDeviceTest {
             assertEquals(TextFormat.MARKDOWN, task.descriptionFormat)
             assertEquals(RAW, task.description)
         } finally { db.close() }
-        val reopened = open()
+        val reopened = openUpgraded(NAME)
         try { assertHiddenDataSurvives(RoomTaskStore(reopened).snapshot()) }
         finally { reopened.close() }
         val drafts = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(java.io.File(context.noBackupFilesDir, "ui-phase3-drafts"))
@@ -113,8 +123,13 @@ class TaskPhase3UpgradeDeviceTest {
                 materials = BODY, materialsEnabled = false), revision = 1))
     }
 
+    /**
+     * The second half of the task-phase3-upgrade suite: reads what [upgradeVersion9AndPreserveHiddenMaterialsOnReopen]
+     * left behind, in a new process. Skipped unless the suite passes phase3UpgradeVerify=true.
+     */
     @Test fun verifyUpgradedDatabaseInNewProcess() = runBlocking {
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
+        assumeTrue(InstrumentationRegistry.getArguments().getString("phase3UpgradeVerify") == "true")
+        val db = openUpgraded(NAME)
         try {
             assertEquals(12, db.openHelper.readableDatabase.version)
             assertHiddenDataSurvives(RoomTaskStore(db).snapshot())
@@ -125,8 +140,11 @@ class TaskPhase3UpgradeDeviceTest {
         assertEquals(RAW, draft.value.description)
     }
 
+    /** Upgrades its own copy of the fixture, so it does not depend on the order the tests run in. */
     @Test fun upgradedLibraryBackupRoundTripPreservesExplicitHiddenMaterials() = runBlocking {
-        val source = Room.databaseBuilder(context, AppDatabase::class.java, NAME).addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
+        copyVersion9Fixture(BACKUP_SOURCE_NAME)
+        val source = openUpgraded(BACKUP_SOURCE_NAME)
+        hideMaterials(TaskRepository(RoomTaskStore(source), targets = com.lavacrafter.notes.data.tasks.libraryTargetResolvers(source.noteDao())), "body")
         val target = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) { TaskSchema.initialize(db) }
@@ -147,7 +165,8 @@ class TaskPhase3UpgradeDeviceTest {
                 assertEquals(TextFormat.MARKDOWN, restored.descriptionFormat)
             }
             assertEquals(before.references.size, after.references.size)
-        } finally { source.close(); target.close(); directory.deleteRecursively() }
+            assertFalse(after.tasks.values.single { it.title == "Material body" }.materialsEnabled)
+        } finally { source.close(); target.close(); directory.deleteRecursively(); context.deleteDatabase(BACKUP_SOURCE_NAME) }
     }
 
     private fun assertHiddenDataSurvives(snapshot: TaskSnapshot) {

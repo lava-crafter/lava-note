@@ -810,6 +810,21 @@ class DeviceEnvironmentTest(unittest.TestCase):
         self.assertEqual({argument: "true"}, instrument.call_args_list[1].args[5])
         command.assert_called_once_with("adb", "serial", "shell", "am", "force-stop", run.APP_PACKAGE, check=False)
 
+    def test_phase3_upgrade_suite_upgrades_then_verifies_in_a_new_process(self):
+        prepare, assert_class, argument = run.COLD_START_SUITES["task-phase3-upgrade"]
+        test_class = "com.lavacrafter.notes.tasks.TaskPhase3UpgradeDeviceTest"
+        self.assertEqual(f"{test_class}#upgradeVersion9AndPreserveHiddenMaterialsOnReopen", prepare)
+        self.assertEqual(f"{test_class}#verifyUpgradedDatabaseInNewProcess", assert_class)
+        self.assertEqual("phase3UpgradeVerify", argument)
+        # Its verify half skips itself without the argument, so a run of every class keeps the class.
+        self.assertNotIn(test_class, run.PREPARE_TEST_CLASSES)
+        with patch.object(run, "run_instrumentation", return_value=True) as instrument, \
+                patch.object(run, "command") as command:
+            self.assertTrue(run.run_cold_start_suite("adb", "serial", "run", Path("/artifacts"), prepare, assert_class, argument))
+        self.assertEqual([prepare, assert_class], [call.args[3] for call in instrument.call_args_list])
+        self.assertEqual({argument: "true"}, instrument.call_args_list[1].args[5])
+        command.assert_called_once_with("adb", "serial", "shell", "am", "force-stop", run.APP_PACKAGE, check=False)
+
     def test_suite_orientation_defaults_and_landscape_mapping(self):
         self.assertEqual("portrait", run.orientation_for_suite("all"))
         self.assertEqual("portrait", run.orientation_for_suite("smoke"))
