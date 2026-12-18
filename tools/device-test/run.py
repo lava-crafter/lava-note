@@ -3155,6 +3155,13 @@ COLD_START_SUITES = {
         "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#assertAfterRestart",
         "taskReminderColdAssert",
     ),
+    # The upgrade half is an ordinary test as well, so a run of every class keeps it and
+    # skips only the verify half, which needs this argument.
+    "task-phase3-upgrade": (
+        "com.lavacrafter.notes.tasks.TaskPhase3UpgradeDeviceTest#upgradeVersion9AndPreserveHiddenMaterialsOnReopen",
+        "com.lavacrafter.notes.tasks.TaskPhase3UpgradeDeviceTest#verifyUpgradedDatabaseInNewProcess",
+        "phase3UpgradeVerify",
+    ),
 }
 
 
