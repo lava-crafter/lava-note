@@ -114,6 +114,28 @@ class LegacyRetirementTest {
         assertTrue(stats.events.any { it.kind == StorageWriteKind.RETIRE && it.phase == StorageWritePhase.AFTER })
     }
 
+    /** Retiring runs on reads too: when it cannot move the files, the note still opens, and a later access finishes it. */
+    @Test
+    fun aRetirementThatFailsLeavesTheNoteOpenAndIsRetried() {
+        lab.initializeNote()
+        val before = bytesByName(lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId))
+        // A file where the directory should go: mkdirs fails.
+        retiredDir.writeText("in the way")
+
+        lab.activatePageStore()
+        val pages = runBlocking { lab.newRepository().loadPageContents(lab.noteId, lab.branchId) }
+
+        assertTrue(store.isActive(lab.noteId, lab.branchId))
+        assertEquals(store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }, pages.map { it.pageId })
+        assertEquals(before.keys.sorted(), legacyFilesInPlace().sorted())
+
+        assertTrue(retiredDir.delete())
+        lab.activatePageStore() // opens the note again
+
+        assertEquals(emptyList<String>(), legacyFilesInPlace())
+        assertEquals(before, bytesByName(retiredDir.listFiles().orEmpty().toList()))
+    }
+
     @Test
     fun aNewNoteIsAPageStoreWithoutLegacyFiles() {
         lab.initializeNewNote()
@@ -163,6 +185,25 @@ class LegacyRetirementTest {
         val branches = runBlocking { NoteBranchStore(lab.fileStore, ProtoBuf).ensureBranches(lab.noteId) }.map { it.branchId }.toSet()
 
         assertEquals(setOf(lab.branchId, other), branches)
+    }
+
+    /** A branch made or migrated now has no legacy image file: the recovery reads the page store. */
+    @Test
+    fun aLostImageCounterIsRecoveredFromThePageStore() {
+        lab.initializeNewNote()
+        val repository = lab.newRepository()
+        val page = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }.single()
+        runBlocking {
+            repository.saveImageObjectsForPages(
+                lab.noteId, lab.branchId, setOf(page.pageId),
+                listOf(ImageObjectData(id = 5L, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png", xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f)),
+            )
+        }
+        assertTrue(lab.fileStore.pageIdAllocatorFile(lab.noteId).delete())
+
+        val floor = runBlocking { lab.newRepository().imageObjectIdFloor(lab.noteId) }
+
+        assertTrue("$floor is past image 5", floor > 5L)
     }
 
     @Test

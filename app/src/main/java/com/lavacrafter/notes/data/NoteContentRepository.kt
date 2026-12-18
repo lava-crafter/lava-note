@@ -1487,14 +1487,22 @@ class NoteContentRepository internal constructor(
         var max = 0L
         // Every branch directory, as the page ID recovery reads them.
         fileStore.branchesDir(noteId).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.forEach { branchId ->
-            try {
-                max = maxOf(max, imageBranchStore.readImageObjects(noteId, branchId).maxOfOrNull { it.id } ?: 0L)
-                if (branchPageStore.isActive(noteId, branchId)) {
+            // Each source on its own: a migrated branch has no legacy image file, and one that cannot
+            // be read must not hide the others.
+            if (branchPageStore.isActive(noteId, branchId)) {
+                try {
                     max = maxOf(max, branchPageStore.readAssetSourcesForScan(noteId, branchId).images.maxOfOrNull { it.id } ?: 0L)
+                } catch (error: IOException) {
+                    android.util.Log.w(TAG, "image ID recovery skipped page store noteId=$noteId branchId=$branchId", error)
                 }
-            } catch (error: IOException) {
-                android.util.Log.w(TAG, "image ID recovery skipped noteId=$noteId branchId=$branchId", error)
             }
+            listOf(fileStore.branchImageObjectFile(noteId, branchId), File(fileStore.branchLegacyRetiredDir(noteId, branchId), fileStore.branchImageObjectFile(noteId, branchId).name))
+                .filter(File::isFile)
+                .forEach { file ->
+                    val images = imageBranchStore.readImageObjectsForAssetScan(file)
+                    if (images == null) android.util.Log.w(TAG, "image ID recovery skipped $file noteId=$noteId")
+                    max = maxOf(max, images?.maxOfOrNull { it.id } ?: 0L)
+                }
         }
         return max + 1L
     }
@@ -1954,8 +1962,18 @@ class NoteContentRepository internal constructor(
      * images first. Each is renamed, so this takes no space and can
      * stop anywhere: the next access moves the rest. A file already retired is replaced by a newer
      * one of the same name (an older version wrote it again). Both directories are fsynced after.
+     * It runs on reads too, so a failure is logged and left for the next access: the legacy files
+     * are not read once the page store is ready, and the note still opens.
      */
     private fun retireLegacyFilesLocked(noteId: Long, branchId: String) {
+        try {
+            retireLegacyFilesOrThrowLocked(noteId, branchId)
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Legacy files not retired yet noteId=$noteId branchId=$branchId", error)
+        }
+    }
+
+    private fun retireLegacyFilesOrThrowLocked(noteId: Long, branchId: String) {
         val branchDir = fileStore.branchDir(noteId, branchId)
         val legacyNames = fileStore.branchLegacyFiles(noteId, branchId).map(File::getName)
         val present = branchDir.listFiles().orEmpty().filter { file ->
@@ -1968,16 +1986,20 @@ class NoteContentRepository internal constructor(
         imageBranchStore.readImageObjectsForAssetScan(noteId, branchId)?.let { raiseImageCounterPastLocked(noteId, it) }
         val retired = fileStore.branchLegacyRetiredDir(noteId, branchId)
         if (!retired.isDirectory && !retired.mkdirs()) throw IOException("Unable to create $retired")
-        present.forEach { file ->
-            val target = File(retired, file.name)
-            StorageWriteProbe.bracket(StorageWriteKind.RETIRE, target, bytes = file.length()) {
-                // rename(2): replaces a file already there in one step.
-                if (!file.renameTo(target)) throw IOException("Unable to retire $file")
+        try {
+            present.forEach { file ->
+                val target = File(retired, file.name)
+                StorageWriteProbe.bracket(StorageWriteKind.RETIRE, target, bytes = file.length()) {
+                    // rename(2): replaces a file already there in one step.
+                    if (!file.renameTo(target)) throw IOException("Unable to retire $file")
+                }
             }
+            StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, retired, fsyncs = 1) { fsyncDirectory(retired) }
+            StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, branchDir, fsyncs = 1) { fsyncDirectory(branchDir) }
+        } finally {
+            // Also when it stops part way: some files may have moved.
+            mutexFor(noteId).markWritten()
         }
-        StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, retired, fsyncs = 1) { fsyncDirectory(retired) }
-        StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, branchDir, fsyncs = 1) { fsyncDirectory(branchDir) }
-        mutexFor(noteId).markWritten()
         android.util.Log.i(TAG, "Retired legacy files noteId=$noteId branchId=$branchId files=${present.map(File::getName)}")
     }
 
