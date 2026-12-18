@@ -676,6 +676,65 @@ class BaseHighInkHistoryRendererTest {
         }
     }
 
+    /**
+     * A page demand can finish right after pen-up, while raster work is still deferred for writing. The visible
+     * tiles then still carry the content from before the stroke.
+     */
+    @Test
+    fun pageMaterializationRightAfterAStrokeKeepsTheHighTilesTheStrokeDidNotTouch() {
+        // Room for the whole page at full scale: a lower bucket would cover it with one tile.
+        val renderer = BaseHighInkHistoryRenderer(
+            baseCacheBytes = 32L * 1024L * 1024L,
+            highCacheBytes = 32L * 1024L * 1024L,
+            rasterizer = ColorRasterizer(blockCall = null),
+        )
+        val backgroundRenderer = PageBackgroundRenderer(RuntimeEnvironment.getApplication())
+        val firstInk = testStroke(42).copy(pageId = 1L)
+        val secondInk = testStroke(43).copy(pageId = 2L, pageIndex = 1)
+        val data = DrawingData().apply { strokes.addAll(listOf(firstInk, secondInk)) }
+        val pages = (1L..2L).mapIndexed { index, pageId ->
+            PageSpec(index, pageId, index * 1010f, index * 1010f + 1000f, 1000f, 1000f,
+                PageContentData(pageId = pageId, pageIndex = index))
+        }
+        val first = state(data, backgroundRenderer).copy(
+            pageLayout = PageLayout(pages, 10f), viewportRect = RectF(0f, 0f, 1000f, 1000f))
+        fun pixel(state: InkHistoryRenderState, at: Int = 900): Int {
+            val bitmap = Bitmap.createBitmap(1000, 1000, Bitmap.Config.ARGB_8888)
+            return try {
+                renderer.render(Canvas(bitmap), state) { }
+                bitmap.getPixel(at, at)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        try {
+            renderer.prepare(first)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertTrue("settled page shows HIGH", Color.blue(pixel(first)) > 240)
+
+            val written = testStroke(44).copy(pageId = 1L)
+            synchronized(data.lock) { data.strokes.add(written) }
+            val appended = first.copy(
+                sceneGeneration = 2L, contentRevision = data.contentRevision, deferCacheMisses = true,
+                historyInvalidationScope = HistoryInvalidationScope.handoffStrokeAdded(written))
+            renderer.prepare(appended)
+            assertTrue("the stroke keeps HIGH elsewhere", Color.blue(pixel(appended)) > 240)
+
+            synchronized(data.lock) { data.strokes.replaceAll(listOf(firstInk, written, secondInk)) }
+            val materialized = appended.copy(
+                sceneGeneration = 3L, contentRevision = data.contentRevision,
+                historyInvalidationScope = HistoryInvalidationScope.PageMaterialization)
+            renderer.prepare(materialized)
+            assertTrue(eventually { !renderer.hasPendingPrefetchWork() })
+            assertTrue("materialization keeps HIGH elsewhere", Color.blue(pixel(materialized)) > 240)
+            // The tile under the stroke lacks it, so the old one must not come back as current content.
+            assertFalse("the written tile is not current", Color.blue(pixel(materialized, at = 20)) > 240)
+        } finally {
+            renderer.close()
+            backgroundRenderer.close()
+        }
+    }
+
     @Test
     fun baseRemainsVisibleUntilHighCommitsWithoutDuplicateAlpha() {
         val rasterizer = ColorRasterizer(blockCall = 2)
