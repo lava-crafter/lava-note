@@ -59,7 +59,6 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
-import com.lavacrafter.notes.ui.toolbar.resolveQuickColorIndices
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -436,7 +435,7 @@ class CanvasToolbarLayerComposeUiTest {
     }
 
     @Test
-    fun toolbarOverflowInvokesHiddenUndoExactlyOnceWithoutChangingConfiguredActions() {
+    fun narrowToolbarScrollsToUndoAndInvokesItExactlyOnceWithoutChangingConfiguredActions() {
         var undoCalls = 0
         var configChanges = 0
         val configured = ToolbarLayoutConfig.defaultActions
@@ -447,12 +446,10 @@ class CanvasToolbarLayerComposeUiTest {
             onToolbarConfigChanged = { configChanges += 1 },
         )
 
-        composeRule.onNodeWithContentDescription(
+        composeRule.onAllNodesWithContentDescription(
             composeRule.activity.getString(R.string.canvas_more_options),
-        ).performClick()
-        composeRule.onNodeWithText(
-            composeRule.activity.getString(R.string.toolbar_action_undo),
-        ).performClick()
+        ).assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.canvasActionUndo).performScrollTo().performClick()
 
         composeRule.runOnIdle {
             assertEquals(1, undoCalls)
@@ -462,7 +459,7 @@ class CanvasToolbarLayerComposeUiTest {
     }
 
     @Test
-    fun toolbarHostUsesCompactAndWidePresentationsWithoutChangingConfiguredActions() {
+    fun toolbarHostKeepsEveryActionAndQuickColorAtFullSizeAtEveryWidth() {
         var configChanges = 0
         val harness = setToolbarContent(
             toolbarConfig = ToolbarLayoutConfig(visibleActions = ToolbarLayoutConfig.defaultActions),
@@ -479,71 +476,73 @@ class CanvasToolbarLayerComposeUiTest {
                 "toolbar leaves host at $width",
                 toolbar.left.value >= host.left.value - 1f && toolbar.right.value <= host.right.value + 1f,
             )
-
-            val expected = com.lavacrafter.notes.ui.toolbar.resolveToolbarPresentation(
-                configuredActions = ToolbarLayoutConfig.defaultActions,
-                selectedToolType = ToolType.PEN,
-                availableMainAxis = width.dp,
-                slotSize = com.lavacrafter.notes.ui.toolbar
-                    .resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize,
-            )
-            expected.inlineActions.forEach { action ->
-                val bounds = composeRule.onNodeWithTag(toolbarActionTag(action)).getUnclippedBoundsInRoot()
-                assertEquals("action=$action width=$width", defaultMetrics.actionSlotSize.value, bounds.right.value - bounds.left.value, 0.5f)
-                assertEquals("action=$action height=$width", defaultMetrics.actionSlotSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
+            fun assertReachable(label: String, node: androidx.compose.ui.test.SemanticsNodeInteraction, size: Float) {
+                // At the wide width nothing should need scrolling; scrolling there would be a no-op.
+                val bounds = node.performScrollTo().getUnclippedBoundsInRoot()
+                assertEquals("$label width=$width", size, bounds.right.value - bounds.left.value, 0.5f)
+                assertEquals("$label height=$width", size, bounds.bottom.value - bounds.top.value, 0.5f)
                 assertTrue(
-                    "action=$action leaves host at $width",
+                    "$label leaves host at $width",
                     bounds.left.value >= host.left.value - 1f && bounds.right.value <= host.right.value + 1f,
+                )
+            }
+            ToolbarLayoutConfig.defaultActions.forEach { action ->
+                assertReachable(
+                    "action=$action",
+                    composeRule.onNodeWithTag(toolbarActionTag(action)),
+                    defaultMetrics.actionSlotSize.value,
+                )
+            }
+            repeat(QuickColorSettingsSnapshot.ColorCount) { index ->
+                assertReachable(
+                    "quick color=$index",
+                    composeRule.onNodeWithContentDescription(
+                        composeRule.activity.getString(R.string.canvas_quick_color_number, index + 1),
+                    ),
+                    defaultMetrics.quickColorHitSize.value,
                 )
             }
             composeRule.onAllNodesWithContentDescription(
                 composeRule.activity.getString(R.string.canvas_more_options),
-            ).assertCountEquals(if (expected.overflowActions.isEmpty()) 0 else 1)
-            if (expected.overflowActions.isNotEmpty()) {
-                composeRule.onNodeWithContentDescription(
-                    composeRule.activity.getString(R.string.canvas_more_options),
-                ).performClick()
-                expected.overflowActions.forEach { action ->
-                    composeRule.onNodeWithTag(toolbarOverflowActionTag(action)).assertIsDisplayed()
-                }
-            }
-            resolveQuickColorIndices(
-                presentation = expected.quickColorPresentation,
-                colorCount = QuickColorSettingsSnapshot.ColorCount,
-            ).forEach { index ->
-                val bounds = composeRule.onNodeWithContentDescription(
-                    composeRule.activity.getString(R.string.canvas_quick_color_number, index + 1),
-                ).getUnclippedBoundsInRoot()
-                assertEquals("quick color=$index width=$width", defaultMetrics.quickColorHitSize.value, bounds.right.value - bounds.left.value, 0.5f)
-                assertEquals("quick color=$index height=$width", defaultMetrics.quickColorHitSize.value, bounds.bottom.value - bounds.top.value, 0.5f)
-                assertTrue(
-                    "quick color=$index leaves host at $width",
-                    bounds.left.value >= host.left.value - 1f && bounds.right.value <= host.right.value + 1f,
-                )
-            }
+            ).assertCountEquals(0)
             composeRule.runOnIdle { assertEquals(0, configChanges) }
         }
     }
 
     @Test
-    fun toolbarOverflowExecutesHiddenActionWithoutChangingConfiguredActions() {
+    fun narrowToolbarScrollsToLassoAndSelectsItWithoutChangingConfiguredActions() {
         var configChanges = 0
         val harness = setToolbarContent(
             toolbarWidth = 240.dp,
             onToolbarConfigChanged = { configChanges++ },
         )
 
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_more_options),
-        ).performClick()
-        composeRule.onNodeWithText(
-            composeRule.activity.getString(R.string.toolbar_action_lasso),
-        ).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionLasso).performScrollTo().performClick()
 
         composeRule.runOnIdle {
             assertEquals(ToolType.LASSO, harness.selectedTool.value)
             assertEquals(0, configChanges)
         }
+    }
+
+    @Test
+    fun aToolSelectedOutOfViewIsScrolledIntoView() {
+        val harness = setToolbarContent(
+            toolbarConfig = ToolbarLayoutConfig(visibleActions = ToolbarLayoutConfig.defaultActions),
+            toolbarWidth = 192.dp,
+        )
+        val host = composeRule.onNodeWithTag("canvas-toolbar-test-host").getUnclippedBoundsInRoot()
+        val before = composeRule.onNodeWithTag(AutomationTags.canvasActionShapes).getUnclippedBoundsInRoot()
+        assertTrue("shapes starts out of view", before.right.value > host.right.value + 1f)
+
+        composeRule.runOnIdle { harness.selectedTool.value = ToolType.SHAPES }
+        composeRule.waitForIdle()
+
+        val after = composeRule.onNodeWithTag(AutomationTags.canvasActionShapes).getUnclippedBoundsInRoot()
+        assertTrue(
+            "shapes is in view after it is selected",
+            after.left.value >= host.left.value - 1f && after.right.value <= host.right.value + 1f,
+        )
     }
 
     @Test
@@ -780,9 +779,6 @@ class CanvasToolbarLayerComposeUiTest {
         ToolbarAction.REDO -> AutomationTags.canvasActionRedo
         ToolbarAction.TWO_FINGER_SCROLL -> AutomationTags.canvasActionTwoFingerScroll
     }
-
-    private fun toolbarOverflowActionTag(action: ToolbarAction): String =
-        "lava-menu-item:toolbar-overflow-${action.name.lowercase()}"
 
     private val defaultMetrics get() = com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics(ToolbarLayoutConfig())
 }

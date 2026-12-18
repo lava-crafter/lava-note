@@ -26,6 +26,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -36,6 +42,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
+import com.lavacrafter.notes.ui.toolbar.ToolbarColors
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
@@ -144,6 +151,29 @@ internal fun WorkspaceChromeHost(
             content = content,
         )
 
+        // The content leaves the docked region free. Paint it as the docked toolbar's band: one strip
+        // in the toolbar's own color, which casts a soft shadow onto the page, like a top app bar.
+        // The toolbar and the docked buttons sit on it without edges of their own. Otherwise the
+        // window background, which follows the system theme, would show there.
+        val dockedRegionModifier = when (dockEdge) {
+            ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
+                .fillMaxWidth().height(dockedRegionThickness)
+            ToolbarDockEdge.BOTTOM -> Modifier.align(Alignment.BottomStart).fillMaxWidth().height(dockedRegionThickness)
+            ToolbarDockEdge.LEFT -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
+                .width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.RIGHT -> Modifier.align(Alignment.TopEnd).padding(top = workspaceTabsHeight)
+                .width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.NONE -> null
+        }
+        val bandColor = ToolbarColors.band
+        dockedRegionModifier?.let { regionModifier ->
+            Box(
+                regionModifier
+                    .drawBehind { drawDockedBandShadow(dockEdge) }
+                    .background(bandColor),
+            )
+        }
+
         if (tabBarExpanded) {
             Box(
                 modifier = Modifier
@@ -163,39 +193,6 @@ internal fun WorkspaceChromeHost(
             val toolbarRegionModifier = Modifier
                 .fillMaxSize()
                 .padding(top = workspaceTabsHeight)
-            val dockStripModifier = when (dockEdge) {
-                ToolbarDockEdge.TOP -> Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = workspaceTabsHeight)
-                    .fillMaxWidth()
-                    .height(dockedRegionThickness)
-                ToolbarDockEdge.BOTTOM -> Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(dockedRegionThickness)
-                ToolbarDockEdge.LEFT -> Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = workspaceTabsHeight)
-                    .width(dockedRegionThickness)
-                    .fillMaxHeight()
-                ToolbarDockEdge.RIGHT -> Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = workspaceTabsHeight)
-                    .width(dockedRegionThickness)
-                    .fillMaxHeight()
-                ToolbarDockEdge.NONE -> null
-            }
-            dockStripModifier?.let { modifier ->
-                Box(modifier = modifier) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                            ),
-                    )
-                }
-            }
             Box(modifier = toolbarRegionModifier) {
                 Box(
                     modifier = Modifier
@@ -261,5 +258,41 @@ internal fun WorkspaceChromeHost(
                 content = sidebarContent,
             )
         }
+    }
+}
+
+/** How far the docked band's shadow reaches onto the page. */
+private val DockedBandShadowDepth = 6.dp
+
+/** The docked band's shadow, drawn outside the band on the side that faces the page. */
+private fun DrawScope.drawDockedBandShadow(dockEdge: ToolbarDockEdge) {
+    val depth = DockedBandShadowDepth.toPx()
+    val stops = arrayOf(
+        0f to Color.Black.copy(alpha = 0.12f),
+        0.4f to Color.Black.copy(alpha = 0.04f),
+        1f to Color.Transparent,
+    )
+    when (dockEdge) {
+        ToolbarDockEdge.TOP -> drawRect(
+            Brush.verticalGradient(*stops, startY = size.height, endY = size.height + depth),
+            topLeft = Offset(0f, size.height),
+            size = Size(size.width, depth),
+        )
+        ToolbarDockEdge.BOTTOM -> drawRect(
+            Brush.verticalGradient(*stops, startY = 0f, endY = -depth),
+            topLeft = Offset(0f, -depth),
+            size = Size(size.width, depth),
+        )
+        ToolbarDockEdge.LEFT -> drawRect(
+            Brush.horizontalGradient(*stops, startX = size.width, endX = size.width + depth),
+            topLeft = Offset(size.width, 0f),
+            size = Size(depth, size.height),
+        )
+        ToolbarDockEdge.RIGHT -> drawRect(
+            Brush.horizontalGradient(*stops, startX = 0f, endX = -depth),
+            topLeft = Offset(-depth, 0f),
+            size = Size(depth, size.height),
+        )
+        ToolbarDockEdge.NONE -> Unit
     }
 }
