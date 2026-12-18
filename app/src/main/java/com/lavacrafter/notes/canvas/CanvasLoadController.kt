@@ -16,6 +16,8 @@ import com.lavacrafter.notes.data.DocumentPagePinReason
 import com.lavacrafter.notes.data.DocumentSession
 import com.lavacrafter.notes.data.DocumentSessionClosedException
 import com.lavacrafter.notes.data.DocumentViewportMotion
+import com.lavacrafter.notes.data.DocumentMaterialization
+import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
 import com.lavacrafter.notes.data.defaultNoteBranch
 
@@ -37,6 +39,13 @@ internal data class CanvasLoadResult(
 /** The page list and its previous version are unreadable; see [CanvasLoadResult.pageListUnreadable]. */
 internal fun Throwable.needsPageListRecovery(): Boolean =
     generateSequence(this) { it.cause }.any { it is PageStoreNeedsDegradedRecovery }
+
+/**
+ * A page that came into view could not be read because the page list is unreadable. The session
+ * keeps the manifest it read while nothing is written, so this shows up only as a failed page.
+ */
+internal fun DocumentMaterialization.needsPageListRecovery(): Boolean =
+    states.values.any { (it as? DocumentPageState.Failed)?.cause?.needsPageListRecovery() == true }
 
 internal class CanvasLoadController(
     private val noteId: Long,

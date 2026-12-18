@@ -2423,6 +2423,7 @@ internal fun CanvasScreen(
                             return@LaunchedEffect
                         }
                         demandProbe?.stage("demand-returned")
+                        if (materialization.needsPageListRecovery()) pageListUnreadable = true
                         val changed = documentState.applyMaterializationIfCurrent(materialization, revisionAtStart)
                         if (changed == null) {
                             demandProbe?.stage("stale-retry")

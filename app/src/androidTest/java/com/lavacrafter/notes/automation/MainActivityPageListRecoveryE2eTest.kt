@@ -148,7 +148,8 @@ class MainActivityPageListRecoveryE2eTest {
         val start = android.os.SystemClock.uptimeMillis()
         while (!exists(ROOT) && android.os.SystemClock.uptimeMillis() - start < 30_000L) {
             // Two fingers: one could draw.
-            composeRule.onNodeWithTag("canvas-surface").performTouchInput {
+            // The pager keeps neighbouring pages composed, each with its own surface.
+            composeRule.onAllNodesWithTag("canvas-surface")[0].performTouchInput {
                 val (left, right) = Offset(centerX - 60f, bottom - 200f) to Offset(centerX + 60f, bottom - 200f)
                 down(0, left)
                 down(1, right)

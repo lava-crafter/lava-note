@@ -137,6 +137,17 @@ class CanvasLoadControllerTest {
         assertEquals(listOf("main", "feature"), documentState.noteBranches.map { it.branchId })
     }
 
+    @Test
+    fun aPageThatFailsOnAnUnreadablePageListAsksForTheRecovery() {
+        fun materialization(vararg states: DocumentPageState) =
+            DocumentMaterialization(manifest, emptyList(), states.withIndex().associate { (index, state) -> index.toLong() to state })
+        val unreadable = PageStoreNeedsDegradedRecovery(File("manifest.bin"), "unreadable")
+
+        assertTrue(materialization(DocumentPageState.Failed(RuntimeException("wrapped", unreadable), 1L)).needsPageListRecovery())
+        assertFalse(materialization(DocumentPageState.Failed(java.io.IOException("read error"), 1L)).needsPageListRecovery())
+        assertFalse(materialization(DocumentPageState.Unloaded).needsPageListRecovery())
+    }
+
     private object NoOpHistoryRedrawScheduler : HistoryRedrawScheduler {
         override fun requestRedraw(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
         override fun requestRedrawAfterInputIdle(reason: String, invalidationScope: HistoryInvalidationScope) = Unit
