@@ -145,6 +145,19 @@ class BranchPageStoreConversionTest {
         assertFalse(transactionsDir.exists())
     }
 
+    /** Stroke batches do not write the manifest: until a page operation, the conversion's `.prev` is the one there is. */
+    @Test
+    fun `a manifest damaged after the conversion is repaired from its previous version`() {
+        writeOldBranch(listOf(page, PageContentData(pageId = 102L, pageIndex = 1)))
+        store().readManifest(noteId, branchId)
+        fileStore.branchPageManifestFile(noteId, branchId).writeText("damaged")
+
+        store().repairFromOwnFiles(noteId, branchId)
+
+        assertEquals(listOf(101L, 102L), store().readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }.map { it.pageId })
+        assertEquals(listOf(1, 2, 3, 5), store().readPageStrokeData(noteId, branchId, page.pageId).map { it.id }.sorted())
+    }
+
     @Test
     fun `a repair keeps the transaction files in quarantine`() {
         writeOldBranch()

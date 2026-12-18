@@ -6,6 +6,7 @@ package com.lavacrafter.notes.data.storagelab
 import android.content.Context
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.FrozenNoteFiles
+import com.lavacrafter.notes.data.NoteQuarantine
 import com.lavacrafter.notes.data.PageStoreNeedsDegradedRecovery
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWritePhase
@@ -178,6 +179,20 @@ class PageStoreSelfRepairTest {
         state = state.copy(pages = state.pages.sorted())
         assertRecovered("degraded")
         assertTrue(manifest().pages.all { it.background == com.lavacrafter.notes.data.PageContentData().background })
+    }
+
+    /** Out of space halfway through the copy: what was copied would stay, at every attempt. */
+    @Test
+    fun aQuarantineCopyThatFailsLeavesNothingBehind() {
+        var entrySyncs = 0
+        val quarantine = NoteQuarantine(lab.fileStore, syncDirectory = { directory ->
+            if (directory.parentFile == lab.fileStore.quarantineDir(noteId) && ++entrySyncs > 2) throw java.io.IOException("No space left on device")
+        })
+        val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, quarantine = quarantine)
+
+        assertThrows(java.io.IOException::class.java) { store.quarantineForRepair(noteId, branchId, "test") }
+
+        assertEquals(0, lab.fileStore.quarantineDir(noteId).listFiles().orEmpty().size)
     }
 
     /** The snapshot before the last compaction, and the log since: what that compaction folded is lost. */

@@ -323,9 +323,9 @@ The page-demand format adds:
   names; later commits are applied to it when it is read. Manifests written before
   `compactedThroughSequence` existed, and those converted from version 1, lack it.
 - `manifest.bin.prev` → the manifest the last manifest write replaced, copied before that write and
-  not fsynced. A new generation, a duplicated branch and the first append of a branch without one copy
-  the current manifest instead, as stroke batches do not write it. It is only read to recover from a
-  damaged `manifest.bin`.
+  not fsynced. A new generation, a duplicated branch, a branch converted from version 1 and the first
+  append of a branch without one copy the current manifest instead, as stroke batches do not write it.
+  It is only read to recover from a damaged `manifest.bin`.
 - `pages/<pageId>/g<generation>/` → independently readable ink, image, and math state.
 - `global/g<generation>/` → legacy document-global strokes.
 - `commit.log` → one record per committed stroke transaction: its sequence and nonce, the stroke
@@ -459,7 +459,8 @@ repair read is copied to a `quarantine/` entry, then a new generation is publish
   written on and whose background file is gone is left out for the same reason.
 
 A repair that may have lost content is reported to the user. One that fails keeps its quarantine copy for
-the next attempt, which makes a new copy in its place when any file has changed since.
+the next attempt, which makes a new copy in its place when any file has changed since. A copy that
+cannot be finished (no space) is removed: the attempt after the next write starts it again.
 
 Without a readable `manifest.bin` the clear epoch is the newest one in the previous manifest, the
 snapshots and the records. In a branch still in version 1, the transaction files give the commits; of

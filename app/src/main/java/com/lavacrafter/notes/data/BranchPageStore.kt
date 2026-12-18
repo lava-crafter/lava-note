@@ -400,8 +400,10 @@ internal class BranchPageStore(
             manifest = applyTransaction(manifest, transaction.toCommit())
         }
         // Rewritten even when nothing was applied, to mark the branch as version 2. That alone
-        // changes no content, so the revisions stay and sessions keep their pages.
-        writeManifest(noteId, branchId, manifest)
+        // changes no content, so the revisions stay and sessions keep their pages. The version 1
+        // manifest is no previous version a repair can read: the new one is kept instead.
+        writeManifest(noteId, branchId, manifest, keepPrevious = false)
+        keepPreviousByCopy(fileStore.branchPageManifestFile(noteId, branchId))
         val present = commitLogState(noteId, branchId).nonces.keys
         val missing = committed.filter { it.sequence !in present }
         // Already applied: only the commit proof is needed, not the index updates.
@@ -1430,7 +1432,13 @@ internal class BranchPageStore(
         val state = files.associate { it.path to (it.length() to it.lastModified()) }
         if (earlier != null && earlier.state == state && earlier.entry.isDirectory) return earlier
         val entry = quarantine.newEntry(noteId, "page-store-repair", "branch=$branchId $reason")
-        files.forEach { file -> quarantine.copyFile(entry, file, file.relativeTo(branchDir).path.replace(File.separatorChar, '_')) }
+        try {
+            files.forEach { file -> quarantine.copyFile(entry, file, file.relativeTo(branchDir).path.replace(File.separatorChar, '_')) }
+        } catch (failure: Throwable) {
+            // Out of space, a part copy would only take more of it at every attempt.
+            entry.deleteRecursively()
+            throw failure
+        }
         earlier?.entry?.deleteRecursively()
         return RepairQuarantine(entry, state)
     }
