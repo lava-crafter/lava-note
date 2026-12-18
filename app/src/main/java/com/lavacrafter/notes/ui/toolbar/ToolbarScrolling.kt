@@ -21,11 +21,13 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 
 /**
  * Fades the toolbar content out over [length] at each end where more of it is scrolled out of
  * view, so a cut-off toolbar shows that it continues. Apply before the scroll modifier: the fade
- * stays at the edges of the visible part.
+ * stays at the edges of the visible part. A horizontal toolbar in a right-to-left layout starts
+ * at the right, so there the backward fade is on the right and the forward fade on the left.
  */
 internal fun Modifier.toolbarScrollFade(
     scrollState: ScrollState,
@@ -38,9 +40,11 @@ internal fun Modifier.toolbarScrollFade(
         val fade = length.toPx()
         val extent = if (orientation == ToolbarOrientation.HORIZONTAL) size.width else size.height
         if (fade <= 0f || extent <= 0f) return@drawWithContent
-        fun end(atStart: Boolean) {
-            val from = if (atStart) 0f else extent
-            val to = if (atStart) fade else extent - fade
+        val mirrored = orientation == ToolbarOrientation.HORIZONTAL &&
+            layoutDirection == LayoutDirection.Rtl
+        fun end(atOrigin: Boolean) {
+            val from = if (atOrigin) 0f else extent
+            val to = if (atOrigin) fade else extent - fade
             val (start, stop) = if (orientation == ToolbarOrientation.HORIZONTAL) {
                 Offset(from, 0f) to Offset(to, 0f)
             } else {
@@ -51,8 +55,8 @@ internal fun Modifier.toolbarScrollFade(
                 blendMode = BlendMode.DstIn,
             )
         }
-        if (scrollState.canScrollBackward) end(atStart = true)
-        if (scrollState.canScrollForward) end(atStart = false)
+        if (scrollState.canScrollBackward) end(atOrigin = !mirrored)
+        if (scrollState.canScrollForward) end(atOrigin = mirrored)
     }
 
 /**
