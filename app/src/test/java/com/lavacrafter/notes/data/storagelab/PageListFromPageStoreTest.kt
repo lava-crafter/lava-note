@@ -81,7 +81,7 @@ class PageListFromPageStoreTest {
         assertEquals(expected, result.pageContents.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
         assertEquals(expected, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the insert:")
+        lab.assertPageStoreConsistent("after the insert:")
     }
 
     @Test
@@ -95,7 +95,7 @@ class PageListFromPageStoreTest {
 
         assertEquals(1_234f, result.pageContents.last().pageSize.width)
         assertEquals(listOf(1_234f, 1_234f), legacyPages.readPageContents(lab.noteId, lab.branchId).map { it.pageSize.width })
-        lab.assertPageStoreMatchesLegacy("after the insert:")
+        lab.assertPageStoreConsistent("after the insert:")
     }
 
     @Test
@@ -109,7 +109,7 @@ class PageListFromPageStoreTest {
 
         val kinds = store.readManifest(lab.noteId, lab.branchId).pages.map { it.background.kind }
         assertFalse("written as blank: $kinds", PageBackgroundKind.CORNELL in kinds)
-        lab.assertPageStoreMatchesLegacy("after the insert:")
+        lab.assertPageStoreConsistent("after the insert:")
     }
 
     @Test
@@ -134,7 +134,7 @@ class PageListFromPageStoreTest {
             val kinds = result?.pageContents?.map { it.background.kind }
             assertEquals("$operation: $kinds", List(kinds?.size ?: -1) { PageBackgroundKind.BLANK }, kinds)
         }
-        lab.assertPageStoreMatchesLegacy("after the operations:")
+        lab.assertPageStoreConsistent("after the operations:")
     }
 
     @Test
@@ -147,7 +147,7 @@ class PageListFromPageStoreTest {
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
         assertEquals(expected, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the move:")
+        lab.assertPageStoreConsistent("after the move:")
     }
 
     @Test
@@ -159,7 +159,7 @@ class PageListFromPageStoreTest {
         val expected = listOf(STRAY_PAGE_ID) + before.dropLast(1)
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the move:")
+        lab.assertPageStoreConsistent("after the move:")
     }
 
     @Test
@@ -172,7 +172,7 @@ class PageListFromPageStoreTest {
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
         assertEquals(expected, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the delete:")
+        lab.assertPageStoreConsistent("after the delete:")
     }
 
     @Test
@@ -185,7 +185,7 @@ class PageListFromPageStoreTest {
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
         assertEquals(expected, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the delete:")
+        lab.assertPageStoreConsistent("after the delete:")
     }
 
     private val legacyStrokes get() = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
@@ -223,7 +223,7 @@ class PageListFromPageStoreTest {
 
         assertEquals(before.drop(1), pageStorePageIds())
         assertEquals(before.drop(1), legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the delete:")
+        lab.assertPageStoreConsistent("after the delete:")
     }
 
     @Test
@@ -269,7 +269,7 @@ class PageListFromPageStoreTest {
         assertEquals(saved.map { it.pageId }, pageStorePageIds())
         assertEquals(saved.map { it.pageId }, legacyPageIds())
         assertEquals("no rebuild", generation, store.readManifest(lab.noteId, lab.branchId).storageGeneration)
-        lab.assertPageStoreMatchesLegacy("after the save:")
+        lab.assertPageStoreConsistent("after the save:")
     }
 
     @Test
@@ -286,14 +286,14 @@ class PageListFromPageStoreTest {
         runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages.take(1)) }
 
         assertEquals(mapOf(1 to pages.first().pageId), lab.observe().strokes)
-        lab.assertPageStoreMatchesLegacy("after the save:")
+        lab.assertPageStoreConsistent("after the save:")
 
         // A stale list that names the page again: both copies have it empty.
         runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages) }
 
         assertEquals(pages.map { it.pageId }, pageStorePageIds())
         assertEquals(mapOf(1 to pages.first().pageId), lab.observe().strokes)
-        lab.assertPageStoreMatchesLegacy("after listing the page again:")
+        lab.assertPageStoreConsistent("after listing the page again:")
     }
 
     @Test

@@ -58,7 +58,7 @@ class PageDeleteCopyTest {
         lab.activatePageStore()
         val observed = lab.observe()
         assertTrue("expected $state, found $observed", state.matches(observed))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test

@@ -157,7 +157,7 @@ class ImportPipelineTest {
         assertEquals(NotePageKind.STANDARD, added.pageKind)
         assertEquals(PageSizeData(595f, 842f), pdfPage.pageSize)
         assertEquals(pdfPage.pageSize, added.pageSize)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test
@@ -167,7 +167,7 @@ class ImportPipelineTest {
         val uri = gatedSource("slow.pdf", pdfBytes(2), gate)
         val result = assertLockFreeWhileStaging(gate, repository) { repository.importPdf(lab.noteId, lab.branchId, uri, null) }
         assertEquals(2, requireNotNull(result).insertedPageCount)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test
@@ -179,7 +179,7 @@ class ImportPipelineTest {
             repository.importImage(lab.noteId, lab.branchId, uri, 1, 200f, 300f, null, null, null, ImageImportAssetPolicy.PRESERVE_SOURCE, null)
         }
         assertNotNull(result)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test
@@ -191,7 +191,7 @@ class ImportPipelineTest {
             repository.importImage(lab.noteId, lab.branchId, uri, 1, 200f, 300f, null, null, null, ImageImportAssetPolicy.CLIPBOARD_LOSSLESS_WEBP, null)
         }
         assertTrue(requireNotNull(result).sourcePath.endsWith(".webp"))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /**
@@ -221,7 +221,7 @@ class ImportPipelineTest {
         )
         assertEquals(listOf(first, second), listOf(pages[1].pageId, pages[4].pageId))
         assertEquals(2, result.insertedPageStart)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /** Throws [failure] from the first [kind]/[phase] write event while [block] runs. */
@@ -289,7 +289,7 @@ class ImportPipelineTest {
         assertTrue("expected a cancellation, got $outcome", outcome.exceptionOrNull() is CancellationException)
         assertEquals(before, lab.observe().pages)
         assertEquals(emptyList<String>(), assetFiles("pdf"))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /** A failed import takes no lock, so it writes no pending-sync marker either. */
@@ -366,7 +366,7 @@ class ImportPipelineTest {
         assertNotEquals(requireNotNull(a).sourcePath, requireNotNull(b).sourcePath)
         assertEquals(listOf(1, 2).map { "${sha256(pdfBytes(it))}.pdf" }.sorted(), assetFiles("pdf"))
         assertEquals(state.pages.size + 3, lab.observe().pages.size)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /** The staged bytes reach the disk before the rename, and the rename before the page list. */
@@ -504,7 +504,7 @@ class ImportPipelineTest {
         }
         assertFalse("pending-sync marker left behind", marker.exists())
         assertEquals(1, assetFiles("images").size)
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /**

@@ -75,7 +75,7 @@ class PdfPageSelectionImportTest {
         assertEquals(setOf("pdf/${asset.name}"), pages.drop(1).mapTo(mutableSetOf()) { it.background.assetPath })
         assertTrue("no copy left behind", previewDir.listFiles().orEmpty().isEmpty())
         assertFalse("the preview is used up", preview.file.exists())
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test

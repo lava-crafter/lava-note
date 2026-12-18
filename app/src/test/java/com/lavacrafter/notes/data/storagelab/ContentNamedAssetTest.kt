@@ -99,7 +99,7 @@ class ContentNamedAssetTest {
         assertEquals("pdf/$name", first.sourcePath)
         assertEquals(first.sourcePath, second.sourcePath)
         assertEquals(listOf(name), files("pdf"))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
 
         val pdfPages = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }.filter { it.background.assetPath != null }
         assertEquals(2, pdfPages.size)
@@ -118,7 +118,7 @@ class ContentNamedAssetTest {
         val second = requireNotNull(importImage()).imageObject
         assertEquals(listOf("images/$name", "images/$name"), listOf(first.sourcePath, second.sourcePath))
         assertEquals(listOf(name), files("images"))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
 
         runBlocking { repository.saveImageObjects(lab.noteId, lab.branchId, listOf(second)) }
         collectGarbage()

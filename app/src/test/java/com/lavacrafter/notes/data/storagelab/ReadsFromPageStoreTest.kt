@@ -186,7 +186,7 @@ class ReadsFromPageStoreTest {
         assertEquals("opened without a rebuild", generation, store.readManifest(lab.noteId, copy).storageGeneration)
         assertEquals(strokes(lab.branchId), strokes(copy))
         assertEquals(copy, NoteBranchStore(lab.fileStore, ProtoBuf).ensureBranches(lab.noteId).single { it.isActive }.branchId)
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test
@@ -210,7 +210,7 @@ class ReadsFromPageStoreTest {
         assertEquals("the page copy's stroke", 4, copied.size)
         assertEquals(3, store.readManifest(lab.noteId, copy).pages.size)
         assertEquals(1, store.readManifest(lab.noteId, lab.branchId).pages.size)
-        lab.assertPageStoreMatchesLegacy("after both changed:")
+        lab.assertPageStoreConsistent("after both changed:")
     }
 
     @Test

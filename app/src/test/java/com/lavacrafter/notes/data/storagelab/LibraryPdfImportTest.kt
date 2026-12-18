@@ -71,7 +71,7 @@ class LibraryPdfImportTest {
         assertEquals(List(3) { NotePageKind.PDF }, pages.map { it.pageKind })
         assertEquals(listOf(0, 1, 2), pages.map { it.background.pdfSourcePageIndex })
         assertTrue(pages.none { it.pageId == placeholder.pageId })
-        if (activated) lab.assertPageStoreMatchesLegacy()
+        if (activated) lab.assertPageStoreConsistent()
         lab.activatePageStore()
         assertEquals(pages.map { it.pageId }, lab.observe().pages)
     }
@@ -125,6 +125,6 @@ class LibraryPdfImportTest {
         assertNull(result)
         assertEquals(listOf(placeholder.pageId), lab.observe().pages)
         assertTrue(File(lab.noteDir, "pdf").listFiles().orEmpty().isEmpty())
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 }

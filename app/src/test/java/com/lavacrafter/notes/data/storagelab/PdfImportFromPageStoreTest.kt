@@ -95,7 +95,7 @@ class PdfImportFromPageStoreTest {
         assertEquals(pages.map { it.pageId } + 9_000L, ids.take(3))
         assertEquals(5, ids.size)
         assertEquals(ids, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the import:")
+        lab.assertPageStoreConsistent("after the import:")
     }
 
     @Test
@@ -123,14 +123,14 @@ class PdfImportFromPageStoreTest {
         assertNotNull(replace(1))
         assertEquals(2, pageStorePageIds().size)
         assertFalse(state.pageAt(1) in pageStorePageIds())
-        lab.assertPageStoreMatchesLegacy("after the replace:")
+        lab.assertPageStoreConsistent("after the replace:")
     }
 
     @Test
     fun aPageWhoseStrokesWereAllRemovedIsReplaced() {
         run(AddStrokes(1, listOf(5)), RemoveStrokes(listOf(5)))
         assertNotNull(replace(1))
-        lab.assertPageStoreMatchesLegacy("after the replace:")
+        lab.assertPageStoreConsistent("after the replace:")
     }
 
     @Test
@@ -200,7 +200,7 @@ class PdfImportFromPageStoreTest {
         lab.activatePageStore()
         assertEquals(state.pages, pageStorePageIds())
         assertEquals(state.pages, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after reopening:")
+        lab.assertPageStoreConsistent("after reopening:")
     }
 
     /**

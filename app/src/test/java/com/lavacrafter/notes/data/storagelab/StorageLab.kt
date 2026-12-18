@@ -482,12 +482,14 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     }
 
     /**
-     * D2's safety net. Copies the note, rebuilds the copy's page store from its legacy files the way
-     * the app does when it opens a note with a pending marker, and compares the two page stores item
-     * by item: page list with metadata, stroke index, and each page's strokes, images and math as
-     * the read paths return them. Empty when the page store is what a rebuild would have produced.
+     * The page store judged by itself. Copies the note, repairs each branch of the copy from its own
+     * files ([BranchPageStore.repairFromOwnFiles]: page list from the manifest, stroke index and
+     * content from the shards) and compares the two item by item: page list with metadata, stroke
+     * index, and each page's strokes, images and math as the read paths return them. A repair that
+     * reports losses is a difference too. Empty when the manifest and the shards agree and nothing is
+     * damaged, so that the next crash recovery would not change what the user sees.
      */
-    fun pageStoreDifferencesFromRebuild(): List<String> {
+    fun pageStoreDifferencesFromRepair(): List<String> {
         val differences = mutableListOf<String>()
         val copyId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
         val copyDir = fileStore.noteDir(copyId)
@@ -498,18 +500,8 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
                 if (fileStore.branchPageLegacySyncFile(noteId, branch).exists()) {
                     differences += "branch=$branch: pending-sync marker left behind"
                 }
-                fileStore.branchPageManifestFile(copyId, branch).delete()
-                fileStore.branchPageShardsDir(copyId, branch).deleteRecursively()
-                fileStore.branchGlobalShardDir(copyId, branch).deleteRecursively()
-                fileStore.branchPageTransactionsDir(copyId, branch).deleteRecursively()
-                fileStore.branchPageCommitLogFile(copyId, branch).delete()
-                fileStore.branchPageLegacySyncFile(copyId, branch).delete()
-                val session = newRepository().openDocumentSession(copyId, branch)
-                try {
-                    runBlocking { session.manifest(refresh = true) }
-                } finally {
-                    session.close()
-                }
+                val repair = store.repairFromOwnFiles(copyId, branch)
+                if (repair.losses.isNotEmpty()) differences += "branch=$branch: repair losses ${repair.losses}"
                 differences += comparePageStores(store, branch, copyId)
             }
         } catch (failure: Throwable) {
@@ -546,10 +538,10 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         return File(File(fileStore.branchPageShardsDir(noteId, branchId), pageId.toString()), "g${manifest.storageGeneration}")
     }
 
-    fun assertPageStoreMatchesLegacy(context: String = "") {
-        val differences = pageStoreDifferencesFromRebuild()
+    fun assertPageStoreConsistent(context: String = "") {
+        val differences = pageStoreDifferencesFromRepair()
         if (differences.isNotEmpty()) {
-            throw AssertionError("$context page store differs from a rebuild from the legacy files:\n  " + differences.joinToString("\n  "))
+            throw AssertionError("$context page store differs from a repair from its own files:\n  " + differences.joinToString("\n  "))
         }
     }
 
@@ -558,7 +550,7 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         val actual = store.readManifest(noteId, branch)
         val rebuilt = store.readManifest(rebuiltId, branch)
         fun differ(what: String, mine: Any?, theirs: Any?) {
-            if (mine != theirs) out += "branch=$branch $what: page store=$mine rebuilt=$theirs"
+            if (mine != theirs) out += "branch=$branch $what: page store=$mine repaired=$theirs"
         }
         differ("pages", actual.pages, rebuilt.pages)
         differ("strokePageIndex", actual.strokePageIndex.toSortedMap(), rebuilt.strokePageIndex.toSortedMap())

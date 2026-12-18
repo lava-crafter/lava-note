@@ -80,7 +80,7 @@ class MathMirrorTest {
                 try { session.manifest(refresh = true) } finally { session.close() }
             }
         }
-        lab.assertPageStoreMatchesLegacy("setup")
+        lab.assertPageStoreConsistent("setup")
     }
 
     @After
@@ -113,7 +113,7 @@ class MathMirrorTest {
         val (result, stats) = lab.recording { runBlocking { repository.deleteMathWorkspace(lab.noteId, workspaceId, confirmReferencedEmbeds = true) } }
         assertTrue(result.deleted)
         assertOnlyEmbedPagesRewritten(stats)
-        lab.assertPageStoreMatchesLegacy("delete workspace")
+        lab.assertPageStoreConsistent("delete workspace")
     }
 
     @Test
@@ -123,7 +123,7 @@ class MathMirrorTest {
         }
         assertTrue(result.deleted)
         assertOnlyEmbedPagesRewritten(stats)
-        lab.assertPageStoreMatchesLegacy("delete workspace page")
+        lab.assertPageStoreConsistent("delete workspace page")
     }
 
     @Test
@@ -143,7 +143,7 @@ class MathMirrorTest {
         }
         assertEquals(emptyMap<String, Any>(), shardFiles(stats))
         assertEquals(emptySet<String>(), manifestWrites(stats))
-        lab.assertPageStoreMatchesLegacy("unchanged full save")
+        lab.assertPageStoreConsistent("unchanged full save")
     }
 
     @Test
@@ -158,6 +158,6 @@ class MathMirrorTest {
         }
         assertEquals(mapOf(lab.branchId to mapOf(state.pageAt(3) to setOf("math.bin"))), shardFiles(stats))
         assertEquals(setOf(lab.branchId), manifestWrites(stats))
-        lab.assertPageStoreMatchesLegacy("multi-page save")
+        lab.assertPageStoreConsistent("multi-page save")
     }
 }

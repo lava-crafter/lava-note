@@ -55,7 +55,7 @@ class WriteProbeBaselineTest {
         val (_, stats) = lab.recording { runBlocking { operation.run(repository, lab, state) } }
         val untouchedWrites = state.pages.filterIndexed { i, _ -> i !in touched }.sumOf { stats.shardWrites(it) }
         println("BASELINE $label pages=$pageCount: $stats untouchedPageShardWrites=$untouchedWrites")
-        lab.assertPageStoreMatchesLegacy(label)
+        lab.assertPageStoreConsistent(label)
         expectInvariant(issue, untouchedWrites == 0) { "$label on $pageCount pages rewrote $untouchedWrites shard files of pages it did not touch" }
     }
 
@@ -87,7 +87,7 @@ class WriteProbeBaselineTest {
             val (result, stats) = lab.recording { runBlocking { op.run(repository, lab, state) } }
             state = op.expected(state, result)
             assertEquals(op.label, listOf("/" + lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId).relativeTo(lab.noteDir).path), lab.pageStoreFiles(stats))
-            lab.assertPageStoreMatchesLegacy(op.label)
+            lab.assertPageStoreConsistent(op.label)
         }
     }
     @Test fun deletePage() = measure("delete-page", "P1-delete", 8, setOf(3)) { DeletePage(3) }
@@ -102,7 +102,7 @@ class WriteProbeBaselineTest {
         val untouched = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         val touched = shardFilesOf(stats, state.pageAt(3))
         println("BASELINE import-image pages=8: $stats untouchedPageShardWrites=$untouched touchedPageFiles=$touched")
-        lab.assertPageStoreMatchesLegacy("import-image")
+        lab.assertPageStoreConsistent("import-image")
         expectInvariant("P1-image", untouched == 0 && touched == setOf("objects.bin")) {
             "image import on page 3 of 8 rewrote $untouched shard files of other pages and $touched of its own"
         }
@@ -132,7 +132,7 @@ class WriteProbeBaselineTest {
         val untouched = state.pages.filterIndexed { i, _ -> i != 3 }.sumOf { stats.shardWrites(it) }
         val touched = shardFilesOf(stats, state.pageAt(3))
         println("BASELINE $label pages=8: $stats untouchedPageShardWrites=$untouched touchedPageFiles=$touched")
-        lab.assertPageStoreMatchesLegacy(label)
+        lab.assertPageStoreConsistent(label)
         expectInvariant("P1-math", untouched == 0 && touched == setOf("math.bin")) {
             "$label on page 3 of 8 rewrote $untouched shard files of other pages and $touched of its own"
         }
@@ -161,7 +161,7 @@ class WriteProbeBaselineTest {
         println("BASELINE append-20-pdf-pages pages=8: $stats untouchedPageShardWrites=$untouched")
         assertEquals(28, lab.observe().pages.size)
         assertEquals(0, stats.writesTo { "/pages/" in it || "/global/" in it })
-        lab.assertPageStoreMatchesLegacy("append-20-pdf-pages")
+        lab.assertPageStoreConsistent("append-20-pdf-pages")
         expectInvariant("P1-import", untouched == 0) { "appending PDF pages rewrote $untouched shard files of existing pages" }
     }
 }

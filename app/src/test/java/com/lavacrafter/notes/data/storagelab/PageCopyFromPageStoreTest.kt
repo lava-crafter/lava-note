@@ -108,7 +108,7 @@ class PageCopyFromPageStoreTest {
         val copies = lab.observe().strokes.filterValues { it == copy }.keys
         assertEquals(2, copies.size)
         assertTrue("past the other branch's 500: $copies", copies.all { it > 500 })
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test
@@ -122,7 +122,7 @@ class PageCopyFromPageStoreTest {
         val copy = copy(0)
 
         assertEquals(1, lab.observe().strokes.count { it.value == copy })
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test
@@ -135,7 +135,7 @@ class PageCopyFromPageStoreTest {
 
         assertEquals(state.pages + copy, pageStorePageIds())
         assertEquals(pageStorePageIds(), legacyPages.readPageContents(lab.noteId, lab.branchId).map { it.pageId })
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test
@@ -183,7 +183,7 @@ class PageCopyFromPageStoreTest {
         assertFalse("not on a page: $observed", 8 in observed.strokes)
         val entry = File(lab.noteDir, "quarantine").listFiles().orEmpty().single { it.name.endsWith("-orphans") }
         assertTrue(File(entry, "strokes.bin").isFile)
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test

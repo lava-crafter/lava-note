@@ -98,7 +98,7 @@ class ImageMathFromPageStoreTest {
         // The legacy side is written as the page store computed it.
         assertEquals(listOf(500L, imported), legacyImageIds(1))
         assertFalse(marker().exists())
-        lab.assertPageStoreMatchesLegacy("import onto a page-store-only image")
+        lab.assertPageStoreConsistent("import onto a page-store-only image")
     }
 
     @Test
@@ -115,7 +115,7 @@ class ImageMathFromPageStoreTest {
         assertTrue("imported $imported", imported > 80L)
         assertEquals(listOf(80L), legacyImageIds(0))
         assertEquals(listOf(imported), legacyImageIds(1))
-        lab.assertPageStoreMatchesLegacy("import with a lagging counter")
+        lab.assertPageStoreConsistent("import with a lagging counter")
     }
 
     @Test
@@ -126,7 +126,7 @@ class ImageMathFromPageStoreTest {
 
         assertEquals(listOf(imported), pageStoreImageIds(1))
         assertEquals(listOf(imported), legacyImageIds(1))
-        lab.assertPageStoreMatchesLegacy("import over a legacy-only image")
+        lab.assertPageStoreConsistent("import over a legacy-only image")
     }
 
     @Test
@@ -167,7 +167,7 @@ class ImageMathFromPageStoreTest {
         // Not a page the save names: neither side takes it.
         assertEquals(emptyList<Long>(), pageStoreImageIds(0))
         assertEquals(emptyList<Long>(), legacyImageIds(0))
-        lab.assertPageStoreMatchesLegacy("page image save with an invalid image")
+        lab.assertPageStoreConsistent("page image save with an invalid image")
     }
 
     @Test
@@ -198,7 +198,7 @@ class ImageMathFromPageStoreTest {
         assertEquals(0, stats.shardWrites(state.pageAt(0)))
         assertEquals(listOf(1L), pageStoreImageIds(0))
         assertEquals(listOf(2L), pageStoreImageIds(1))
-        lab.assertPageStoreMatchesLegacy("whole image save")
+        lab.assertPageStoreConsistent("whole image save")
     }
 
     @Test
@@ -214,7 +214,7 @@ class ImageMathFromPageStoreTest {
         runBlocking { lab.newRepository().saveImageObjects(lab.noteId, lab.branchId, listOf(image(5L, 1), byIndex.copy(id = 10L))) }
         assertEquals(listOf(5L, 10L), pageStoreImageIds(1))
         assertEquals(listOf(5L, 10L), legacyImageIds(1))
-        lab.assertPageStoreMatchesLegacy("images saved by page index")
+        lab.assertPageStoreConsistent("images saved by page index")
     }
 
     @Test
@@ -230,7 +230,7 @@ class ImageMathFromPageStoreTest {
         assertFalse(marker().exists())
         // The assets the lost file named are unknown.
         assertTrue(lab.fileStore.assetGcPendingFile(lab.noteId).exists())
-        lab.assertPageStoreMatchesLegacy("whole image save over an unreadable file")
+        lab.assertPageStoreConsistent("whole image save over an unreadable file")
     }
 
     @Test
@@ -290,7 +290,7 @@ class ImageMathFromPageStoreTest {
 
         assertEquals(listOf("b"), pageStoreMath(1))
         assertEquals(listOf("b"), legacyMath(1))
-        lab.assertPageStoreMatchesLegacy("page math save over page-store-only math")
+        lab.assertPageStoreConsistent("page math save over page-store-only math")
     }
 
     @Test
@@ -306,7 +306,7 @@ class ImageMathFromPageStoreTest {
         assertEquals(listOf("a"), pageStoreMath(0))
         assertEquals(listOf("b"), pageStoreMath(1))
         assertEquals(listOf("b"), legacyMath(1))
-        lab.assertPageStoreMatchesLegacy("whole math save")
+        lab.assertPageStoreConsistent("whole math save")
     }
 
     @Test
@@ -317,7 +317,7 @@ class ImageMathFromPageStoreTest {
         assertEquals(listOf("moved"), pageStoreMath(1))
         assertEquals(listOf("moved"), legacyMath(1))
         assertEquals(emptyList<String>(), legacyMath(0))
-        lab.assertPageStoreMatchesLegacy("math save by page index")
+        lab.assertPageStoreConsistent("math save by page index")
     }
 
     @Test
@@ -340,7 +340,7 @@ class ImageMathFromPageStoreTest {
         assertEquals(listOf("plain"), pageStoreMath(1))
         assertEquals(listOf("plain"), legacyMath(1))
         assertFalse(marker().exists())
-        lab.assertPageStoreMatchesLegacy("workspace delete")
+        lab.assertPageStoreConsistent("workspace delete")
     }
 
     @Test
