@@ -28,6 +28,10 @@ fun LavaSelectableIconButton(
     minimumSize: Dp = 48.dp,
     visualInset: Dp = 0.dp,
     contentPadding: PaddingValues = PaddingValues(LavaSpacing.small),
+    /** Container when selected; null keeps the theme's `primaryContainer`. */
+    selectedContainerColor: Color? = null,
+    /** Border when selected; null keeps the theme's `primary` border. */
+    selectedBorderColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LavaInteractiveSurface(
@@ -44,6 +48,8 @@ fun LavaSelectableIconButton(
         minHeight = minimumSize,
         visualInset = visualInset,
         contentPadding = contentPadding,
+        selectedContainerColor = selectedContainerColor,
+        selectedBorderColor = selectedBorderColor,
         content = content,
     )
 }

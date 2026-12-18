@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
+import com.lavacrafter.notes.ui.toolbar.ToolbarColors
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
@@ -750,6 +751,7 @@ internal fun BoxScope.CanvasSidebarToggle(
     onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
+    buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
     val motion = LocalLavaMotion.current
@@ -782,12 +784,11 @@ internal fun BoxScope.CanvasSidebarToggle(
                     if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
                 },
                 contentDescription = description,
-                containerColor = if (embedded) {
-                    ComposeColor.Transparent
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
+                containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
+                minimumSize = buttonSize,
                 modifier = Modifier
+                    // Docked, the button sits on the band, without a background or an edge of its own.
+                    .then(if (embedded) Modifier else Modifier.border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small))
                     .gateCanvasFingerInteraction(activeStylusStroke)
                     .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) }
                     .automationTag(AutomationTags.canvasActionToggleSidebar),

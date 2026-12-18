@@ -36,7 +36,7 @@ class MainActivityMathUndoRedoE2eTest {
     @get:Rule(order = 1) val driver = MathE2eDriver(compose, "math-c3-undo")
 
     private fun MathE2eDriver.endSelection() {
-        tapNode(compose.onNodeWithTag(AutomationTags.canvasActionPen))
+        tapToolbarAction(AutomationTags.canvasActionPen)
         compose.waitUntil(5_000) { !selectionShown() }
     }
 

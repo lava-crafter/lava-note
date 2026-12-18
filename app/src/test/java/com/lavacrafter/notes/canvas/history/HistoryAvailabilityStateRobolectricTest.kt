@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.canvas.history
 
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
@@ -37,26 +38,32 @@ class HistoryAvailabilityStateRobolectricTest {
         )
         controller.addUndoAction(HistoryAction.AddImageObject(image(1)))
         var documentRevision by mutableLongStateOf(0L)
-        var availability = HistoryAvailability.None
+        var readAvailability = { HistoryAvailability.None }
+
+        var callerCompositions = 0
 
         composeRule.setContent {
-            availability = rememberHistoryAvailability(controller, "main", documentRevision).value
+            callerCompositions += 1
+            val state = rememberHistoryAvailability(controller, "main") { documentRevision }
+            SideEffect { readAvailability = { state.value } }
         }
-        composeRule.runOnIdle { assertEquals(HistoryAvailability(canUndo = true, canRedo = false), availability) }
+        composeRule.runOnIdle { assertEquals(HistoryAvailability(canUndo = true, canRedo = false), readAvailability()) }
 
         // The image's page unloads (or is deleted): the entry no longer applies, the history is untouched.
         composeRule.runOnIdle {
             images.clear()
             documentRevision += 1
         }
-        composeRule.runOnIdle { assertEquals(HistoryAvailability.None, availability) }
+        composeRule.runOnIdle { assertEquals(HistoryAvailability.None, readAvailability()) }
 
         // The page loads again.
         composeRule.runOnIdle {
             images += image(1)
             documentRevision += 1
         }
-        composeRule.runOnIdle { assertEquals(HistoryAvailability(canUndo = true, canRedo = false), availability) }
+        composeRule.runOnIdle { assertEquals(HistoryAvailability(canUndo = true, canRedo = false), readAvailability()) }
+        // The caller is the whole canvas screen, and the revision also advances with every stroke.
+        composeRule.runOnIdle { assertEquals(1, callerCompositions) }
     }
 
     private fun image(id: Long) = ImageObjectData(

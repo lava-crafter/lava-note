@@ -3,7 +3,11 @@
 
 package com.lavacrafter.notes.ui.toolbar
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Color
+import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,7 +33,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -62,7 +66,6 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.adaptive.LavaSettingsLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
@@ -426,7 +429,7 @@ fun PositionSlider(label: String, value: Float, onValueChange: (Float) -> Unit) 
     }
 }
 
-/** Preview shares metrics and presentation capacity with the real toolbar, but no canvas behavior. */
+/** Preview shares metrics and layout with the real toolbar, but no canvas behavior. */
 @Composable
 fun ToolbarPreview(config: ToolbarLayoutConfig) {
     val metrics = resolveToolbarMetrics(config)
@@ -437,21 +440,10 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
             .heightIn(max = 176.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val availableAxis = if (orientation == ToolbarOrientation.HORIZONTAL) maxWidth else maxHeight
-        val plan = resolveToolbarPresentation(
-            configuredActions = config.visibleActions,
-            selectedToolType = ToolType.PEN,
-            availableMainAxis = availableAxis,
-            slotSize = metrics.actionSlotSize,
-        )
-        val quickColorCount = resolveQuickColorIndices(
-            presentation = plan.quickColorPresentation,
-            colorCount = 5,
-            selectedIndex = 0,
-        ).size
-        val lastWritingActionIndex = plan.inlineActions.indexOfLast {
-            it == ToolbarAction.PEN || it == ToolbarAction.HIGHLIGHTER
-        }
+        val actions = config.visibleActions
+        val quickColorCount = if (quickColorAnchorIndex(actions) >= 0) TOOLBAR_QUICK_COLOR_LIMIT else 0
+        val lastWritingActionIndex = quickColorAnchorIndex(actions)
+        val scrollState = rememberScrollState()
         val containerModifier = when (orientation) {
             ToolbarOrientation.HORIZONTAL -> Modifier.widthIn(max = maxWidth)
             ToolbarOrientation.VERTICAL -> Modifier.heightIn(max = maxHeight)
@@ -459,7 +451,8 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
         Surface(
             modifier = containerModifier,
             shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = ToolbarColors.container,
+            border = BorderStroke(1.dp, ToolbarColors.outline),
         ) {
             val slot: @Composable (ToolbarAction, Int) -> Unit = { action, index ->
                 Box(
@@ -473,7 +466,7 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                             Modifier
                                 .size(metrics.actionVisualSize)
                                 .clip(MaterialTheme.shapes.small)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                .background(ToolbarColors.selectedContainer),
                         )
                     }
                     Icon(
@@ -482,8 +475,7 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                         modifier = Modifier
                             .size(metrics.glyphSize())
                             .automationTag("settings-toolbar-preview-glyph:$index"),
-                        tint = if (action == ToolbarAction.PEN) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurface,
+                        tint = ToolbarColors.content,
                     )
                     if (action == ToolbarAction.PEN) {
                         Box(
@@ -494,8 +486,11 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                                     width = metrics.statusIndicatorWidth,
                                     height = metrics.statusIndicatorMinThickness,
                                 )
-                                // On its container, since primary and its container can be one color.
-                                .background(MaterialTheme.colorScheme.onPrimaryContainer),
+                                .background(Color(QuickColorSettingsSnapshot.DefaultPenColors[0]))
+                                .border(
+                                    metrics.statusIndicatorBorderWidth,
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
+                                ),
                         )
                     }
                 }
@@ -514,7 +509,7 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                                 Modifier
                                     .size(metrics.quickColorSelectedDotSize)
                                     .clip(MaterialTheme.shapes.small)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                    .background(Color(QuickColorSettingsSnapshot.DefaultPenColors[index])),
                             )
                         }
                     } else {
@@ -522,36 +517,32 @@ fun ToolbarPreview(config: ToolbarLayoutConfig) {
                             Modifier
                                 .size(metrics.quickColorDotSize)
                                 .clip(MaterialTheme.shapes.small)
-                                // Secondary repeats primary, so the other colors are shown in grey.
-                                .background(MaterialTheme.colorScheme.outline),
+                                .background(Color(QuickColorSettingsSnapshot.DefaultPenColors[index])),
                         )
                     }
                 }
             }
+            val content: @Composable () -> Unit = {
+                val groupGapsBefore = toolbarGroupGapsBefore(actions)
+                actions.forEachIndexed { index, action ->
+                    if (groupGapsBefore[index]) Spacer(Modifier.size(metrics.groupGap))
+                    slot(action, index)
+                    if (index == lastWritingActionIndex) {
+                        repeat(quickColorCount) { quickColorSlot(it) }
+                    }
+                }
+            }
+            val fade = Modifier.toolbarScrollFade(scrollState, orientation, metrics.actionSlotSize / 2)
             if (orientation == ToolbarOrientation.HORIZONTAL) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    plan.inlineActions.forEachIndexed { index, action ->
-                        slot(action, index)
-                        if (index == lastWritingActionIndex) {
-                            repeat(quickColorCount) { quickColorSlot(it) }
-                        }
-                    }
-                    if (plan.overflowActions.isNotEmpty()) {
-                        Icon(Icons.Default.MoreHoriz, null, Modifier.size(metrics.glyphSize()))
-                    }
-                }
+                Row(
+                    modifier = fade.horizontalScroll(scrollState),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) { content() }
             } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    plan.inlineActions.forEachIndexed { index, action ->
-                        slot(action, index)
-                        if (index == lastWritingActionIndex) {
-                            repeat(quickColorCount) { quickColorSlot(it) }
-                        }
-                    }
-                    if (plan.overflowActions.isNotEmpty()) {
-                        Icon(Icons.Default.MoreHoriz, null, Modifier.size(metrics.glyphSize()))
-                    }
-                }
+                Column(
+                    modifier = fade.verticalScroll(scrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) { content() }
             }
         }
     }

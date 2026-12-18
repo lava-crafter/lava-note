@@ -2,42 +2,53 @@
 # SPDX-FileCopyrightText: 2026 The Lava Note Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Run the storage baseline and the duplicated-PDF-page reproduction on the connected device and keep
-# the STORAGE_BASELINE logcat lines. Debug package only; never touches a Release install.
+# Run the storage baseline and the duplicated-PDF-page reproduction through run.py and keep the
+# STORAGE_BASELINE lines of the run's logcat.txt. Debug package only; never touches a Release install.
 #
-#   tools/device-test/run_storage_baseline.sh [TestMethod] [output.jsonl]
+#   tools/device-test/run_storage_baseline.sh [TestMethod] [output.jsonl] [Gradle options...]
 #   TestMethod: measureBaseline | measureStrokeBatches | measureCompaction | measurePreviewContention |
 #     measureRestore | reproduceIssue129 | reproduceIssue129Variants (default: all)
+#   Gradle options are those of deviceAcceptance: -Pserial=<serial> -PtimeoutMinutes=<n>. They may
+#     also come first, which keeps the default method and output.
+#   No device setting is changed unless -PnoDeviceSettings=false is given: remote device labs drop
+#     the device on some of those commands.
 #
-# The logcat lines are collected even when the test run fails, so measurements emitted before the
-# failure are kept; the script then exits with Gradle's status. Lines longer than logcat's ~4 KB
-# limit arrive as `~<id>:<part>/<parts>:<text>` pieces (see StorageBaselineDeviceTest.emit) and are
-# joined back into one JSON object per line here.
+# PROJECT_DIR=<checkout> measures another checkout of this repository, for example the version to
+# compare with. That checkout's own Gradle build and run.py run the test; only the extraction of the
+# lines comes from this one. A checkout whose run.py cannot leave the device settings alone is refused.
+# A relative output path is taken from the current directory.
+#
+# The lines are extracted even when the run fails, so measurements emitted before the failure are
+# kept; the script then exits with Gradle's status.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
-method="${1:-}"
-out="${2:-build/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}"
+tools="$(cd "$(dirname "$0")" && pwd)"
+project="$(cd "${PROJECT_DIR:-$tools/../..}" && pwd)"
+# The positional arguments end at the first option, so Gradle options alone keep both defaults.
+method=""
+out=""
+if [[ $# -gt 0 && "$1" != -* ]]; then method="$1"; shift; fi
+if [[ $# -gt 0 && "$1" != -* ]]; then out="$1"; shift; fi
+out="$(realpath -m "${out:-$project/build/storage-baseline/run-$(date +%Y%m%d-%H%M%S).jsonl}")"
+if ! grep -q -- "--no-device-settings" "$project/tools/device-test/run.py" 2>/dev/null ||
+  ! grep -q "noDeviceSettings" "$project/app/build.gradle.kts" 2>/dev/null; then
+  echo "$project has no run.py that can leave the device settings alone; refusing to run it" >&2
+  exit 2
+fi
 class="com.lavacrafter.notes.data.StorageBaselineDeviceTest"
 [[ -n "$method" ]] && class="$class#$method"
-adb get-state >/dev/null
-echo "device: $(adb shell getprop ro.product.model | tr -d '\r')"
-adb logcat -c
+console="$(mktemp)"
+trap 'rm -f "$console"' EXIT
 status=0
-./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class="$class" || status=$?
-mkdir -p "$(dirname "$out")"
-adb logcat -d -v raw -s STORAGE_BASELINE:I | tr -d '\r' | sed -e '/^-----/d' -e '/^$/d' | awk '
-  /^~[0-9]+:[0-9]+\/[0-9]+:/ {
-    match($0, /^~[0-9]+:[0-9]+\/[0-9]+:/)
-    split(substr($0, 2, RLENGTH - 2), h, /[:\/]/)
-    buf[h[1]] = buf[h[1]] substr($0, RLENGTH + 1)
-    if (h[2] + 1 == h[3]) { print buf[h[1]]; delete buf[h[1]] }
-    next
-  }
-  { print }
-  END { for (id in buf) printf "{\"kind\":\"truncated-line\",\"id\":%s}\n", id }
-' > "$out"
-echo "wrote $(wc -l < "$out") lines to $out"
-if [[ $status -ne 0 ]]; then
-  echo "connectedDebugAndroidTest failed (exit $status); kept the lines emitted before the failure" >&2
+(cd "$project" && ./gradlew deviceAcceptance -Psuite="$class" -PnoDeviceSettings=true "$@") | tee "$console" || status=$?
+artifacts="$(sed -n 's/^Artifacts: //p' "$console" | tail -n 1)"
+if [[ -z "$artifacts" ]]; then
+  echo "run.py reported no artifact directory, nothing was measured" >&2
+  exit $(( status ? status : 1 ))
 fi
-exit "$status"
+extracted=0
+python3 "$tools/storage_baseline_log.py" "$artifacts/logcat.txt" "$out" || extracted=$?
+if [[ $status -ne 0 ]]; then
+  echo "deviceAcceptance failed (exit $status); kept the lines emitted before the failure" >&2
+  exit "$status"
+fi
+exit "$extracted"

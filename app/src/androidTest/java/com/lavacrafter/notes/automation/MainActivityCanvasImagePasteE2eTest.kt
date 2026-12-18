@@ -28,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.content.FileProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -200,7 +201,7 @@ class MainActivityCanvasImagePasteE2eTest {
         composeRule.onNodeWithTag("image-crop-cancel").performClick()
         assertEquals(committed, fixture.imageObjects(noteId).single())
         composeRule.onNodeWithTag("image-crop").performClick()
-        composeRule.onNodeWithTag("canvas-action-pen").performClick()
+        composeRule.onNodeWithTag("canvas-action-pen").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithTag("image-crop-done").fetchSemanticsNodes().isEmpty())
         assertEquals(committed, fixture.imageObjects(noteId).single())

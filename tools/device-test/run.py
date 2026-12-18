@@ -3495,6 +3495,8 @@ def main() -> int:
     artifacts = Path(args.artifacts) if args.artifacts else ROOT / "build/test-artifacts" / run_id
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / "dumpsys").mkdir(exist_ok=True)
+    # Printed now as well as at the end, so a caller still finds logcat.txt when the run raises.
+    print(f"Artifacts: {artifacts}", flush=True)
     started = time.monotonic()
     passed = False
     run_error: str | None = None

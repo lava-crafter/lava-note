@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.AppPreferences
@@ -93,7 +94,7 @@ class MainActivityStylusPresenceRecoveryE2eTest {
     @Test
     fun lassoStylusTapOffPageThenFingerNavigates() {
         val harness = openCanvas("P10-LASSO-OFF-PAGE")
-        composeRule.onNodeWithTag("canvas-action-lasso").performClick()
+        composeRule.onNodeWithTag("canvas-action-lasso").performScrollTo().performClick()
         composeRule.waitForIdle()
         injectStylusTap(harness.offPagePoint)
         assertFingerDragNavigates(harness)
@@ -103,7 +104,7 @@ class MainActivityStylusPresenceRecoveryE2eTest {
     @Test
     fun lassoStylusStrokeOnPageThenFingerNavigates() {
         val harness = openCanvas("P10-LASSO-ON-PAGE")
-        composeRule.onNodeWithTag("canvas-action-lasso").performClick()
+        composeRule.onNodeWithTag("canvas-action-lasso").performScrollTo().performClick()
         composeRule.waitForIdle()
         injectStylusPath(
             listOf(
@@ -120,7 +121,7 @@ class MainActivityStylusPresenceRecoveryE2eTest {
     @Test
     fun eraserStylusTapOffPageThenFingerNavigates() {
         val harness = openCanvas("P10-ERASER-OFF-PAGE")
-        composeRule.onNodeWithTag("canvas-action-eraser").performClick()
+        composeRule.onNodeWithTag("canvas-action-eraser").performScrollTo().performClick()
         composeRule.waitForIdle()
         injectStylusTap(harness.offPagePoint)
         assertFingerDragNavigates(harness)
@@ -130,7 +131,7 @@ class MainActivityStylusPresenceRecoveryE2eTest {
     @Test
     fun twoFingerModeAfterHoverTwoFingerDragNavigates() {
         val harness = openCanvas("P10-TWO-FINGER-HOVER")
-        composeRule.onNodeWithTag("canvas-action-two-finger-scroll").performClick()
+        composeRule.onNodeWithTag("canvas-action-two-finger-scroll").performScrollTo().performClick()
         composeRule.waitForIdle()
         injectHover(MotionEvent.ACTION_HOVER_ENTER, harness.center)
         injectHover(MotionEvent.ACTION_HOVER_MOVE, harness.toolbarCenter)
@@ -142,8 +143,8 @@ class MainActivityStylusPresenceRecoveryE2eTest {
     @Test
     fun twoFingerModeAfterLassoOffPageTwoFingerDragNavigates() {
         val harness = openCanvas("P10-TWO-FINGER-LASSO")
-        composeRule.onNodeWithTag("canvas-action-two-finger-scroll").performClick()
-        composeRule.onNodeWithTag("canvas-action-lasso").performClick()
+        composeRule.onNodeWithTag("canvas-action-two-finger-scroll").performScrollTo().performClick()
+        composeRule.onNodeWithTag("canvas-action-lasso").performScrollTo().performClick()
         composeRule.waitForIdle()
         injectStylusTap(harness.offPagePoint)
         assertTwoFingerDragNavigates(harness)

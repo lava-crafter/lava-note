@@ -307,8 +307,11 @@ class MathE2eDriver(
         com.lavacrafter.notes.data.AppPreferences(context).setToolbarConfig(config)
     }
 
-    fun undo() = tapNode(compose.onNodeWithTag(AutomationTags.canvasActionUndo))
-    fun redo() = tapNode(compose.onNodeWithTag(AutomationTags.canvasActionRedo))
+    /** The toolbar scrolls where it does not fit, so the action can be out of view. */
+    fun tapToolbarAction(tag: String) = tapNode(compose.onNodeWithTag(tag).performScrollTo())
+
+    fun undo() = tapToolbarAction(AutomationTags.canvasActionUndo)
+    fun redo() = tapToolbarAction(AutomationTags.canvasActionRedo)
 
     /** Saved math of the note's default branch: page objects and embeds (workspace sources excluded). */
     fun savedCanvasMath(noteId: Long): List<MathWidget> = kotlinx.coroutines.runBlocking {
@@ -523,7 +526,7 @@ class MathE2eDriver(
 
     /** Lasso tool, then a stylus loop around [bounds]. */
     fun lasso(bounds: RectF) {
-        tapNode(compose.onNodeWithTag(AutomationTags.canvasActionLasso))
+        tapToolbarAction(AutomationTags.canvasActionLasso)
         compose.waitUntil(5_000) { selectionShown() }
         val m = 80f
         drag(listOf(Offset(bounds.left - m, bounds.top - m), Offset(bounds.right + m, bounds.top - m),

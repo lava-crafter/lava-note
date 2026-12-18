@@ -987,6 +987,51 @@ class DeviceEnvironmentTest(unittest.TestCase):
             self.assertFalse(settings_artifact["deviceSettingsRestored"])
             self.assertFalse(settings_artifact["restored"]["user_rotation"])
 
+    def test_main_names_the_artifact_directory_before_a_late_failure(self):
+        args = SimpleNamespace(
+            adb="adb",
+            serial="serial",
+            suite="all",
+            orientation=None,
+            artifacts=None,
+            guided_stylus=False,
+            screenshot_on_failure=False,
+        )
+
+        class FakeProcess:
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+                patch.object(run, "parse_args", return_value=args), \
+                patch.object(run.shutil, "which", return_value="/usr/bin/adb"), \
+                patch.object(run, "select_serial", return_value="serial"), \
+                patch.object(run, "snapshot_device_settings", return_value={}), \
+                patch.object(run, "device_metadata", return_value={}), \
+                patch.object(run, "install_debug_apks"), \
+                patch.object(run, "prepare_device"), \
+                patch.object(run, "resolve_uid", return_value=None), \
+                patch.object(run, "run_instrumentation", return_value=True), \
+                patch.object(run, "capture_text"), \
+                patch.object(run, "collect_run_as_artifacts"), \
+                patch.object(run, "restore_device_settings", return_value=True), \
+                patch.object(run, "current_commit", side_effect=RuntimeError("report failed")), \
+                patch.object(run.subprocess, "Popen", return_value=FakeProcess()), \
+                patch.object(
+                    run,
+                    "command",
+                    return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+                ), \
+                patch("sys.stdout", new=io.StringIO()) as stdout:
+            args.artifacts = temp_dir
+            with self.assertRaisesRegex(RuntimeError, "report failed"):
+                run.main()
+            self.assertIn(f"Artifacts: {temp_dir}\n", stdout.getvalue())
+
+
 class ProfilePerformanceParserTest(unittest.TestCase):
     def test_requires_all_profile_scenarios_and_expected_cardinality(self):
         scenarios = [

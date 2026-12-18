@@ -73,7 +73,7 @@ class MainActivityNotePageMathE2eTest {
             assertTrue(compose.onAllNodesWithText(label(R.string.math_add_to_page)).fetchSemanticsNodes().isEmpty())
             screenshot("1-note-page.png")
             // The math-page action opens the workspace, where math is edited.
-            tapNode(compose.onNodeWithTag(AutomationTags.canvasActionMathPage))
+            tapToolbarAction(AutomationTags.canvasActionMathPage)
             waitText(R.string.math_toolbar_function)
             screenshot("2-workspace.png")
         } finally {

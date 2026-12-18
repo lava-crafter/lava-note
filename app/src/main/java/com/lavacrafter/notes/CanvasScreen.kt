@@ -123,6 +123,7 @@ import com.lavacrafter.notes.canvas.selection.CanvasSelectionOverlayTouchInput
 import com.lavacrafter.notes.canvas.selection.ImageCropInputHandler
 import com.lavacrafter.notes.canvas.selection.singleSelectedMathEmbedId
 import com.lavacrafter.notes.canvas.selection.rememberCanvasSelectionSession
+import com.lavacrafter.notes.canvas.ui.CANVAS_DESK_COLOR
 import com.lavacrafter.notes.canvas.ui.CanvasDialogsChrome
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
@@ -203,8 +204,6 @@ private const val READING_CONTROLS_AUTO_HIDE_MS = 4_000L
 private const val READING_TURN_OUT_MS = 140
 private const val READING_TURN_IN_MS = 220
 private const val READING_MIN_FLING_DP_PER_SECOND = 400
-// The same desk colour the route draws behind pages.
-private val READING_BACKDROP_COLOR = ComposeColor(0xFFE8E8EA)
 private val READING_STATUS_TOASTED = setOf(
     ReadingScreenOnStatus.DisabledByPowerSaver,
     ReadingScreenOnStatus.DisabledByLowBattery,
@@ -1455,7 +1454,7 @@ internal fun CanvasScreen(
     val historyAvailability by com.lavacrafter.notes.canvas.history.rememberHistoryAvailability(
         historyController = historyController,
         activeBranchId = documentState.activeNoteBranchId,
-        documentRevision = documentState.sceneContentRevision,
+        documentRevision = { documentState.sceneContentRevision },
     )
     val historyActions = remember(noteId, historyController, historyCanvasViewRef, persistenceController) {
         CanvasHistoryActions(
@@ -1756,7 +1755,7 @@ internal fun CanvasScreen(
     }
 
     com.lavacrafter.notes.performance.MeasurementTrace.end()
-    CanvasRoute(modifier = Modifier.fillMaxSize().background(READING_BACKDROP_COLOR)) {
+    CanvasRoute(modifier = Modifier.fillMaxSize().background(CANVAS_DESK_COLOR)) {
         com.lavacrafter.notes.performance.MeasurementTrace.begin("p9b:cs-route-body")
         // This content must not read the viewport position while composing: a read here
         // recomposes all of it on every frame of a pan or fling. Values that follow the viewport are derived states,
@@ -3620,7 +3619,7 @@ internal fun CanvasScreen(
                         val layout = pageLayout
                         val spec = layout?.pageSpec(readingPageIndex)
                         if (layout == null || spec == null) {
-                            drawRect(READING_BACKDROP_COLOR)
+                            drawRect(CANVAS_DESK_COLOR)
                             return@Canvas
                         }
                         val scale = routeViewportState.scale.toDouble()
@@ -3634,7 +3633,7 @@ internal fun CanvasScreen(
                             bottom = top + (spec.heightPx * scale).toFloat(),
                             clipOp = ClipOp.Difference,
                         ) {
-                            drawRect(READING_BACKDROP_COLOR)
+                            drawRect(CANVAS_DESK_COLOR)
                         }
                     }
                     ReadingModeControls(

@@ -35,6 +35,8 @@ data class ToolbarMetrics(
     val statusIndicatorBottomInset: Dp,
     val statusIndicatorBorderWidth: Dp,
     val dockedRegionThickness: Dp,
+    /** Space between groups of actions; no divider is drawn in it. */
+    val groupGap: Dp,
 )
 
 /** Resolves dimensions from a sanitized configuration without reading Compose or persistence. */
@@ -60,6 +62,7 @@ internal fun resolveToolbarMetrics(config: ToolbarLayoutConfig): ToolbarMetrics 
         statusIndicatorBottomInset = 3.dp * structure,
         statusIndicatorBorderWidth = 0.75.dp * structure,
         dockedRegionThickness = 48.dp * structure,
+        groupGap = 8.dp * structure,
     )
 }
 
