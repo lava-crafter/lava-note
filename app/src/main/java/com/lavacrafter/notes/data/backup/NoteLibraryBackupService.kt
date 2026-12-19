@@ -13,6 +13,7 @@ import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.FrozenNoteFiles
 import com.lavacrafter.notes.data.NoteFileSnapshots
+import com.lavacrafter.notes.data.NoteStorageFormat
 import com.lavacrafter.notes.data.NoteDirStaging
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.StagedNoteDir
@@ -53,6 +54,13 @@ class NoteLibraryBackupService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so notes are captured under their lock. */
     private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(fileStore),
+    /** Whether this device's notes are all in the final storage format, which a version 5 archive promises. */
+    private val storageFormat: NoteStorageFormat = NoteStorageFormat(fileStore),
+    /**
+     * Runs after an archive older than version 5 was imported, its notes perhaps in older storage formats:
+     * the app passes the storage upgrade ([com.lavacrafter.notes.data.NoteStorageUpgrade]).
+     */
+    private val afterOlderFormatImport: suspend () -> Unit = {},
 ) {
     private val noteDao = database.noteDao()
     private val workspaceDao = database.workspaceDao()
@@ -86,7 +94,8 @@ class NoteLibraryBackupService(
             val pinnedWorkspaces = workspaceDao.getWorkspacesSnapshot().filter { it.isPinned }
             val noteLastSessions = workspaceDao.getNoteLastSessionsSnapshot().filter { it.noteId in exportedNoteIds }
             NoteLibraryBackupManifest(
-                version = NOTE_LIBRARY_BACKUP_VERSION,
+                // Checked before the notes are captured: a device that has it makes no older formats.
+                version = if (storageFormat.isFinal()) NOTE_LIBRARY_BACKUP_VERSION else NOTE_LIBRARY_BACKUP_VERSION_OLDER_FORMATS,
                 exportedAt = clock(),
                 folders = folders.map { folder ->
                     ArchivedFolder(
@@ -171,6 +180,9 @@ class NoteLibraryBackupService(
             require(manifest.version < 3 || manifest.taskLibrary != null) { "Version 3 backup is missing task metadata" }
             require(manifest.version >= 3 || manifest.taskLibrary == null) { "Legacy backup contains unsupported task metadata" }
             val sourceTasks = manifest.taskLibrary?.toSnapshot()
+            val olderFormats = manifest.version < NOTE_LIBRARY_BACKUP_VERSION
+            // Before any of its notes is in place: until the upgrade has run over them, the device is not final.
+            if (olderFormats) storageFormat.clear()
             staged.values.forEach(StagedNoteDir::seal)
             // Every exporter writes no entry for a note that had no directory, so this is not damage: the
             // archive was checked to be complete. Reported, so a missing note is noticed.
@@ -310,6 +322,16 @@ class NoteLibraryBackupService(
                 }
             }
 
+            if (olderFormats) {
+                try {
+                    afterOlderFormatImport()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    // The notes are in place and readable as they are; the next start upgrades them.
+                    Log.w(TAG, "Storage upgrade after import failed", failure)
+                }
+            }
             return NoteLibraryBackupImportResult(
                 folderCount = importedFolderCount,
                 noteCount = importedNoteCount,

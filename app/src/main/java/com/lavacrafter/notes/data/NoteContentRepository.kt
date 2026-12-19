@@ -622,6 +622,76 @@ class NoteContentRepository internal constructor(
         mathPlacementSettled.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
 
     /**
+     * Brings [branchId] to the final storage format ([NoteStorageUpgrade]) with the steps that
+     * otherwise run when it is used: a branch with legacy files only is migrated and they are
+     * retired, as are legacy files beside a page store; a version 1 manifest and its transaction
+     * files are converted; logs of the older format are emptied by a compaction (the next append
+     * starts them with a frame); math in document coordinates is placed on its pages, [pageGapPx]
+     * apart, as the canvas would. Each step can be redone. Returns what [finalFormatProblems] still
+     * finds; throws when a step fails (a migration that cannot read the legacy files, say). A branch
+     * whose directory is gone has nothing to upgrade.
+     */
+    internal suspend fun upgradeBranchToFinalFormat(noteId: Long, branchId: String, pageGapPx: Float): List<String> =
+        withContext(Dispatchers.IO) {
+            if (!fileStore.branchDir(noteId, branchId).isDirectory) return@withContext emptyList()
+            mutexFor(noteId).withLock {
+                ensurePageStoreLocked(noteId, branchId, forRead = false)
+                // On reads a retirement that fails waits for the next access; here it is the step.
+                retireLegacyFilesOrThrowLocked(noteId, branchId)
+                withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
+                if (withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.hasOlderFormatLog(noteId, branchId) }) {
+                    val compaction = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.compact(noteId, branchId) }
+                    // A skipped shard keeps its log; a repair rebuilds it in a new generation, logs empty.
+                    compaction.skipped.firstOrNull()?.let { damage -> tryRepairPageStoreLocked(noteId, branchId, damage) }
+                    android.util.Log.i(TAG, "Emptied older-format logs noteId=$noteId branchId=$branchId")
+                }
+            }
+            placeMathOnPages(noteId, branchId, pageGapPx)
+            finalFormatProblems(noteId, branchId, pageGapPx)
+        }
+
+    /**
+     * What keeps [branchId] from the final storage format, each named; empty when nothing does, or
+     * when its directory is gone. Final means: a page store with a version 2 manifest and no
+     * transaction files; no legacy files, nor their recovery files or the markers of older versions,
+     * beside it (`legacy_retired/` may stay); every log of the current generation empty or starting
+     * with a frame; no math that [placeMathOnPages] would place with [pageGapPx]. Reads only.
+     */
+    internal suspend fun finalFormatProblems(noteId: Long, branchId: String, pageGapPx: Float): List<String> =
+        withContext(Dispatchers.IO) {
+            val branchDir = fileStore.branchDir(noteId, branchId)
+            if (!branchDir.isDirectory) return@withContext emptyList()
+            mutexFor(noteId).readLocked {
+                val problems = mutableListOf<String>()
+                val legacyNames = fileStore.branchLegacyFiles(noteId, branchId).map(File::getName)
+                val markers = listOf(fileStore.branchLegacyCompactionFile(noteId, branchId), fileStore.branchPageLegacySyncFile(noteId, branchId))
+                branchDir.listFiles().orEmpty().filter { file ->
+                    file.isFile && legacyNames.any { name -> file.name == name || file.name.startsWith("$name.") }
+                }.forEach { problems += "legacy file ${it.name}" }
+                markers.filter(File::exists).forEach { problems += "marker ${it.name}" }
+                if (!branchPageStore.isActive(noteId, branchId)) {
+                    problems += "no page store"
+                    return@readLocked problems
+                }
+                try {
+                    val olderParts = branchPageStore.olderFormatParts(noteId, branchId)
+                    problems += olderParts
+                    // Reading the manifest would convert an older one: math is judged once it is converted.
+                    if (olderParts.none { it.startsWith("manifest") || it.startsWith("transaction") }) {
+                        val manifest = branchPageStore.readManifest(noteId, branchId)
+                        val widgets = manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
+                        if (mathPlacedOnPagesIfSavedInDocumentCoordinates(widgets, manifest.pages, pageGapPx) != null) {
+                            problems += "math in document coordinates"
+                        }
+                    }
+                } catch (failure: IOException) {
+                    problems += "unreadable: ${failure.message}"
+                }
+                problems
+            }
+        }
+
+    /**
      * Saves [widgets] as the math of [before]'s pages, each a page of [pages]: page identities
      * from [pages], embeds resolved against the note's workspace, which is written too, as the
      * legacy save has always written them. [withWorkspace]: [widgets] holds only page widgets, so

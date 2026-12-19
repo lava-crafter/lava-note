@@ -51,8 +51,9 @@ rewriting the description text. Materials retain their existing format contract.
 ## Whole-library backup
 
 The portable ZIP contains `manifest.pb` and `notes/<sourceNoteId>/...`. The current
-writer emits manifest version **4**; readers retain versions 1 to 3, including old
-archives with an omitted default version field, and refuse newer ones. Protobuf field numbers/types from
+writer emits manifest version **5** on a device that has finished the
+[one-time upgrade](#one-time-upgrade), and **4** until then; readers retain versions 1 to 4,
+including old archives with an omitted default version field, and refuse versions above 5. Protobuf field numbers/types from
 the earlier versions are frozen, with new fields appended rather than reordered.
 
 Task archive version 1 appends optional protobuf field **14**, `materialsEnabled`.
@@ -77,6 +78,11 @@ the task archive, a reference to an exported note or folder is still written as
 `note.v1` / `folder.v1` with the archive's note/folder ID, as in version 3; import maps
 it to the imported object's `note.v2` / `folder.v2` identity. Only a reference whose
 target is not exported (an invalidated one) can carry a `v2` identity in the archive.
+
+Manifest version 5 has the same fields as version 4 and promises that every note's files are in the
+final storage format. Importing an older archive first removes the storage format marker, before any
+of its notes is in place, then runs the one-time upgrade again once they are, on every note: one it
+leaves behind keeps the marker away.
 
 Task draft schema version 1 also accepts the added visibility field. Old JSON drafts
 without it infer visibility independently for their baseline and current values;
@@ -439,6 +445,29 @@ is not detected.
 Logs of older versions have only a 4-byte size before each record. A log that does not start with a
 frame is read that way and appended to that way until it is emptied. Versions that predate frames
 read the magic as a negative size and refuse the log.
+
+## One-time upgrade
+
+A note's branches can still be in one of the older formats this document describes: legacy files
+only, or legacy files beside a page store; a version 1 manifest with `page_transactions/`; logs
+without frames (see [Log records](#log-records)), which stay so until they are emptied; page math in
+document coordinates (see [Branch payloads](#branch-payloads)). Each is converted when the branch is
+used. In addition the app, once per process the user opens, brings every branch of every note (in
+Trash too) to the final format in the background, with the same steps under the same note locks:
+migrating and retiring the legacy files, converting the manifest, compacting a branch that has a log
+without frames, and placing math in document coordinates on its pages, 18 dp apart as the canvas
+lays them out. Every step can be redone after a crash.
+
+Final means: a page store with a version 2 manifest and no `page_transactions/`; no legacy files,
+nor their `.bak`/`.new`/`.tmp` files or the two markers of older versions, beside it
+(`legacy_retired/` may stay); every log of the current generation, and `commit.log`, empty or
+starting with a frame; no math that would be placed. When every branch passes this check, again
+after the upgrade so that a branch copied meanwhile from one not yet upgraded is caught, the app
+writes the storage format marker `note_storage_format` beside the notes directory: the format
+generation, `1`, written to a new file, fsynced, renamed into place, its directory fsynced. A device
+without notes writes it at once. A branch that cannot be upgraded (its legacy files cannot be read,
+say) stays as it is, readable as before; the marker is not written, the app says how many branches
+are left, and the next start tries again.
 
 ## Damage and quarantine
 

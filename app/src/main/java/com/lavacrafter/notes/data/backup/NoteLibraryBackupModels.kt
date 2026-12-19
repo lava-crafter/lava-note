@@ -8,10 +8,12 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.protobuf.ProtoNumber
 
 /**
- * 1, 2: notes and folders. 3: adds the task library. 4: adds note and folder UUIDs. The version only grows; an
- * older reader refuses a newer archive.
+ * 1, 2: notes and folders. 3: adds the task library. 4: adds note and folder UUIDs. 5: the same as 4, and every
+ * note's files are in the final storage format; a device that has not finished its storage upgrade still writes 4.
+ * The version only grows; an older reader refuses a newer archive.
  */
-internal const val NOTE_LIBRARY_BACKUP_VERSION = 4
+internal const val NOTE_LIBRARY_BACKUP_VERSION = 5
+internal const val NOTE_LIBRARY_BACKUP_VERSION_OLDER_FORMATS = 4
 internal const val NOTE_LIBRARY_BACKUP_MANIFEST_ENTRY = "manifest.pb"
 internal const val NOTE_LIBRARY_BACKUP_NOTES_ROOT = "notes"
 internal const val NOTE_LIBRARY_BACKUP_PREVIEW_FILE_NAME = "preview.png"
