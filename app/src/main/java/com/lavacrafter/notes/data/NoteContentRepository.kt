@@ -1902,7 +1902,6 @@ class NoteContentRepository internal constructor(
             listOf(
                 fileStore.branchPageShardsDir(noteId, branchId),
                 fileStore.branchGlobalShardDir(noteId, branchId),
-                fileStore.branchPageTransactionsDir(noteId, branchId),
             ).any { directory -> path.startsWith(directory.absoluteFile) }
     }
 

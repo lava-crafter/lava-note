@@ -314,9 +314,6 @@ internal class NoteFileFreezer(
                 top == QUARANTINE_DIR -> false
                 top in NoteContentFileStore.IMMUTABLE_ASSET_DIRECTORY_NAMES -> File(name).isImmutableNoteAssetFile()
                 name in SNAPSHOT_NAMES -> true
-                // page_transactions/<sequence>.bin, written through the snapshot store.
-                relative.size >= 2 && relative[relative.size - 2] == "page_transactions" &&
-                    name.removeSuffix(".bin").toLongOrNull() != null -> true
                 else -> false
             }
         }

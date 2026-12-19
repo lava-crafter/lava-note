@@ -538,7 +538,6 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
             fileStore.branchPageManifestFile(noteId, branchId),
             fileStore.branchPageShardsDir(noteId, branchId),
             fileStore.branchGlobalShardDir(noteId, branchId),
-            fileStore.branchPageTransactionsDir(noteId, branchId),
             fileStore.branchPageCommitLogFile(noteId, branchId),
         ).map { "/" + it.relativeTo(noteDir).path }
         return stats.files.filter { file -> prefixes.any(file::startsWith) }

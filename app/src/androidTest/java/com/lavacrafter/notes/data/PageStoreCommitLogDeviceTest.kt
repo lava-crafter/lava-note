@@ -31,7 +31,7 @@ import org.junit.runner.RunWith
 /**
  * The page store's `commit.log` on a real device: the real filesystem (f2fs or ext4 under
  * file-based encryption) for the first-append directory fsync, and real Ink building the pages a
- * converted or recovered branch opens with. Host tests cover the same rules at the data level.
+ * recovered branch opens with. Host tests cover the same rules at the data level.
  * Pass/fail checks; the filesystem type and fsync counts are also logged under tag
  * PAGE_COMMIT_LOG.
  */
@@ -51,12 +51,6 @@ class PageStoreCommitLogDeviceTest {
         encode = { commit: TestCommit -> ProtoBuf.encodeToByteArray(TestCommit.serializer(), commit) },
         decode = { bytes -> ProtoBuf.decodeFromByteArray(TestCommit.serializer(), bytes) },
     )
-    private val recordLog = OperationLog(
-        name = "device test page op",
-        encode = { record: OldRecord -> ProtoBuf.encodeToByteArray(OldRecord.serializer(), record) },
-        decode = { bytes -> ProtoBuf.decodeFromByteArray(OldRecord.serializer(), bytes) },
-    )
-
     @Before
     fun setUp() {
         strokeManager = StrokeManager()
@@ -72,8 +66,6 @@ class PageStoreCommitLogDeviceTest {
     private fun repository() = NoteContentRepository(context, strokeManager)
 
     private fun commitLog(noteId: Long) = fileStore.branchPageCommitLogFile(noteId, branch)
-
-    private fun transactionsDir(noteId: Long) = fileStore.branchPageTransactionsDir(noteId, branch)
 
     /** The manifest with every commit applied; [storedManifest] lacks those of later stroke batches. */
     private fun manifest(noteId: Long) = BranchPageStore(fileStore, strokeManager, ProtoBuf).readManifest(noteId, branch)
@@ -175,7 +167,6 @@ class PageStoreCommitLogDeviceTest {
         val (noteId, first, second) = noteWithInk()
         repository().appendMutations(noteId, listOf(add(9, first), remove(101)))
 
-        assertFalse(transactionsDir(noteId).exists())
         val commits = commits(noteId)
         assertEquals(2, commits.size)
         assertEquals(commits.map(TestCommit::sequence).distinct().size, commits.size)
@@ -280,113 +271,6 @@ class PageStoreCommitLogDeviceTest {
         assertEquals(emptyList<String>(), quarantineReasons(noteId))
     }
 
-    /**
-     * A branch as the previous version wrote it (old backups bring them back): the same page logs,
-     * transactions in `page_transactions/<sequence>.bin`, a version 1 manifest. The last commit is
-     * not in the manifest yet (a crash before its write), and a later attempt died staged with
-     * stroke 555 in the page log. Opening converts the branch in place: no rebuild, every
-     * committed stroke, not the dead one, and new batches keep working.
-     */
-    @Test
-    fun aBranchInTheOlderFormatIsConvertedWhenOpened() = runBlocking {
-        val (noteId, first, second) = noteWithInk()
-        repository().appendMutations(noteId, listOf(add(9, first)))
-        val beforeLast = manifest(noteId)
-        repository().appendMutations(noteId, listOf(remove(101)))
-        val converted = rewriteAsOlderFormat(noteId, beforeLast, deadStroke = strokeData(555, first), deadPage = first.pageId)
-        val generation = storedManifest(noteId).storageGeneration
-        assertEquals(1, storedManifest(noteId).version)
-        assertEquals(converted.size + 1, transactionsDir(noteId).list().orEmpty().size)
-
-        assertEquals(
-            mapOf(first.pageId to (1..9).toList(), second.pageId to (102..108).toList()),
-            open(noteId, first.pageId, second.pageId),
-        )
-        assertFalse(transactionsDir(noteId).exists())
-        assertEquals(converted.map { it.sequence to it.nonce }, commits(noteId).map { it.sequence to it.nonce })
-        val manifest = storedManifest(noteId)
-        assertEquals(2, manifest.version)
-        assertEquals("converted, not rebuilt", generation, manifest.storageGeneration)
-        assertEquals(converted.last().sequence, manifest.lastAppliedTransactionSequence)
-        assertFalse(101 in manifest.strokePageIndex)
-        assertEquals(emptyList<String>(), quarantineReasons(noteId))
-
-        // The next batch takes the dead attempt's sequence with a new nonce; 555 stays dead.
-        repository().appendMutations(noteId, listOf(add(10, first)))
-        assertEquals(converted.last().sequence + 1L, manifest(noteId).lastAppliedTransactionSequence)
-        assertEquals(mapOf(first.pageId to (1..10).toList()), open(noteId, first.pageId))
-
-        repository().compact(noteId, branch, emptyList())
-        assertEquals(0L, commitLog(noteId).length())
-        assertEquals(
-            mapOf(first.pageId to (1..10).toList(), second.pageId to (102..108).toList()),
-            open(noteId, first.pageId, second.pageId),
-        )
-    }
-
-    /**
-     * Rewrites the branch's commits as the previous version's transaction files, then drops
-     * `commit.log`: each committed transaction gets its records back from the page logs, the
-     * manifest goes back to [beforeLast] (written before the last transaction was applied) as
-     * version 1, and an attempt that died staged follows the last. Returns the committed
-     * transactions in order.
-     */
-    private fun rewriteAsOlderFormat(
-        noteId: Long,
-        beforeLast: PageStoreManifestSnapshot,
-        deadStroke: StrokeData,
-        deadPage: Long,
-    ): List<OldTransaction> {
-        val manifest = manifest(noteId)
-        val commits = commits(noteId).sortedBy(TestCommit::sequence)
-        assertTrue("needs at least two commits: $commits", commits.size >= 2)
-        val shardIds = (commits.flatMap(TestCommit::pageIds) + 0L).distinct()
-        val routed = shardIds.flatMap { pageId ->
-            val log = pageLog(noteId, pageId, manifest.storageGeneration)
-            if (log.isFile) recordLog.read(log).records.map { OldRouted(pageId, it) } else emptyList()
-        }
-        val transactions = commits.map { commit ->
-            OldTransaction(
-                sequence = commit.sequence,
-                committed = true,
-                resultingClearEpoch = commit.resultingClearEpoch,
-                records = routed.filter { it.record.transactionSequence == commit.sequence && it.record.transactionNonce == commit.nonce },
-                indexUpdates = commit.indexUpdates.map { OldIndexUpdate(it.strokeId, it.pageId) },
-                pendingOperationDelta = commit.pendingOperationDelta,
-                nonce = commit.nonce,
-            )
-        }
-        transactions.forEach { assertTrue("records of ${it.sequence} found", it.records.isNotEmpty()) }
-        transactions.forEach { writeTransactionFile(noteId, it) }
-
-        val last = transactions.last()
-        val deadSequence = last.sequence + 1L
-        val deadNonce = Random.nextLong().let { if (it == 0L) 1L else it }
-        val deadRecord = OldRecord(
-            transactionSequence = deadSequence,
-            clearEpoch = manifest.clearEpoch,
-            operation = NoteOperation(OpType.ADD, stroke = deadStroke),
-            transactionNonce = deadNonce,
-        )
-        recordLog.append(pageLog(noteId, deadPage, manifest.storageGeneration), listOf(deadRecord))
-        writeTransactionFile(
-            noteId,
-            OldTransaction(
-                sequence = deadSequence, committed = false, resultingClearEpoch = manifest.clearEpoch,
-                records = listOf(OldRouted(deadPage, deadRecord)), indexUpdates = listOf(OldIndexUpdate(deadStroke.id, deadPage)),
-                pendingOperationDelta = 1, nonce = deadNonce,
-            ),
-        )
-
-        assertTrue(commitLog(noteId).delete())
-        assertEquals(last.sequence - 1L, beforeLast.lastAppliedTransactionSequence)
-        writeManifest(noteId, beforeLast.copy(version = 1))
-        return transactions
-    }
-
-    private fun writeTransactionFile(noteId: Long, transaction: OldTransaction) =
-        snapshots.write(File(transactionsDir(noteId), "${transaction.sequence}.bin"), OldTransaction.serializer(), transaction)
-
     /** A damaged commit log found by the next batch: the page store is repaired from its own files, then takes the batch. */
     @Test
     fun aDamagedCommitLogIsRepairedWhenTheNextBatchArrives() = runBlocking {
@@ -432,35 +316,9 @@ class PageStoreCommitLogDeviceTest {
         val pageIds: List<Long> = emptyList(),
     )
 
-    @Serializable
-    private data class OldRecord(
-        val version: Int = 1,
-        val transactionSequence: Long,
-        val clearEpoch: Long,
-        val operation: NoteOperation,
-        @ProtoType(ProtoIntegerType.FIXED)
-        val transactionNonce: Long = 0L,
-    )
-
-    /** The routed record, index update and transaction file of the previous version. */
-    @Serializable
-    private data class OldRouted(val pageId: Long, val record: OldRecord)
 
     @Serializable
     private data class OldIndexUpdate(val strokeId: Int, val pageId: Long? = null)
-
-    @Serializable
-    private data class OldTransaction(
-        val version: Int = 1,
-        val sequence: Long,
-        val committed: Boolean,
-        val resultingClearEpoch: Long,
-        val records: List<OldRouted>,
-        val indexUpdates: List<OldIndexUpdate>,
-        val pendingOperationDelta: Int,
-        @ProtoType(ProtoIntegerType.FIXED)
-        val nonce: Long = 0L,
-    )
 
     private companion object {
         const val TAG = "PAGE_COMMIT_LOG"

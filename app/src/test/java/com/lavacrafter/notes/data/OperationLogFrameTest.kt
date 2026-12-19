@@ -200,21 +200,6 @@ class OperationLogFrameTest {
     }
 
     @Test
-    fun aLogOfTheOlderFormatKeepsItUntilItIsEmptied() {
-        fun old(text: String) = ByteArrayOutputStream().also { DataOutputStream(it).apply { writeInt(text.length); writeBytes(text) } }.toByteArray()
-        file.writeBytes(old("a"))
-        val log = newLog()
-        assertEquals(0L, log.append(file, listOf("bb")).run)
-        assertArrayEquals(old("a") + old("bb"), file.readBytes())
-        assertEquals(listOf("a", "bb"), read())
-
-        log.reset(file, sync = false)
-        assertEquals(0L, file.length())
-        assertNotEquals(0L, log.append(file, listOf("c")).run)
-        assertEquals(listOf("c"), read())
-    }
-
-    @Test
     fun eachTimeALogIsStartedItGetsAnotherRun() {
         val log = newLog()
         val first = log.append(file, listOf("a")).run

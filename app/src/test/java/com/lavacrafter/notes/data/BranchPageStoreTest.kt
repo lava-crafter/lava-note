@@ -127,7 +127,6 @@ class BranchPageStoreTest {
             BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
         })
         val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
-        assertFalse(fileStore.branchPageTransactionsDir(noteId, branchId).exists())
         repeat(2) {
             reads.clear()
             assertEquals((1..1000).toList(), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
@@ -214,23 +213,24 @@ class BranchPageStoreTest {
     }
 
     @Test(expected = IOException::class)
-    fun `manifest recovery still rejects corrupt unpublished transactions`() {
-        val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, pages(), emptyList(), emptyList(), emptyList(), 0)
-        val transaction = File(fileStore.branchPageTransactionsDir(noteId, branchId), "1.bin")
-        transaction.parentFile!!.mkdirs()
-        transaction.writeText("corrupt unpublished transaction")
-        store.readManifest(noteId, branchId)
-    }
-
-    @Test(expected = IOException::class)
     fun `previously read commit does not hide later commit log corruption`() {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         val page = pages().first()
         store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1, page))))
-        assertEquals(listOf(1), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
-        fileStore.branchPageCommitLogFile(noteId, branchId).writeText("corrupt commit log")
+        store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(2, page))))
+        assertEquals(listOf(1, 2), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
+        // Damage to the first commit, with the second one's frame after it. The length stays: the
+        // modification time tells the change, as it does on a device.
+        val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
+        val modified = commitLog.lastModified()
+        java.io.RandomAccessFile(commitLog, "rw").use { raf ->
+            raf.seek(OperationLog.FRAME_HEADER_BYTES.toLong())
+            val byte = raf.read()
+            raf.seek(OperationLog.FRAME_HEADER_BYTES.toLong())
+            raf.write(byte xor 0x10)
+        }
+        commitLog.setLastModified(modified + 2_000)
         store.readPageStrokeData(noteId, branchId, page.pageId)
     }
 
