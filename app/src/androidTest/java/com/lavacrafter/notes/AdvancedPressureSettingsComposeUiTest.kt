@@ -15,6 +15,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -271,14 +275,19 @@ class AdvancedPressureSettingsComposeUiTest {
 
     @Test
     fun ordinaryHorizontalSwipeScrollsWithoutReorderingOrSelectingAPen() {
+        // At the floating panel's width, seven pens overflow the shelf.
+        repeat(4) { brushState.addPenPreset() }
+        brushState.selectedPenPresetId = BrushPresetId.DefaultPen1
         val original = brushState.snapshot()
-        showSettings()
+        showSettings(width = 360.dp)
         val first = composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}")
         val initialLeft = first.getUnclippedBoundsInRoot().left
-        composeRule.onNodeWithTag("pen-preset-options").performTouchInput {
-            swipe(center + Offset(width * 0.35f, 0f), center - Offset(width * 0.35f, 0f), 200)
+        // Start on the fifth pen, which is in view: the scrolling row's own bounds are its full content.
+        first.performTouchInput {
+            swipe(center + Offset(width * 4f, 0f), center, 200)
         }
-        assertTrue(first.getUnclippedBoundsInRoot().left < initialLeft)
+        val left = first.getUnclippedBoundsInRoot().left
+        assertTrue("first pen at $left, was $initialLeft", left < initialLeft)
         composeRule.runOnIdle { assertEquals(original, brushState.snapshot()) }
     }
 
@@ -407,11 +416,13 @@ class AdvancedPressureSettingsComposeUiTest {
         assertEquals(0.2f, restored.penPresets[0].pressureSettings.minPressure, 0f)
     }
 
-    private fun showSettings(advanced: Boolean = false) {
+    /** [width] limits the panel as the floating panel does; by default it is as wide as the screen. */
+    private fun showSettings(advanced: Boolean = false, width: Dp = Dp.Unspecified) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 if (!settingsVisible.value) return@LavaNoteTheme
                 CanvasBrushSettingsEffect(controller)
+                Box(Modifier.width(width)) {
                 if (advanced) AdvancedPressureSettingsScreen(
                     settings = brushState.selectedPenPreset().pressureSettings,
                     color = brushState.selectedPenPreset().effectiveColor,
@@ -421,6 +432,7 @@ class AdvancedPressureSettingsComposeUiTest {
                     },
                     onNavigateBack = {},
                 ) else BrushPanelWithPenPage(brushState)
+                }
             }
         }
         waitForPage(if (advanced) "advanced-pressure-root" else "pen-preset-options")

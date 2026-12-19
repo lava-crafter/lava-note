@@ -165,7 +165,7 @@ class WorkspaceBrushSettingsDeviceTest {
     fun openingAnotherCanvasDoesNotReloadOldPreferencesOverLiveSettings() {
         showWorkspace()
         openPenSettings()
-        compose.onNodeWithTag("advanced-pressure-back").performClick()
+        compose.onNodeWithTag("panel-page-back").performClick()
         compose.runOnIdle {
             val pen = container.canvasBrushController.state.penPresets[0]
             pen.rename("新分屏")
@@ -176,7 +176,7 @@ class WorkspaceBrushSettingsDeviceTest {
         } }
         waitForCanvasCount(3)
         openPenPanel()
-        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertTextContains("新分屏")
+        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertContentDescriptionContains("新分屏")
         assertEquals("新分屏", container.canvasBrushController.state.penPresets[0].name)
     }
 
