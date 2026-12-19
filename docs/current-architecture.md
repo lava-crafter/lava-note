@@ -142,15 +142,10 @@ notes/<noteId>/
   pdf/
   images/
   branches/<branchId>/
-    snapshot.bin
-    operation.bin
-    page_content.bin
-    image_objects.bin
-    note_math_embeds.bin
     manifest.bin
     pages/<pageId>/g<generation>/...
     global/g<generation>/...
-    page_transactions/<sequence>.bin
+    commit.log
 ```
 
 Ownership rules:
@@ -161,14 +156,11 @@ Ownership rules:
 - Math workspaces and math workspace pages are note-owned shared source data.
 - PDF and image binaries are immutable note-owned assets referenced by branches.
 - Page IDs are stable within a note; page indexes are current visual order only.
-- `BranchContentMutationCoordinator` reconciles the legacy files of a branch being
-  migrated to a page store.
 - `BranchPageStore` publishes the page manifest and independently readable
   stable-page-ID shards. A generation/manifest publication protocol and committed
-  transaction records cover migration, compaction, and cross-page crash recovery.
-  The page store is the only copy that is written: a branch that still has legacy
-  files is migrated by its first change, and its legacy files are then moved to
-  `legacy_retired/`, neither read nor written again. Damage is repaired from the page
+  transaction records cover compaction and cross-page crash recovery. The page
+  store is the only copy of a branch; older formats are no longer read (see
+  [storage-format.md](storage-format.md#older-formats)). Damage is repaired from the page
   store's own files, and the canvas asks first when the page list itself is
   unreadable (see [storage-format.md](storage-format.md#damage-and-quarantine)).
 - Page-list changes (inserting, moving and deleting pages, PDF imports, saving the
