@@ -362,7 +362,9 @@ class NoteLibraryBackupServiceTest {
 
         val malformedBackupBytes = createBackupZip(
             manifest = NoteLibraryBackupManifest(
+                version = NOTE_LIBRARY_BACKUP_VERSION,
                 exportedAt = 123L,
+                taskLibrary = com.lavacrafter.notes.tasks.domain.TaskDefaults.snapshot().toArchive(),
                 folders = emptyList(),
                 notes = listOf(
                     ArchivedNote(

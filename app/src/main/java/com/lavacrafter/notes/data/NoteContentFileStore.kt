@@ -150,14 +150,6 @@ class NoteContentFileStore(
     /** Note directories found where a new note was about to be created, kept until retention removes them. */
     fun noteOrphansRoot(): File = besideNotesRoot("note-orphans")
 
-    /**
-     * The storage format marker ([NoteStorageFormat]): beside the notes, not among them, where only note
-     * directories belong. With an overridden root (tests) it sits beside that root.
-     */
-    fun storageFormatFile(): File =
-        if (notesRootOverride == null) File(context.filesDir, "note_storage_format")
-        else notesRoot.absoluteFile.let { root -> File(root.parentFile, "${root.name}-storage-format") }
-
     private fun besideNotesRoot(name: String): File =
         if (notesRootOverride == null) File(context.noBackupFilesDir, name)
         else notesRoot.absoluteFile.let { root -> File(root.parentFile, "${root.name}-$name") }

@@ -7,25 +7,16 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.lavacrafter.notes.data.AppDatabase
-import com.lavacrafter.notes.data.BranchContentMutationCoordinator
-import com.lavacrafter.notes.data.BranchMathEmbedStore
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
-import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
-import com.lavacrafter.notes.data.NoteStorageFormat
-import com.lavacrafter.notes.data.NoteStorageUpgrade
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfSourceInspector
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.manager.StrokeManager
-import com.lavacrafter.notes.math.CANVAS_PAGE_GAP_DP
 import com.lavacrafter.notes.math.MathWidget
 import java.io.File
 import java.io.FileInputStream
@@ -42,12 +33,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * Restores a real backup archive and runs the one-time storage upgrade over it as the app does at start
- * ([NoteStorageUpgrade]), then checks that every branch is in the final format (the upgrade's own check,
- * and the page store agreeing with a repair from its own files), that the marker was written, and that
- * no page changed: every page's metadata, strokes, images and math are compared with what the branch held
- * before, read from a copy of its files. Math an older version saved in document coordinates is placed
- * on its page by the upgrade: on such branches a math difference is reported, not failed.
+ * Restores a real backup archive (version 5) and opens every branch of it as the app does, then checks
+ * that nothing changed and nothing was repaired: every page's metadata, strokes, images and math are
+ * compared with what the branch held before, read from a copy of its files; no note gained a
+ * `quarantine/` entry; every page store agrees with a repair from its own files.
  *
  * Skipped unless an archive is given: `./gradlew testDebugUnitTest --rerun
  * --tests '*RealBackupRehearsalTest' -PrehearsalZip=<archive> [-PrehearsalReport=<file>]`. The
@@ -66,8 +55,6 @@ class RealBackupRehearsalTest {
     /** A real PDF cannot be inspected on the host (Pdfium is device-only); no write here imports one. */
     private val noPdfInspector = PdfSourceInspector { null }
 
-    private val pageGapPx = CANVAS_PAGE_GAP_DP * context.resources.displayMetrics.density
-
     private class PageDigest(
         val page: PageContentData,
         val strokes: Map<Int, StrokeData>,
@@ -78,39 +65,23 @@ class RealBackupRehearsalTest {
     /** A branch's pages in order. */
     private class BranchDigest(val pages: List<PageDigest>)
 
-    /** What a note's branches held before the upgrade. */
-    private class NoteBefore(
-        val branches: List<String>,
-        val hadPageStore: Map<String, Boolean>,
-        val legacy: Map<String, BranchDigest>,
-        val pageStore: Map<String, BranchDigest>,
-        val olderParts: Map<String, List<String>>,
-    )
-
     private class Census {
         var notes = 0
         var notesWithoutDirectory = 0
         var branches = 0
-        var pageStoreBefore = 0
-        var legacyOnlyBefore = 0
-        var transactionFilesBefore = 0
-        var commitLogBefore = 0
-        /** Branches by the kind of older part the upgrade's check found before it ran. */
-        val olderPartsBefore = sortedMapOf<String, Int>()
         var pages = 0
         var strokes = 0
         var images = 0
         var math = 0
-        var retired = 0
-        val manifestVersionsAfter = sortedMapOf<Int, Int>()
+        val manifestVersions = sortedMapOf<Int, Int>()
+        var openSeconds = 0.0
         var slowestBranchMillis = 0L
-        var upgradeSeconds = 0.0
         val failures = mutableListOf<String>()
         val notices = mutableListOf<String>()
     }
 
     @Test
-    fun theStorageUpgradeBringsEveryBranchOfARealBackupToTheFinalFormatWithNoPageChanged() {
+    fun everyBranchOfARealBackupOpensWithNothingChangedOrRepaired() {
         val archive = System.getProperty("lava.rehearsalZip")?.takeIf(String::isNotBlank)
         assumeTrue("no archive given (-PrehearsalZip=<file>)", archive != null)
         val reportFile = System.getProperty("lava.rehearsalReport")?.takeIf(String::isNotBlank)?.let(::File)
@@ -122,8 +93,6 @@ class RealBackupRehearsalTest {
             })
             .build()
         val fileStore = NoteContentFileStore(context)
-        val format = NoteStorageFormat(fileStore)
-        format.clear()
         val started = System.nanoTime()
         try {
             val imported = runBlocking {
@@ -131,9 +100,8 @@ class RealBackupRehearsalTest {
                     NoteLibraryBackupService(context, database, fileStore).importFrom(input)
                 }
             }
-            val importSeconds = (System.nanoTime() - started) / 1e9
             census.notices += "imported ${imported.noteCount} notes, ${imported.folderCount} folders, " +
-                "${imported.notesWithoutFiles} without files, in %.1f s".format(importSeconds)
+                "${imported.notesWithoutFiles} without files, in %.1f s".format((System.nanoTime() - started) / 1e9)
             val noteIds = runBlocking { database.noteDao().getAllNotesSnapshot() }.map { it.id }.sorted()
             val before = noteIds.mapNotNull { noteId ->
                 census.notes++
@@ -145,30 +113,23 @@ class RealBackupRehearsalTest {
                 }
             }.toMap()
 
-            // The upgrade as the app runs it at start, each branch timed.
+            // Every branch opened as the app opens it, each timed.
             val repository = NoteContentRepository(context, StrokeManager(), noPdfInspector)
-            val upgrade = NoteStorageUpgrade(
-                format = format,
-                noteIds = { noteIds },
-                branchIds = { noteId -> repository.loadNoteBranches(noteId).map { it.branchId } },
-                upgradeBranch = { noteId, branchId ->
-                    val branchStarted = System.nanoTime()
-                    try {
-                        repository.upgradeBranchToFinalFormat(noteId, branchId, pageGapPx)
-                    } finally {
+            val openStarted = System.nanoTime()
+            runBlocking {
+                before.forEach { (noteId, branches) ->
+                    branches.keys.forEach { branch ->
+                        val branchStarted = System.nanoTime()
+                        runCatching { repository.readAllPages(noteId, branch) }.onFailure { failure ->
+                            census.failures += "note=$noteId branch=$branch: opening failed: ${describe(failure)}"
+                        }
                         census.slowestBranchMillis = maxOf(census.slowestBranchMillis, (System.nanoTime() - branchStarted) / 1_000_000)
                     }
-                },
-                checkBranch = { noteId, branchId -> repository.finalFormatProblems(noteId, branchId, pageGapPx) },
-                noteExists = { noteId -> fileStore.noteDir(noteId).isDirectory },
-            )
-            val upgradeStarted = System.nanoTime()
-            val upgradeFailures = runBlocking { upgrade.run() }
-            census.upgradeSeconds = (System.nanoTime() - upgradeStarted) / 1e9
-            upgradeFailures.forEach { census.failures += "note=${it.noteId} branch=${it.branchId}: not upgraded: ${it.reason}" }
-            if (!format.isFinal()) census.failures += "the marker was not written"
+                }
+            }
+            census.openSeconds = (System.nanoTime() - openStarted) / 1e9
 
-            before.forEach { (noteId, noteBefore) -> checkAfter(fileStore, noteId, noteBefore, census) }
+            before.forEach { (noteId, branches) -> checkAfter(fileStore, noteId, branches, census) }
         } finally {
             database.close()
             val text = report(census, (System.nanoTime() - started) / 1e9)
@@ -178,89 +139,37 @@ class RealBackupRehearsalTest {
                 file.writeText(text)
             }
             fileStore.notesRootDir().deleteRecursively()
-            format.clear()
         }
         assertTrue("${census.failures.size} failures, first: ${census.failures.take(5)}", census.failures.isEmpty())
     }
 
-    /** What each branch holds, read from a copy so that reading changes nothing here, and what the check finds. */
-    private fun digestBefore(fileStore: NoteContentFileStore, noteId: Long, census: Census): NoteBefore {
+    /** What each branch holds, read from a copy so that reading changes nothing here. */
+    private fun digestBefore(fileStore: NoteContentFileStore, noteId: Long, census: Census): Map<String, BranchDigest?> {
         val branches = fileStore.existingBranchIds(noteId).sorted()
-        val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-        val legacyBefore = mutableMapOf<String, BranchDigest>()
-        val pageStoreBefore = mutableMapOf<String, BranchDigest>()
-        val hadPageStore = branches.associateWith { store.isActive(noteId, it) }
-        branches.forEach { branch ->
-            census.branches++
-            if (hadPageStore.getValue(branch)) census.pageStoreBefore++ else census.legacyOnlyBefore++
-            if (fileStore.branchPageTransactionsDir(noteId, branch).isDirectory) census.transactionFilesBefore++
-            if (fileStore.branchPageCommitLogFile(noteId, branch).exists()) census.commitLogBefore++
-        }
-        val olderParts = mutableMapOf<String, List<String>>()
-        withCopy(fileStore, noteId) { copyId ->
+        census.branches += branches.size
+        return withCopy(fileStore, noteId) { copyId ->
             val copyStore = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-            val coordinator = legacyCoordinator(fileStore)
-            val copyRepository = NoteContentRepository(context, StrokeManager(), noPdfInspector)
-            branches.forEach { branch ->
-                val where = "note=$noteId branch=$branch"
+            branches.associateWith { branch ->
                 try {
-                    legacyBefore[branch] = legacyDigest(coordinator.loadAndReconcile(copyId, branch))
+                    pageStoreDigest(copyStore, copyId, branch)
                 } catch (failure: Throwable) {
-                    // Legacy files are only the reference for a branch without a page store.
-                    val message = "$where: legacy files unreadable before: ${describe(failure)}"
-                    if (hadPageStore.getValue(branch)) census.notices += message else census.failures += message
+                    census.failures += "note=$noteId branch=$branch: page store unreadable before: ${describe(failure)}"
+                    null
                 }
-                if (hadPageStore.getValue(branch)) {
-                    try {
-                        pageStoreBefore[branch] = pageStoreDigest(copyStore, copyId, branch)
-                    } catch (failure: Throwable) {
-                        census.failures += "$where: page store unreadable before: ${describe(failure)}"
-                    }
-                }
-                // The check reads only, but on the copy all the same.
-                val parts = runBlocking { copyRepository.finalFormatProblems(copyId, branch, pageGapPx) }
-                olderParts[branch] = parts
-                parts.map(::kindOf).distinct().forEach { census.olderPartsBefore[it] = (census.olderPartsBefore[it] ?: 0) + 1 }
             }
         }
-        return NoteBefore(branches, hadPageStore, legacyBefore, pageStoreBefore, olderParts)
     }
 
-    /** "older log pages/12/g1/strokes.ops" counts as "older log strokes.ops", "legacy file x" as "legacy file". */
-    private fun kindOf(part: String): String = when {
-        part.startsWith("older log") -> "older log " + part.removePrefix("older log ").substringAfterLast('/')
-        part.startsWith("legacy file") -> "legacy file"
-        part.startsWith("marker") -> "marker"
-        part.startsWith("unreadable") -> "unreadable"
-        else -> part
-    }
-
-    private fun checkAfter(fileStore: NoteContentFileStore, noteId: Long, before: NoteBefore, census: Census) {
-        // In a new process.
-        runBlocking {
-            val next = NoteContentRepository(context, StrokeManager(), noPdfInspector)
-            before.branches.forEach { branch ->
-                runCatching { next.readAllPages(noteId, branch) }.onFailure { failure ->
-                    census.failures += "note=$noteId branch=$branch: reading again failed: ${describe(failure)}"
-                }
-                runCatching { next.finalFormatProblems(noteId, branch, pageGapPx) }.fold(
-                    onSuccess = { problems -> if (problems.isNotEmpty()) census.failures += "note=$noteId branch=$branch: not final after: $problems" },
-                    onFailure = { failure -> census.failures += "note=$noteId branch=$branch: check failed: ${describe(failure)}" },
-                )
-            }
+    private fun checkAfter(fileStore: NoteContentFileStore, noteId: Long, before: Map<String, BranchDigest?>, census: Census) {
+        fileStore.noteDir(noteId).resolve("quarantine").list().orEmpty().forEach { entry ->
+            census.failures += "note=$noteId: quarantined $entry"
         }
         val afterStore = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-        before.branches.forEach { branch ->
+        before.forEach { (branch, digest) ->
             val where = "note=$noteId branch=$branch"
-            if (!afterStore.isActive(noteId, branch)) {
-                census.failures += "$where: no page store after the upgrade"
-                return@forEach
-            }
-            val retired = fileStore.branchLegacyRetiredDir(noteId, branch).listFiles().orEmpty().map(File::getName)
-            if (retired.isNotEmpty()) census.retired++
             val version = afterStore.readManifest(noteId, branch).version
-            census.manifestVersionsAfter[version] = (census.manifestVersionsAfter[version] ?: 0) + 1
-            if (version != CURRENT_MANIFEST_VERSION) census.failures += "$where: manifest version $version after the upgrade"
+            census.manifestVersions[version] = (census.manifestVersions[version] ?: 0) + 1
+            if (version != CURRENT_MANIFEST_VERSION) census.failures += "$where: manifest version $version"
             val after = try {
                 pageStoreDigest(afterStore, noteId, branch)
             } catch (failure: Throwable) {
@@ -271,23 +180,7 @@ class RealBackupRehearsalTest {
             census.strokes += after.pages.sumOf { it.strokes.size }
             census.images += after.pages.sumOf { it.images.size }
             census.math += after.pages.sumOf { it.math.size }
-            // Placing math in document coordinates on its page is what the upgrade does to it.
-            // The check does not look at the math of a branch without a page store: its legacy math tells.
-            val mathPlaced = "math in document coordinates" in before.olderParts[branch].orEmpty() ||
-                (!before.hadPageStore.getValue(branch) &&
-                    before.legacy[branch]?.pages.orEmpty().any { page -> page.math.values.any { it.pagePlacement == null } })
-            fun record(differences: List<String>) = differences.forEach { difference ->
-                if (mathPlaced && difference.contains(" math:")) census.notices += "placed: $difference" else census.failures += difference
-            }
-            if (before.hadPageStore.getValue(branch)) {
-                before.pageStore[branch]?.let { record(compare("$where (page store before → after)", it, after)) }
-                // Both were written together until the page store became the only copy; a difference predates the upgrade.
-                before.legacy[branch]?.let { legacy ->
-                    compare("$where (legacy files before → after)", legacy, after).forEach { census.notices += "pre-existing: $it" }
-                }
-            } else {
-                before.legacy[branch]?.let { record(compare("$where (legacy files before → after)", it, after)) }
-            }
+            digest?.let { census.failures += compare("$where (before → after opening)", it, after) }
         }
         val lab = StorageLab(context, noteId)
         try {
@@ -295,17 +188,6 @@ class RealBackupRehearsalTest {
         } finally {
             lab.close()
         }
-    }
-
-    private fun legacyCoordinator(fileStore: NoteContentFileStore): BranchContentMutationCoordinator {
-        val pageMetadata = PageMetadataStore(fileStore, ProtoBuf)
-        return BranchContentMutationCoordinator(
-            BranchPageContentStore(context, fileStore, pageMetadata, ProtoBuf),
-            StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf),
-            ImageBranchStore(fileStore, ProtoBuf),
-            BranchMathEmbedStore(fileStore, ProtoBuf),
-            quarantine = null,
-        )
     }
 
     private fun <T> withCopy(fileStore: NoteContentFileStore, noteId: Long, block: (Long) -> T): T {
@@ -317,22 +199,6 @@ class RealBackupRehearsalTest {
         } finally {
             copyDir.deleteRecursively()
         }
-    }
-
-    private fun legacyDigest(snapshot: BranchContentMutationCoordinator.Snapshot): BranchDigest {
-        val pages = snapshot.pages.sortedBy { it.pageIndex }
-        return BranchDigest(
-            pages.mapIndexed { index, page ->
-                PageDigest(
-                    page = page.copy(pageIndex = index),
-                    strokes = snapshot.strokes.filter { it.pageId == page.pageId }
-                        .associate { it.id to it.copy(pageId = page.pageId, pageIndex = index) },
-                    images = snapshot.images.filter { it.pageId == page.pageId }
-                        .associate { it.id to it.copy(pageId = page.pageId, pageIndex = index) },
-                    math = snapshot.mathWidgets.filter { it.notePageId == page.pageId }.associateBy { it.id },
-                )
-            },
-        )
     }
 
     private fun pageStoreDigest(store: BranchPageStore, noteId: Long, branch: String): BranchDigest {
@@ -405,20 +271,13 @@ class RealBackupRehearsalTest {
         appendLine("# Real backup rehearsal")
         appendLine()
         appendLine("notes ${census.notes} (without directory ${census.notesWithoutDirectory}), branches ${census.branches}")
-        appendLine("before: page store ${census.pageStoreBefore}, legacy only ${census.legacyOnlyBefore}, " +
-            "page_transactions ${census.transactionFilesBefore}, commit.log ${census.commitLogBefore}")
-        appendLine("older parts before (branches): ${census.olderPartsBefore}")
-        appendLine("upgrade %.1f s, slowest branch ${census.slowestBranchMillis} ms".format(census.upgradeSeconds))
-        appendLine("after: pages ${census.pages}, strokes ${census.strokes}, images ${census.images}, math ${census.math}, " +
-            "branches with legacy_retired ${census.retired}, manifest versions ${census.manifestVersionsAfter}")
+        appendLine("opened in %.1f s, slowest branch ${census.slowestBranchMillis} ms".format(census.openSeconds))
+        appendLine("pages ${census.pages}, strokes ${census.strokes}, images ${census.images}, math ${census.math}, " +
+            "manifest versions ${census.manifestVersions}")
         appendLine("total %.1f s".format(seconds))
-        census.notices.filterNot { it.startsWith("pre-existing") }.forEach { appendLine("- $it") }
+        census.notices.forEach { appendLine("- $it") }
         appendLine()
         appendLine("## Failures (${census.failures.size})")
         census.failures.forEach { appendLine("- $it") }
-        appendLine()
-        val preExisting = census.notices.filter { it.startsWith("pre-existing") }
-        appendLine("## Legacy files differing from the page store before this version (${preExisting.size})")
-        preExisting.forEach { appendLine("- $it") }
     }
 }

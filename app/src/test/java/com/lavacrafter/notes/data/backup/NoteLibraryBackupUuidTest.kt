@@ -120,10 +120,10 @@ class NoteLibraryBackupUuidTest {
         return Fixture(folder, note, trashed, task)
     }
 
-    @Test fun version4CarriesUuidsAndArchiveLocalReferences() = runBlocking {
+    @Test fun anExportCarriesUuidsAndArchiveLocalReferences() = runBlocking {
         val fixture = fixture()
         val archived = manifest(export())
-        assertEquals(4, archived.version)
+        assertEquals(NOTE_LIBRARY_BACKUP_VERSION, archived.version)
         assertEquals(fixture.folder.uuid, archived.folders.single().uuid)
         assertEquals(setOf(fixture.note.uuid, fixture.trashed.uuid), archived.notes.map { it.uuid }.toSet())
         // Inside the archive an exported object is named by its archive ID, as in every earlier version.
@@ -175,27 +175,6 @@ class NoteLibraryBackupUuidTest {
         assertTrue(descriptions.all { uuid -> notes.any { it.uuid == uuid && it.title == "Note" } })
         val copiesInFolders = notes.filter { it.title == "Note" }.map { note -> folders.single { it.id == note.folderId }.uuid }
         assertEquals(2, copiesInFolders.toSet().size)
-    }
-
-    @Test fun aVersion3BackupGetsNewUuidsAndItsReferencesMoveToThem() = runBlocking {
-        fixture()
-        val version3 = rewrite(export()) { manifest ->
-            manifest.copy(version = 3, folders = manifest.folders.map { it.copy(uuid = null) }, notes = manifest.notes.map { it.copy(uuid = null) },
-                // Version 3 wrote every reference with the legacy kinds.
-                taskLibrary = manifest.taskLibrary!!.copy(references = manifest.taskLibrary!!.references.map {
-                    if (it.target.kind == ObjectKinds.NOTE) it.copy(target = ArchivedObjectIdentity(ObjectKinds.LEGACY_NOTE, "77")) else it
-                }))
-        }
-        import(version3)
-        val dao = target.noteDao()
-        val note = dao.getAllNotesSnapshot().single { it.title == "Note" }
-        val folder = dao.getAllFoldersSnapshot().single()
-        val references = tasks(target).snapshot().references
-        assertEquals(ObjectIdentity(ObjectKinds.NOTE, note.uuid), references.single { it.role == TaskLinkRoles.DESCRIPTION }.target)
-        assertEquals(ObjectIdentity(ObjectKinds.FOLDER, folder.uuid), references.single { it.role == TaskLinkRoles.MATERIAL && !it.invalidated }.target)
-        val invalidated = references.single { it.invalidated }
-        assertEquals(ObjectKinds.LEGACY_NOTE, invalidated.target.kind)
-        assertTrue(invalidated.target.id.startsWith("missing:"))
     }
 
     @Test fun archivedUuidsThatAreTakenOrMalformedAreReplaced() = runBlocking {
