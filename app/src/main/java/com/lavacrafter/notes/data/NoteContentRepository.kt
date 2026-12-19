@@ -10,7 +10,6 @@ import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
-import com.lavacrafter.notes.math.mathPlacedOnPagesIfSavedInDocumentCoordinates
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
@@ -97,13 +96,6 @@ class NoteContentRepository internal constructor(
      * neither copy of which could be read stays out, so the next reservation reads it again.
      */
     private val strokeIdsReservedForBranches = ConcurrentHashMap<Long, MutableSet<String>>()
-    /**
-     * Branches, by note, known in this process to hold no math in document coordinates that
-     * [placeMathOnPages] would place: found so by the math ID reservation (no widget without a page
-     * placement) or by a placement check, or placed since. A save that writes a page widget without a
-     * placement takes its branch out again.
-     */
-    private val mathPlacementSettled = ConcurrentHashMap<Long, MutableSet<String>>()
     private val previewGenerator = previewGeneratorFactory?.invoke(fileStore) ?: NotePreviewGenerator(context, fileStore)
     private val noteFileFreezer = NoteFileFreezer(fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
@@ -574,53 +566,6 @@ class NoteContentRepository internal constructor(
         renderAndPublishPreview(capture)
     }
 
-    override suspend fun placeMathOnPages(noteId: Long, branchId: String, pageGapPx: Float): Boolean = withContext(Dispatchers.IO) {
-        // Most notes have nothing to place: find out with a plain read first. A page list that needs
-        // writing (a new note) is left to the load that writes it: math in it is placed on a later open.
-        // A branch already settled in this process (see mathPlacementSettled) is not read at all.
-        if (mathPlacementSettledFor(noteId).contains(branchId)) return@withContext false
-        val needsPlacing = mutexFor(noteId).readLocked {
-            val needs = if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                withPageStoreRecoveryLocked(noteId, branchId) {
-                    val manifest = branchPageStore.readManifest(noteId, branchId)
-                    val widgets = manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
-                    mathPlacedOnPagesIfSavedInDocumentCoordinates(widgets, manifest.pages, pageGapPx) != null
-                }
-            } else {
-                branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)?.let { pages ->
-                    mathPlacedOnPagesIfSavedInDocumentCoordinates(documentLoader.loadResolvedMathWidgets(noteId, branchId, pages), pages, pageGapPx) != null
-                }
-            }
-            // Under the same lock as the read: a save after it that writes math without a
-            // placement takes the branch out again, which must not be undone here.
-            if (needs == false) mathPlacementSettledFor(noteId) += branchId
-            needs
-        }
-        if (needsPlacing != true) return@withContext false
-        mutexFor(noteId).withLock {
-            // Read again under the write lock, in one step with the write: a page operation in between
-            // would move the pages the old coordinates belong to.
-            withPageContentMutationLocked(
-                noteId, branchId,
-                read = { content -> content.pages.associate { it.pageId to content.math(it.pageId) } },
-            ) { content, before ->
-                val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(before.values.flatten(), content.pages, pageGapPx)
-                if (placed == null) {
-                    mathPlacementSettledFor(noteId) += branchId
-                    return@withPageContentMutationLocked PageContentChange(false)
-                }
-                val change = saveMathPagesLocked(noteId, branchId, content.pages, before, placed, withWorkspace = true)
-                android.util.Log.i(TAG, "Placed older math on its pages noteId=$noteId branchId=$branchId")
-                // What could not be placed now cannot be placed on a later open either.
-                mathPlacementSettledFor(noteId) += branchId
-                PageContentChange(true, math = change.math)
-            }
-        }
-    }
-
-    private fun mathPlacementSettledFor(noteId: Long): MutableSet<String> =
-        mathPlacementSettled.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
-
     /**
      * Saves [widgets] as the math of [before]'s pages, each a page of [pages]: page identities
      * from [pages], embeds resolved against the note's workspace, which is written too, as the
@@ -641,8 +586,6 @@ class NoteContentRepository internal constructor(
         val source = if (withWorkspace) sharedContentStore.readMathWorkspaceWidgets(noteId) + widgets.filter(MathWidget::isRenderableOnMainNote) else widgets
         val after = branchContentMutationCoordinator.mathByPage(pages, mathWorkspaceService.resolveAndWriteWorkspace(noteId, pages, source))
         val byPage = before.keys.associateWith { pageId -> after[pageId].orEmpty() }
-        // Math in document coordinates written now is placed on the next open.
-        if (byPage.values.any { widgets -> widgets.any { it.pagePlacement == null } }) mathPlacementSettledFor(noteId) -= branchId
         val changed = byPage.filter { (pageId, math) -> math.map(MathWidget::toSnapshot) != before[pageId].orEmpty().map(MathWidget::toSnapshot) }
         PageContentChange({ previewAfterWriteLocked(noteId, branchId) }, math = changed)
     }
@@ -1723,7 +1666,6 @@ class NoteContentRepository internal constructor(
             mutexFor(noteId).markWritten()
         }
         strokeIdsReservedForBranches.remove(noteId)
-        mathPlacementSettled.remove(noteId)
     }
 
     /**
@@ -2166,18 +2108,16 @@ class NoteContentRepository internal constructor(
      * read. A document reads its pages one at a time and saves only those, so a widget made before
      * every page was read could take the ID of one on a page not read yet; read the branch's math
      * once as it opens: every written page of [manifest], the page store as the stroke reservation
-     * read it, else the legacy file (also when a pending batch is in it alone). A branch whose math
-     * all has a page placement is settled for [placeMathOnPages]. This runs under the read lock, so
+     * read it, else the legacy file (also when a pending batch is in it alone). This runs under the read lock, so
      * an unreadable file is only skipped, never set aside and replaced.
      */
     private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot?) {
         try {
-            val widgets = if (manifest != null) {
-                manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
+            if (manifest != null) {
+                manifest.pages.forEach { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
             } else {
                 branchMathEmbedStore.reserveWidgetIds(noteId, branchId)
             }
-            if (widgets.none { it.pagePlacement == null }) mathPlacementSettledFor(noteId) += branchId
         } catch (failure: IOException) {
             android.util.Log.e(TAG, "Math IDs of an unreadable branch skipped noteId=$noteId branchId=$branchId", failure)
         }

@@ -102,41 +102,6 @@ class ReadsFromPageStoreTest {
     }
 
     @Test
-    fun aBranchWhoseMathIsPlacedIsNotReadAgainForPlacement() = runBlocking {
-        val repository = lab.newRepository()
-        val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
-        repository.saveMathWidgetsForPages(
-            lab.noteId, lab.branchId, setOf(page.pageId),
-            listOf(StorageLab.mathWidget(1L, "a", page.pageId, 0).copy(bounds = RectF(10f, 20f, 110f, 70f))),
-        )
-        assertTrue("placed on its page", repository.placeMathOnPages(lab.noteId, lab.branchId, 18f))
-        val reopened = lab.newRepository()
-        openSession(repository = reopened)
-        // Both copies of the math are damaged now: a check that read the page store would rebuild it,
-        // one that read the legacy file would set it aside.
-        File(lab.pageDir(page.pageId), "math.bin").writeBytes(byteArrayOf(1, 2, 3))
-        lab.fileStore.branchMathEmbedFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
-
-        val (placed, stats) = lab.recording { runBlocking { reopened.placeMathOnPages(lab.noteId, lab.branchId, 18f) } }
-
-        assertFalse(placed)
-        assertEquals("nothing read, nothing rebuilt: $stats", 0, stats.writes)
-    }
-
-    @Test
-    fun mathSavedWithoutAPagePlacementIsPlacedOnTheNextCheck() = runBlocking {
-        val repository = lab.newRepository()
-        openSession(repository = repository)
-        val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
-        // As an older version saved it: document coordinates, nothing tying it to the page.
-        val older = StorageLab.mathWidget(1L, "a", page.pageId, 0).copy(bounds = RectF(10f, 20f, 110f, 70f))
-        repository.saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(page.pageId), listOf(older))
-
-        assertTrue(repository.placeMathOnPages(lab.noteId, lab.branchId, 18f))
-        assertNotNull(repository.loadMathWidgets(lab.noteId, lab.branchId).single().pagePlacement)
-    }
-
-    @Test
     fun thePageListIsReadFromThePageStore() = runBlocking {
         lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null)
         val expected = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
