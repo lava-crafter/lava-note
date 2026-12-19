@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -35,7 +37,10 @@ import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.design.component.LavaPanelSide
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -239,6 +244,50 @@ class CanvasToolbarBehaviorRobolectricTest {
 
         assertNull(bindings.activeMenuTool)
         assertEquals(ToolType.HIGHLIGHTER, bindings.selectedToolType)
+        assertTrue(bindings.toolPanelClosedByPaperTouch)
+    }
+
+    @Test
+    fun aPanelClosedByThePaperGoesAtOnceWhileOtherClosesFadeOut() {
+        val harness = setToolbar()
+        val bindings = CanvasToolbarRouteBindings.from(CanvasToolState(harness.state), CanvasBrushState())
+        val pen = composeRule.onNodeWithTag(AutomationTags.canvasActionPen)
+
+        pen.performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasToolPanel).assertExists()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            bindings.dismissPanelsOnPaperTouch()
+            Snapshot.sendApplyNotifications()
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        // Gone in the first frame: a window fading out would cover the stroke the touch draws.
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(0)
+
+        composeRule.mainClock.autoAdvance = true
+        pen.performClick()
+        composeRule.runOnIdle { assertTrue(!harness.state.toolPanelClosedByPaperTouch) }
+        composeRule.onNodeWithTag(AutomationTags.canvasToolPanel).assertExists()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            harness.state.activeMenuTool = null
+            Snapshot.sendApplyNotifications()
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(1)
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(0)
+    }
+
+    @Test
+    fun toolPanelsOpenAwayFromTheDockedEdge() {
+        val floating = ToolbarLayoutConfig()
+        assertEquals(LavaPanelSide.BELOW, toolPanelSide(floating))
+        assertEquals(LavaPanelSide.BELOW, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.TOP)))
+        assertEquals(LavaPanelSide.ABOVE, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.BOTTOM)))
+        assertEquals(LavaPanelSide.RIGHT, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.LEFT)))
+        assertEquals(LavaPanelSide.LEFT, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.RIGHT)))
+        assertEquals(LavaPanelSide.RIGHT, toolPanelSide(floating.copy(orientation = ToolbarOrientation.VERTICAL)))
     }
 
     private class Harness(
@@ -281,8 +330,11 @@ class CanvasToolbarBehaviorRobolectricTest {
                         lastWritingToolType = state.lastWritingToolType,
                         activeMenuTool = state.activeMenuTool,
                         onActiveMenuToolChange = { tool ->
-                            state.activeMenuTool = tool?.takeIf { it == state.selectedToolType }
+                            val opened = tool?.takeIf { it == state.selectedToolType }
+                            if (opened != null) state.toolPanelClosedByPaperTouch = false
+                            state.activeMenuTool = opened
                         },
+                        toolPanelClosedByPaperTouch = state.toolPanelClosedByPaperTouch,
                         onSelectedToolTypeChange = { tool ->
                             if (state.selectedToolType != tool) {
                                 state.activeMenuTool = null

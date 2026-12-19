@@ -42,7 +42,6 @@
     <string name="canvas_tool_fountain_pen_status">钢笔，%1$s，粗细 %2$s</string>
     <string name="canvas_fountain_pens">钢笔</string>
     <string name="canvas_fountain_pen">钢笔</string>
-    <string name="canvas_fountain_pen_settings">钢笔设置</string>
     <string name="canvas_highlighter_settings">荧光笔设置</string>
     <string name="canvas_manage_fountain_pens">管理钢笔</string>
     <string name="canvas_delete_selected_preset">删除已选预设</string>
@@ -65,7 +64,6 @@
     <string name="canvas_brush_highlighter_1">荧光笔 1</string>
     <string name="canvas_brush_highlighter_2">荧光笔 2</string>
     <string name="canvas_edit_color">编辑颜色 %1$s</string>
-    <string name="canvas_close">关闭</string>
     <string name="canvas_back">返回</string>
     <string name="canvas_color">颜色</string>
     <string name="canvas_current_brush">当前笔刷</string>
@@ -102,7 +100,6 @@
     <string name="canvas_menu_importing_image">正在导入图片...</string>
     <string name="canvas_menu_export_pdf">导出 PDF</string>
     <string name="canvas_menu_exporting_pdf">正在导出 PDF...</string>
-    <string name="canvas_eraser_settings">橡皮擦设置</string>
     <string name="canvas_eraser_size">大小：%1$d</string>
 
     <string name="canvas_paste">粘贴</string>

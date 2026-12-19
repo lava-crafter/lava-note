@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,14 +25,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +83,8 @@ import com.lavacrafter.notes.ui.design.LavaSpacing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 /** Compact brush-only panel. Complete color editing intentionally lives in [ColorSettingsPanel]. */
 @Composable
@@ -97,7 +96,6 @@ internal fun BrushSettingsPanel(
     onSelectedHighlighterPresetIdChange: (BrushPresetId) -> Unit,
     penPresets: List<BrushPresetState>,
     highlighterPresets: List<BrushPresetState>,
-    onClose: () -> Unit,
     onOpenColor: (BrushPresetId) -> Unit = {},
     onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
@@ -150,10 +148,7 @@ internal fun BrushSettingsPanel(
     }
 
     BrushSettingsScaffold(
-        title = stringResource(
-            if (toolType == ToolType.PEN) R.string.canvas_fountain_pen_settings else R.string.canvas_highlighter_settings,
-        ),
-        onClose = onClose,
+        automationTag = if (toolType == ToolType.PEN) AutomationTags.canvasPenPanel else AutomationTags.canvasHighlighterPanel,
     ) {
         BrushSettingsSection(stringResource(R.string.canvas_brush_type)) {
             if (toolType == ToolType.PEN) {
@@ -328,27 +323,18 @@ private fun PenPresetOptions(
 
 @Composable
 private fun BrushSettingsScaffold(
-    title: String,
-    onClose: () -> Unit,
+    automationTag: String?,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
+    // No title or close button: the panel sits at its tool button, which closes it, as do the page and the back key.
     Column(
         modifier = Modifier
-            .widthIn(min = 280.dp, max = 420.dp)
-            .heightIn(max = 560.dp)
+            .automationTag(automationTag)
             .verticalScroll(rememberScrollState())
             .padding(LavaSpacing.large),
         verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.canvas_close))
-            }
-        }
-        HorizontalDivider()
-        content()
-    }
+        content = content,
+    )
 }
 
 @Composable

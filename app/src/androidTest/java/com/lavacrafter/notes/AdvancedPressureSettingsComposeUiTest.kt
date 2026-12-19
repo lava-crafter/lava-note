@@ -426,7 +426,6 @@ class AdvancedPressureSettingsComposeUiTest {
                     onPenPresetEdited = brushState::markPenEdited,
                     onDeletePenPreset = { brushState.deletePenPreset(it) },
                     onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
-                    onClose = {},
                 )
             }
         }

@@ -28,6 +28,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -162,9 +163,7 @@ class CanvasToolbarLayerComposeUiTest {
         }
         composeRule.onNodeWithTag(AutomationTags.canvasActionPen).assertIsNotSelected()
         highlighter.assertIsSelected()
-        composeRule.onAllNodesWithText(
-            composeRule.activity.getString(R.string.canvas_highlighter_settings),
-        ).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasHighlighterPanel).assertCountEquals(0)
     }
 
     @Test
@@ -178,9 +177,7 @@ class CanvasToolbarLayerComposeUiTest {
             down(center)
             up()
         }
-        composeRule.onAllNodesWithText(
-            composeRule.activity.getString(R.string.canvas_highlighter_settings),
-        ).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasHighlighterPanel).assertCountEquals(0)
 
         highlighter.performClick()
 
@@ -188,9 +185,7 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(ToolType.HIGHLIGHTER, harness.selectedTool.value)
             assertEquals(ToolType.HIGHLIGHTER, harness.activeMenuTool.value)
         }
-        composeRule.onNodeWithText(
-            composeRule.activity.getString(R.string.canvas_highlighter_settings),
-        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(AutomationTags.canvasHighlighterPanel).assertIsDisplayed()
     }
 
     @Test
@@ -206,9 +201,7 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(ToolType.HIGHLIGHTER, harness.selectedTool.value)
             assertEquals(null, harness.activeMenuTool.value)
         }
-        composeRule.onAllNodesWithText(
-            composeRule.activity.getString(R.string.canvas_highlighter_settings),
-        ).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasHighlighterPanel).assertCountEquals(0)
     }
 
     @Test
@@ -217,14 +210,14 @@ class CanvasToolbarLayerComposeUiTest {
             visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.ERASER),
         )
         val eraser = composeRule.onNodeWithTag(AutomationTags.canvasActionEraser)
-        val settings = composeRule.activity.getString(R.string.canvas_eraser_settings)
+        val settings = AutomationTags.canvasEraserPanel
 
         eraser.performClick()
         composeRule.runOnIdle {
             assertEquals(ToolType.ERASER, harness.selectedTool.value)
             assertEquals(null, harness.activeMenuTool.value)
         }
-        composeRule.onAllNodesWithText(settings).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(settings).assertCountEquals(0)
 
         eraser.performClick()
 
@@ -232,7 +225,7 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(ToolType.ERASER, harness.selectedTool.value)
             assertEquals(ToolType.ERASER, harness.activeMenuTool.value)
         }
-        composeRule.onNodeWithText(settings).assertIsDisplayed()
+        composeRule.onNodeWithTag(settings).assertIsDisplayed()
     }
 
     @Test
@@ -243,7 +236,7 @@ class CanvasToolbarLayerComposeUiTest {
             onShapesModeEnabled = { shapesModeEnabledCalls += 1 },
         )
         val shapes = composeRule.onNodeWithTag(AutomationTags.canvasActionShapes)
-        val settings = composeRule.activity.getString(R.string.shape_settings_title)
+        val settings = AutomationTags.canvasShapePanel
 
         shapes.performClick()
         composeRule.runOnIdle {
@@ -251,7 +244,7 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(null, harness.activeMenuTool.value)
             assertEquals(1, shapesModeEnabledCalls)
         }
-        composeRule.onAllNodesWithText(settings).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(settings).assertCountEquals(0)
 
         shapes.performClick()
 
@@ -260,7 +253,7 @@ class CanvasToolbarLayerComposeUiTest {
             assertEquals(ToolType.SHAPES, harness.activeMenuTool.value)
             assertEquals(1, shapesModeEnabledCalls)
         }
-        composeRule.onNodeWithText(settings).assertIsDisplayed()
+        composeRule.onNodeWithTag(settings).assertIsDisplayed()
     }
 
     @Test

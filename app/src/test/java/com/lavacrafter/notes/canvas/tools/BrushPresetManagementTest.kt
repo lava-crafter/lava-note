@@ -90,7 +90,7 @@ class BrushPresetManagementTest {
                     selectedHighlighterPresetId = state.selectedHighlighterPresetId,
                     onSelectedHighlighterPresetIdChange = { state.selectedHighlighterPresetId = it },
                     penPresets = state.penPresets, highlighterPresets = state.highlighterPresets,
-                    onAddPenPreset = { state.addPenPreset(it) }, onClose = {},
+                    onAddPenPreset = { state.addPenPreset(it) },
                 )
             }
         }

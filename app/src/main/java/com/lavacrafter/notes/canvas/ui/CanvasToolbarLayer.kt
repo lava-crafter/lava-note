@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,8 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -61,10 +57,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.automation.AutomationTags
@@ -85,6 +79,9 @@ import com.lavacrafter.notes.ui.toolbar.getToolbarActionIcon
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import com.lavacrafter.notes.ui.toolbar.resolvedOrientation
+import com.lavacrafter.notes.ui.toolbar.toolbarBandColor
 import com.lavacrafter.notes.ui.toolbar.TOOLBAR_QUICK_COLOR_LIMIT
 import com.lavacrafter.notes.ui.toolbar.quickColorAnchorIndex
 import com.lavacrafter.notes.ui.toolbar.ToolbarActionSlot
@@ -97,6 +94,8 @@ import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.LavaFloatingPanel
+import com.lavacrafter.notes.ui.design.component.LavaPanelSide
 
 internal enum class ToolTapResult {
     SelectOnly,
@@ -172,6 +171,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     lastWritingToolType: ToolType,
     activeMenuTool: ToolType?,
     onActiveMenuToolChange: (ToolType?) -> Unit,
+    toolPanelClosedByPaperTouch: Boolean = false,
     onSelectedToolTypeChange: (ToolType) -> Unit,
     onShapesModeEnabled: () -> Unit,
     selectedPenPresetId: BrushPresetId,
@@ -239,6 +239,7 @@ internal fun BoxScope.CanvasToolbarLayer(
         brushColor?.toArgb() == quickColorValues.getOrNull(index)
     }
     val toolbarMetrics = resolveToolbarMetrics(toolbarConfig)
+    val panelSide = toolPanelSide(toolbarConfig)
     @Composable
     fun BrushOrColorPanel(tool: ToolType) {
         val target = colorEditTarget
@@ -256,7 +257,6 @@ internal fun BoxScope.CanvasToolbarLayer(
                 onPenPresetEdited = onPenPresetEdited,
                 onDeletePenPreset = onDeletePenPreset,
                 onMovePenPreset = onMovePenPreset,
-                onClose = { onActiveMenuToolChange(null) },
             )
         } else {
             val targetColor = when (target) {
@@ -293,7 +293,6 @@ internal fun BoxScope.CanvasToolbarLayer(
                     }
                 },
                 onBack = (target as? ColorEditTarget.Brush)?.let { { colorEditTarget = null } },
-                onClose = { onActiveMenuToolChange(null) },
             )
         }
     }
@@ -455,6 +454,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = actions.getOrNull(quickColorAnchor),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     menuFocusable = colorEditTarget != null,
                     indicatorColor = selectedPenPreset.effectiveColor,
                     buttonSize = metrics.actionSlotSize,
@@ -486,6 +487,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = actions.getOrNull(quickColorAnchor),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     menuFocusable = colorEditTarget != null,
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
@@ -511,6 +514,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     onClick = { performToolbarAction(ToolbarAction.ERASER) },
                     showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                     visualInset = metrics.selectionVisualInset,
@@ -586,6 +591,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     onClick = { performToolbarAction(ToolbarAction.SHAPES) },
                     showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                     visualInset = metrics.selectionVisualInset,
@@ -601,7 +608,6 @@ internal fun BoxScope.CanvasToolbarLayer(
                             onFlushPendingShapeStrokesForModeChange()
                             onRegularShapeEnabledChange(it)
                         },
-                        onClose = { onActiveMenuToolChange(null) }
                     )
                 }
             }
@@ -811,30 +817,36 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     }
 }
 
+/**
+ * Which side of its toolbar button a tool panel opens on: away from the docked edge, beside a
+ * vertical toolbar, below a floating horizontal one. The panel moves to the other side when only
+ * that one has room.
+ */
+internal fun toolPanelSide(config: ToolbarLayoutConfig): LavaPanelSide = when (config.dockEdge) {
+    ToolbarDockEdge.TOP -> LavaPanelSide.BELOW
+    ToolbarDockEdge.BOTTOM -> LavaPanelSide.ABOVE
+    ToolbarDockEdge.LEFT -> LavaPanelSide.RIGHT
+    ToolbarDockEdge.RIGHT -> LavaPanelSide.LEFT
+    ToolbarDockEdge.NONE -> when (config.resolvedOrientation()) {
+        ToolbarOrientation.HORIZONTAL -> LavaPanelSide.BELOW
+        ToolbarOrientation.VERTICAL -> LavaPanelSide.RIGHT
+    }
+}
+
 @Composable
 private fun EraserSettingsPanel(
     eraserSize: Float,
     onEraserSizeChange: (Float) -> Unit,
 ) {
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val menuWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(220.dp, 320.dp)
-    val maxMenuHeight = (configuration.screenHeightDp.dp * 0.7f).coerceAtLeast(220.dp)
     Column(
         modifier = Modifier
-            .widthIn(max = menuWidth)
-            .heightIn(max = maxMenuHeight)
+            .automationTag(AutomationTags.canvasEraserPanel)
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         Text(
-            stringResource(com.lavacrafter.notes.R.string.canvas_eraser_settings),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-        Text(
             stringResource(com.lavacrafter.notes.R.string.canvas_eraser_size, eraserSize.toInt()),
             fontSize = 12.sp,
-            modifier = Modifier.padding(top = 8.dp),
         )
         Slider(value = eraserSize, onValueChange = onEraserSizeChange, valueRange = 10f..100f)
     }
@@ -850,6 +862,8 @@ internal fun ToolButtonWithMenu(
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
     menuFocusable: Boolean = false,
+    panelSide: LavaPanelSide = LavaPanelSide.BELOW,
+    closePanelWithoutAnimation: Boolean = false,
     indicatorColor: ComposeColor? = null,
     indicatorAutomationTag: String? = null,
     indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
@@ -903,18 +917,17 @@ internal fun ToolButtonWithMenu(
         // an outside click: that would close it on the down of a tap on its own button, and the tap would then
         // open it again. The toolbar and the canvas close it instead, and the toolbar handles the back key.
         // [menuFocusable] is for content that needs the keyboard, such as a text field.
-        DropdownMenu(
+        LavaFloatingPanel(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
-            offset = DpOffset(0.dp, 10.dp),
-            properties = PopupProperties(
-                focusable = menuFocusable,
-                dismissOnBackPress = menuFocusable,
-                dismissOnClickOutside = menuFocusable,
-            )
-        ) {
-            menuContent()
-        }
+            side = panelSide,
+            focusable = menuFocusable,
+            dismissOnClickOutside = menuFocusable,
+            closeWithoutAnimation = closePanelWithoutAnimation,
+            containerColor = toolbarBandColor(MaterialTheme.colorScheme),
+            modifier = Modifier.automationTag(AutomationTags.canvasToolPanel),
+            content = menuContent,
+        )
     }
 }
 

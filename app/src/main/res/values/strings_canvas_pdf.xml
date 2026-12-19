@@ -42,7 +42,6 @@
     <string name="canvas_tool_fountain_pen_status">Fountain Pen, %1$s, thickness %2$s</string>
     <string name="canvas_fountain_pens">Fountain pens</string>
     <string name="canvas_fountain_pen">Fountain Pen</string>
-    <string name="canvas_fountain_pen_settings">Fountain Pen settings</string>
     <string name="canvas_highlighter_settings">Highlighter settings</string>
     <string name="canvas_manage_fountain_pens">Manage fountain pens</string>
     <string name="canvas_delete_selected_preset">Delete selected preset</string>
@@ -65,7 +64,6 @@
     <string name="canvas_brush_highlighter_1">Highlighter 1</string>
     <string name="canvas_brush_highlighter_2">Highlighter 2</string>
     <string name="canvas_edit_color">Edit color %1$s</string>
-    <string name="canvas_close">Close</string>
     <string name="canvas_back">Back</string>
     <string name="canvas_color">Color</string>
     <string name="canvas_current_brush">Current brush</string>
@@ -102,7 +100,6 @@
     <string name="canvas_menu_importing_image">Importing image...</string>
     <string name="canvas_menu_export_pdf">Export PDF</string>
     <string name="canvas_menu_exporting_pdf">Exporting PDF...</string>
-    <string name="canvas_eraser_settings">Eraser settings</string>
     <string name="canvas_eraser_size">Size: %1$d</string>
 
     <string name="canvas_paste">Paste</string>

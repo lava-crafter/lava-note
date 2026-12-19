@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,22 +23,21 @@ import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Pentagon
 import androidx.compose.material.icons.filled.Rectangle
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 
 private fun ShapeToolMode.labelResId(): Int {
     return when (this) {
@@ -61,11 +58,7 @@ internal fun ShapeSettingsPanel(
     regularShapeEnabled: Boolean,
     onModeSelected: (ShapeToolMode) -> Unit,
     onRegularShapeEnabledChange: (Boolean) -> Unit,
-    onClose: () -> Unit,
 ) {
-    val configuration = LocalConfiguration.current
-    val panelMaxWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(240.dp, 360.dp)
-    val panelMaxHeight = (configuration.screenHeightDp.dp * 0.72f).coerceAtLeast(260.dp)
     val shapeIconMap = remember {
         mapOf(
             ShapeToolMode.AUTO to Icons.Default.AutoFixHigh,
@@ -80,8 +73,7 @@ internal fun ShapeSettingsPanel(
     }
     Column(
         modifier = Modifier
-            .widthIn(max = panelMaxWidth)
-            .heightIn(max = panelMaxHeight)
+            .automationTag(AutomationTags.canvasShapePanel)
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
@@ -90,19 +82,13 @@ internal fun ShapeSettingsPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(stringResource(R.string.shape_settings_title), style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.shape_regular), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Switch(
-                    checked = regularShapeEnabled,
-                    onCheckedChange = onRegularShapeEnabledChange,
-                )
-                TextButton(onClick = onClose) {
-                    Text(stringResource(R.string.shape_done))
-                }
-            }
+            Text(stringResource(R.string.shape_regular), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Switch(
+                checked = regularShapeEnabled,
+                onCheckedChange = onRegularShapeEnabledChange,
+            )
         }
-        HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Text(stringResource(R.string.shape_type), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
         ShapeToolMode.entries.chunked(4).forEach { row ->

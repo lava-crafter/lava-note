@@ -14,16 +14,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +41,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +67,6 @@ internal fun ColorSettingsPanel(
     color: Color,
     onColorChange: (Color) -> Unit,
     onBack: (() -> Unit)?,
-    onClose: () -> Unit,
 ) {
     var hexText by remember(target) { mutableStateOf(formatRgbHex(color)) }
     var hueSaturation by remember(target) { mutableStateOf(color.hueSaturation()) }
@@ -81,11 +76,8 @@ internal fun ColorSettingsPanel(
         is ColorEditTarget.QuickColor -> stringResource(R.string.canvas_quick_color_number, target.index + 1)
     }
 
-    val availableScreenHeight = (LocalConfiguration.current.screenHeightDp.dp - 32.dp).coerceAtLeast(200.dp)
     Column(
         modifier = Modifier
-            .widthIn(min = 280.dp, max = 460.dp)
-            .heightIn(max = availableScreenHeight)
             .verticalScroll(rememberScrollState())
             .padding(LavaSpacing.large),
         verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
@@ -97,9 +89,6 @@ internal fun ColorSettingsPanel(
                     }
                 }
                 Text(stringResource(R.string.canvas_color), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.canvas_close))
-                }
             }
             HorizontalDivider()
             Text(heading, style = MaterialTheme.typography.labelLarge)

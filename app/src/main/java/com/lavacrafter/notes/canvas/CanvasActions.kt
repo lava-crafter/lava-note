@@ -387,7 +387,9 @@ internal fun rememberCanvasToolbarActions(
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
             onActiveMenuToolChange = {
                 val bindings = latestRouteBindings.value
-                bindings.activeMenuTool = it?.takeIf { tool -> tool == bindings.selectedToolType }
+                val opened = it?.takeIf { tool -> tool == bindings.selectedToolType }
+                if (opened != null) bindings.toolPanelClosedByPaperTouch = false
+                bindings.activeMenuTool = opened
             },
             onSelectedToolTypeChange = {
                 val bindings = latestRouteBindings.value

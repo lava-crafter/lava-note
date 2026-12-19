@@ -10,10 +10,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -75,13 +77,12 @@ class FountainPenPaletteComposeUiTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
-                        onClose = {},
                     )
                 }
             }
         }
 
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_highlighter_settings)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithTag(AutomationTags.canvasHighlighterPanel).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_brush_type)).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_colors)).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_transparency_value, 60)).fetchSemanticsNodes().isNotEmpty())
@@ -106,6 +107,5 @@ private fun FountainPenPalette(brushState: CanvasBrushState, onOpenColor: (com.l
         onPenPresetEdited = brushState::markPenEdited,
         onDeletePenPreset = { brushState.deletePenPreset(it) },
         onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
-        onClose = {},
     )
 }

@@ -55,6 +55,7 @@ internal class CanvasViewportState(private val state: CanvasUiState) {
 @Stable
 internal class CanvasToolState(private val state: CanvasUiState) {
     var activeMenuTool by state::activeMenuTool
+    var toolPanelClosedByPaperTouch by state::toolPanelClosedByPaperTouch
     var shapesModeEnabled by state::shapesModeEnabled
     var sidebarVisible by state::sidebarVisible
     var selectedToolType by state::selectedToolType
@@ -140,6 +141,9 @@ internal class CanvasUiState(
     var isTransforming by mutableStateOf(false)
 
     var activeMenuTool by mutableStateOf<ToolType?>(null)
+
+    /** The tool panel was last closed by a touch on the page, so it goes away without fading out. */
+    var toolPanelClosedByPaperTouch by mutableStateOf(false)
     var shapesModeEnabled by mutableStateOf(false)
     var sidebarVisible by mutableStateOf(false)
 
