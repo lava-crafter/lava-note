@@ -94,10 +94,14 @@ class BrushPresetManagementTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("pen-preset-add-type").performScrollTo().performClick()
-        composeRule.onNodeWithTag("pen-preset-create-PENCIL").performClick()
-        composeRule.runOnIdle { assertEquals(BrushKind.PENCIL, state.selectedPenPreset().kind) }
+        composeRule.onNodeWithTag("pen-preset-add").assertIsDisplayed()
+        composeRule.onNodeWithTag("pen-preset-add").performClick()
+        composeRule.runOnIdle {
+            assertEquals(3, state.penPresets.size)
+            // The new pen copies the last one edited; its page then makes it a pencil.
+            state.changePenKind(state.selectedPenPresetId, BrushKind.PENCIL)
+            assertEquals(BrushKind.PENCIL, state.selectedPenPreset().kind)
+        }
     }
 
     @Test

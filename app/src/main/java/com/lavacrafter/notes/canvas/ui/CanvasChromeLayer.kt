@@ -217,6 +217,7 @@ internal fun BoxScope.CanvasToolbarChrome(
         onAddPenPreset = controller.toolbarActions.onAddPenPreset,
         onPenPresetEdited = controller.toolbarActions.onPenPresetEdited,
         onDeletePenPreset = controller.toolbarActions.onDeletePenPreset,
+        onChangePenKind = controller.toolbarActions.onChangePenKind,
         onMovePenPreset = controller.toolbarActions.onMovePenPreset,
         highlighterPresets = toolbarUiState.highlighterPresets,
         quickColorSettings = toolbarUiState.quickColorSettings,

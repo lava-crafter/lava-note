@@ -22,6 +22,8 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -31,6 +33,7 @@ import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.canvas.CanvasToolState
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.data.ToolbarDockPolicy
@@ -280,6 +283,52 @@ class CanvasToolbarBehaviorRobolectricTest {
     }
 
     @Test
+    fun tappingTheSelectedPenOpensItsPageAndBackReturns() {
+        val harness = setToolbar()
+        val pen2 = "pen-preset-${BrushPresetId.DefaultPen2.value}"
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+
+        composeRule.onNodeWithTag(pen2).performClick()
+        composeRule.runOnIdle { assertEquals(BrushPresetId.DefaultPen2, harness.brushState.selectedPenPresetId) }
+        composeRule.onAllNodesWithTag("pen-pressure-${BrushPresetId.DefaultPen2.value}").assertCountEquals(0)
+
+        composeRule.onNodeWithTag(pen2).performClick()
+        composeRule.onNodeWithTag("pen-pressure-${BrushPresetId.DefaultPen2.value}").assertExists()
+        composeRule.onNodeWithTag("pen-preset-name").assertExists()
+
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        composeRule.onNodeWithTag(pen2).assertExists()
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.activeMenuTool) }
+    }
+
+    @Test
+    fun aPaletteInkColorsTheSelectedPenAndTheCustomInkOpensTheColorPage() {
+        val harness = setToolbar()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+
+        composeRule.onNodeWithTag("ink-palette-color:D32F2F").performClick()
+        composeRule.runOnIdle {
+            assertEquals(0xFFD32F2F.toInt(), harness.brushState.selectedPenPreset().color.toArgb())
+        }
+
+        composeRule.onNodeWithTag("ink-palette-custom").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_hex)).assertExists()
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        composeRule.onNodeWithTag("ink-palette-custom").assertExists()
+    }
+
+    @Test
+    fun theThicknessButtonsStepTheSelectedPen() {
+        val harness = setToolbar()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        val before = composeRule.runOnIdle { harness.brushState.selectedPenPreset().size }
+
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.canvas_thicker)).performClick()
+
+        composeRule.runOnIdle { assertTrue(harness.brushState.selectedPenPreset().size > before) }
+    }
+
+    @Test
     fun toolPanelsOpenAwayFromTheDockedEdge() {
         val floating = ToolbarLayoutConfig()
         assertEquals(LavaPanelSide.BELOW, toolPanelSide(floating))
@@ -292,6 +341,7 @@ class CanvasToolbarBehaviorRobolectricTest {
 
     private class Harness(
         val state: CanvasUiState,
+        val brushState: CanvasBrushState,
         val canUndo: androidx.compose.runtime.MutableState<Boolean>,
         val canRedo: androidx.compose.runtime.MutableState<Boolean>,
         val historyEditingEnabled: androidx.compose.runtime.MutableState<Boolean>,
@@ -306,8 +356,10 @@ class CanvasToolbarBehaviorRobolectricTest {
         initialTool: ToolType = ToolType.PEN,
     ): Harness {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply { selectedToolType = initialTool }
+        val brushState = CanvasBrushState()
         val harness = Harness(
             state = state,
+            brushState = brushState,
             canUndo = mutableStateOf(false),
             canRedo = mutableStateOf(false),
             historyEditingEnabled = mutableStateOf(true),
@@ -315,7 +367,6 @@ class CanvasToolbarBehaviorRobolectricTest {
             shapesModeCalls = mutableStateOf(0),
             outerBackCalls = mutableStateOf(0),
         )
-        val brushState = CanvasBrushState()
         composeRule.setContent {
             // Stands for the workspace's own back handling, registered before the toolbar's.
             BackHandler { harness.outerBackCalls.value += 1 }

@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.canvas.ui
 
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import com.lavacrafter.notes.model.ToolType
 import org.junit.Rule
 import org.junit.Test
 import org.junit.Assert.assertTrue
+import androidx.compose.ui.test.onNodeWithTag
 
 class FountainPenPaletteComposeUiTest {
     @get:Rule
@@ -41,10 +43,10 @@ class FountainPenPaletteComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_1)).performClick()
-        composeRule.onNodeWithText(text(R.string.canvas_brush_pen_2)).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText(text(R.string.canvas_brush_pencil)).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("#000000").performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_brush_pen_1)).performClick()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_brush_pen_2)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(text(R.string.canvas_brush_pencil)).assertIsDisplayed()
+        composeRule.onNodeWithTag("ink-palette-custom").performClick()
         assertTrue(openedPresetId != null)
     }
 
@@ -83,9 +85,11 @@ class FountainPenPaletteComposeUiTest {
         }
 
         assertTrue(composeRule.onAllNodesWithTag(AutomationTags.canvasHighlighterPanel).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_brush_type)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_colors)).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText(text(R.string.canvas_transparency_value, 60)).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("brush-thickness").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("ink-palette-custom").fetchSemanticsNodes().isNotEmpty())
+        // The transparency is written in its slider's thumb.
+        assertTrue(composeRule.onAllNodesWithTag("brush-transparency").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("60%").fetchSemanticsNodes().isNotEmpty())
     }
 }
 
@@ -105,7 +109,6 @@ private fun FountainPenPalette(brushState: CanvasBrushState, onOpenColor: (com.l
         onOpenColor = onOpenColor,
         onAddPenPreset = { brushState.addPenPreset(it) },
         onPenPresetEdited = brushState::markPenEdited,
-        onDeletePenPreset = { brushState.deletePenPreset(it) },
         onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
     )
 }

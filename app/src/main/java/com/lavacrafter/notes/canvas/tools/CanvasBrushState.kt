@@ -73,6 +73,31 @@ internal class CanvasBrushState {
         return true
     }
 
+    /**
+     * Gives pen [id] another kind, keeping its place, name and settings. A preset's kind is part of
+     * what it is, so the pen is replaced by a new preset of [kind]; returns the new preset's id.
+     */
+    fun changePenKind(id: BrushPresetId, kind: BrushKind): BrushPresetId? {
+        require(kind.isPenFamily())
+        val index = mutablePenPresets.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val source = mutablePenPresets[index]
+        if (source.kind == kind) return id
+        val changed = preset(
+            id = BrushPresetId(UUID.randomUUID().toString()),
+            kind = kind,
+            name = source.name,
+            color = source.color,
+            size = clampBrushSize(kind, source.size),
+            alpha = source.alpha,
+            pressureSettings = source.pressureSettings,
+        )
+        mutablePenPresets[index] = changed
+        if (selectedPenPresetId == id) selectedPenPresetId = changed.id
+        if (lastEditedPenPresetId == id) lastEditedPenPresetId = changed.id
+        return changed.id
+    }
+
     fun movePenPreset(id: BrushPresetId, targetIndex: Int): Boolean {
         val sourceIndex = mutablePenPresets.indexOfFirst { it.id == id }
         if (sourceIndex < 0) return false

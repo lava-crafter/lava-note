@@ -49,6 +49,8 @@ internal class CanvasToolbarRouteBindings(
 
     fun deletePenPreset(id: com.lavacrafter.notes.canvas.tools.BrushPresetId) = brushState.deletePenPreset(id)
 
+    fun changePenKind(id: com.lavacrafter.notes.canvas.tools.BrushPresetId, kind: BrushKind) = brushState.changePenKind(id, kind)
+
     fun movePenPreset(id: com.lavacrafter.notes.canvas.tools.BrushPresetId, targetIndex: Int) = brushState.movePenPreset(id, targetIndex)
 
     companion object {

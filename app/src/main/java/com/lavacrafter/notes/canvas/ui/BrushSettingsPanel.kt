@@ -3,90 +3,100 @@
 
 package com.lavacrafter.notes.canvas.ui
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
-import com.lavacrafter.notes.R
 import com.lavacrafter.notes.AdvancedPressureSettingsScreen
-import com.lavacrafter.notes.data.BrushKind
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.BrushPresetState
 import com.lavacrafter.notes.canvas.tools.brushSizeForSlider
 import com.lavacrafter.notes.canvas.tools.formatBrushSize
-import com.lavacrafter.notes.canvas.tools.formatRgbHex
 import com.lavacrafter.notes.canvas.tools.sizeFamily
 import com.lavacrafter.notes.canvas.tools.sliderForBrushSize
+import com.lavacrafter.notes.data.BrushKind
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.design.LavaSpacing
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlin.math.roundToInt
-import com.lavacrafter.notes.automation.AutomationTags
-import com.lavacrafter.notes.automation.automationTag
 
-/** Compact brush-only panel. Complete color editing intentionally lives in [ColorSettingsPanel]. */
+/**
+ * The first level of the pen and highlighter panel: presets, thickness (and transparency for a
+ * highlighter) and a row of inks. Tapping the selected pen again opens [onOpenPen], the pen's own
+ * page; the custom ink opens [onOpenColor]. Both are second levels of the same panel.
+ */
 @Composable
 internal fun BrushSettingsPanel(
     toolType: ToolType,
@@ -97,9 +107,10 @@ internal fun BrushSettingsPanel(
     penPresets: List<BrushPresetState>,
     highlighterPresets: List<BrushPresetState>,
     onOpenColor: (BrushPresetId) -> Unit = {},
+    onPickColor: (BrushPresetId, Color) -> Unit = { _, _ -> },
+    onOpenPen: (BrushPresetId) -> Unit = {},
     onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
-    onDeletePenPreset: (BrushPresetId) -> Unit = {},
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
 ) {
     val presets = when (toolType) {
@@ -108,36 +119,6 @@ internal fun BrushSettingsPanel(
         else -> emptyList()
     }
     if (presets.isEmpty()) return
-    var pressureTarget by remember { mutableStateOf<BrushPresetId?>(null) }
-    val pressurePreset = penPresets.firstOrNull { it.id == pressureTarget }
-    if (pressurePreset != null) {
-        Dialog(
-            onDismissRequest = { pressureTarget = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Surface(Modifier.widthIn(max = 760.dp).fillMaxSize(), shape = MaterialTheme.shapes.large) {
-                AdvancedPressureSettingsScreen(
-                    settings = pressurePreset.pressureSettings,
-                    color = pressurePreset.effectiveColor,
-                    penName = presetDisplayName(pressurePreset, penPresets.indexOf(pressurePreset)),
-                    customPenName = pressurePreset.name,
-                    onNameChange = {
-                        if (pressurePreset.rename(it)) onPenPresetEdited(pressurePreset.id)
-                    },
-                    onSettingsChange = {
-                        pressurePreset.pressureSettings = it
-                        onPenPresetEdited(pressurePreset.id)
-                    },
-                    onNavigateBack = { pressureTarget = null },
-                    onDeletePen = {
-                        onDeletePenPreset(pressurePreset.id)
-                        pressureTarget = null
-                    },
-                    canDeletePen = penPresets.size > 1,
-                )
-            }
-        }
-    }
 
     val selectedId = if (toolType == ToolType.PEN) selectedPenPresetId else selectedHighlighterPresetId
     val selectedPreset = presets.firstOrNull { it.id == selectedId } ?: presets.first()
@@ -150,76 +131,201 @@ internal fun BrushSettingsPanel(
     BrushSettingsScaffold(
         automationTag = if (toolType == ToolType.PEN) AutomationTags.canvasPenPanel else AutomationTags.canvasHighlighterPanel,
     ) {
-        BrushSettingsSection(stringResource(R.string.canvas_brush_type)) {
+        val sizeFamily = selectedPreset.kind.sizeFamily()
+        val selectedIndex = presets.indexOf(selectedPreset)
+        Column {
             if (toolType == ToolType.PEN) {
                 PenPresetOptions(
                     presets = presets,
                     selectedId = selectedPreset.id,
                     onSelect = onPresetSelected,
-                    onOpenPressure = { pressureTarget = it },
+                    onOpenSelected = onOpenPen,
                     onAdd = onAddPenPreset,
                     onMove = onMovePenPreset,
                 )
-                Text(stringResource(R.string.canvas_reorder_pens_hint), style = MaterialTheme.typography.bodySmall)
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(LavaSpacing.small)) {
+                Row {
                     presets.forEachIndexed { index, preset ->
-                        PresetSelector(
+                        PenSlot(
                             preset = preset,
-                            selected = preset.id == selectedPreset.id,
-                            onClick = { onPresetSelected(preset.id) },
                             name = presetDisplayName(preset, index),
-                            onOpenPressure = null,
+                            selected = preset.id == selectedPreset.id,
+                            opensPage = false,
+                            onClick = { onPresetSelected(preset.id) },
                         )
                     }
                 }
             }
-        }
-        BrushSettingsSection(
-            stringResource(R.string.canvas_thickness_value, formatBrushSize(selectedPreset.size)),
-        ) {
-            Slider(
-                value = sliderForBrushSize(selectedPreset.kind.sizeFamily(), selectedPreset.size),
-                onValueChange = {
-                    selectedPreset.size = brushSizeForSlider(selectedPreset.kind.sizeFamily(), it)
-                    onPenPresetEdited(selectedPreset.id)
-                },
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SelectedPenLabel(
+                name = presetDisplayName(selectedPreset, selectedIndex),
+                onOpen = if (toolType == ToolType.PEN) ({ onOpenPen(selectedPreset.id) }) else null,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatBrushSize(brushSizeForSlider(selectedPreset.kind.sizeFamily(), 0f)))
-                Text(formatBrushSize(brushSizeForSlider(selectedPreset.kind.sizeFamily(), 1f)))
-            }
         }
+        StepSlider(
+            value = sliderForBrushSize(sizeFamily, selectedPreset.size),
+            onValueChange = {
+                selectedPreset.size = brushSizeForSlider(sizeFamily, it)
+                onPenPresetEdited(selectedPreset.id)
+            },
+            valueLabel = formatBrushSize(selectedPreset.size),
+            description = stringResource(R.string.canvas_thickness),
+            decreaseDescription = stringResource(R.string.canvas_thinner),
+            increaseDescription = stringResource(R.string.canvas_thicker),
+            modifier = Modifier.testTag("brush-thickness"),
+        )
         if (toolType == ToolType.HIGHLIGHTER) {
-            val transparency = 1f - selectedPreset.alpha
-            BrushSettingsSection(
-                stringResource(R.string.canvas_transparency_value, (transparency * 100).toInt()),
-            ) {
-                Slider(
-                    value = transparency.coerceIn(0f, 0.9f),
-                    onValueChange = { selectedPreset.alpha = 1f - it },
-                    valueRange = 0f..0.9f,
+            val transparency = (1f - selectedPreset.alpha).coerceIn(0f, MAX_HIGHLIGHTER_TRANSPARENCY)
+            StepSlider(
+                value = transparency,
+                onValueChange = { selectedPreset.alpha = 1f - it },
+                valueRange = 0f..MAX_HIGHLIGHTER_TRANSPARENCY,
+                ticks = 9,
+                valueLabel = "${(transparency * 100).roundToInt()}%",
+                description = stringResource(R.string.canvas_transparency),
+                decreaseDescription = stringResource(R.string.canvas_less_transparent),
+                increaseDescription = stringResource(R.string.canvas_more_transparent),
+                modifier = Modifier.testTag("brush-transparency"),
+            )
+        }
+        InkPalette(
+            palette = if (toolType == ToolType.PEN) PenPaletteColors else HighlighterPaletteColors,
+            current = selectedPreset.color,
+            onPick = { onPickColor(selectedPreset.id, it) },
+            onCustom = { onOpenColor(selectedPreset.id) },
+        )
+    }
+}
+
+private const val MAX_HIGHLIGHTER_TRANSPARENCY = 0.9f
+
+/**
+ * The second level for one pen, opened by tapping the selected pen again: its name, its pressure
+ * settings, and deleting it.
+ */
+@Composable
+internal fun PenDetailsPanel(
+    preset: BrushPresetState,
+    displayName: String,
+    canDelete: Boolean,
+    onBack: () -> Unit,
+    onEdited: () -> Unit,
+    onDelete: () -> Unit,
+    onKindChange: (BrushKind) -> Unit = {},
+) {
+    var pressureOpen by remember(preset.id) { mutableStateOf(false) }
+    if (pressureOpen) {
+        Dialog(
+            onDismissRequest = { pressureOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(Modifier.widthIn(max = 760.dp).fillMaxSize(), shape = MaterialTheme.shapes.large) {
+                // Name and delete are on the pen's page, not repeated here.
+                AdvancedPressureSettingsScreen(
+                    settings = preset.pressureSettings,
+                    color = preset.effectiveColor,
+                    penName = displayName,
+                    onSettingsChange = {
+                        preset.pressureSettings = it
+                        onEdited()
+                    },
+                    onNavigateBack = { pressureOpen = false },
                 )
             }
         }
-        BrushSettingsSection(stringResource(R.string.canvas_colors)) {
-            ColorNavigationRow(selectedPreset.effectiveColor) { onOpenColor(selectedPreset.id) }
+    }
+    Column(
+        modifier = Modifier
+            .automationTag(AutomationTags.canvasPenPanel)
+            .verticalScroll(rememberScrollState())
+            .padding(LavaSpacing.large),
+        verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
+    ) {
+        PanelPageHeader(title = displayName, onBack = onBack)
+        // A new pen copies the last one edited; its kind is chosen here.
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            penKinds.forEachIndexed { index, kind ->
+                SegmentedButton(
+                    selected = preset.kind == kind,
+                    onClick = { onKindChange(kind) },
+                    shape = SegmentedButtonDefaults.itemShape(index, penKinds.size),
+                    modifier = Modifier.testTag("pen-kind-${kind.name}"),
+                ) {
+                    Text(stringResource(brushKindNameResource(kind)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        var nameDraft by remember(preset.id) { mutableStateOf(preset.name.orEmpty()) }
+        var nameEdited by remember(preset.id) { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
+        OutlinedTextField(
+            value = nameDraft,
+            onValueChange = {
+                if (it.codePointCount(0, it.length) <= 10) {
+                    nameDraft = it
+                    nameEdited = true
+                    if (it.isNotBlank() && preset.rename(it)) onEdited()
+                }
+            },
+            label = { Text(stringResource(R.string.canvas_pen_name)) },
+            placeholder = { Text(displayName) },
+            supportingText = { Text(stringResource(R.string.canvas_pen_name_length)) },
+            isError = nameEdited && nameDraft.isBlank(),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            modifier = Modifier.fillMaxWidth().testTag("pen-preset-name"),
+        )
+        TextButton(
+            onClick = { pressureOpen = true },
+            modifier = Modifier.testTag("pen-pressure-${preset.id.value}"),
+        ) {
+            Text(stringResource(R.string.canvas_pressure_settings_entry))
+        }
+        TextButton(
+            onClick = onDelete,
+            enabled = canDelete,
+            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.testTag("pen-preset-delete"),
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = null)
+            Text(stringResource(R.string.canvas_delete_pen), Modifier.padding(start = LavaSpacing.small))
+        }
+        if (!canDelete) {
+            Text(stringResource(R.string.canvas_keep_one_pen), style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
+/** The top row of a panel's second level: back, and what the page is about. */
+@Composable
+internal fun PanelPageHeader(title: String, onBack: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack, modifier = Modifier.testTag("panel-page-back")) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.canvas_back))
+        }
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+private val penKinds = listOf(BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL)
 private val highlighterPresetIds = setOf(BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2)
-private val penPresetWidth = 176.dp
 
 @Composable
 private fun PenPresetOptions(
     presets: List<BrushPresetState>, selectedId: BrushPresetId,
-    onSelect: (BrushPresetId) -> Unit, onOpenPressure: (BrushPresetId) -> Unit,
+    onSelect: (BrushPresetId) -> Unit, onOpenSelected: (BrushPresetId) -> Unit,
     onAdd: (BrushKind?) -> Unit, onMove: (BrushPresetId, Int) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val haptics = LocalHapticFeedback.current
-    val slotWidth = with(LocalDensity.current) { (penPresetWidth + LavaSpacing.small).toPx() }
+    val slotWidth = with(LocalDensity.current) { PenShelfMetrics.slotWidth.toPx() }
     val edgeWidth = with(LocalDensity.current) { 48.dp.toPx() }
     val scrollSpeed = with(LocalDensity.current) { 600.dp.toPx() }
     val elevation = with(LocalDensity.current) { 6.dp.toPx() }
@@ -250,74 +356,55 @@ private fun PenPresetOptions(
             if (direction != 0f) scroll.scrollBy(direction * scrollSpeed * 0.016f)
         }
     }
-    Row(
-        Modifier.fillMaxWidth().onSizeChanged { viewportWidth = it.width.toFloat() }
-            .horizontalScroll(scroll).testTag("pen-preset-options"),
-        horizontalArrangement = Arrangement.spacedBy(LavaSpacing.small),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        presets.forEachIndexed { index, preset ->
-            key(preset.id) {
-                val isDragged = draggedId == preset.id
-                val translation = when {
-                    isDragged -> dragTranslation()
-                    draggedId != null && index > startIndex && index <= target -> -slotWidth
-                    draggedId != null && index >= target && index < startIndex -> slotWidth
-                    else -> 0f
-                }
-                PresetSelector(
-                    preset = preset, selected = preset.id == selectedId,
-                    onClick = { if (preset.id != selectedId) onSelect(preset.id) },
-                    name = presetDisplayName(preset, index),
-                    onOpenPressure = { onOpenPressure(preset.id) },
-                    modifier = Modifier.zIndex(if (isDragged) 1f else 0f).graphicsLayer {
-                        translationX = translation
-                        shadowElevation = if (isDragged) elevation else 0f
-                    }.pointerInput(preset.id, slotWidth) {
-                        detectDragGesturesAfterLongPress(
-                            onDragStart = { position ->
-                                startIndex = currentPresets.indexOfFirst { it.id == preset.id }
-                                startScroll = scroll.value
-                                dragDistance = 0f
-                                pointerX = startIndex * slotWidth + position.x - startScroll
-                                draggedId = preset.id
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                            onDragEnd = {
-                                movePreset(preset.id, targetIndex())
-                                draggedId = null
-                            },
-                            onDragCancel = { draggedId = null },
-                        ) { change, amount ->
-                            change.consume()
-                            dragDistance += amount.x
-                            pointerX += amount.x
-                        }
-                    },
-                )
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { onAdd(null) }, modifier = Modifier.testTag("pen-preset-add")) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Text(stringResource(R.string.canvas_new_pen), maxLines = 1)
-            }
-            Box {
-                var chooseType by remember { mutableStateOf(false) }
-                IconButton(onClick = { chooseType = true }, modifier = Modifier.testTag("pen-preset-add-type")) {
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.canvas_new_pen_type))
-                }
-                DropdownMenu(expanded = chooseType, onDismissRequest = { chooseType = false }) {
-                    listOf(BrushKind.FOUNTAIN_PEN, BrushKind.BALLPOINT_PEN, BrushKind.PENCIL).forEach { kind ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(brushKindNameResource(kind))) },
-                            onClick = { chooseType = false; onAdd(kind) },
-                            modifier = Modifier.testTag("pen-preset-create-${kind.name}"),
-                        )
+    // The pens scroll; adding stays at the end, always in view.
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        Row(
+            Modifier.weight(1f).onSizeChanged { viewportWidth = it.width.toFloat() }
+                .horizontalScroll(scroll).testTag("pen-preset-options"),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            presets.forEachIndexed { index, preset ->
+                key(preset.id) {
+                    val isDragged = draggedId == preset.id
+                    val translation = when {
+                        isDragged -> dragTranslation()
+                        draggedId != null && index > startIndex && index <= target -> -slotWidth
+                        draggedId != null && index >= target && index < startIndex -> slotWidth
+                        else -> 0f
                     }
+                    PenSlot(
+                        preset = preset, selected = preset.id == selectedId, opensPage = true,
+                        onClick = { if (preset.id != selectedId) onSelect(preset.id) else onOpenSelected(preset.id) },
+                        name = presetDisplayName(preset, index),
+                        modifier = Modifier.zIndex(if (isDragged) 1f else 0f).graphicsLayer {
+                            translationX = translation
+                            shadowElevation = if (isDragged) elevation else 0f
+                        }.pointerInput(preset.id, slotWidth) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { position ->
+                                    startIndex = currentPresets.indexOfFirst { it.id == preset.id }
+                                    startScroll = scroll.value
+                                    dragDistance = 0f
+                                    pointerX = startIndex * slotWidth + position.x - startScroll
+                                    draggedId = preset.id
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDragEnd = {
+                                    movePreset(preset.id, targetIndex())
+                                    draggedId = null
+                                },
+                                onDragCancel = { draggedId = null },
+                            ) { change, amount ->
+                                change.consume()
+                                dragDistance += amount.x
+                                pointerX += amount.x
+                            }
+                        },
+                    )
                 }
             }
         }
+        AddPenSlot(onAdd)
     }
 }
 
@@ -348,43 +435,89 @@ private fun BrushSettingsSection(
     }
 }
 
+/** One pen standing in the shelf. Its name is what a screen reader says for it. */
 @Composable
-private fun PresetSelector(
-    preset: BrushPresetState, selected: Boolean, onClick: () -> Unit,
-    name: String, onOpenPressure: (() -> Unit)?,
+private fun PenSlot(
+    preset: BrushPresetState,
+    name: String,
+    selected: Boolean,
+    opensPage: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val chipWidth by animateDpAsState(if (onOpenPressure != null) penPresetWidth else if (selected) 120.dp else 112.dp, label = "brush-preset-width")
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        modifier = modifier
-            .width(chipWidth)
-            .animateContentSize()
+    val position = sliderForBrushSize(preset.kind.sizeFamily(), preset.size)
+    // The ink sample grows with the thickness slider; a highlighter's is broader.
+    val sample = if (preset.kind == BrushKind.HIGHLIGHTER) 3.dp + 5.dp * position else 1.dp + 4.dp * position
+    val openLabel = stringResource(R.string.canvas_open_pen_page)
+    Box(
+        modifier
             .testTag("pen-preset-${preset.id.value}")
-            .semantics { this.selected = selected },
-        label = {
-            Text(
-                text = name,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            .clickable(onClickLabel = if (selected && opensPage) openLabel else null, onClick = onClick)
+            .semantics {
+                contentDescription = name
+                this.selected = selected
+            },
+    ) {
+        PenShelfPen(preset.kind, preset.effectiveColor, selected, sampleStrokeWidth = sample)
+    }
+}
+
+/** The empty slot at the end of the shelf: a tap adds a copy of the last pen edited. */
+@Composable
+private fun AddPenSlot(onAdd: (BrushKind?) -> Unit) {
+    val outline = MaterialTheme.colorScheme.outline
+    Box(
+        Modifier.size(PenShelfMetrics.slotWidth, PenShelfMetrics.height)
+            .testTag("pen-preset-add")
+            .clickable { onAdd(null) }
+            .drawBehind {
+                val inset = 6.dp.toPx()
+                val top = PenShelfMetrics.headroom.toPx()
+                drawRoundRect(
+                    color = outline,
+                    topLeft = Offset(inset, top),
+                    size = Size(size.width - inset * 2, size.height - top - inset),
+                    cornerRadius = CornerRadius(10.dp.toPx()),
+                    style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))),
+                )
+            },
+    ) {
+        Icon(
+            Icons.Default.Add,
+            contentDescription = stringResource(R.string.canvas_new_pen),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.Center).padding(top = PenShelfMetrics.headroom - 6.dp),
+        )
+    }
+}
+
+/** Under the shelf: the selected pen's name, and for a pen the way into its page. */
+@Composable
+private fun SelectedPenLabel(name: String, onOpen: (() -> Unit)?) {
+    val row = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+    Row(
+        if (onOpen == null) row else row.clickable(onClick = onOpen).testTag("pen-open-page"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            name,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).padding(start = LavaSpacing.small),
+        )
+        if (onOpen != null) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.canvas_open_pen_page),
+                modifier = Modifier.size(20.dp),
             )
-        },
-        leadingIcon = {
-            Box(Modifier.size(10.dp).background(preset.effectiveColor, CircleShape))
-        },
-        trailingIcon = onOpenPressure?.let { open ->
-            {
-                IconButton(onClick = open, modifier = Modifier.size(48.dp).testTag("pen-pressure-${preset.id.value}")) {
-                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.settings_advanced_pressure))
-                }
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
-private fun presetDisplayName(preset: BrushPresetState, index: Int): String =
+internal fun presetDisplayName(preset: BrushPresetState, index: Int): String =
     preset.name ?: if (preset.id in setOf(BrushPresetId.DefaultPen1, BrushPresetId.DefaultPen2, BrushPresetId.DefaultPencil,
             BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2)) {
         stringResource(presetNameResource(preset.id))
@@ -399,28 +532,6 @@ private fun brushKindNameResource(kind: BrushKind): Int = when (kind) {
     BrushKind.BALLPOINT_PEN -> R.string.canvas_ballpoint_pen
     BrushKind.PENCIL -> R.string.canvas_brush_pencil
     BrushKind.HIGHLIGHTER -> R.string.canvas_highlighter_settings
-}
-
-@Composable
-private fun ColorNavigationRow(color: Color, onClick: () -> Unit) {
-    val description = stringResource(R.string.canvas_edit_color, formatRgbHex(color))
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = description; role = Role.Button }
-            .clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = LavaSpacing.medium, vertical = LavaSpacing.small),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(20.dp).background(color, CircleShape))
-            Text(formatRgbHex(color), modifier = Modifier.padding(start = LavaSpacing.medium).weight(1f))
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
-        }
-    }
 }
 
 internal fun presetNameResource(id: BrushPresetId): Int = when (id) {

@@ -227,4 +227,37 @@ class CanvasBrushStateTest {
         assertEquals(size, actual.size, 0f)
         assertEquals(alpha, actual.alpha, 0f)
     }
+
+    @Test
+    fun changingAPenKindReplacesItInPlaceAndKeepsItsSettings() {
+        val state = CanvasBrushState()
+        state.selectedPenPresetId = BrushPresetId.DefaultPen2
+        state.markPenEdited(BrushPresetId.DefaultPen2)
+        val before = state.penPresets[1]
+        before.rename("批注")
+        before.size = 40f
+
+        val changed = checkNotNull(state.changePenKind(BrushPresetId.DefaultPen2, BrushKind.PENCIL))
+
+        val after = state.penPresets[1]
+        assertEquals(changed, after.id)
+        assertEquals(BrushKind.PENCIL, after.kind)
+        assertEquals("批注", after.name)
+        assertEquals(before.color, after.color)
+        assertEquals(before.pressureSettings, after.pressureSettings)
+        assertEquals(clampBrushSize(BrushKind.PENCIL, 40f), after.size, 0f)
+        assertEquals(changed, state.selectedPenPresetId)
+        assertEquals(3, state.penPresets.size)
+        // The pen is now a pencil, so a new pen copies it.
+        assertEquals(BrushKind.PENCIL, state.addPenPreset().kind)
+    }
+
+    @Test
+    fun changingToTheSameKindOrAnUnknownPenChangesNothing() {
+        val state = CanvasBrushState()
+        val ids = state.penPresets.map { it.id }
+        assertEquals(BrushPresetId.DefaultPen1, state.changePenKind(BrushPresetId.DefaultPen1, BrushKind.FOUNTAIN_PEN))
+        assertEquals(null, state.changePenKind(BrushPresetId("missing"), BrushKind.PENCIL))
+        assertEquals(ids, state.penPresets.map { it.id })
+    }
 }
