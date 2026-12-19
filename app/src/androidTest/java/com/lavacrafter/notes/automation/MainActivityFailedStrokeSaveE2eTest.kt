@@ -141,9 +141,9 @@ class MainActivityFailedStrokeSaveE2eTest {
         composeRule.waitUntil(timeoutMillis) { composeRule.onAllNodesWithTag(NOTICE).fetchSemanticsNodes().isEmpty() }
         assertTrue(!appRepository.hasUnsavedStrokes(noteId))
         assertEquals("strokes on the canvas", 2, strokesOnCanvas())
-        assertEquals("strokes in the legacy files", 2, fixture.strokeCount(noteId))
+        assertEquals("strokes in the stored pages", 2, fixture.strokeCount(noteId))
         assertEquals(
-            "strokes in the page store", 2,
+            "strokes on the first page, read by a new repository", 2,
             strokesRead(NoteContentRepository(fixture.context, StrokeManager()), fixture.pageIds(noteId).first()),
         )
     }
