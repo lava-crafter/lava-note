@@ -48,6 +48,15 @@ internal object PenShelfMetrics {
 }
 
 /**
+ * Width of the ink sample above the selected pen for a thickness slider [position] in 0..1: it grows
+ * with the slider, and a highlighter's is broader.
+ */
+internal fun penShelfSampleWidth(kind: BrushKind, position: Float): Dp {
+    val t = position.coerceIn(0f, 1f)
+    return if (kind == BrushKind.HIGHLIGHTER) 3.dp + 5.dp * t else 1.dp + 4.dp * t
+}
+
+/**
  * Colours of the parts of a pen that do not show ink. Only ink is coloured; the rest is neutral
  * material, lighter on a dark panel so the pens keep their outline there.
  */

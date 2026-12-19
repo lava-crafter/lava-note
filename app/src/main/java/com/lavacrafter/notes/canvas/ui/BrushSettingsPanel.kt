@@ -445,9 +445,7 @@ private fun PenSlot(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val position = sliderForBrushSize(preset.kind.sizeFamily(), preset.size)
-    // The ink sample grows with the thickness slider; a highlighter's is broader.
-    val sample = if (preset.kind == BrushKind.HIGHLIGHTER) 3.dp + 5.dp * position else 1.dp + 4.dp * position
+    val sample = penShelfSampleWidth(preset.kind, sliderForBrushSize(preset.kind.sizeFamily(), preset.size))
     val openLabel = stringResource(R.string.canvas_open_pen_page)
     Box(
         modifier
