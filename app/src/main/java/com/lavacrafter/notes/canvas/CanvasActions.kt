@@ -38,6 +38,7 @@ internal data class CanvasToolbarActions(
     val onAddPenPreset: (BrushKind?) -> Unit,
     val onPenPresetEdited: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit = {},
     val onDeletePenPreset: (com.lavacrafter.notes.canvas.tools.BrushPresetId) -> Unit,
+    val onChangePenKind: (com.lavacrafter.notes.canvas.tools.BrushPresetId, BrushKind) -> com.lavacrafter.notes.canvas.tools.BrushPresetId? = { id, _ -> id },
     val onMovePenPreset: (com.lavacrafter.notes.canvas.tools.BrushPresetId, Int) -> Unit = { _, _ -> },
     val onEraserSizeChange: (Float) -> Unit,
     val onUndo: () -> Unit,
@@ -387,7 +388,9 @@ internal fun rememberCanvasToolbarActions(
             onToolbarBoundsChanged = { latestToolbarBoundsChange.value(it) },
             onActiveMenuToolChange = {
                 val bindings = latestRouteBindings.value
-                bindings.activeMenuTool = it?.takeIf { tool -> tool == bindings.selectedToolType }
+                val opened = it?.takeIf { tool -> tool == bindings.selectedToolType }
+                if (opened != null) bindings.toolPanelClosedByPaperTouch = false
+                bindings.activeMenuTool = opened
             },
             onSelectedToolTypeChange = {
                 val bindings = latestRouteBindings.value
@@ -403,6 +406,7 @@ internal fun rememberCanvasToolbarActions(
             onAddPenPreset = { latestRouteBindings.value.addPenPreset(it) },
             onPenPresetEdited = { latestRouteBindings.value.markPenEdited(it) },
             onDeletePenPreset = { latestRouteBindings.value.deletePenPreset(it) },
+            onChangePenKind = { id, kind -> latestRouteBindings.value.changePenKind(id, kind) },
             onMovePenPreset = { id, targetIndex -> latestRouteBindings.value.movePenPreset(id, targetIndex) },
             onEraserSizeChange = { latestRouteBindings.value.eraserSize = it },
             onUndo = { runIfUnblocked { latestUndo.value() } },

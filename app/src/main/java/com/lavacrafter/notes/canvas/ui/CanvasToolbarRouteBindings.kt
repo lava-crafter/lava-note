@@ -17,6 +17,7 @@ internal class CanvasToolbarRouteBindings(
 ) {
     var selectedToolType by toolState::selectedToolType
     var activeMenuTool by toolState::activeMenuTool
+    var toolPanelClosedByPaperTouch by toolState::toolPanelClosedByPaperTouch
     var shapesModeEnabled by toolState::shapesModeEnabled
     var sidebarVisible by toolState::sidebarVisible
     val lastWritingToolType: com.lavacrafter.notes.model.ToolType
@@ -35,7 +36,11 @@ internal class CanvasToolbarRouteBindings(
      * goes to the canvas. Called from the canvas touch path on every down, so it must stay cheap and synchronous.
      */
     fun dismissPanelsOnPaperTouch() {
-        if (activeMenuTool != null) activeMenuTool = null
+        if (activeMenuTool != null) {
+            // Set first, in the same snapshot: the panel must not fade out over the stroke this touch draws.
+            toolPanelClosedByPaperTouch = true
+            activeMenuTool = null
+        }
     }
 
     fun addPenPreset(kind: BrushKind?) = brushState.addPenPreset(kind)
@@ -43,6 +48,8 @@ internal class CanvasToolbarRouteBindings(
     fun markPenEdited(id: com.lavacrafter.notes.canvas.tools.BrushPresetId) = brushState.markPenEdited(id)
 
     fun deletePenPreset(id: com.lavacrafter.notes.canvas.tools.BrushPresetId) = brushState.deletePenPreset(id)
+
+    fun changePenKind(id: com.lavacrafter.notes.canvas.tools.BrushPresetId, kind: BrushKind) = brushState.changePenKind(id, kind)
 
     fun movePenPreset(id: com.lavacrafter.notes.canvas.tools.BrushPresetId, targetIndex: Int) = brushState.movePenPreset(id, targetIndex)
 

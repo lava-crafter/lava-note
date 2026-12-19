@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.workspace.ui
 
+import androidx.compose.ui.test.assertContentDescriptionContains
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import com.lavacrafter.notes.canvas.ui.openPenPage
 
 @OptIn(ExperimentalSerializationApi::class)
 class WorkspaceBrushSettingsDeviceTest {
@@ -129,16 +131,16 @@ class WorkspaceBrushSettingsDeviceTest {
         openPenSettings()
         compose.onNodeWithTag("pen-preset-name").performTextReplacement("草稿")
         compose.waitUntil(5_000) { savedName() == "草稿" }
-        compose.onNodeWithTag("advanced-pressure-back").performClick()
+        compose.onNodeWithTag("panel-page-back").performClick()
         compose.runOnIdle { workspace.focusPane(paneA) }
         openPenPanel()
-        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertTextContains("草稿")
+        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertContentDescriptionContains("草稿")
         compose.runOnIdle { closePaneA() }
         waitForCanvasCount(1)
         assertEquals("草稿", runBlocking { container.appPreferences.loadBrushSettings() }.penPresets[0].name)
         compose.runOnIdle { workspace.focusPane(paneB) }
         openPenPanel()
-        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertTextContains("草稿")
+        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertContentDescriptionContains("草稿")
     }
 
     @Test
@@ -163,7 +165,7 @@ class WorkspaceBrushSettingsDeviceTest {
     fun openingAnotherCanvasDoesNotReloadOldPreferencesOverLiveSettings() {
         showWorkspace()
         openPenSettings()
-        compose.onNodeWithTag("advanced-pressure-back").performClick()
+        compose.onNodeWithTag("panel-page-back").performClick()
         compose.runOnIdle {
             val pen = container.canvasBrushController.state.penPresets[0]
             pen.rename("新分屏")
@@ -174,7 +176,7 @@ class WorkspaceBrushSettingsDeviceTest {
         } }
         waitForCanvasCount(3)
         openPenPanel()
-        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertTextContains("新分屏")
+        compose.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assertContentDescriptionContains("新分屏")
         assertEquals("新分屏", container.canvasBrushController.state.penPresets[0].name)
     }
 
@@ -227,7 +229,7 @@ class WorkspaceBrushSettingsDeviceTest {
 
     private fun openPenSettings() {
         openPenPanel()
-        compose.onNodeWithTag("pen-pressure-${BrushPresetId.DefaultPen1.value}").performScrollTo().performClick()
+        compose.openPenPage(BrushPresetId.DefaultPen1)
         compose.onNodeWithTag("pen-preset-name").assertExists()
     }
 

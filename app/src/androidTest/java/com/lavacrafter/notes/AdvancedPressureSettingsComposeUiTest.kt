@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes
 
+import androidx.compose.ui.test.hasContentDescription
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -14,6 +15,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -32,7 +37,8 @@ import com.lavacrafter.notes.data.AdvancedPressureSettings
 import com.lavacrafter.notes.data.BrushSettingsSnapshot
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
-import com.lavacrafter.notes.canvas.ui.BrushSettingsPanel
+import com.lavacrafter.notes.canvas.ui.BrushPanelWithPenPage
+import com.lavacrafter.notes.canvas.ui.openPenPage
 import com.lavacrafter.notes.model.ToolType
 import androidx.compose.runtime.mutableStateOf
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
@@ -107,11 +113,12 @@ class AdvancedPressureSettingsComposeUiTest {
         showSettings()
         editedId = BrushPresetId.DefaultPen2
         capture("pen-presets")
-        openPen(editedId)
+        openPressure(editedId)
         setEndpoint("pressure-min-handle", 0.2f)
         assertEquals(0.2f, saved().minPressure, 0f)
         assertEquals(AdvancedPressureSettings(), brushState.penPresets[0].pressureSettings)
-        assertEquals(BrushPresetId.DefaultPen1, brushState.selectedPenPresetId)
+        // A pen's page opens from the selected pen, so opening it selects the pen.
+        assertEquals(BrushPresetId.DefaultPen2, brushState.selectedPenPresetId)
         // A default 0.68..1 dp preview can be subpixel at its midpoint; its RGB is
         // then coverage-composited with the background, not the opaque pen color.
         // Exercise real width controls and make an interior color sample unambiguous.
@@ -128,19 +135,20 @@ class AdvancedPressureSettingsComposeUiTest {
         assertEquals(color.red, pixel.red, 0.01f)
         assertEquals(color.green, pixel.green, 0.01f)
         assertEquals(color.blue, pixel.blue, 0.01f)
-        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
-        waitForPage("pen-preset-options")
-        openPen(editedId)
+        closePressure()
+        backToPresets()
+        openPressure(editedId)
         assertEquals(0.2f, saved().minPressure, 0f)
         UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).pressBack()
-        waitForPage("pen-preset-options")
+        waitForPage("pen-pressure-${editedId.value}")
         composeRule.onNodeWithTag("advanced-pressure-root").assertDoesNotExist()
-        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().performClick()
+        backToPresets()
+        composeRule.onNodeWithTag("pen-preset-add").performClick()
         composeRule.waitUntil(5_000) { brushState.penPresets.size == 4 }
         val added = brushState.penPresets.last()
         assertEquals(color, added.effectiveColor)
         assertEquals(brushState.penPresets[1].pressureSettings, added.pressureSettings)
-        composeRule.onNodeWithTag("pen-pressure-${added.id.value}").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("pen-preset-${added.id.value}").performScrollTo().assertIsDisplayed()
         capture("pen-added")
     }
 
@@ -177,7 +185,7 @@ class AdvancedPressureSettingsComposeUiTest {
     @Test
     fun resetAndReentryPreserveTheAtomicConfiguration() {
         showSettings()
-        openPen(editedId)
+        openPressure(editedId)
         setEndpoint("pressure-min-handle", 0.2f)
         setEndpoint("pressure-max-handle", 0.8f)
         setEndpoint("pressure-width-max-handle", 10f)
@@ -187,9 +195,8 @@ class AdvancedPressureSettingsComposeUiTest {
         capture("pressure-limits")
         composeRule.onNodeWithTag("pressure-width-preview").performScrollTo()
         capture("pressure-width")
-        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
-        waitForPage("pen-preset-options")
-        openPen(editedId)
+        closePressure()
+        openPressure(editedId)
         composeRule.onNodeWithTag("pressure-width-preview").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("pressure-reset").performScrollTo().performClick()
         composeRule.waitUntil(5_000) { saved() == AdvancedPressureSettings() }
@@ -268,14 +275,19 @@ class AdvancedPressureSettingsComposeUiTest {
 
     @Test
     fun ordinaryHorizontalSwipeScrollsWithoutReorderingOrSelectingAPen() {
+        // At the floating panel's width, seven pens overflow the shelf.
+        repeat(4) { brushState.addPenPreset() }
+        brushState.selectedPenPresetId = BrushPresetId.DefaultPen1
         val original = brushState.snapshot()
-        showSettings()
+        showSettings(width = 360.dp)
         val first = composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}")
         val initialLeft = first.getUnclippedBoundsInRoot().left
-        composeRule.onNodeWithTag("pen-preset-options").performTouchInput {
-            swipe(center + Offset(width * 0.35f, 0f), center - Offset(width * 0.35f, 0f), 200)
+        // Start on the fifth pen, which is in view: the scrolling row's own bounds are its full content.
+        first.performTouchInput {
+            swipe(center + Offset(width * 4f, 0f), center, 200)
         }
-        assertTrue(first.getUnclippedBoundsInRoot().left < initialLeft)
+        val left = first.getUnclippedBoundsInRoot().left
+        assertTrue("first pen at $left, was $initialLeft", left < initialLeft)
         composeRule.runOnIdle { assertEquals(original, brushState.snapshot()) }
     }
 
@@ -295,8 +307,9 @@ class AdvancedPressureSettingsComposeUiTest {
             moveTo(Offset(row.right - bounds.left - edge, centerY), delayMillis = 150)
         }
         composeRule.waitUntil(8_000) {
-            val add = composeRule.onNodeWithTag("pen-preset-add").fetchSemanticsNode().boundsInRoot
-            add.width > 0f && add.right <= row.right + 1f && add.left >= row.left
+            // The add slot stays in view; the shelf has scrolled once its last pen is in view.
+            val last = composeRule.onNodeWithTag("pen-preset-${brushState.penPresets.last().id.value}").fetchSemanticsNode().boundsInRoot
+            last.width > 0f && last.right <= row.right + 1f && last.left >= row.left
         }
         node.performTouchInput { up() }
         composeRule.runOnIdle { assertEquals(original.drop(1) + original.first(), brushState.penPresets.map { it.id }) }
@@ -312,7 +325,8 @@ class AdvancedPressureSettingsComposeUiTest {
         composeRule.onNodeWithTag("pen-preset-delete").performClick()
         waitForPage("pen-preset-options")
         composeRule.onNodeWithTag("advanced-pressure-root").assertDoesNotExist()
-        assertEquals(BrushPresetId.DefaultPen1, brushState.selectedPenPresetId)
+        // Pen 2 was selected to open its page; the next pen takes its place.
+        assertEquals(BrushPresetId.DefaultPencil, brushState.selectedPenPresetId)
         composeRule.waitUntil(5_000) { runBlocking { container.appPreferences.brushSettings.first().penPresets.size } == 2 }
         openPen(BrushPresetId.DefaultPen1)
         composeRule.onNodeWithTag("pen-preset-delete").performScrollTo().performClick()
@@ -346,12 +360,12 @@ class AdvancedPressureSettingsComposeUiTest {
         }
         waitForPage("pen-preset-options")
         for (kind in listOf(BrushKind.PENCIL, BrushKind.BALLPOINT_PEN, BrushKind.FOUNTAIN_PEN)) {
-            composeRule.onNodeWithTag("pen-preset-add-type").performScrollTo().performClick()
-            composeRule.onNodeWithTag("pen-preset-create-${kind.name}").performClick()
-            composeRule.runOnIdle {
-                val added = brushState.selectedPenPreset().snapshot()
-                assertEquals(defaults.first { it.kind == kind }.copy(id = added.id), added)
-            }
+            // A new pen copies the last one edited; its page gives it a kind.
+            composeRule.onNodeWithTag("pen-preset-add").performClick()
+            openPen(brushState.selectedPenPresetId)
+            composeRule.onNodeWithTag("pen-kind-${kind.name}").performClick()
+            composeRule.runOnIdle { assertEquals(kind, brushState.selectedPenPreset().kind) }
+            backToPresets()
         }
         capture("pen-type-picker-result")
     }
@@ -369,15 +383,15 @@ class AdvancedPressureSettingsComposeUiTest {
         field.performTextReplacement(ten)
         field.performTextReplacement(ten + "一")
         field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(ten)))
-        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
-        composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assert(hasText(ten))
+        backToPresets()
+        composeRule.onNodeWithTag("pen-preset-${BrushPresetId.DefaultPen1.value}").assert(hasContentDescription(ten))
         openPen(BrushPresetId.DefaultPen2)
         composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("批注")
         composeRule.runOnIdle {
             assertEquals(ten, brushState.penPresets[0].name)
             assertEquals("批注", brushState.penPresets[1].name)
         }
-        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
+        backToPresets()
         openPen(BrushPresetId.DefaultPen1)
         composeRule.onNodeWithTag("pen-preset-name").assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(ten)))
         capture("pen-name")
@@ -387,8 +401,9 @@ class AdvancedPressureSettingsComposeUiTest {
     fun pressureAndNameSurviveImmediateCanvasExit() {
         showSettings()
         openPen(BrushPresetId.DefaultPen1)
-        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("速记")
+        openPressure(BrushPresetId.DefaultPen1)
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("pressure-min-handle")
             .performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0.2f)) }
         composeRule.runOnIdle { settingsVisible.value = false }
@@ -401,11 +416,13 @@ class AdvancedPressureSettingsComposeUiTest {
         assertEquals(0.2f, restored.penPresets[0].pressureSettings.minPressure, 0f)
     }
 
-    private fun showSettings(advanced: Boolean = false) {
+    /** [width] limits the panel as the floating panel does; by default it is as wide as the screen. */
+    private fun showSettings(advanced: Boolean = false, width: Dp = Dp.Unspecified) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 if (!settingsVisible.value) return@LavaNoteTheme
                 CanvasBrushSettingsEffect(controller)
+                Box(Modifier.width(width)) {
                 if (advanced) AdvancedPressureSettingsScreen(
                     settings = brushState.selectedPenPreset().pressureSettings,
                     color = brushState.selectedPenPreset().effectiveColor,
@@ -414,28 +431,35 @@ class AdvancedPressureSettingsComposeUiTest {
                         brushState.markPenEdited(brushState.selectedPenPresetId)
                     },
                     onNavigateBack = {},
-                ) else BrushSettingsPanel(
-                    toolType = ToolType.PEN,
-                    selectedPenPresetId = brushState.selectedPenPresetId,
-                    onSelectedPenPresetIdChange = { brushState.selectedPenPresetId = it },
-                    selectedHighlighterPresetId = brushState.selectedHighlighterPresetId,
-                    onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
-                    penPresets = brushState.penPresets,
-                    highlighterPresets = brushState.highlighterPresets,
-                    onAddPenPreset = { brushState.addPenPreset(it) },
-                    onPenPresetEdited = brushState::markPenEdited,
-                    onDeletePenPreset = { brushState.deletePenPreset(it) },
-                    onMovePenPreset = { id, index -> brushState.movePenPreset(id, index) },
-                    onClose = {},
-                )
+                ) else BrushPanelWithPenPage(brushState)
+                }
             }
         }
         waitForPage(if (advanced) "advanced-pressure-root" else "pen-preset-options")
     }
 
+    /** Opens the page of pen [id], where its name, pressure settings and delete are. */
     private fun openPen(id: BrushPresetId) {
+        composeRule.openPenPage(id)
+        waitForPage("pen-pressure-${id.value}")
+    }
+
+    private fun openPressure(id: BrushPresetId) {
+        openPen(id)
         composeRule.onNodeWithTag("pen-pressure-${id.value}").performScrollTo().performClick()
         waitForPage("advanced-pressure-root")
+    }
+
+    private fun closePressure() {
+        composeRule.onNodeWithTag("advanced-pressure-back").performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("advanced-pressure-root").fetchSemanticsNode() }.isFailure
+        }
+    }
+
+    private fun backToPresets() {
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        waitForPage("pen-preset-options")
     }
 
     private fun waitForPage(tag: String) {

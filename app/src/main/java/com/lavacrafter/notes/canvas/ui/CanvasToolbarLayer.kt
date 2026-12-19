@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -28,8 +26,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -61,12 +57,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import com.lavacrafter.notes.R
-import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.tools.BrushPresetId
@@ -78,6 +71,7 @@ import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
+import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.toolbarGroupGapsBefore
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
@@ -85,6 +79,9 @@ import com.lavacrafter.notes.ui.toolbar.getToolbarActionIcon
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import com.lavacrafter.notes.ui.toolbar.resolvedOrientation
+import com.lavacrafter.notes.ui.toolbar.toolbarBandColor
 import com.lavacrafter.notes.ui.toolbar.TOOLBAR_QUICK_COLOR_LIMIT
 import com.lavacrafter.notes.ui.toolbar.quickColorAnchorIndex
 import com.lavacrafter.notes.ui.toolbar.ToolbarActionSlot
@@ -97,6 +94,14 @@ import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.LavaFloatingPanel
+import com.lavacrafter.notes.ui.design.component.LavaPanelSide
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import com.lavacrafter.notes.ui.design.LocalLavaMotion
 
 internal enum class ToolTapResult {
     SelectOnly,
@@ -172,6 +177,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     lastWritingToolType: ToolType,
     activeMenuTool: ToolType?,
     onActiveMenuToolChange: (ToolType?) -> Unit,
+    toolPanelClosedByPaperTouch: Boolean = false,
     onSelectedToolTypeChange: (ToolType) -> Unit,
     onShapesModeEnabled: () -> Unit,
     selectedPenPresetId: BrushPresetId,
@@ -204,6 +210,7 @@ internal fun BoxScope.CanvasToolbarLayer(
     onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
+    onChangePenKind: (BrushPresetId, BrushKind) -> BrushPresetId? = { id, _ -> id },
     onMovePenPreset: (BrushPresetId, Int) -> Unit = { _, _ -> },
     historyEditingEnabled: Boolean = true,
     canUndo: Boolean = true,
@@ -212,9 +219,14 @@ internal fun BoxScope.CanvasToolbarLayer(
 ) {
     val undoEnabled = historyEditingEnabled && canUndo
     val redoEnabled = historyEditingEnabled && canRedo
+    // The panel's second levels: a colour being edited, or one pen's own page.
     var colorEditTarget by remember { mutableStateOf<ColorEditTarget?>(null) }
+    var penPageTarget by remember { mutableStateOf<BrushPresetId?>(null) }
     LaunchedEffect(activeMenuTool) {
-        if (activeMenuTool == null) colorEditTarget = null
+        if (activeMenuTool == null) {
+            colorEditTarget = null
+            penPageTarget = null
+        }
     }
     // The tool the user last selected with a tap on the bar itself, where the bar must not scroll away
     // under the finger. Leaving the lasso is not one: the tool it returns to can be out of view.
@@ -239,62 +251,98 @@ internal fun BoxScope.CanvasToolbarLayer(
         brushColor?.toArgb() == quickColorValues.getOrNull(index)
     }
     val toolbarMetrics = resolveToolbarMetrics(toolbarConfig)
+    val panelSide = toolPanelSide(toolbarConfig)
+    fun applyBrushColor(presetId: BrushPresetId, color: ComposeColor) {
+        (penPresets + highlighterPresets).firstOrNull { it.id == presetId }?.color = color
+        onPenPresetEdited(presetId)
+        val family = if (penPresets.any { it.id == presetId }) QuickColorFamily.PEN else QuickColorFamily.HIGHLIGHTER
+        onQuickColorSelect(family, null)
+    }
+
     @Composable
     fun BrushOrColorPanel(tool: ToolType) {
-        val target = colorEditTarget
-        if (target == null) {
-            BrushSettingsPanel(
-                toolType = tool,
-                selectedPenPresetId = selectedPenPresetId,
-                onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
-                selectedHighlighterPresetId = selectedHighlighterPresetId,
-                onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
-                penPresets = penPresets,
-                highlighterPresets = highlighterPresets,
-                onOpenColor = { colorEditTarget = ColorEditTarget.Brush(it) },
-                onAddPenPreset = onAddPenPreset,
-                onPenPresetEdited = onPenPresetEdited,
-                onDeletePenPreset = onDeletePenPreset,
-                onMovePenPreset = onMovePenPreset,
-                onClose = { onActiveMenuToolChange(null) },
-            )
-        } else {
-            val targetColor = when (target) {
-                is ColorEditTarget.Brush -> (penPresets + highlighterPresets)
-                    .firstOrNull { it.id == target.presetId }?.color ?: ComposeColor.Black
-                is ColorEditTarget.QuickColor -> ComposeColor(
-                    quickColorSettings.colors(target.family).getOrElse(target.index) { 0xFF000000.toInt() },
+        val motion = LocalLavaMotion.current
+        val page: Any = colorEditTarget ?: penPageTarget ?: tool
+        AnimatedContent(
+            targetState = page,
+            // A pen that changes kind becomes a new preset but stays on its page.
+            contentKey = { if (it is BrushPresetId) "pen-page" else it },
+            transitionSpec = {
+                fadeIn(motion.fastEffects()) togetherWith fadeOut(motion.fastEffects()) using
+                    SizeTransform(clip = false) { _, _ -> motion.defaultCalmSpatial() }
+            },
+            label = "tool-panel-level",
+        ) { current ->
+            when (current) {
+                is ColorEditTarget -> {
+                    val targetColor = when (current) {
+                        is ColorEditTarget.Brush -> (penPresets + highlighterPresets)
+                            .firstOrNull { it.id == current.presetId }?.color ?: ComposeColor.Black
+                        is ColorEditTarget.QuickColor -> ComposeColor(
+                            quickColorSettings.colors(current.family).getOrElse(current.index) { 0xFF000000.toInt() },
+                        )
+                    }
+                    ColorSettingsPanel(
+                        target = current,
+                        color = targetColor,
+                        onColorChange = { color ->
+                            when (current) {
+                                is ColorEditTarget.Brush -> applyBrushColor(current.presetId, color)
+                                is ColorEditTarget.QuickColor -> {
+                                    onQuickColorUpdate(current.family, current.index, color.toArgb())
+                                    val preset = when (current.family) {
+                                        QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }
+                                        QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
+                                    }
+                                    preset?.color = color
+                                    if (preset != null) onPenPresetEdited(preset.id)
+                                }
+                            }
+                        },
+                        onBack = (current as? ColorEditTarget.Brush)?.let { { colorEditTarget = null } },
+                    )
+                }
+                is BrushPresetId -> {
+                    // A highlighter has a page too; it is counted among the highlighters.
+                    val presets = if (penPresets.any { it.id == current }) penPresets else highlighterPresets
+                    val index = presets.indexOfFirst { it.id == current }
+                    val preset = presets.getOrNull(index)
+                    if (preset != null) {
+                        PenDetailsPanel(
+                            preset = preset,
+                            displayName = presetDisplayName(preset, index),
+                            canDelete = presets.size > 1,
+                            onBack = { penPageTarget = null },
+                            onEdited = { onPenPresetEdited(preset.id) },
+                            onDelete = {
+                                penPageTarget = null
+                                onDeletePenPreset(preset.id)
+                            },
+                            onKindChange = { kind ->
+                                onChangePenKind(preset.id, kind)?.let {
+                                    penPageTarget = it
+                                    onPenPresetEdited(it)
+                                }
+                            },
+                        )
+                    }
+                }
+                else -> BrushSettingsPanel(
+                    toolType = tool,
+                    selectedPenPresetId = selectedPenPresetId,
+                    onSelectedPenPresetIdChange = onSelectedPenPresetIdChange,
+                    selectedHighlighterPresetId = selectedHighlighterPresetId,
+                    onSelectedHighlighterPresetIdChange = onSelectedHighlighterPresetIdChange,
+                    penPresets = penPresets,
+                    highlighterPresets = highlighterPresets,
+                    onOpenColor = { colorEditTarget = ColorEditTarget.Brush(it) },
+                    onPickColor = ::applyBrushColor,
+                    onOpenPen = { penPageTarget = it },
+                    onAddPenPreset = onAddPenPreset,
+                    onPenPresetEdited = onPenPresetEdited,
+                    onMovePenPreset = onMovePenPreset,
                 )
             }
-            ColorSettingsPanel(
-                target = target,
-                color = targetColor,
-                onColorChange = { color ->
-                    when (target) {
-                        is ColorEditTarget.Brush -> {
-                            (penPresets + highlighterPresets).firstOrNull { it.id == target.presetId }?.color = color
-                            onPenPresetEdited(target.presetId)
-                            val family = if (penPresets.any { it.id == target.presetId }) {
-                                QuickColorFamily.PEN
-                            } else {
-                                QuickColorFamily.HIGHLIGHTER
-                            }
-                            onQuickColorSelect(family, null)
-                        }
-                        is ColorEditTarget.QuickColor -> {
-                            onQuickColorUpdate(target.family, target.index, color.toArgb())
-                            val preset = when (target.family) {
-                                QuickColorFamily.PEN -> penPresets.firstOrNull { it.id == selectedPenPresetId }
-                                QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
-                            }
-                            preset?.color = color
-                            if (target.family == QuickColorFamily.PEN && preset != null) onPenPresetEdited(preset.id)
-                        }
-                    }
-                },
-                onBack = (target as? ColorEditTarget.Brush)?.let { { colorEditTarget = null } },
-                onClose = { onActiveMenuToolChange(null) },
-            )
         }
     }
 
@@ -412,7 +460,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                         penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
                         onPenPresetEdited(selectedPenPresetId)
                     }
-                    QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                    QuickColorFamily.HIGHLIGHTER -> {
+                        highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                        onPenPresetEdited(selectedHighlighterPresetId)
+                    }
                 }
                 onQuickColorSelect(quickColorFamily, colorIndex)
                 toolSelectedInPlace = displayedWritingToolType
@@ -455,7 +506,9 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = actions.getOrNull(quickColorAnchor),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    menuFocusable = colorEditTarget != null,
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
+                    menuFocusable = colorEditTarget != null || penPageTarget != null,
                     indicatorColor = selectedPenPreset.effectiveColor,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
@@ -486,7 +539,9 @@ internal fun BoxScope.CanvasToolbarLayer(
                         quickColorHostAction = actions.getOrNull(quickColorAnchor),
                     ),
                     onDismissMenu = { onActiveMenuToolChange(null) },
-                    menuFocusable = colorEditTarget != null,
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
+                    menuFocusable = colorEditTarget != null || penPageTarget != null,
                     indicatorColor = highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                         ?.effectiveColor ?: highlighterPresets.first().effectiveColor,
                     buttonSize = metrics.actionSlotSize,
@@ -511,6 +566,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     onClick = { performToolbarAction(ToolbarAction.ERASER) },
                     showMenu = activeMenuTool == ToolType.ERASER && selectedToolType == ToolType.ERASER,
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                     visualInset = metrics.selectionVisualInset,
@@ -586,6 +643,8 @@ internal fun BoxScope.CanvasToolbarLayer(
                     onClick = { performToolbarAction(ToolbarAction.SHAPES) },
                     showMenu = activeMenuTool == ToolType.SHAPES && selectedToolType == ToolType.SHAPES,
                     onDismissMenu = { onActiveMenuToolChange(null) },
+                    panelSide = panelSide,
+                    closePanelWithoutAnimation = toolPanelClosedByPaperTouch,
                     buttonSize = metrics.actionSlotSize,
                     iconSize = metrics.glyphSize(),
                     visualInset = metrics.selectionVisualInset,
@@ -601,7 +660,6 @@ internal fun BoxScope.CanvasToolbarLayer(
                             onFlushPendingShapeStrokesForModeChange()
                             onRegularShapeEnabledChange(it)
                         },
-                        onClose = { onActiveMenuToolChange(null) }
                     )
                 }
             }
@@ -811,30 +869,36 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     }
 }
 
+/**
+ * Which side of its toolbar button a tool panel opens on: away from the docked edge, beside a
+ * vertical toolbar, below a floating horizontal one. The panel moves to the other side when only
+ * that one has room.
+ */
+internal fun toolPanelSide(config: ToolbarLayoutConfig): LavaPanelSide = when (config.dockEdge) {
+    ToolbarDockEdge.TOP -> LavaPanelSide.BELOW
+    ToolbarDockEdge.BOTTOM -> LavaPanelSide.ABOVE
+    ToolbarDockEdge.LEFT -> LavaPanelSide.RIGHT
+    ToolbarDockEdge.RIGHT -> LavaPanelSide.LEFT
+    ToolbarDockEdge.NONE -> when (config.resolvedOrientation()) {
+        ToolbarOrientation.HORIZONTAL -> LavaPanelSide.BELOW
+        ToolbarOrientation.VERTICAL -> LavaPanelSide.RIGHT
+    }
+}
+
 @Composable
 private fun EraserSettingsPanel(
     eraserSize: Float,
     onEraserSizeChange: (Float) -> Unit,
 ) {
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val menuWidth = (configuration.screenWidthDp.dp - 32.dp).coerceIn(220.dp, 320.dp)
-    val maxMenuHeight = (configuration.screenHeightDp.dp * 0.7f).coerceAtLeast(220.dp)
     Column(
         modifier = Modifier
-            .widthIn(max = menuWidth)
-            .heightIn(max = maxMenuHeight)
+            .automationTag(AutomationTags.canvasEraserPanel)
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         Text(
-            stringResource(com.lavacrafter.notes.R.string.canvas_eraser_settings),
-            style = MaterialTheme.typography.titleSmall,
-        )
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-        Text(
             stringResource(com.lavacrafter.notes.R.string.canvas_eraser_size, eraserSize.toInt()),
             fontSize = 12.sp,
-            modifier = Modifier.padding(top = 8.dp),
         )
         Slider(value = eraserSize, onValueChange = onEraserSizeChange, valueRange = 10f..100f)
     }
@@ -850,6 +914,8 @@ internal fun ToolButtonWithMenu(
     showMenu: Boolean,
     onDismissMenu: () -> Unit,
     menuFocusable: Boolean = false,
+    panelSide: LavaPanelSide = LavaPanelSide.BELOW,
+    closePanelWithoutAnimation: Boolean = false,
     indicatorColor: ComposeColor? = null,
     indicatorAutomationTag: String? = null,
     indicatorThickness: androidx.compose.ui.unit.Dp = 3.dp,
@@ -903,18 +969,17 @@ internal fun ToolButtonWithMenu(
         // an outside click: that would close it on the down of a tap on its own button, and the tap would then
         // open it again. The toolbar and the canvas close it instead, and the toolbar handles the back key.
         // [menuFocusable] is for content that needs the keyboard, such as a text field.
-        DropdownMenu(
+        LavaFloatingPanel(
             expanded = showMenu,
             onDismissRequest = onDismissMenu,
-            offset = DpOffset(0.dp, 10.dp),
-            properties = PopupProperties(
-                focusable = menuFocusable,
-                dismissOnBackPress = menuFocusable,
-                dismissOnClickOutside = menuFocusable,
-            )
-        ) {
-            menuContent()
-        }
+            side = panelSide,
+            focusable = menuFocusable,
+            dismissOnClickOutside = menuFocusable,
+            closeWithoutAnimation = closePanelWithoutAnimation,
+            containerColor = toolbarBandColor(MaterialTheme.colorScheme),
+            modifier = Modifier.automationTag(AutomationTags.canvasToolPanel),
+            content = menuContent,
+        )
     }
 }
 

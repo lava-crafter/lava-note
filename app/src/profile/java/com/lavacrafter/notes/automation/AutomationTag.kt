@@ -53,6 +53,11 @@ internal object AutomationTags {
     inline val canvasActionPenIndicator: String? get() = null
     inline val canvasActionHighlighterIndicator: String? get() = null
     inline val canvasActionEraser: String? get() = null
+    inline val canvasToolPanel: String? get() = null
+    inline val canvasPenPanel: String? get() = null
+    inline val canvasHighlighterPanel: String? get() = null
+    inline val canvasEraserPanel: String? get() = null
+    inline val canvasShapePanel: String? get() = null
     inline val canvasActionAddPage: String? get() = null
     inline val canvasActionImportPdf: String? get() = null
     inline val canvasActionLasso: String? get() = null

@@ -51,7 +51,6 @@ class ColorSettingsPanelComposeUiTest {
                         color = color,
                         onColorChange = { color = it; changes++ },
                         onBack = {},
-                        onClose = {},
                     )
                 }
             }
@@ -77,7 +76,6 @@ class ColorSettingsPanelComposeUiTest {
                         color = color,
                         onColorChange = { color = it; changes++ },
                         onBack = null,
-                        onClose = {},
                     )
                 }
             }
@@ -109,7 +107,6 @@ class ColorSettingsPanelComposeUiTest {
                             color = Color.Red,
                             onColorChange = {},
                             onBack = {},
-                            onClose = {},
                         )
                     }
                 }
@@ -119,13 +116,8 @@ class ColorSettingsPanelComposeUiTest {
         val back = composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.canvas_back),
         )
-        val close = composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_close),
-        )
         back.assertIsDisplayed().assertHasClickAction()
-        close.assertIsDisplayed().assertHasClickAction()
         assertEquals(40f, (back.getUnclippedBoundsInRoot().right - back.getUnclippedBoundsInRoot().left).value, 0.5f)
-        assertEquals(40f, (close.getUnclippedBoundsInRoot().right - close.getUnclippedBoundsInRoot().left).value, 0.5f)
 
         composeRule.onAllNodes(
             SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
@@ -151,6 +143,5 @@ class ColorSettingsPanelComposeUiTest {
         ).performScrollTo().assertIsDisplayed()
 
         back.performScrollTo().assertIsDisplayed()
-        close.assertIsDisplayed()
     }
 }

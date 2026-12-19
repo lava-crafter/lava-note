@@ -3,9 +3,7 @@
 
 <resources>
     <string name="app_name">Lava Note</string>
-    <string name="shape_settings_title">Shape settings</string>
     <string name="shape_regular">Regular</string>
-    <string name="shape_done">Done</string>
     <string name="shape_type">Shape type</string>
     <string name="shape_mode_auto">Auto recognition</string>
     <string name="shape_mode_line">Line</string>

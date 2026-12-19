@@ -13,20 +13,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -44,7 +35,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +61,6 @@ internal fun ColorSettingsPanel(
     color: Color,
     onColorChange: (Color) -> Unit,
     onBack: (() -> Unit)?,
-    onClose: () -> Unit,
 ) {
     var hexText by remember(target) { mutableStateOf(formatRgbHex(color)) }
     var hueSaturation by remember(target) { mutableStateOf(color.hueSaturation()) }
@@ -81,27 +70,18 @@ internal fun ColorSettingsPanel(
         is ColorEditTarget.QuickColor -> stringResource(R.string.canvas_quick_color_number, target.index + 1)
     }
 
-    val availableScreenHeight = (LocalConfiguration.current.screenHeightDp.dp - 32.dp).coerceAtLeast(200.dp)
     Column(
         modifier = Modifier
-            .widthIn(min = 280.dp, max = 460.dp)
-            .heightIn(max = availableScreenHeight)
             .verticalScroll(rememberScrollState())
             .padding(LavaSpacing.large),
         verticalArrangement = Arrangement.spacedBy(LavaSpacing.medium),
     ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.canvas_back))
-                    }
-                }
-                Text(stringResource(R.string.canvas_color), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.canvas_close))
-                }
+            if (onBack != null) {
+                PanelPageHeader(title = stringResource(R.string.canvas_custom_color), onBack = onBack)
+            } else {
+                // Opened from a quick colour on the toolbar: there is no first level to go back to.
+                Text(stringResource(R.string.canvas_custom_color), style = MaterialTheme.typography.titleMedium)
             }
-            HorizontalDivider()
             Text(heading, style = MaterialTheme.typography.labelLarge)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LavaSpacing.medium)) {
                 Box(Modifier.size(40.dp).background(color, CircleShape))

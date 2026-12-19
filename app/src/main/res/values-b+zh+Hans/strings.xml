@@ -4,9 +4,7 @@
 
 <resources>
     <string name="app_name">Lava Note</string>
-    <string name="shape_settings_title">图形设置</string>
     <string name="shape_regular">正型</string>
-    <string name="shape_done">完成</string>
     <string name="shape_type">图形类型</string>
     <string name="shape_mode_auto">自动识别</string>
     <string name="shape_mode_line">直线</string>

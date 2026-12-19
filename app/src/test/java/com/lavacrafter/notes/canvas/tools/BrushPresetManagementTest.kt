@@ -90,18 +90,25 @@ class BrushPresetManagementTest {
                     selectedHighlighterPresetId = state.selectedHighlighterPresetId,
                     onSelectedHighlighterPresetIdChange = { state.selectedHighlighterPresetId = it },
                     penPresets = state.penPresets, highlighterPresets = state.highlighterPresets,
-                    onAddPenPreset = { state.addPenPreset(it) }, onClose = {},
+                    onAddPenPreset = { state.addPenPreset(it) },
                 )
             }
         }
-        composeRule.onNodeWithTag("pen-preset-add").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("pen-preset-add-type").performScrollTo().performClick()
-        composeRule.onNodeWithTag("pen-preset-create-PENCIL").performClick()
-        composeRule.runOnIdle { assertEquals(BrushKind.PENCIL, state.selectedPenPreset().kind) }
+        composeRule.onNodeWithTag("pen-preset-add").assertIsDisplayed()
+        composeRule.onNodeWithTag("pen-preset-add").performClick()
+        composeRule.runOnIdle {
+            assertEquals(3, state.penPresets.size)
+            // The new pen copies the last one edited; its page then makes it a pencil.
+            state.changePenKind(state.selectedPenPresetId, BrushKind.PENCIL)
+            assertEquals(BrushKind.PENCIL, state.selectedPenPreset().kind)
+        }
     }
 
     @Test
     fun newPenSurvivesImmediateExit() = assertImmediateExitPersists { it.addPenPreset(BrushKind.PENCIL) }
+
+    @Test
+    fun newHighlighterSurvivesImmediateExit() = assertImmediateExitPersists { it.addPenPreset(BrushKind.HIGHLIGHTER) }
 
     @Test
     fun deletionSurvivesImmediateExit() = assertImmediateExitPersists { it.deletePenPreset(BrushPresetId.DefaultPencil) }

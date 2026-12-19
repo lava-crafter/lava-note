@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -17,9 +18,12 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -29,13 +33,17 @@ import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.canvas.CanvasToolState
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.tools.BrushPresetId
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.data.ToolbarDockPolicy
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
 import com.lavacrafter.notes.ui.toolbar.ToolbarAction
+import com.lavacrafter.notes.ui.design.component.LavaPanelSide
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
+import com.lavacrafter.notes.ui.toolbar.ToolbarOrientation
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -114,6 +122,20 @@ class CanvasToolbarBehaviorRobolectricTest {
 
         composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.selectedToolType) }
         assertEquals(before, color.getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun aQuickColorCountsAsAnEditOfTheSelectedHighlighter() {
+        val harness = setToolbar(visibleActions = ToolbarLayoutConfig.defaultActions, initialTool = ToolType.HIGHLIGHTER)
+
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_quick_color_number, 2),
+        ).performClick()
+
+        // A new highlighter copies the one edited last.
+        composeRule.runOnIdle {
+            assertEquals(listOf(harness.brushState.selectedHighlighterPresetId), harness.editedPresets)
+        }
     }
 
     @Test
@@ -239,16 +261,108 @@ class CanvasToolbarBehaviorRobolectricTest {
 
         assertNull(bindings.activeMenuTool)
         assertEquals(ToolType.HIGHLIGHTER, bindings.selectedToolType)
+        assertTrue(bindings.toolPanelClosedByPaperTouch)
+    }
+
+    @Test
+    fun aPanelClosedByThePaperGoesAtOnceWhileOtherClosesFadeOut() {
+        val harness = setToolbar()
+        val bindings = CanvasToolbarRouteBindings.from(CanvasToolState(harness.state), CanvasBrushState())
+        val pen = composeRule.onNodeWithTag(AutomationTags.canvasActionPen)
+
+        pen.performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasToolPanel).assertExists()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            bindings.dismissPanelsOnPaperTouch()
+            Snapshot.sendApplyNotifications()
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        // Gone in the first frame: a window fading out would cover the stroke the touch draws.
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(0)
+
+        composeRule.mainClock.autoAdvance = true
+        pen.performClick()
+        composeRule.runOnIdle { assertTrue(!harness.state.toolPanelClosedByPaperTouch) }
+        composeRule.onNodeWithTag(AutomationTags.canvasToolPanel).assertExists()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            harness.state.activeMenuTool = null
+            Snapshot.sendApplyNotifications()
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(1)
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasToolPanel).assertCountEquals(0)
+    }
+
+    @Test
+    fun tappingTheSelectedPenOpensItsPageAndBackReturns() {
+        val harness = setToolbar()
+        val pen2 = "pen-preset-${BrushPresetId.DefaultPen2.value}"
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+
+        composeRule.onNodeWithTag(pen2).performClick()
+        composeRule.runOnIdle { assertEquals(BrushPresetId.DefaultPen2, harness.brushState.selectedPenPresetId) }
+        composeRule.onAllNodesWithTag("pen-pressure-${BrushPresetId.DefaultPen2.value}").assertCountEquals(0)
+
+        composeRule.onNodeWithTag(pen2).performClick()
+        composeRule.onNodeWithTag("pen-pressure-${BrushPresetId.DefaultPen2.value}").assertExists()
+        composeRule.onNodeWithTag("pen-preset-name").assertExists()
+
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        composeRule.onNodeWithTag(pen2).assertExists()
+        composeRule.runOnIdle { assertEquals(ToolType.PEN, harness.state.activeMenuTool) }
+    }
+
+    @Test
+    fun aPaletteInkColorsTheSelectedPenAndTheCustomInkOpensTheColorPage() {
+        val harness = setToolbar()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+
+        composeRule.onNodeWithTag("ink-palette-color:D32F2F").performClick()
+        composeRule.runOnIdle {
+            assertEquals(0xFFD32F2F.toInt(), harness.brushState.selectedPenPreset().color.toArgb())
+        }
+
+        composeRule.onNodeWithTag("ink-palette-custom").performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_hex)).assertExists()
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        composeRule.onNodeWithTag("ink-palette-custom").assertExists()
+    }
+
+    @Test
+    fun theThicknessButtonsStepTheSelectedPen() {
+        val harness = setToolbar()
+        composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performClick()
+        val before = composeRule.runOnIdle { harness.brushState.selectedPenPreset().size }
+
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.canvas_thicker)).performClick()
+
+        composeRule.runOnIdle { assertTrue(harness.brushState.selectedPenPreset().size > before) }
+    }
+
+    @Test
+    fun toolPanelsOpenAwayFromTheDockedEdge() {
+        val floating = ToolbarLayoutConfig()
+        assertEquals(LavaPanelSide.BELOW, toolPanelSide(floating))
+        assertEquals(LavaPanelSide.BELOW, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.TOP)))
+        assertEquals(LavaPanelSide.ABOVE, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.BOTTOM)))
+        assertEquals(LavaPanelSide.RIGHT, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.LEFT)))
+        assertEquals(LavaPanelSide.LEFT, toolPanelSide(floating.copy(dockEdge = ToolbarDockEdge.RIGHT)))
+        assertEquals(LavaPanelSide.RIGHT, toolPanelSide(floating.copy(orientation = ToolbarOrientation.VERTICAL)))
     }
 
     private class Harness(
         val state: CanvasUiState,
+        val brushState: CanvasBrushState,
         val canUndo: androidx.compose.runtime.MutableState<Boolean>,
         val canRedo: androidx.compose.runtime.MutableState<Boolean>,
         val historyEditingEnabled: androidx.compose.runtime.MutableState<Boolean>,
         val undoCalls: androidx.compose.runtime.MutableState<Int>,
         val shapesModeCalls: androidx.compose.runtime.MutableState<Int>,
         val outerBackCalls: androidx.compose.runtime.MutableState<Int>,
+        val editedPresets: MutableList<com.lavacrafter.notes.canvas.tools.BrushPresetId> = mutableListOf(),
     )
 
     private fun setToolbar(
@@ -257,8 +371,10 @@ class CanvasToolbarBehaviorRobolectricTest {
         initialTool: ToolType = ToolType.PEN,
     ): Harness {
         val state = CanvasUiState(initialSavedCanvasPageHeight = null).apply { selectedToolType = initialTool }
+        val brushState = CanvasBrushState()
         val harness = Harness(
             state = state,
+            brushState = brushState,
             canUndo = mutableStateOf(false),
             canRedo = mutableStateOf(false),
             historyEditingEnabled = mutableStateOf(true),
@@ -266,7 +382,6 @@ class CanvasToolbarBehaviorRobolectricTest {
             shapesModeCalls = mutableStateOf(0),
             outerBackCalls = mutableStateOf(0),
         )
-        val brushState = CanvasBrushState()
         composeRule.setContent {
             // Stands for the workspace's own back handling, registered before the toolbar's.
             BackHandler { harness.outerBackCalls.value += 1 }
@@ -281,8 +396,11 @@ class CanvasToolbarBehaviorRobolectricTest {
                         lastWritingToolType = state.lastWritingToolType,
                         activeMenuTool = state.activeMenuTool,
                         onActiveMenuToolChange = { tool ->
-                            state.activeMenuTool = tool?.takeIf { it == state.selectedToolType }
+                            val opened = tool?.takeIf { it == state.selectedToolType }
+                            if (opened != null) state.toolPanelClosedByPaperTouch = false
+                            state.activeMenuTool = opened
                         },
+                        toolPanelClosedByPaperTouch = state.toolPanelClosedByPaperTouch,
                         onSelectedToolTypeChange = { tool ->
                             if (state.selectedToolType != tool) {
                                 state.activeMenuTool = null
@@ -296,6 +414,7 @@ class CanvasToolbarBehaviorRobolectricTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
+                        onPenPresetEdited = { harness.editedPresets += it },
                         quickColorSettings = QuickColorSettingsSnapshot(),
                         onQuickColorSelect = { _, _ -> },
                         onQuickColorUpdate = { _, _, _ -> },
