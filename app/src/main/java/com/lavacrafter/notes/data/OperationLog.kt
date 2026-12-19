@@ -25,8 +25,7 @@ import java.util.zip.CRC32
 import kotlin.random.Random
 
 /**
- * Append-only log of records. Shared by the legacy `operation.bin`, the page-store `strokes.ops`
- * shards and `commit.log`.
+ * Append-only log of records: the page-store `strokes.ops` shards and `commit.log`.
  *
  * **Frames.** Each record is one frame, all integers big-endian:
  *

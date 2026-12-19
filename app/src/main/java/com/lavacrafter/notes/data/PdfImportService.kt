@@ -90,8 +90,7 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
     companion object {
         /**
          * [pages] is the list as read before staging, while [resolve] gets the one the commit
-         * starts from; without a page store that is the stored legacy list canonicalised.
-         * Canonicalisation keeps order and count but gives a page with no ID or a repeated
+         * starts from, canonicalised. Canonicalisation keeps order and count but gives a page with no ID or a repeated
          * ID a new one, and fills an empty list with one page. So [index] is kept as given (the
          * commit coerces it to the list it sees) and only IDs canonicalisation keeps anchor.
          */
@@ -120,7 +119,8 @@ internal class PdfImportService(
     context: Context,
     private val fileStore: NoteContentFileStore,
     private val pageMetadataStore: PageMetadataStore,
-    private val branchPageContentStore: BranchPageContentStore,
+    /** For [import], which tests use: the page store its pages are read from and written to. */
+    private val branchPageStore: BranchPageStore,
     /**
      * [branchId]'s page list as it stands, to tell whether a failed import's asset is referenced;
      * null when it cannot be read, and the asset is then kept.
@@ -280,7 +280,7 @@ internal class PdfImportService(
                     importedPages +
                     existingPages.drop(insertedPageStart)
             ).mapIndexed { index, page -> page.copy(pageIndex = index) }
-            val written = branchPageContentStore.canonicalPageContents(noteId, updatedPages)
+            val written = pageMetadataStore.canonicalPageContents(noteId, updatedPages)
             // Only from here on can the page list on disk have changed.
             writingPageList = true
             writePageList(written)
@@ -298,16 +298,16 @@ internal class PdfImportService(
     }
 
     /**
-     * [stage] and [commitLocked] in one go, without the note lock or the deleted-note check, on the
-     * legacy page list, which stands in for the page store. Tests of this service only; production
-     * imports go through [NoteContentRepository.importPdf].
+     * [stage] and [commitLocked] in one go, without the note lock or the deleted-note check. Tests of
+     * this service only; production imports go through [NoteContentRepository.importPdf].
      */
     @VisibleForTesting
     suspend fun import(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         stage(noteId, sourceUri)?.use { staged ->
             try {
-                commitLocked(staged, branchId, branchPageContentStore.loadPageContents(noteId, branchId), insertAtPageIndex) { written ->
-                    branchPageContentStore.writeCanonicalPageContents(noteId, branchId, written)
+                val pages = branchPageStore.readManifest(noteId, branchId).pages.map(PageContentData::withLegacyCornellAsBlank)
+                commitLocked(staged, branchId, pages, insertAtPageIndex) { written ->
+                    branchPageStore.applyPageList(noteId, branchId, written)
                 }
             } catch (_: UncertainPageListWriteException) {
                 null

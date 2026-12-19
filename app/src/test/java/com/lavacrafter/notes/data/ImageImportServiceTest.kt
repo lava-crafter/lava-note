@@ -34,8 +34,7 @@ class ImageImportServiceTest {
     private lateinit var notesRoot: File
     private lateinit var sourceRoot: File
     private lateinit var fileStore: NoteContentFileStore
-    private lateinit var imageStore: ImageBranchStore
-    private lateinit var pageStore: BranchPageContentStore
+    private lateinit var pageStore: TestPageList
     private lateinit var service: ImageImportService
     private val noteId = 501L
 
@@ -46,17 +45,15 @@ class ImageImportServiceTest {
         fileStore = NoteContentFileStore(context, notesRoot)
         val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
         val branchStore = NoteBranchStore(fileStore, ProtoBuf)
-        imageStore = ImageBranchStore(fileStore, ProtoBuf)
-        pageStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
+        pageStore = TestPageList(fileStore)
         service = ImageImportService(
             context = context,
             fileStore = fileStore,
             sharedContentStore = SharedNoteContentStore(context, fileStore, ProtoBuf),
             branchStore = branchStore,
-            imageBranchStore = imageStore,
-            branchPageContentStore = pageStore,
+            branchPageStore = BranchPageStore(fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf),
         )
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After
@@ -91,7 +88,7 @@ class ImageImportServiceTest {
         assertEquals(15f, image.xOnPage, 0.001f)
         assertEquals(32.5f, image.yOnPage, 0.001f)
         assertTrue(File(fileStore.noteDir(noteId), image.sourcePath).isFile)
-        val persisted = imageStore.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val persisted = testImageObjects(fileStore, noteId, DEFAULT_NOTE_BRANCH_ID)
         assertEquals(image, persisted.single())
     }
 
@@ -117,7 +114,7 @@ class ImageImportServiceTest {
         assertEquals(200, image.intrinsicWidth)
         assertEquals(100, image.intrinsicHeight)
         assertTrue(File(fileStore.noteDir(noteId), image.sourcePath).isFile)
-        assertEquals(image, imageStore.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID).single())
+        assertEquals(image, testImageObjects(fileStore, noteId, DEFAULT_NOTE_BRANCH_ID).single())
     }
 
     @Test

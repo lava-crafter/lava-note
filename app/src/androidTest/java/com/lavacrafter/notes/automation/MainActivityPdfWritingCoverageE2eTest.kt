@@ -19,7 +19,6 @@ import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfImportService
@@ -67,13 +66,13 @@ class MainActivityPdfWritingCoverageE2eTest {
         val source = File(fixture.context.cacheDir, "generated-pdf-writing-coverage.pdf")
         generatePdf(source)
         val metadataStore = PageMetadataStore(fixture.fileStore, ProtoBuf)
-        val pageStore = BranchPageContentStore(fixture.context, fixture.fileStore, metadataStore, ProtoBuf)
+        val pageStore = com.lavacrafter.notes.data.TestPageList(fixture.fileStore)
         requireNotNull(
             PdfImportService(
                 context = fixture.context,
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
-                branchPageContentStore = pageStore,
+                branchPageStore = com.lavacrafter.notes.data.BranchPageStore(fixture.fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf),
                 readPageList = { _, _ -> null },
             ).importBlocking(
                 noteId = noteId, branchId = DEFAULT_NOTE_BRANCH_ID, sourceUri = Uri.fromFile(source), insertAtPageIndex = 0,

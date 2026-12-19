@@ -345,7 +345,7 @@ class ImportPipelineTest {
         assertNull(result)
         assertEquals(emptyList<String>(), assetFiles("images"))
         val observed = lab.observe()
-        assertTrue("$observed", observed.images.isEmpty() && observed.legacyImages.isNullOrEmpty())
+        assertTrue("$observed", observed.images.isEmpty())
     }
 
     @Test
@@ -471,41 +471,6 @@ class ImportPipelineTest {
         }
         assertEquals(before, lab.observe().pages)
         assertEquals(emptyList<String>(), assetFiles("pdf"))
-    }
-
-    /**
-     * Cancelled once the pending-sync marker is written: the image commit does not suspend after
-     * it, so the commit finishes and clears the marker; a stale one would make the next open
-     * rebuild the page store from the legacy files.
-     */
-    @Test
-    fun aCancelAfterTheSyncMarkerStillClearsIt() {
-        val repository = lab.newRepository()
-        val marker = lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId)
-        var importJob: Job? = null
-        val previous = StorageWriteProbe.observer
-        StorageWriteProbe.observer = StorageWriteObserver { event ->
-            if (event.kind == StorageWriteKind.MARKER_WRITE && event.phase == StorageWritePhase.AFTER && event.file == marker) {
-                importJob?.cancel()
-            }
-        }
-        try {
-            runBlocking {
-                val import = async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                    repository.importImage(
-                        lab.noteId, lab.branchId, lab.imageSource(), 1, 200f, 300f, state.pageAt(1), null, null,
-                        ImageImportAssetPolicy.PRESERVE_SOURCE, null,
-                    )
-                }
-                importJob = import
-                runCatching { import.await() }
-            }
-        } finally {
-            StorageWriteProbe.observer = previous
-        }
-        assertFalse("pending-sync marker left behind", marker.exists())
-        assertEquals(1, assetFiles("images").size)
-        lab.assertPageStoreConsistent()
     }
 
     /**

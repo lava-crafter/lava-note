@@ -30,8 +30,7 @@ class NoteAssetPhase5Test {
     private lateinit var context: Context
     private lateinit var notesRoot: File
     private lateinit var fileStore: NoteContentFileStore
-    private lateinit var pageStore: BranchPageContentStore
-    private lateinit var imageStore: ImageBranchStore
+    private lateinit var pageStore: TestPageList
     private lateinit var collector: NoteAssetGarbageCollector
 
     @Before
@@ -39,12 +38,10 @@ class NoteAssetPhase5Test {
         context = RuntimeEnvironment.getApplication()
         notesRoot = Files.createTempDirectory("phase5-note-assets").toFile()
         fileStore = NoteContentFileStore(context, notesRoot)
-        val metadataStore = PageMetadataStore(fileStore, ProtoBuf)
-        pageStore = BranchPageContentStore(context, fileStore, metadataStore, ProtoBuf)
-        imageStore = ImageBranchStore(fileStore, ProtoBuf)
+        pageStore = TestPageList(fileStore)
         collector = NoteAssetGarbageCollector(
             fileStore = fileStore,
-            scanner = NoteAssetReferenceScanner(fileStore, pageStore, imageStore, BranchPageStore(fileStore, StrokeManager(), ProtoBuf)),
+            scanner = NoteAssetReferenceScanner(BranchPageStore(fileStore, StrokeManager(), ProtoBuf)),
         )
     }
 
@@ -110,12 +107,12 @@ class NoteAssetPhase5Test {
         val orphanImage = File(fileStore.imageAssetsDir(noteId), "orphan.png").apply { writeText("orphan") }
         val mutableTemp = File(fileStore.pdfAssetsDir(noteId), "in-progress.pdf.tmp").apply { writeText("temporary") }
 
-        val mainPage = legacyEmptyBranch(noteId, mainBranch).single()
-        val copyPage = legacyEmptyBranch(noteId, copyBranch).single()
+        val mainPage = emptyBranch(noteId, mainBranch).single()
+        val copyPage = emptyBranch(noteId, copyBranch).single()
         pageStore.savePageContents(noteId, mainBranch, listOf(mainPage.asPdfPage("pdf/shared.pdf")))
         pageStore.savePageContents(noteId, copyBranch, listOf(copyPage.asPdfPage("pdf/shared.pdf")))
-        imageStore.writeImageObjects(noteId, mainBranch, listOf(imageObject(1L, mainPage, "images/shared.png")))
-        imageStore.writeImageObjects(noteId, copyBranch, listOf(imageObject(2L, copyPage, "images/shared.png")))
+        testWriteImages(fileStore, noteId, mainBranch, listOf(imageObject(1L, mainPage, "images/shared.png")))
+        testWriteImages(fileStore, noteId, copyBranch, listOf(imageObject(2L, copyPage, "images/shared.png")))
 
         val firstGc = collector.collect(noteId, listOf(mainBranch, copyBranch))
         assertTrue(firstGc.skippedReason == null)
@@ -126,13 +123,13 @@ class NoteAssetPhase5Test {
         assertTrue(mutableTemp.exists())
 
         pageStore.savePageContents(noteId, mainBranch, listOf(mainPage.asBlankPage()))
-        imageStore.writeImageObjects(noteId, mainBranch, emptyList())
+        testWriteImages(fileStore, noteId, mainBranch, emptyList())
         collector.collect(noteId, listOf(mainBranch, copyBranch))
         assertTrue(pdfAsset.exists())
         assertTrue(imageAsset.exists())
 
         pageStore.savePageContents(noteId, copyBranch, listOf(copyPage.asBlankPage()))
-        imageStore.writeImageObjects(noteId, copyBranch, emptyList())
+        testWriteImages(fileStore, noteId, copyBranch, emptyList())
         collector.collect(noteId, listOf(mainBranch, copyBranch))
         assertFalse(pdfAsset.exists())
         assertFalse(imageAsset.exists())
@@ -196,9 +193,8 @@ class NoteAssetPhase5Test {
         val noteId = 40L
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val asset = File(fileStore.ensurePdfAssetsDir(noteId), "protected.pdf").apply { writeText("pdf") }
-        legacyEmptyBranch(noteId, branchId)
-        imageStore.initializeEmptyBranchImages(noteId, branchId)
-        fileStore.branchImageObjectFile(noteId, branchId).writeText("corrupt")
+        emptyBranch(noteId, branchId)
+        fileStore.branchPageManifestFile(noteId, branchId).writeText("corrupt")
 
         val result = collector.collect(noteId, listOf(branchId))
 
@@ -237,8 +233,8 @@ class NoteAssetPhase5Test {
         )
     }
 
-    /** A branch that only has legacy files: one page with the note's defaults. */
-    private fun legacyEmptyBranch(noteId: Long, branchId: String): List<PageContentData> =
-        pageStore.savePageContents(noteId, branchId, pageStore.emptyBranchPages(noteId))
+    /** A new empty branch: one page with the note's defaults. */
+    private fun emptyBranch(noteId: Long, branchId: String): List<PageContentData> =
+        testEmptyBranch(fileStore, noteId, branchId)
 
 }

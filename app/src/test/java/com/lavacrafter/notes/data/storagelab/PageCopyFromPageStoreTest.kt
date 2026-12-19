@@ -5,12 +5,10 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import com.lavacrafter.notes.data.BranchNoteMutation
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageMetadataStore
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
@@ -34,7 +32,7 @@ import org.robolectric.annotation.Config
 /**
  * A page copy starts from the page store and writes only the page store: the copy gets the content
  * the page store has on the source page, and its stroke IDs come from the counter opening a note
- * reserves. A branch without a page store is migrated first.
+ * reserves.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -44,7 +42,6 @@ class PageCopyFromPageStoreTest {
     private lateinit var lab: StorageLab
     private lateinit var state: ModelState
     private val store get() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
-    private val legacyPages get() = BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
 
     @Before
     fun setUp() {
@@ -67,10 +64,9 @@ class PageCopyFromPageStoreTest {
         runBlocking { ops.forEach { op -> state = op.expected(state, op.run(repository, lab, state)) } }
     }
 
-    /** Copies the page at [pageIndex] as the page store lists it, or the legacy files without one. */
+    /** Copies the page at [pageIndex] as the page store lists it. */
     private fun copy(pageIndex: Int): Long = runBlocking {
-        val pages = if (store.isActive(lab.noteId, lab.branchId)) store.readManifest(lab.noteId, lab.branchId).pages
-        else legacyPages.readPageContents(lab.noteId, lab.branchId)
+        val pages = store.readManifest(lab.noteId, lab.branchId).pages
         requireNotNull(lab.newRepository().copyPage(lab.noteId, lab.branchId, pages[pageIndex].pageId, null)).affectedPageId
     }
 
@@ -80,11 +76,6 @@ class PageCopyFromPageStoreTest {
     }
 
     private fun pageStorePageIds(): List<Long> = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
-
-    private fun assertLegacyFilesNotWritten() {
-        val written = lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId).filter(File::exists).map(File::getName)
-        assertEquals("legacy files written", emptyList<String>(), written)
-    }
 
     @Test
     fun theCopyHasWhatThePageStoreHasOnTheSourcePage() {
@@ -99,7 +90,6 @@ class PageCopyFromPageStoreTest {
         val pageStoreCopies = observed.strokes.filterValues { it == copy }.keys
         assertEquals("both strokes copied: ${observed.strokes}", 2, pageStoreCopies.size)
         assertTrue("past every ID: $pageStoreCopies", pageStoreCopies.all { it > 2 })
-        assertLegacyFilesNotWritten()
     }
 
     @Test
@@ -134,19 +124,6 @@ class PageCopyFromPageStoreTest {
     }
 
     @Test
-    fun anUnreadableRetiredListDoesNotMatter() {
-        withPageStore()
-        run(AddPage(null), AddStrokes(1, listOf(1)))
-        File(lab.fileStore.branchLegacyRetiredDir(lab.noteId, lab.branchId), "page_content.bin").writeBytes(byteArrayOf(1, 2, 3))
-
-        val copy = copy(1)
-
-        assertEquals(state.pages + copy, pageStorePageIds())
-        assertLegacyFilesNotWritten()
-        lab.assertPageStoreConsistent("after the copy:")
-    }
-
-    @Test
     fun aCopyThePageStoreWouldRefuseWritesNothing() {
         withPageStore()
         run(AddPage(null), AddStrokes(0, listOf(1)))
@@ -168,25 +145,7 @@ class PageCopyFromPageStoreTest {
             assertNotNull(expected.message)
         }
 
-        assertLegacyFilesNotWritten()
         assertEquals(manifestPagesBefore, store.readManifest(lab.noteId, lab.branchId).pages)
-        assertFalse("no marker", lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId).exists())
-    }
-
-    @Test
-    fun withoutAPageStoreACopyMigratesFirst() {
-        val first = legacyPages.readPageContents(lab.noteId, lab.branchId).single()
-        StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
-            .writeSnapshot(lab.noteId, lab.branchId, listOf(StrokeManager().toStrokeData(StorageLab.stroke(1, first.pageId, 0))))
-
-        val copy = copy(0)
-
-        assertTrue("migrated", store.isActive(lab.noteId, lab.branchId))
-        assertEquals(listOf(first.pageId, copy), pageStorePageIds())
-        val strokes = lab.observe().strokes
-        assertEquals(1, strokes.count { it.value == copy })
-        assertTrue("past the legacy stroke: $strokes", strokes.filterValues { it == copy }.keys.all { it > 1 })
-        assertLegacyFilesNotWritten()
     }
 
     @Test

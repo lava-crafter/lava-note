@@ -28,15 +28,15 @@ import org.junit.Test
 
 /**
  * In the real canvas: a note whose first page cannot be read opens without a crash
- * (a crash kills the instrumentation process and fails the run). When the legacy files can rebuild
- * the page it simply shows; when they cannot, the page shows the "cannot be read" placeholder.
+ * (a crash kills the instrumentation process and fails the run). The page store is repaired from
+ * its own files and the page simply shows.
  */
 @LargeTest
 class MainActivityUnreadablePageE2eTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<MainActivity>()
 
-    private fun openWithDamagedFirstPage(damageLegacyToo: Boolean, testId: String) {
+    private fun openWithDamagedFirstPage(testId: String) {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, testId)
         val noteId = fixture.seedNote(TestRun.runId, testId, "Unreadable page $testId")
@@ -63,7 +63,6 @@ class MainActivityUnreadablePageE2eTest {
             val pageDir = File(fixture.fileStore.branchPageShardsDir(noteId, branch), first.pageId.toString())
             val generation = pageDir.listFiles().orEmpty().single { it.isDirectory && it.name.startsWith("g") }
             File(generation, "strokes.snapshot").writeText("not a snapshot")
-            if (damageLegacyToo) fixture.fileStore.branchSnapshotFile(noteId, branch).writeText("not a legacy snapshot")
         }
         val placeholder = fixture.context.getString(R.string.canvas_page_unreadable)
 
@@ -74,25 +73,18 @@ class MainActivityUnreadablePageE2eTest {
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
         }
-        if (damageLegacyToo) {
-            composeRule.waitUntil(timeoutMillis = 30_000L) {
-                composeRule.onAllNodesWithText(placeholder).fetchSemanticsNodes().isNotEmpty()
-            }
-        } else {
-            // Rebuilt from the legacy files: the page loads, so no placeholder ever appears.
-            composeRule.waitUntil(timeoutMillis = 30_000L) {
-                fixture.fileStore.quarantineDir(noteId).list().orEmpty().isNotEmpty()
-            }
-            composeRule.waitForIdle()
-            assertTrue(composeRule.onAllNodesWithText(placeholder).fetchSemanticsNodes().isEmpty())
+        // Repaired from the page store's own files: the page loads, so no placeholder ever appears.
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            fixture.fileStore.quarantineDir(noteId).list().orEmpty().isNotEmpty()
         }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText(placeholder).fetchSemanticsNodes().isEmpty())
         assertTrue(composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty())
         DebugTestDiagnostics.record(
             fixture.context, TestRun.runId, testId, "unreadable-page", "opened",
-            mapOf("noteId" to noteId, "legacyDamaged" to damageLegacyToo),
+            mapOf("noteId" to noteId),
         )
     }
 
-    @Test fun firstPageRebuiltFromLegacyOpensNormally() = openWithDamagedFirstPage(false, "UNREADABLE-PAGE-E2E-01")
-    @Test fun firstPageNoCopyCanRebuildShowsPlaceholder() = openWithDamagedFirstPage(true, "UNREADABLE-PAGE-E2E-02")
+    @Test fun aRepairedFirstPageOpensNormally() = openWithDamagedFirstPage("UNREADABLE-PAGE-E2E-01")
 }

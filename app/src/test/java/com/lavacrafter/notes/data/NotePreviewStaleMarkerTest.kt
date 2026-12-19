@@ -42,7 +42,7 @@ class NotePreviewStaleMarkerTest {
         repository = newRepository()
         fileStore = NoteContentFileStore(context)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After

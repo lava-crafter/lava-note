@@ -71,7 +71,7 @@ class NotePreviewLockTest {
             NotePreviewGenerator(context, store, painter, preparer::prepare) { MathRenderConfig.Default }
         }
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
         firstPage = repository.loadPageContents(noteId, branch).single()
         repository.loadPage(noteId, branch, 0) // Migrate to page storage.
         assertTrue(repository.saveMathWidgets(noteId, branch, 0, listOf(widget(1L))) is NotePreviewGenerationResult.Generated)
@@ -92,23 +92,6 @@ class NotePreviewLockTest {
     @Test
     fun aStrokeWriteDoesNotWaitForTheMathSavesPreview() = runBlocking {
         assertWritesProceedWhileDrawing(2L) { repository.saveMathWidgets(noteId, branch, 0, listOf(widget(2L))) }
-    }
-
-    /** The preview after a math save is the page store's first page: the legacy strokes are not read. */
-    @Test
-    fun mathSavePreviewsReadThePageStoreNotTheLegacyStrokes() = runBlocking {
-        fileStore.branchSnapshotFile(noteId, branch).writeBytes(byteArrayOf(1, 2, 3))
-
-        assertTrue(repository.saveMathWidgets(noteId, branch, 0, listOf(widget(3L))) is NotePreviewGenerationResult.Generated)
-        assertTrue(
-            repository.saveMathWidgetsForPages(noteId, branch, setOf(firstPage.pageId), listOf(widget(4L)))
-                is NotePreviewGenerationResult.Generated,
-        )
-        val workspacePage = repository.ensureDefaultMathWorkspacePage(noteId)
-        assertTrue(
-            repository.saveMathWorkspaceWidgets(noteId, workspacePage.workspaceId, workspacePage.workspacePageId, emptyList())
-                is NotePreviewGenerationResult.Generated,
-        )
     }
 
     @Test

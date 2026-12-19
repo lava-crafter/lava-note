@@ -19,7 +19,6 @@ import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWritePhase
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.data.storagelab.KnownStorageIssues.expectInvariant
 import com.lavacrafter.notes.manager.StrokeManager
@@ -103,7 +102,7 @@ class StorageKnownIssuesTest {
     fun a1_pageLogTornTailDoesNotSwallowLaterRecords() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
         val store = pageStore()
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         (1..2).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
         val committed = lab.capture()
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(3, page))) }
@@ -156,7 +155,7 @@ class StorageKnownIssuesTest {
     fun a1_commitsOfAnEmptiedPageLogDoNotApplyToItsNextRun() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
         val store = pageStore()
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         (1..3).forEach { store.appendMutations(noteId, branchId, listOf(add(it, page))) }
         val commits = lab.fileStore.branchPageCommitLogFile(noteId, branchId)
         val oldCommits = commits.readBytes()
@@ -172,7 +171,7 @@ class StorageKnownIssuesTest {
     @Test
     fun aCommitExactlyAtTheLimitIsWrittenAndOneByteMoreWritesNothing() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
-        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        pageStore().replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
         pageStore().appendMutations(noteId, branchId, listOf(add(1, page)))
         val size = (lab.fileStore.branchPageCommitLogFile(noteId, branchId).length() - OperationLog.FRAME_HEADER_BYTES).toInt()
@@ -190,41 +189,9 @@ class StorageKnownIssuesTest {
     }
 
     @Test
-    fun a1_legacyLogTornTailDoesNotSwallowLaterRecords() {
-        // The legacy log is still read when a branch without a page store is migrated.
-        val legacy = StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf)
-        legacy.writeSnapshot(noteId, branchId, emptyList())
-        lab.fileStore.branchOperationFile(noteId, branchId).writeBytes(ByteArray(0))
-        val page = PageContentData(pageId = 1L, pageIndex = 0)
-        fun op(id: Int) = NoteOperation(OpType.ADD, stroke = strokeData(id, page))
-        (1..3).forEach { legacy.appendOperations(noteId, branchId, listOf(op(it))) }
-        val log = lab.fileStore.branchOperationFile(noteId, branchId)
-        val ends = recordEnds(log)
-        assertEquals(3, ends.size)
-        val pristine = lab.capture()
-
-        val failures = mutableListOf<String>()
-        for (cut in 0..ends.last()) {
-            lab.restore(pristine)
-            truncate(log, cut)
-            val survivors = ends.count { it <= cut }
-            val result = runCatching {
-                legacy.appendOperations(noteId, branchId, listOf(op(99)))
-                legacy.readMergedStrokeData(noteId, branchId).keys.toList()
-            }
-            if (result.getOrNull() != (1..survivors).toList() + 99) failures += "cut=$cut -> ${result.getOrNull() ?: result.exceptionOrNull()}"
-        }
-        pristine.dispose()
-        println("A1 legacy log: ${failures.size} of ${ends.last() + 1} cut points lose or break later writes, e.g. ${failures.take(3)}")
-        expectInvariant("A1", failures.isEmpty()) { "legacy log: ${failures.take(3)}" }
-    }
-
-    // --- A2 ------------------------------------------------------------------------------------
-
-    @Test
     fun a2_abortedTransactionRecordsAreNotPublishedByALaterCommit() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
-        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        pageStore().replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
         // Learn where the commit write of the first transaction sits.
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
@@ -253,7 +220,7 @@ class StorageKnownIssuesTest {
     @Test
     fun a2_aSequenceTakenAgainAfterADeadAttemptDoesNotPublishItsRecords() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
-        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        pageStore().replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
         val commitEvent = stats.events.withIndex().last { (_, e) ->
@@ -284,7 +251,7 @@ class StorageKnownIssuesTest {
     @Test
     fun a2_abortedSequenceStaysRetiredAfterCompactionAndUndoneTruncation() {
         val page = PageContentData(pageId = 101L, pageIndex = 0)
-        pageStore().replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        pageStore().replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val start = lab.capture()
         val (_, stats) = lab.recording { pageStore().appendMutations(noteId, branchId, listOf(add(1, page))) }
         val commitEvent = stats.events.withIndex().last { (_, e) ->

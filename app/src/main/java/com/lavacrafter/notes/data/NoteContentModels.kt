@@ -57,15 +57,6 @@ enum class OpType {
     CLEAR
 }
 
-@Serializable
-data class NoteSnapshot(
-    val version: Int = 5,
-    val strokes: List<StrokeData>,
-    val viewportX: Float = 0f,
-    val viewportY: Float = 0f,
-    val zoom: Float = 1f
-)
-
 data class NoteLoadResult(
     val strokes: List<com.lavacrafter.notes.manager.Stroke>,
     val mathWidgets: List<com.lavacrafter.notes.math.MathWidget> = emptyList(),
@@ -280,12 +271,6 @@ data class PageContentData(
     val sourcePageHeight: Float
         get() = background.pdfSourceHeight ?: 0f
 }
-
-@Serializable
-data class PageContentSnapshot(
-    val version: Int = 2,
-    val entries: List<PageContentData> = emptyList()
-)
 
 @Serializable
 data class NotePageDefaultsSnapshot(

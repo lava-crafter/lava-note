@@ -37,8 +37,8 @@ internal class ImageImportService(
     private val fileStore: NoteContentFileStore,
     private val sharedContentStore: SharedNoteContentStore,
     private val branchStore: NoteBranchStore,
-    private val imageBranchStore: ImageBranchStore,
-    private val branchPageContentStore: BranchPageContentStore,
+    /** For [import], which tests use: the page store its page and images are read from and written to. */
+    private val branchPageStore: BranchPageStore,
     private val quarantine: NoteQuarantine = NoteQuarantine(fileStore),
 ) {
     private val applicationContext = context.applicationContext
@@ -157,9 +157,8 @@ internal class ImageImportService(
 
     /**
      * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
-     * image ID counter (the ID is the branch's largest plus one), on the legacy files, which stand in
-     * for the page store. Tests of this service only; production imports go through
-     * [NoteContentRepository.importImage].
+     * image ID counter (the ID is the branch's largest plus one). Tests of this service only;
+     * production imports go through [NoteContentRepository.importImage].
      */
     @VisibleForTesting
     suspend fun import(
@@ -178,10 +177,10 @@ internal class ImageImportService(
         if (!isValidPageSize(pageWidthPx, pageHeightPx)) return null
         return stage(noteId, sourceUri, assetPolicy)?.use { staged ->
             branchStore.ensureBranches(noteId)
-            val pages = branchPageContentStore.loadPageContents(noteId, branchId)
+            val manifest = branchPageStore.readManifest(noteId, branchId)
+            val pages = manifest.pages
             val page = (if (pageId != null) pages.firstOrNull { it.pageId == pageId } else pages.getOrNull(pageIndex)) ?: return@use null
-            val existing = imageBranchStore.readImageObjects(noteId, branchId)
-            val others = existing.filterNot { it.pageId == page.pageId }
+            val existing = pages.flatMap { branchPageStore.readPageImages(noteId, branchId, manifest, it.pageId) }
             commitLocked(
                 staged, branchId, page,
                 pageImages = existing.filter { it.pageId == page.pageId },
@@ -189,9 +188,9 @@ internal class ImageImportService(
                 pageWidthPx = pageWidthPx, pageHeightPx = pageHeightPx,
                 centerXOnPage = centerXOnPage, centerYOnPage = centerYOnPage, placement = placement,
                 isAssetReferenced = { path ->
-                    imageBranchStore.readImageObjectsForAssetScan(noteId, branchId)?.any { it.sourcePath == path } ?: true
+                    pages.any { other -> branchPageStore.readPageImages(noteId, branchId, branchPageStore.readManifest(noteId, branchId), other.pageId).any { it.sourcePath == path } }
                 },
-            ) { after -> imageBranchStore.writeImageObjects(noteId, branchId, others + after) }.first
+            ) { after -> branchPageStore.replaceImagePages(noteId, branchId, setOf(page.pageId), after) }.first
         }
     }
 

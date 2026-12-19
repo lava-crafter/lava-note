@@ -125,9 +125,8 @@ class LibraryRepositoryTest {
 
         assertEquals("Created", note.title)
         assertTrue(fileStore.branchesFile(noteId).isFile)
-        // A page store from the start; no legacy file.
+        // A page store from the start.
         assertTrue(fileStore.branchPageManifestFile(noteId, DEFAULT_NOTE_BRANCH_ID).isFile)
-        assertTrue(fileStore.branchLegacyFiles(noteId, DEFAULT_NOTE_BRANCH_ID).none { it.exists() })
     }
 
     @Test
@@ -389,7 +388,7 @@ class LibraryRepositoryTest {
 
         val previewBytes = byteArrayOf(9, 7, 5, 3)
         fileStore.previewFile(rootNoteId).writeBytes(previewBytes)
-        fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).writeText("source-state")
+        fileStore.branchPageCommitLogFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).writeText("source-state")
         File(fileStore.ensurePdfAssetsDir(rootNoteId), "document.pdf").writeText("pdf")
         File(fileStore.ensureImageAssetsDir(childNoteId), "image.png").writeText("image")
 
@@ -440,14 +439,14 @@ class LibraryRepositoryTest {
         assertArrayEquals(previewBytes, copyingStore.previewFile(duplicatedRootNote.id).readBytes())
         assertEquals(
             "source-state",
-            copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID).readText(),
+            copyingStore.branchPageCommitLogFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID).readText(),
         )
 
-        copyingStore.branchSnapshotFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID)
+        copyingStore.branchPageCommitLogFile(duplicatedRootNote.id, DEFAULT_NOTE_BRANCH_ID)
             .writeText("target-only-change")
         assertEquals(
             "source-state",
-            fileStore.branchSnapshotFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).readText(),
+            fileStore.branchPageCommitLogFile(rootNoteId, DEFAULT_NOTE_BRANCH_ID).readText(),
         )
         assertEquals(
             "pdf",

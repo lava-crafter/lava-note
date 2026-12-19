@@ -58,7 +58,7 @@ class BranchPageStoreTest {
         val reads = mutableListOf<String>()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it.path })
         val pages = pages()
-        store.replaceFromLegacy(
+        store.replaceContent(
             noteId,
             branchId,
             pages,
@@ -86,7 +86,7 @@ class BranchPageStoreTest {
     fun `aggregate build takes each page's data as it builds it`() {
         // No strokes: a JVM test cannot build native ink. The release is per page either way.
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, pages(), emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
+        store.replaceContent(noteId, branchId, pages(), emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
         val data = store.readAggregateData(noteId, branchId)
         assertEquals(2, data.pages.size)
         val unbuiltWhileBuilding = mutableListOf<Int>()
@@ -103,7 +103,7 @@ class BranchPageStoreTest {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         val page = pages().first()
         val widgets = listOf(MathWidget(id = 20L, notePageId = page.pageId), MathWidget(id = 10L, notePageId = page.pageId))
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), widgets, 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), widgets, 0)
         val manifest = store.readManifest(noteId, branchId)
 
         val normal = store.readPage(noteId, branchId, manifest, page.pageId)
@@ -122,7 +122,7 @@ class BranchPageStoreTest {
         val reads = mutableListOf<File>()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, onFileRead = { reads += it })
         val page = pages().first()
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, (1..1000).map { id ->
             BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
         })
@@ -149,7 +149,7 @@ class BranchPageStoreTest {
     fun `a stroke batch writes its records once, in the page log`() {
         val page = pages().first()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
         val pageLog = File(File(File(fileStore.branchPageShardsDir(noteId, branchId), page.pageId.toString()), "g1"), "strokes.ops")
         store.appendMutations(noteId, branchId, (1..200).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
@@ -164,7 +164,7 @@ class BranchPageStoreTest {
     fun `clearing logs no removal per stroke`() {
         val page = pages().first()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, (1..2000).map { id -> BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page)) })
         val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
         val before = commitLog.length()
@@ -181,7 +181,7 @@ class BranchPageStoreTest {
     fun `a batch too large for one commit record is committed in parts, in order`() {
         val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, maxCommitBytes = 64)
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val before = store.readManifest(noteId, branchId)
 
         store.appendMutations(noteId, branchId, (1..40).map { BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)) })
@@ -198,7 +198,7 @@ class BranchPageStoreTest {
     fun `a single change too large for a commit record writes nothing`() {
         val page = PageContentData(pageId = 1L shl 40, pageIndex = 0)
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, maxCommitBytes = 8)
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         val before = store.readManifest(noteId, branchId)
 
         try {
@@ -216,7 +216,7 @@ class BranchPageStoreTest {
     fun `previously read commit does not hide later commit log corruption`() {
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         val page = pages().first()
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(1, page))))
         store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(2, page))))
         assertEquals(listOf(1, 2), store.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
@@ -237,7 +237,7 @@ class BranchPageStoreTest {
     @Test
     fun `remove move clear and committed crash recovery preserve routing`() {
         val pages = pages()
-        BranchPageStore(fileStore, strokeManager, ProtoBuf).replaceFromLegacy(
+        BranchPageStore(fileStore, strokeManager, ProtoBuf).replaceContent(
             noteId,
             branchId,
             pages,
@@ -292,7 +292,7 @@ class BranchPageStoreTest {
     fun `compaction keeps content revision while content writes advance it`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(
+        store.replaceContent(
             noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(),
             pendingOperationCount = 0,
         )
@@ -319,7 +319,7 @@ class BranchPageStoreTest {
     fun `compaction rewrites only shards with operation records and keeps clear semantics`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(
+        store.replaceContent(
             noteId, branchId, pages, listOf(strokeData(1, pages[0]), strokeData(2, pages[1])), emptyList(), emptyList(),
             pendingOperationCount = 0,
         )
@@ -373,7 +373,7 @@ class BranchPageStoreTest {
     fun `asset scan reads what commits not in the manifest made written`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, pages.take(1), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, pages.take(1), emptyList(), emptyList(), emptyList(), 0)
         store.applyPageList(noteId, branchId, pages)
         val manifestFile = fileStore.branchPageManifestFile(noteId, branchId)
         val unwritten = manifestFile.readBytes()
@@ -400,7 +400,7 @@ class BranchPageStoreTest {
         val each = noteId + 1L
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
         listOf(noteId, each).forEach { note ->
-            store.replaceFromLegacy(note, branchId, pages, listOf(strokeData(1, pages[0]), strokeData(2, pages[1])), emptyList(), emptyList(), 3)
+            store.replaceContent(note, branchId, pages, listOf(strokeData(1, pages[0]), strokeData(2, pages[1])), emptyList(), emptyList(), 3)
             store.applyPageList(note, branchId, pages + unwritten)
         }
         fun add(id: Int, page: PageContentData) = BranchNoteMutation(branchId, OpType.ADD, testStroke(id, page))
@@ -436,7 +436,7 @@ class BranchPageStoreTest {
     fun `a rebuild over an unreadable commit log numbers its transactions above the log's`() {
         val page = pages().first()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         (1..5).forEach { store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)))) }
         val commitLog = fileStore.branchPageCommitLogFile(noteId, branchId)
         val readable = commitLog.readBytes()
@@ -444,7 +444,7 @@ class BranchPageStoreTest {
         try {
             BranchPageStore(fileStore, strokeManager, ProtoBuf, afterGenerationPublished = {
                 throw IOException("simulated crash before the commit log is emptied")
-            }).replaceFromLegacy(noteId, branchId, listOf(page), listOf(strokeData(10, page)), emptyList(), emptyList(), 0)
+            }).replaceContent(noteId, branchId, listOf(page), listOf(strokeData(10, page)), emptyList(), emptyList(), 0)
             throw AssertionError("Expected simulated interruption")
         } catch (failure: IOException) {
             assertTrue(failure.toString(), failure.message!!.startsWith("simulated"))
@@ -462,12 +462,12 @@ class BranchPageStoreTest {
     fun `a rebuild over a damaged manifest goes above the revisions of commits it lacked`() {
         val page = pages().first()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf, unknownRevisionFloor = { 1L })
-        store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
         (1..5).forEach { store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(it, page)))) }
         val seen = store.readManifest(noteId, branchId).revision
         fileStore.branchPageManifestFile(noteId, branchId).writeText("not a manifest")
 
-        val rebuilt = store.replaceFromLegacy(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
+        val rebuilt = store.replaceContent(noteId, branchId, listOf(page), emptyList(), emptyList(), emptyList(), 0)
 
         assertTrue("$seen then ${rebuilt.revision}", rebuilt.revision > seen)
     }
@@ -476,14 +476,14 @@ class BranchPageStoreTest {
     fun `published generation ignores old committed transactions after interrupted pruning`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
+        store.replaceContent(noteId, branchId, pages, listOf(strokeData(1, pages[0])), emptyList(), emptyList(), 0)
         store.appendMutations(noteId, branchId, listOf(BranchNoteMutation(branchId, OpType.CLEAR)))
         val previous = store.readManifest(noteId, branchId)
         assertEquals(1L, previous.lastAppliedTransactionSequence)
         try {
             BranchPageStore(fileStore, strokeManager, ProtoBuf, afterGenerationPublished = {
                 throw IOException("simulated crash before transaction pruning")
-            }).replaceFromLegacy(noteId, branchId, pages, listOf(strokeData(3, pages[0])), emptyList(), emptyList(), 0)
+            }).replaceContent(noteId, branchId, pages, listOf(strokeData(3, pages[0])), emptyList(), emptyList(), 0)
             throw AssertionError("Expected simulated interruption")
         } catch (_: IOException) {
         }
@@ -501,7 +501,7 @@ class BranchPageStoreTest {
     fun `migration does not rebind stale positive page id by legacy page index`() {
         val pages = pages()
         val store = BranchPageStore(fileStore, strokeManager, ProtoBuf)
-        store.replaceFromLegacy(
+        store.replaceContent(
             noteId,
             branchId,
             pages,

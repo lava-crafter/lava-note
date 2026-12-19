@@ -35,10 +35,8 @@ import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.AppDatabase
-import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
-import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
@@ -46,7 +44,6 @@ import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PointData
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathEmbedReturnTarget
@@ -1184,7 +1181,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
         database.clearAllTables()
         val repository = appContainer.noteContentRepository
-        val strokeStore = StrokeBranchStore(fileStore, appContainer.strokeManager, ProtoBuf)
         val pageStore = BranchPageStore(fileStore, appContainer.strokeManager, ProtoBuf)
         val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
 
@@ -1214,10 +1210,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 "inkKind" to "distributed", "strokeCount" to count, "pageCount" to pageCount,
                 "strokesPerPage" to STROKES_PER_PAGE, "fixtureVersion" to "joint-v1")
             repository.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
-            strokeStore.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
-            // Seed the production page-backed store directly so opening a 50k-stroke long note
-            // materializes only visible/adjacent pages instead of rebuilding all native Ink meshes.
-            pageStore.replaceFromLegacy(
+            pageStore.replaceContent(
                 noteId = noteId,
                 branchId = DEFAULT_NOTE_BRANCH_ID,
                 pages = pages,
@@ -1260,18 +1253,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val mixedPage = mixedPages.first()
         val mixedStrokes = strokeData(1_000, listOf(mixedPage))
         registerFixtureBounds(mixedNoteId, mixedStrokes)
-        strokeStore.writeSnapshot(
-            mixedNoteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            mixedStrokes,
-        )
         fixtureCatalog[mixedNoteId] = pdfFixtureMetadata.getValue("canvas-mixed").filterKeys { it != "file" } + mapOf(
             "fixtureId" to "joint-v1:mixed:legacy", "pdfKind" to "light", "inkKind" to "distributed", "strokeCount" to 1_000)
-        seedMixedImage(fileStore, mixedNoteId, mixedPage.pageId)
-        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(
-            mixedNoteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(
+        val mixedImage = seedMixedImage(fileStore, mixedNoteId, mixedPage.pageId)
+        val mixedMath = listOf(
                 MathWidget(
                     id = 7_001L,
                     geoObjects = listOf(
@@ -1297,7 +1282,10 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     storageRole = MathWidgetStorageRole.EMBED,
                     interactionMode = MathWidgetInteractionMode.EMBED,
                 ),
-            ),
+        )
+        pageStore.replaceContent(
+            mixedNoteId, DEFAULT_NOTE_BRANCH_ID, pageStore.readManifest(mixedNoteId, DEFAULT_NOTE_BRANCH_ID).pages,
+            mixedStrokes, listOf(mixedImage), mixedMath, pendingOperationCount = 0,
         )
         val mathPage = repository.ensureDefaultMathWorkspacePage(mixedNoteId)
         suspend fun createJointNote(pdfKind: String, inkKind: String): JointFixture {
@@ -1316,8 +1304,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                 }
                 val strokes = ProfileJointFixtureContent.strokes(count, pages, inkKind)
                 registerFixtureBounds(noteId, strokes)
-                strokeStore.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
-                pageStore.replaceFromLegacy(noteId, DEFAULT_NOTE_BRANCH_ID, pages, strokes, emptyList(), emptyList(), 0)
+                pageStore.replaceContent(noteId, DEFAULT_NOTE_BRANCH_ID, pages, strokes, emptyList(), emptyList(), 0)
                 fixtureCatalog[noteId] = metadata.filterKeys { it != "file" } + ProfileJointFixtureContent.strokeMetadata(count, pages, inkKind) + mapOf(
                     "fixtureId" to "joint-v1:$pdfKind:$inkKind", "pdfKind" to pdfKind, "inkKind" to inkKind,
                     "strokeCount" to count, "pdfPageCount" to pages.size)
@@ -1360,7 +1347,8 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         )
     }
 
-    private fun seedMixedImage(fileStore: NoteContentFileStore, noteId: Long, pageId: Long) {
+    /** Writes the mixed note's image asset; returns its placement. */
+    private fun seedMixedImage(fileStore: NoteContentFileStore, noteId: Long, pageId: Long): ImageObjectData {
         val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
         val paint = Paint()
         android.graphics.Canvas(bitmap).run {
@@ -1375,11 +1363,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val file = File(fileStore.ensureImageAssetsDir(noteId), "profile-mixed.png")
         file.outputStream().use { output -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
         bitmap.recycle()
-        ImageBranchStore(fileStore, ProtoBuf).writeImageObjects(
-            noteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(
-                ImageObjectData(
+        return ImageObjectData(
                     id = 8_001L,
                     pageIndex = 0,
                     pageId = pageId,
@@ -1391,8 +1375,6 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
                     intrinsicWidth = 512,
                     intrinsicHeight = 512,
                 )
-            ),
-        )
     }
 
     private fun createPdfFixture(name: String, pages: Int): File {

@@ -26,11 +26,9 @@ import com.lavacrafter.notes.automation.DeviceTestFixture
 import com.lavacrafter.notes.automation.TestRun
 import com.lavacrafter.notes.automation.createFreshMainActivityComposeRule
 import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PointData
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.ink.InkHistoryRenderState
@@ -209,9 +207,7 @@ class HistoryCachedHighPanDeviceTest {
         val surface = composeRule.onAllNodesWithTag("canvas-surface")[0]
         surface.assertIsDisplayed()
         val initial = awaitExactHigh(noteId)
-        val pageIds = BranchPageContentStore(
-            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
-        ).loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).map { it.pageId }
+        val pageIds = fixture.pageIds(noteId)
         val baseline = DebugTestDiagnostics.documentPageDemandHistory(noteId).lastOrNull {
             it.motion == DocumentViewportMotion.Settled && it.visiblePageIds.isNotEmpty()
         } ?: error("No initial settled page demand")
@@ -647,10 +643,7 @@ class HistoryCachedHighPanDeviceTest {
 
     private fun seedLongInkNote(fixture: DeviceTestFixture, testId: String): Long {
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "History A cached HIGH trace", 12)
-        val pages = BranchPageContentStore(
-            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
-        )
-        val pageContents = pages.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val pageContents = fixture.pages(noteId)
         val strokes = (0 until 36).map { index ->
             val page = pageContents[index / 3]
             val y = 180f + (index % 3) * 300f
@@ -662,20 +655,16 @@ class HistoryCachedHighPanDeviceTest {
                 coordinateSpace = StrokeCoordinateSpace.PageLocal,
             )
         }
-        StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
-            .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        fixture.writeStrokes(noteId, strokes)
         assertEquals(36, fixture.strokeCount(noteId))
         return noteId
     }
 
     private fun seedCrossPageInkNote(fixture: DeviceTestFixture, testId: String): Long {
         val noteId = fixture.seedMultiPageNote(TestRun.runId, testId, "History C cross-page ink", 16)
-        val pages = BranchPageContentStore(
-            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
-        )
-        val pageContents = pages.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val pageContents = fixture.pages(noteId)
             .map { it.copy(pageSize = it.pageSize.copy(height = 400f)) }
-        pages.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pageContents)
+        fixture.writePages(noteId, pageContents)
         val strokes = pageContents.flatMap { page ->
             (0 until 4).map { row ->
                 val y = 25f + row * 95f
@@ -688,19 +677,15 @@ class HistoryCachedHighPanDeviceTest {
                 )
             }
         }
-        StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
-            .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        fixture.writeStrokes(noteId, strokes)
         assertEquals(64, fixture.strokeCount(noteId))
         return noteId
     }
 
     private fun seedSingleLongInkPage(fixture: DeviceTestFixture, testId: String): Long {
         val noteId = fixture.seedNote(TestRun.runId, testId, "History B single long ink page")
-        val pages = BranchPageContentStore(
-            fixture.context, fixture.fileStore, PageMetadataStore(fixture.fileStore, ProtoBuf), ProtoBuf,
-        )
-        val first = pages.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
-        pages.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(
+        val first = fixture.pages(noteId).single()
+        fixture.writePages(noteId, listOf(
             first.copy(pageSize = first.pageSize.copy(height = 12_000f)),
         ))
         val strokes = (0 until 36).map { index ->
@@ -713,8 +698,7 @@ class HistoryCachedHighPanDeviceTest {
                 coordinateSpace = StrokeCoordinateSpace.PageLocal,
             )
         }
-        StrokeBranchStore(fixture.fileStore, StrokeManager(), ProtoBuf)
-            .writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, strokes)
+        fixture.writeStrokes(noteId, strokes)
         assertEquals(36, fixture.strokeCount(noteId))
         return noteId
     }

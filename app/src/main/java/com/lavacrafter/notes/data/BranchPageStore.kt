@@ -98,7 +98,6 @@ internal data class PageStoreManifestSnapshot(
      * Pages that have never had content written: no ink, images or math of their own, and no
      * shard files to read (files left by an interrupted first write are ignored). Strokes in the
      * global shard can still belong to them. A missing shard of any other page is damage.
-     * Readers that predate this field see such a page as damaged and rebuild from the legacy files.
      */
     val unwrittenPageIds: Set<Long> = emptySet(),
     /**
@@ -147,7 +146,7 @@ private data class PageStrokeOperationHeader(val version: Int = 1, val transacti
 
 @Serializable
 private data class RoutedPageOperation(
-    /** Zero denotes the legacy/document-global shard. */
+    /** Zero denotes the document-global shard. */
     val pageId: Long,
     val record: PageStrokeOperationRecord,
 )
@@ -333,9 +332,10 @@ internal class BranchPageStore(
 
     /** Starts [branchId]'s page store with [pages] and no content: a new note's or a new empty branch's. */
     fun initializeEmpty(noteId: Long, branchId: String, pages: List<PageContentData>): PageStoreManifestSnapshot =
-        replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
+        replaceContent(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
 
-    fun replaceFromLegacy(
+    /** Publishes a new generation of [branchId]'s page store holding exactly this content. */
+    fun replaceContent(
         noteId: Long,
         branchId: String,
         pages: List<PageContentData>,
@@ -686,9 +686,8 @@ internal class BranchPageStore(
                     val raw = strokeManager.toStrokeData(stroke)
                     if (raw.points.isEmpty()) return@let
                     val data = withResolvedPage(manifest, raw) ?: run {
-                        // The legacy log keeps it as an orphan, which a rebuild drops. There the
-                        // orphan also replaces the stroke's earlier position (same id), so that
-                        // position goes here too.
+                        // A rebuild drops it as an orphan, which also replaces the stroke's earlier
+                        // position (same id), so that position goes here too.
                         Log.w(TAG, "append skipped stroke ${raw.id} of an absent page pageId=${raw.pageId} pageIndex=${raw.pageIndex} noteId=$noteId branchId=$branchId")
                         simulatedIndex.remove(raw.id)?.let { oldPageId ->
                             records += routedRemove(sequence, nonce, epoch, oldPageId, listOf(raw.id))
@@ -989,7 +988,7 @@ internal class BranchPageStore(
      * [manifest]'s list with [targetPageId] added, the copy of an unwritten page may hold global
      * strokes only, and no copied stroke ID may be in the stroke index, where it would move that
      * stroke to the copy. The caller computed the copy from [manifest], so a refusal is a bug; it
-     * checks before writing the legacy files, so that a refused copy reaches neither side.
+     * checks before writing anything.
      */
     fun checkPageCopy(
         noteId: Long,
@@ -1437,8 +1436,7 @@ internal class BranchPageStore(
 
     /**
      * Page directories of pages no longer in the page list: a page delete whose directory removal
-     * failed or was cut short. Deleted pages are not quarantined (the legacy files do not keep
-     * them either); only dropped log tails (`strokes.ops.dropped-*`) in them are rescued. A failure is retried next time.
+     * failed or was cut short. Deleted pages are not quarantined; only dropped log tails (`strokes.ops.dropped-*`) in them are rescued. A failure is retried next time.
      */
     private fun deleteOrphanPageDirectories(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
         val pageIds = manifest.pages.mapTo(hashSetOf(), PageContentData::pageId)
@@ -1530,8 +1528,8 @@ internal class BranchPageStore(
     }
 
     /**
-     * The stroke with its page resolved as the legacy append resolves it (a positive page ID, else
-     * the page at its index) and as a rebuild keeps it; null when a rebuild would drop it. Stored
+     * The stroke with its page resolved (a positive page ID, else the page at its index) as a
+     * rebuild keeps it; null when a rebuild would drop it. Stored
      * resolved, a record stays on its page when page indexes change without a rebuild.
      */
     private fun withResolvedPage(manifest: PageStoreManifestSnapshot, stroke: StrokeData): StrokeData? {
@@ -1799,12 +1797,8 @@ internal class BranchPageStore(
     }
 
     /**
-     * A page's images are kept in ID order, the order the legacy list has within a page once its
-     * page indexes are current (it sorts by index, then ID). The legacy list's own order within a
-     * page depends on indexes left stale by page moves, and any legacy page operation that
-     * reconciles it reorders it; a page-store order taken from it would then change on a rebuild.
-     */
-    /** [keepPrevious]: the file replaced is kept as `objects.bin.prev` (see [replacingKeepingPrevious]). */
+     * A page's images are kept in ID order, so that a rebuild keeps their order.
+     * [keepPrevious]: the file replaced is kept as `objects.bin.prev` (see [replacingKeepingPrevious]). */
     private fun writeImages(directory: File, images: List<ImageObjectData>, keepPrevious: Boolean = false) {
         directory.mkdirs()
         val file = File(directory, "objects.bin")

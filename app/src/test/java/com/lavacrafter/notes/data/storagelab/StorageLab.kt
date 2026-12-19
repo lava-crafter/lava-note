@@ -9,10 +9,8 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.net.Uri
 import androidx.ink.strokes.Stroke as InkStroke
-import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
-import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageDefaults
@@ -26,8 +24,6 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
-import com.lavacrafter.notes.data.StrokeBranchStore
-import com.lavacrafter.notes.data.initializeLegacyNote
 import com.lavacrafter.notes.data.isDeletion
 import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.data.writesFile
@@ -326,22 +322,16 @@ internal data class Observation(
     val pages: List<Long>,
     /** stroke id -> page, as the page store reports it. */
     val strokes: Map<Int, Long>,
-    /** stroke id -> page, as the legacy log+snapshot report it; null when unreadable. */
-    val legacyStrokes: Map<Int, Long>?,
     /** image id -> page, as the page store reports it. */
     val images: Map<Long, Long> = emptyMap(),
     /** page -> labels of its math widgets (sorted), as the page store reports them. */
     val math: Map<Long, List<String>> = emptyMap(),
-    /** As [images] and [math], from the legacy files; null when unreadable. */
-    val legacyImages: Map<Long, Long>? = emptyMap(),
-    val legacyMath: Map<Long, List<String>>? = emptyMap(),
 ) {
     val openable: Boolean get() = openError == null
     override fun toString(): String =
         "Observation(open=${openError ?: "ok"} pages=$pages strokes=${strokes.entries.sortedBy { it.key }.map { "${it.key}@${it.value}" }}" +
-            " legacy=${legacyStrokes?.entries?.sortedBy { it.key }?.map { "${it.key}@${it.value}" }}" +
-            (if (images.isEmpty() && legacyImages.isNullOrEmpty()) "" else " images=$images legacyImages=$legacyImages") +
-            (if (math.isEmpty() && legacyMath.isNullOrEmpty()) "" else " math=$math legacyMath=$legacyMath") + ")"
+            (if (images.isEmpty()) "" else " images=$images") +
+            (if (math.isEmpty()) "" else " math=$math") + ")"
 }
 
 /** One note in a throwaway app files directory plus the tools to crash, reboot and look at it. */
@@ -352,16 +342,8 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
     val noteDir: File get() = fileStore.noteDir(noteId)
     private val scratch: File = Files.createTempDirectory("storage-lab").toFile()
 
-    /**
-     * The note as versions before the page store left a new one: legacy files only. The first open
-     * ([activatePageStore]) migrates it and retires them, which every lab test thus starts with.
-     */
+    /** The note as the app creates one: its page store only. */
     fun initializeNote() {
-        initializeLegacyNote(fileStore, noteId)
-    }
-
-    /** The note as the app creates one now: its page store only. */
-    fun initializeNewNote() {
         PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
     }
 
@@ -402,7 +384,7 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
         image.root.copyRecursively(noteDir, overwrite = true)
     }
 
-    /** Opens the note the way the app does (this runs migration and crash recovery). */
+    /** Opens the note the way the app does (this runs crash recovery). */
     fun activatePageStore() {
         val session = newRepository().openDocumentSession(noteId, branchId)
         try {
@@ -476,19 +458,7 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
                 openError = "${failure::class.simpleName}: ${failure.message}"
             }
         }
-        val legacy = runCatching {
-            StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId)
-                .values.associate { it.id to it.pageId }
-        }.getOrNull()
-        val legacyImages = runCatching {
-            ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, branchId).associate { it.id to it.pageId }
-        }.getOrNull()
-        val legacyMath = runCatching {
-            BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, branchId)
-                .groupBy { it.notePageId ?: 0L }
-                .mapValues { (_, widgets) -> widgets.map(::mathLabel).sorted() }
-        }.getOrNull()
-        return Observation(openError, pages, strokes, legacy, images, math, legacyImages, legacyMath)
+        return Observation(openError, pages, strokes, images, math)
     }
 
     /**
@@ -509,9 +479,6 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
             val store = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
             fileStore.existingBranchIds(noteId)
                 .filter { store.isActive(noteId, it) && (onlyBranches.isEmpty() || it in onlyBranches) }.forEach { branch ->
-                if (fileStore.branchPageLegacySyncFile(noteId, branch).exists()) {
-                    differences += "branch=$branch: pending-sync marker left behind"
-                }
                 val repair = store.repairFromOwnFiles(copyId, branch)
                 if (repair.losses.isNotEmpty()) differences += "branch=$branch: repair losses ${repair.losses}"
                 differences += comparePageStores(store, branch, copyId)

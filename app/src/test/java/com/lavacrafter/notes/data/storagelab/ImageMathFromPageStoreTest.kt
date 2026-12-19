@@ -4,9 +4,7 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
-import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchPageStore
-import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageImportAssetPolicy
 import com.lavacrafter.notes.data.ImageImportResult
 import com.lavacrafter.notes.data.ImageObjectData
@@ -33,8 +31,7 @@ import org.robolectric.annotation.Config
 /**
  * Image and math changes start from the page store and write only the page store: the pages they
  * change get the content the page store computes. Cases change the page store behind the
- * repository's back first; legacy files written after the migration (as an older version would)
- * are retired again, never read.
+ * repository's back first.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -44,7 +41,6 @@ class ImageMathFromPageStoreTest {
     private lateinit var lab: StorageLab
     private lateinit var state: ModelState
     private val store get() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
-    private val legacyImageStore get() = ImageBranchStore(lab.fileStore, ProtoBuf)
 
     @Before
     fun setUp() {
@@ -75,11 +71,6 @@ class ImageMathFromPageStoreTest {
         return store.readPageImages(lab.noteId, lab.branchId, manifest, state.pageAt(pageIndex)).map { it.id }.sorted()
     }
 
-    private fun assertLegacyFilesNotWritten() {
-        val written = lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId).filter(File::exists).map(File::getName)
-        assertEquals("legacy files written", emptyList<String>(), written)
-    }
-
     private fun importImage(pageIndex: Int, pageId: Long? = null): ImageImportResult? = runBlocking {
         lab.newRepository().importImage(
             noteId = lab.noteId, branchId = lab.branchId, sourceUri = lab.imageSource(),
@@ -87,8 +78,6 @@ class ImageMathFromPageStoreTest {
             centerXOnPage = null, centerYOnPage = null, assetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE, placement = null,
         )
     }
-
-    private fun marker() = lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId)
 
     @Test
     fun anImportGetsAnIdAboveThePageStoresImagesOnItsPage() {
@@ -99,26 +88,7 @@ class ImageMathFromPageStoreTest {
 
         assertTrue("imported $imported", imported > 500L)
         assertEquals(listOf(500L, imported), pageStoreImageIds(1))
-        assertLegacyFilesNotWritten()
-        assertFalse(marker().exists())
         lab.assertPageStoreConsistent("import onto a page-store-only image")
-    }
-
-    @Test
-    fun anImportStaysAboveEveryImageOfTheBranchWhenTheCounterLagsBehind() {
-        // The counter stands at 2; image 80 on another page got there without moving it (a lost
-        // rename, an older version that crashed before raising it). That version also wrote it to
-        // the legacy file, which the next access retires, moving the counter past it.
-        assertEquals(listOf(1L), PageMetadataStore(lab.fileStore, ProtoBuf).allocateImageObjectIds(lab.noteId, 1, 1L) { 1L })
-        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(80L, 0)))
-        store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(0)), listOf(image(80L, 0)))
-
-        val imported = requireNotNull(importImage(1)).imageObject.id
-
-        // The canvas keeps one image per ID: a repeated 80 would hide one of the two.
-        assertTrue("imported $imported", imported > 80L)
-        assertLegacyFilesNotWritten()
-        lab.assertPageStoreConsistent("import with a lagging counter")
     }
 
     @Test
@@ -130,7 +100,6 @@ class ImageMathFromPageStoreTest {
         assertNull(importImage(0, pageId = gone))
 
         assertEquals(before, lab.observe())
-        assertFalse(marker().exists())
     }
 
     @Test
@@ -144,22 +113,18 @@ class ImageMathFromPageStoreTest {
         }
 
         assertEquals(listOf(11L), pageStoreImageIds(1))
-        assertLegacyFilesNotWritten()
         // Not a page the save names: it is not taken.
         assertEquals(emptyList<Long>(), pageStoreImageIds(0))
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("page image save with an invalid image")
     }
 
     @Test
     fun aPageSaveReplacesWhatThePageStoreHasOnThePage() {
         store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(500L, 1)))
-        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(7L, 0), image(8L, 1)))
 
         runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(9L, 1))) }
 
         assertEquals(listOf(9L), pageStoreImageIds(1))
-        assertLegacyFilesNotWritten()
     }
 
     @Test
@@ -183,17 +148,14 @@ class ImageMathFromPageStoreTest {
 
     @Test
     fun imagesThatNameTheirPageOnlyByIndexAreSavedOnThatPage() {
-        legacyImageStore.writeImageObjects(lab.noteId, lab.branchId, listOf(image(5L, 1)))
         store.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(5L, 1)))
         val byIndex = image(9L, 1).copy(pageId = 0L)
 
         runBlocking { lab.newRepository().saveImageObjectsForPages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), listOf(image(5L, 1), byIndex)) }
         assertEquals(listOf(5L, 9L), pageStoreImageIds(1))
-        assertLegacyFilesNotWritten()
 
         runBlocking { lab.newRepository().saveImageObjects(lab.noteId, lab.branchId, listOf(image(5L, 1), byIndex.copy(id = 10L))) }
         assertEquals(listOf(5L, 10L), pageStoreImageIds(1))
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("images saved by page index")
     }
 
@@ -217,8 +179,6 @@ class ImageMathFromPageStoreTest {
         }
 
         assertEquals("nothing changed in the page store", 0, stats.shardWrites(state.pageAt(1)))
-        assertLegacyFilesNotWritten()
-        assertFalse(marker().exists())
     }
 
     @Test
@@ -230,7 +190,6 @@ class ImageMathFromPageStoreTest {
         }
 
         assertEquals(listOf("b"), pageStoreMath(1))
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("page math save over page-store-only math")
     }
 
@@ -246,7 +205,6 @@ class ImageMathFromPageStoreTest {
         assertEquals(0, stats.shardWrites(state.pageAt(0)))
         assertEquals(listOf("a"), pageStoreMath(0))
         assertEquals(listOf("b"), pageStoreMath(1))
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("whole math save")
     }
 
@@ -256,7 +214,6 @@ class ImageMathFromPageStoreTest {
         runBlocking { lab.newRepository().saveMathWidgets(lab.noteId, lab.branchId, 1, listOf(widget(nextMathWidgetId(), "moved", 0))) }
 
         assertEquals(listOf("moved"), pageStoreMath(1))
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("math save by page index")
     }
 
@@ -278,8 +235,6 @@ class ImageMathFromPageStoreTest {
 
         assertTrue(deleted.deleted)
         assertEquals(listOf("plain"), pageStoreMath(1))
-        assertLegacyFilesNotWritten()
-        assertFalse(marker().exists())
         lab.assertPageStoreConsistent("workspace delete")
     }
 
@@ -288,7 +243,6 @@ class ImageMathFromPageStoreTest {
         // Far past anything this process has handed out; written without reading, so nothing moved the counter.
         val farAhead = nextMathWidgetId() + 1_000_000L
         val widget = StorageLab.mathWidget(farAhead, "far", state.pageAt(1), 1)
-        BranchMathEmbedStore(lab.fileStore, ProtoBuf).writeWidgets(lab.noteId, lab.branchId, listOf(widget))
         store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(widget))
 
         val session = lab.newRepository().openDocumentSession(lab.noteId, lab.branchId)
@@ -301,50 +255,4 @@ class ImageMathFromPageStoreTest {
         assertTrue(nextMathWidgetId() > farAhead)
     }
 
-    @Test
-    fun openingABranchLeavesAnUnreadableLegacyMathFileAsItIs() {
-        val widget = StorageLab.mathWidget(nextMathWidgetId() + 10L, "kept", state.pageAt(1), 1)
-        store.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(widget))
-        val legacyFile = lab.fileStore.branchMathEmbedFile(lab.noteId, lab.branchId)
-        legacyFile.writeBytes(byteArrayOf(1, 2, 3))
-
-        val session = lab.newRepository().openDocumentSession(lab.noteId, lab.branchId)
-        try {
-            runBlocking { session.manifest(refresh = true) }
-        } finally {
-            session.close()
-        }
-
-        // Retired as it is: never read, so never set aside and replaced.
-        val retired = File(lab.fileStore.branchLegacyRetiredDir(lab.noteId, lab.branchId), legacyFile.name)
-        assertTrue(retired.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
-        assertEquals(listOf("kept"), pageStoreMath(1))
-    }
-
-    @Test
-    fun withoutAPageStoreAnImportMigratesFirst() {
-        val fresh = StorageLab(context, UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
-        try {
-            fresh.initializeNote()
-            val page = runBlocking { fresh.newRepository().loadPageContents(fresh.noteId, fresh.branchId) }.first()
-            val freshStore = BranchPageStore(fresh.fileStore, StrokeManager(), ProtoBuf)
-            assertFalse(freshStore.isActive(fresh.noteId, fresh.branchId))
-            ImageBranchStore(fresh.fileStore, ProtoBuf).writeImageObjects(fresh.noteId, fresh.branchId, listOf(image(40L, 0).copy(pageId = page.pageId)))
-            val result = runBlocking {
-                fresh.newRepository().importImage(
-                    noteId = fresh.noteId, branchId = fresh.branchId, sourceUri = fresh.imageSource(),
-                    pageIndex = 0, pageWidthPx = 200f, pageHeightPx = 300f, pageId = null,
-                    centerXOnPage = null, centerYOnPage = null, assetPolicy = ImageImportAssetPolicy.PRESERVE_SOURCE, placement = null,
-                )
-            }
-            val imported = requireNotNull(result).imageObject.id
-            assertTrue("imported $imported", imported > 40L)
-            assertTrue("migrated", freshStore.isActive(fresh.noteId, fresh.branchId))
-            val manifest = freshStore.readManifest(fresh.noteId, fresh.branchId)
-            assertEquals(listOf(40L, imported), freshStore.readPageImages(fresh.noteId, fresh.branchId, manifest, page.pageId).map { it.id }.sorted())
-            assertFalse("retired", fresh.fileStore.branchImageObjectFile(fresh.noteId, fresh.branchId).exists())
-        } finally {
-            fresh.close()
-        }
-    }
 }

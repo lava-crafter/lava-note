@@ -57,7 +57,6 @@ class MainActivityPageListRecoveryE2eTest {
             noteId,
             List(4) { index -> listOf(Offset(100f, 100f + index * 40f), Offset(300f, 100f + index * 40f)) },
         )
-        // Opening migrates the note to the page store.
         runBlocking { NoteContentRepository(fixture.context, StrokeManager()).loadNote(noteId, branch) }
         val pageIds = pageStore().readManifest(noteId, branch).pages.sortedBy { it.pageIndex }.map { it.pageId }
         return Damaged(noteId, pageIds, strokes)

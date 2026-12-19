@@ -33,10 +33,6 @@ import org.robolectric.annotation.Config
 class NoteBranchIsolationTest {
     private lateinit var repository: NoteContentRepository
     private lateinit var fileStore: NoteContentFileStore
-    private lateinit var strokeStore: StrokeBranchStore
-    private lateinit var pageStore: BranchPageContentStore
-    private lateinit var imageStore: ImageBranchStore
-    private lateinit var mathEmbedStore: BranchMathEmbedStore
     private var noteId: Long = 0L
 
     @Before
@@ -45,12 +41,8 @@ class NoteBranchIsolationTest {
         val strokeManager = StrokeManager()
         repository = NoteContentRepository(context, strokeManager)
         fileStore = NoteContentFileStore(context)
-        strokeStore = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
-        pageStore = BranchPageContentStore(context, fileStore, PageMetadataStore(fileStore, ProtoBuf), ProtoBuf)
-        imageStore = ImageBranchStore(fileStore, ProtoBuf)
-        mathEmbedStore = BranchMathEmbedStore(fileStore, ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After
@@ -61,10 +53,10 @@ class NoteBranchIsolationTest {
     @Test
     fun duplicateCopiesAllPageBoundStateAndBranchesDiverge() = runBlocking {
         val sourceFirstPage = repository.loadPageContents(noteId).single()
-        // Written before the first write migrates the branch, so the page store gets it from the legacy files.
-        strokeStore.writeSnapshot(
+        BranchPageStore(fileStore, StrokeManager(), ProtoBuf).replaceContent(
             noteId,
             DEFAULT_NOTE_BRANCH_ID,
+            listOf(sourceFirstPage),
             listOf(
                 StrokeData(
                     id = 41,
@@ -77,6 +69,9 @@ class NoteBranchIsolationTest {
                     coordinateSpace = StrokeCoordinateSpace.PageLocal,
                 )
             ),
+            emptyList(),
+            emptyList(),
+            pendingOperationCount = 0,
         )
         repository.updatePageDefaults(noteId, NotePageDefaults(PageSizeData(420f, 640f), PageBackgroundData(PageBackgroundKind.GRID, params = mapOf("spacing" to "24"))))
         val sourceSecondPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
@@ -136,8 +131,7 @@ class NoteBranchIsolationTest {
         assertEquals(3, changedCopy.size)
 
         assertTrue(fileStore.branchPageManifestFile(noteId, duplicated.branchId).isFile)
-        // Neither the legacy files nor the source's retired ones.
-        assertEquals(emptyList<File>(), fileStore.branchLegacyFiles(noteId, duplicated.branchId).filter(File::exists))
+        // Not the source's retired legacy files.
         assertFalse(fileStore.branchLegacyRetiredDir(noteId, duplicated.branchId).exists())
         assertTrue(fileStore.mathSnapshotFile(noteId).isFile)
         assertFalse(File(fileStore.noteDir(noteId), "page_content.bin").exists())

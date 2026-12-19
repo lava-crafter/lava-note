@@ -18,16 +18,11 @@ internal sealed interface AssetReferenceScanResult {
 }
 
 /**
- * Counts the asset references of every branch. A branch the page store holds (it has a
- * `manifest.bin`) is read from it, and from its legacy files, still in place or retired: they are a
- * fallback until they are deleted, so the assets they name are kept too. A branch without a page
- * store is read from its legacy files. Anything unreadable makes the scan
- * [AssetReferenceScanResult.Incomplete], so nothing is deleted.
+ * Counts the asset references of every branch, read from its page store. A branch whose page store
+ * cannot be read, or that has none, makes the scan [AssetReferenceScanResult.Incomplete], so
+ * nothing is deleted.
  */
 internal class NoteAssetReferenceScanner(
-    private val fileStore: NoteContentFileStore,
-    private val pageContentStore: BranchPageContentStore,
-    private val imageBranchStore: ImageBranchStore,
     private val pageStore: BranchPageStore,
 ) {
     fun scan(noteId: Long, branchIds: List<String>): AssetReferenceScanResult {
@@ -40,30 +35,15 @@ internal class NoteAssetReferenceScanner(
         val imageReferences = linkedMapOf<String, Int>()
 
         normalizedBranchIds.forEach { branchId ->
-            val references = if (pageStore.isActive(noteId, branchId)) {
-                val sources = try {
-                    pageStore.readAssetSourcesForScan(noteId, branchId)
-                } catch (error: IOException) {
-                    Log.w(TAG, "asset scan skipped unreadable page store noteId=$noteId branchId=$branchId", error)
-                    return AssetReferenceScanResult.Incomplete("page_store_unreadable:$branchId")
-                }
-                val paged = BranchReferences()
-                paged.add(sources.pages, sources.images, branchId)?.let { return AssetReferenceScanResult.Incomplete(it) }
-                var united = paged
-                listOf(fileStore.branchDir(noteId, branchId), fileStore.branchLegacyRetiredDir(noteId, branchId)).forEach { directory ->
-                    val legacy = when (val read = legacyReferences(directory, branchId, requireFiles = false)) {
-                        is LegacyRead.Read -> read.references
-                        is LegacyRead.Incomplete -> return AssetReferenceScanResult.Incomplete(read.reason)
-                    }
-                    united = united.union(legacy)
-                }
-                united
-            } else {
-                when (val read = legacyReferences(fileStore.branchDir(noteId, branchId), branchId, requireFiles = true)) {
-                    is LegacyRead.Read -> read.references
-                    is LegacyRead.Incomplete -> return AssetReferenceScanResult.Incomplete(read.reason)
-                }
+            if (!pageStore.isActive(noteId, branchId)) return AssetReferenceScanResult.Incomplete("page_store_missing:$branchId")
+            val sources = try {
+                pageStore.readAssetSourcesForScan(noteId, branchId)
+            } catch (error: IOException) {
+                Log.w(TAG, "asset scan skipped unreadable page store noteId=$noteId branchId=$branchId", error)
+                return AssetReferenceScanResult.Incomplete("page_store_unreadable:$branchId")
             }
+            val references = BranchReferences()
+            references.add(sources.pages, sources.images, branchId)?.let { return AssetReferenceScanResult.Incomplete(it) }
             references.pdf.forEach { (path, count) -> pdfReferences[path] = (pdfReferences[path] ?: 0) + count }
             references.images.forEach { (path, count) -> imageReferences[path] = (imageReferences[path] ?: 0) + count }
         }
@@ -74,28 +54,6 @@ internal class NoteAssetReferenceScanner(
                 imageReferences = imageReferences.toMap(),
             )
         )
-    }
-
-    private sealed interface LegacyRead {
-        class Read(val references: BranchReferences) : LegacyRead
-        class Incomplete(val reason: String) : LegacyRead
-    }
-
-    /**
-     * The references of the legacy page list and images in [directory]. [requireFiles]: they are
-     * the branch's only content, so a missing one makes the scan incomplete; otherwise a missing
-     * file names nothing, and only an unreadable one does.
-     */
-    private fun legacyReferences(directory: File, branchId: String, requireFiles: Boolean): LegacyRead {
-        val pageFile = File(directory, "page_content.bin")
-        val imageFile = File(directory, "image_objects.bin")
-        val pages = if (!requireFiles && !pageFile.exists()) emptyList() else
-            pageContentStore.readPageContentsForAssetScan(pageFile) ?: return LegacyRead.Incomplete("page_state_unreadable:$branchId")
-        val images = if (!requireFiles && !imageFile.exists()) emptyList() else
-            imageBranchStore.readImageObjectsForAssetScan(imageFile) ?: return LegacyRead.Incomplete("image_state_unreadable:$branchId")
-        val references = BranchReferences()
-        references.add(pages, images, branchId)?.let { return LegacyRead.Incomplete(it) }
-        return LegacyRead.Read(references)
     }
 
     private companion object {
@@ -150,11 +108,6 @@ internal class BranchReferences(
         return null
     }
 
-    /** Each path counted as often as the store that counts it more. */
-    fun union(other: BranchReferences): BranchReferences = BranchReferences(
-        pdf = (pdf.keys + other.pdf.keys).associateWithTo(linkedMapOf()) { maxOf(pdf[it] ?: 0, other.pdf[it] ?: 0) },
-        images = (images.keys + other.images.keys).associateWithTo(linkedMapOf()) { maxOf(images[it] ?: 0, other.images[it] ?: 0) },
-    )
 }
 
 internal data class AssetGcResult(

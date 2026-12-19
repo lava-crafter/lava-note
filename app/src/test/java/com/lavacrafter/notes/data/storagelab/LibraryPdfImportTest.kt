@@ -63,7 +63,6 @@ class LibraryPdfImportTest {
             runBlocking { gateway(repository).importPdf(lab.noteId, lab.branchId, lab.pdfSource(3)) }
         }
         assertNotNull(result)
-        // Without a page store the import migrates first, which publishes a manifest of its own.
         if (activated) assertEquals("one page-list write: $stats", 1, manifestWrites(stats))
         assertEquals("no legacy file is written: ${stats.files}", 0,
             stats.writesTo { name -> listOf("/snapshot.bin", "/operation.bin", "/page_content.bin", "/image_objects.bin", "/note_math_embeds.bin").any(name::endsWith) })

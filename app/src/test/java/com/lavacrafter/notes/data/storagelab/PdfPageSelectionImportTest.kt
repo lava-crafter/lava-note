@@ -82,7 +82,7 @@ class PdfPageSelectionImportTest {
     fun aNewNoteBecomesTheChosenPagesInOneCommit() {
         // A note made now: a page store from the start.
         lab.noteDir.deleteRecursively()
-        lab.initializeNewNote()
+        lab.initializeNote()
         val repository = lab.newRepository()
         val placeholder = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }.single()
         val preview = requireNotNull(runBlocking { repository.stagePdfImportPreview(lab.pdfSource(3)) })

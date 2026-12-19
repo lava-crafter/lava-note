@@ -149,21 +149,9 @@ class NoteLockReadTest {
         assertFalse(fileStore.pageIdAllocatorFile(noteId).exists())
     }
 
-    /** Without a page store, recovering the counter may write it, so the read takes the write lock. */
-    @Test
-    fun aLostPageCounterFallsBackToTheWriteLockWithoutAPageStore() = runBlocking {
-        openExistingNote()
-        makeLegacyOnlyBranch(fileStore, noteId, branch)
-        assertTrue(fileStore.pageIdAllocatorFile(noteId).delete())
-
-        val modes = recordModes { repository.loadPageContents(noteId, branch) }
-
-        assertEquals(listOf("loadPageContents" to NoteLockMode.READ, "loadPageContents" to NoteLockMode.WRITE), modes)
-    }
-
     /** A note as the app leaves it after the first open: page store migrated, math workspace saved. */
     private suspend fun openExistingNote(): MathWorkspacePageData {
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
         repository.loadPageContents(noteId, branch)
         repository.loadPage(noteId, branch, 0)
         return repository.ensureDefaultMathWorkspacePage(noteId)

@@ -216,7 +216,6 @@ class NoteFileFreezeTest {
         write.finish()
         copier.join(10_000)
         copied.get()!!.getOrThrow()
-        assertFalse(lab.fileStore.branchPageLegacySyncFile(targetNoteId, branchId).exists())
         // A copy leaves out the page store's kept previous versions and the retired legacy files.
         assertEquals(capturable(lab.noteDir), contents(lab.fileStore.noteDir(targetNoteId)))
     }
@@ -247,10 +246,7 @@ class NoteFileFreezeTest {
     private val classifiedFiles = listOf(
         "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "preview.stale",
         "math/math_snapshot.bin",
-        "branches/main/snapshot.bin", "branches/main/snapshot.bin.new", "branches/main/operation.bin",
-        "branches/main/page_content.bin", "branches/main/page_content.bin.bak", "branches/main/image_objects.bin",
-        "branches/main/note_math_embeds.bin", "branches/main/manifest.bin", "branches/main/page_legacy_sync.pending",
-        "branches/main/legacy_compaction.pending",
+        "branches/main/manifest.bin",
         "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/strokes.ops",
         "branches/main/pages/5/g2/objects.bin", "branches/main/pages/5/g2/math.bin",
         "branches/main/global/g2/strokes.snapshot", "branches/main/global/g2/strokes.ops",
@@ -262,8 +258,7 @@ class NoteFileFreezeTest {
     )
     private val heldFiles = setOf(
         "branches.bin", "page_id_allocator.bin", "page_defaults.bin", "preview.png", "math/math_snapshot.bin",
-        "branches/main/snapshot.bin", "branches/main/page_content.bin", "branches/main/image_objects.bin",
-        "branches/main/note_math_embeds.bin", "branches/main/manifest.bin",
+        "branches/main/manifest.bin",
         "branches/main/pages/5/g2/strokes.snapshot", "branches/main/pages/5/g2/objects.bin",
         "branches/main/pages/5/g2/math.bin", "branches/main/global/g2/strokes.snapshot",
         "pdf/doc.pdf", "images/a.webp",

@@ -11,11 +11,7 @@ import com.lavacrafter.notes.math.resolveMathEmbedWidgets
 
 /** Persists math workspace and embed data; preview policy stays in the repository facade. */
 internal class MathWorkspaceService(
-    private val strokeBranchStore: StrokeBranchStore,
     private val sharedContentStore: SharedNoteContentStore,
-    private val branchPageContentStore: BranchPageContentStore,
-    private val branchMathEmbedStore: BranchMathEmbedStore,
-    private val documentLoader: NoteDocumentLoader,
 ) {
     /**
      * [widgets] as a save writes them: each tied to its page of [pages] and, with each embed's
@@ -29,26 +25,6 @@ internal class MathWorkspaceService(
         sharedContentStore.writeMathWorkspaceWidgets(noteId, resolved)
         return resolved
     }
-
-    /** For a branch without a ready page store: reads its legacy strokes now; the returned build makes their ink. */
-    fun legacyPreviewBuild(
-        noteId: Long,
-        branchId: String,
-        pages: List<PageContentData>,
-        mathWidgets: List<MathWidget>,
-    ): NotePreviewBuild {
-        val strokeData = strokeBranchStore.readMergedStrokeData(noteId, branchId).values.toList()
-        return {
-            NotePreviewContent(
-                strokes = strokeBranchStore.buildStrokes(noteId, branchId, strokeData),
-                pageContents = pages,
-                mathWidgets = mathWidgets,
-            )
-        }
-    }
-
-    fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> =
-        documentLoader.loadResolvedMathWidgets(noteId, branchId, branchPageContentStore.loadPageContents(noteId, branchId))
 
     fun loadMathWorkspaces(noteId: Long): List<MathWorkspaceData> = sharedContentStore.readMathWorkspaces(noteId)
 

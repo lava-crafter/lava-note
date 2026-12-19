@@ -53,7 +53,7 @@ class MathBranchEraCompatibilityTest {
     private val fileStore = NoteContentFileStore(context)
     private val noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
 
-    @Before fun setUp() { initializeLegacyNote(fileStore, noteId) }
+    @Before fun setUp() { initializeTestNote(fileStore, noteId) }
     @After fun tearDown() { fileStore.deleteNoteFiles(noteId) }
 
     private fun rewriteAsBranchEra(file: File) {
@@ -75,8 +75,8 @@ class MathBranchEraCompatibilityTest {
         repository.saveMathWidgets(noteId, listOf(workspace, onPage))
         repository.loadNote(noteId)
         val mathFiles = fileStore.noteDir(noteId).walkTopDown()
-            .filter { it.isFile && it.name in setOf("math_snapshot.bin", "note_math_embeds.bin", "math.bin") }.toList()
-        assertTrue("$mathFiles", mathFiles.any { it.name == "math_snapshot.bin" } && mathFiles.any { it.name == "note_math_embeds.bin" })
+            .filter { it.isFile && it.name in setOf("math_snapshot.bin", "math.bin") }.toList()
+        assertTrue("$mathFiles", mathFiles.any { it.name == "math_snapshot.bin" } && mathFiles.any { it.name == "math.bin" })
         mathFiles.forEach(::rewriteAsBranchEra)
 
         // A new process: nothing cached.
@@ -86,7 +86,7 @@ class MathBranchEraCompatibilityTest {
         assertTrue(reopened.loadMathWorkspaceWidgets(noteId, page.workspaceId, page.workspacePageId).isEmpty())
         // What could not be read was kept, not just dropped.
         val kept = fileStore.quarantineDir(noteId).listFiles().orEmpty().map { it.name }
-        // The page's math.bin is the page store's to repair; the legacy branch math is no longer read.
+        // The page's math.bin is the page store's to repair.
         assertTrue("$kept", kept.any { "unreadable-math-source" in it } && kept.any { "page-store-repair" in it })
         // The note keeps working: new math saves and reads back.
         val math = reopened.ensureDefaultMathWorkspacePage(noteId)!!

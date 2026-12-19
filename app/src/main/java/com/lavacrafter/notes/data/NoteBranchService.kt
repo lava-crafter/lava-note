@@ -10,37 +10,11 @@ import java.io.File
 internal class NoteBranchService(
     private val fileStore: NoteContentFileStore,
     private val branchStore: NoteBranchStore,
-    private val strokeBranchStore: StrokeBranchStore,
-    private val imageBranchStore: ImageBranchStore,
-    private val branchPageContentStore: BranchPageContentStore,
-    private val branchMathEmbedStore: BranchMathEmbedStore,
-    private val documentLoader: NoteDocumentLoader,
+    private val pageMetadataStore: PageMetadataStore,
     private val branchPageStore: BranchPageStore,
     private val markAssetGcPending: (noteId: Long) -> Unit,
 ) {
     suspend fun list(noteId: Long): List<NoteBranchMeta> = branchStore.ensureBranches(noteId)
-
-    suspend fun loadContent(noteId: Long, requestedBranchId: String): NoteBranchContent =
-        loadContentData(noteId, requestedBranchId).invoke()
-
-    /** Reads the branch now; the returned function builds its ink and needs no lock. */
-    suspend fun loadContentData(noteId: Long, requestedBranchId: String): () -> NoteBranchContent {
-        val branches = branchStore.ensureBranches(noteId)
-        val branchId = branches.firstOrNull { it.branchId == requestedBranchId }?.branchId
-            ?: branches.first { it.isActive }.branchId
-        val read = documentLoader.loadData(noteId, branchId, branches)
-        return {
-            val loaded = read.build()
-            NoteBranchContent(
-                branchId = branchId,
-                pageContents = loaded.pageContents,
-                strokes = loaded.strokes,
-                mathWidgets = loaded.mathWidgets,
-                imageObjects = loaded.imageObjects,
-                pendingOperationCount = loaded.pendingOperationCount,
-            )
-        }
-    }
 
     suspend fun createFromActive(noteId: Long, displayName: String): NoteBranchMeta {
         val sourceBranchId = branchStore.activeBranchId(noteId)
@@ -57,7 +31,7 @@ internal class NoteBranchService(
     suspend fun createEmpty(noteId: Long, displayName: String): NoteBranchMeta {
         val created = branchStore.createBranchDraft(noteId, displayName)
         try {
-            branchPageStore.initializeEmpty(noteId, created.branchId, branchPageContentStore.emptyBranchPages(noteId))
+            branchPageStore.initializeEmpty(noteId, created.branchId, pageMetadataStore.emptyBranchPages(noteId))
         } catch (error: Throwable) {
             fileStore.deleteBranchDir(noteId, created.branchId)
             throw error
@@ -99,31 +73,21 @@ internal class NoteBranchService(
     }
 
     /**
-     * Copies [sourceBranchId]'s files into [targetBranchId]'s directory as they are: the legacy
-     * files and the page store with its commit log, so page and stroke IDs stay what they are and
-     * nothing is decoded. Only the page manifest, which names its branch, is written again (see
-     * [BranchPageStore.writeCopiedManifest]). Each file and directory is fsynced before the caller
-     * names the branch in the registry. The caller has brought the source's page store up to date
-     * (no pending marker).
+     * Copies [sourceBranchId]'s page store into [targetBranchId]'s directory as it is, with its commit
+     * log, so page and stroke IDs stay what they are and nothing is decoded. Only the page manifest,
+     * which names its branch, is written again (see [BranchPageStore.writeCopiedManifest]). Each file
+     * and directory is fsynced before the caller names the branch in the registry.
      */
     private fun copyBranchState(noteId: Long, sourceBranchId: String, targetBranchId: String) {
-        val markers = setOf(
-            fileStore.branchPageLegacySyncFile(noteId, sourceBranchId).absoluteFile,
-            fileStore.branchLegacyCompactionFile(noteId, sourceBranchId).absoluteFile,
-        )
         val manifest = fileStore.branchPageManifestFile(noteId, sourceBranchId).absoluteFile
-        val withPageStore = manifest.isFile
-        if (withPageStore) {
-            check(markers.none(File::exists)) { "Pending page-store write in branch to copy noteId=$noteId branchId=$sourceBranchId" }
-        }
         // The manifest and its recovery files (.new, .bak, .tmp): the copy gets one written for it.
         fun isManifest(file: File) = file.parentFile == manifest.parentFile && file.name.startsWith(manifest.name)
         try {
             copyTreeDurably(fileStore.branchDir(noteId, sourceBranchId), fileStore.branchDir(noteId, targetBranchId)) {
-                it.absoluteFile in markers || isManifest(it.absoluteFile) || isRedundantPreviousFile(it) ||
+                isManifest(it.absoluteFile) || isRedundantPreviousFile(it) ||
                     it.absoluteFile.startsWith(fileStore.branchLegacyRetiredDir(noteId, sourceBranchId).absoluteFile)
             }
-            if (withPageStore) branchPageStore.writeCopiedManifest(noteId, sourceBranchId, targetBranchId)
+            branchPageStore.writeCopiedManifest(noteId, sourceBranchId, targetBranchId)
         } catch (error: Throwable) {
             fileStore.deleteBranchDir(noteId, targetBranchId)
             throw error

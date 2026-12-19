@@ -8,19 +8,16 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageStoreManifestSnapshot
 import com.lavacrafter.notes.data.BranchPageStore
-import com.lavacrafter.notes.data.initializeLegacyNote
 import com.lavacrafter.notes.data.AppDatabase
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.SharedNoteContentStore
+import com.lavacrafter.notes.data.initializeTestNote
 import com.lavacrafter.notes.data.NoteEntity
-import com.lavacrafter.notes.data.ImageBranchStore
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.StrokeData
-import com.lavacrafter.notes.data.StrokeBranchStore
-import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
@@ -60,7 +57,32 @@ class DeviceTestFixture(
     val database: AppDatabase = AppDatabase.getDatabase(context)
     val fileStore = NoteContentFileStore(context)
     private val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
-    private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
+    private val pageStore get() = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+
+    private class SeededContent(
+        val pages: List<PageContentData>,
+        val strokes: List<StrokeData>,
+        val images: List<ImageObjectData>,
+        val math: List<MathWidget>,
+    )
+
+    /**
+     * Rewrites the default branch's page store with its content as [change] makes it: a seed
+     * written before the app opens the note, not an edit.
+     */
+    private fun rewrite(noteId: Long, change: (SeededContent) -> SeededContent) {
+        val store = pageStore
+        val manifest = store.readManifest(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val current = SeededContent(
+            pages = manifest.pages.sortedBy { it.pageIndex },
+            // A page's strokes include the document-global ones: each counts once.
+            strokes = manifest.pages.flatMap { store.readPageStrokeData(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) }.distinctBy { it.id },
+            images = manifest.pages.flatMap { store.readPageImages(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) },
+            math = manifest.pages.flatMap { store.readPageMathWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) },
+        )
+        val next = change(current)
+        store.replaceContent(noteId, DEFAULT_NOTE_BRANCH_ID, next.pages, next.strokes, next.images, next.math, pendingOperationCount = 0)
+    }
 
     fun reset(runId: String, testId: String) = runBlocking {
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
@@ -84,9 +106,7 @@ class DeviceTestFixture(
                 deletedAt = deletedAt,
             )
         )
-        // As a note an older version made: the app migrates it to a page store when it opens it, and
-        // tests can seed content through the legacy stores until then.
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
         DebugTestDiagnostics.record(
             context,
             runId,
@@ -101,7 +121,7 @@ class DeviceTestFixture(
     fun seedMultiPageNote(runId: String, testId: String, title: String, pageCount: Int): Long = runBlocking {
         require(pageCount >= 1)
         val noteId = seedNote(runId, testId, title)
-        val first = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
+        val first = pagesOf(noteId).single()
         val extraIds = pageMetadataStore.allocatePageIds(noteId, pageCount - 1)
         val pages = buildList {
             add(first)
@@ -118,7 +138,8 @@ class DeviceTestFixture(
                 )
             }
         }
-        branchPageContentStore.savePageContents(noteId, DEFAULT_NOTE_BRANCH_ID, pages)
+        val canonical = pageMetadataStore.canonicalPageContents(noteId, pages)
+        rewrite(noteId) { SeededContent(canonical, it.strokes, it.images, it.math) }
         DebugTestDiagnostics.record(
             context,
             runId,
@@ -130,34 +151,41 @@ class DeviceTestFixture(
         noteId
     }
 
-    /**
-     * What a branch holds: from its page store once the app has migrated it (seeded notes start
-     * with legacy files only, see [seedNote]), else from the legacy files.
-     */
+    /** What a branch holds, from its page store. */
     private fun <T> stored(
         noteId: Long,
         branchId: String,
         fromPageStore: (BranchPageStore, PageStoreManifestSnapshot) -> T,
-        fromLegacy: () -> T,
     ): T {
-        val pageStore = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-        return if (pageStore.isActive(noteId, branchId)) fromPageStore(pageStore, pageStore.readManifest(noteId, branchId)) else fromLegacy()
+        val store = pageStore
+        return fromPageStore(store, store.readManifest(noteId, branchId))
     }
 
     private fun pagesOf(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<PageContentData> =
-        stored(noteId, branchId, { _, manifest -> manifest.pages }, { branchPageContentStore.loadPageContents(noteId, branchId) })
-            .sortedBy { it.pageIndex }
+        stored(noteId, branchId) { _, manifest -> manifest.pages }.sortedBy { it.pageIndex }
 
     fun pageCount(noteId: Long): Int = pagesOf(noteId).size
+
+    /** The default branch's pages, in order. */
+    fun pages(noteId: Long): List<PageContentData> = pagesOf(noteId)
+
+    /** Replaces the default branch's page list, its content kept. */
+    fun writePages(noteId: Long, pages: List<PageContentData>) {
+        val canonical = pageMetadataStore.canonicalPageContents(noteId, pages)
+        rewrite(noteId) { SeededContent(canonical, it.strokes, it.images, it.math) }
+    }
+
+    /** Replaces the default branch's strokes. */
+    fun writeStrokes(noteId: Long, strokes: List<StrokeData>) {
+        rewrite(noteId) { SeededContent(it.pages, strokes, it.images, it.math) }
+    }
 
     /** Page ids in page order. */
     fun pageIds(noteId: Long): List<Long> = pagesOf(noteId).map { it.pageId }
 
-    fun imageObjects(noteId: Long): List<ImageObjectData> = stored(
-        noteId, DEFAULT_NOTE_BRANCH_ID,
-        { store, manifest -> manifest.pages.flatMap { store.readPageImages(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) } },
-        { ImageBranchStore(fileStore, ProtoBuf).readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID) },
-    )
+    fun imageObjects(noteId: Long): List<ImageObjectData> = stored(noteId, DEFAULT_NOTE_BRANCH_ID) { store, manifest ->
+        manifest.pages.flatMap { store.readPageImages(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) }
+    }
 
     /** Seeds lossless high-frequency images without checking a binary fixture into the repository. */
     fun seedCheckerboardImages(
@@ -171,7 +199,7 @@ class DeviceTestFixture(
         height: Float = 600f,
     ): List<ImageObjectData> = runBlocking {
         require(imageSizePx > 0 && checkerSizePx > 0)
-        val pages = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
+        val pages = pagesOf(noteId)
         require(pageIndices.all { it in pages.indices })
         val bitmap = Bitmap.createBitmap(imageSizePx, imageSizePx, Bitmap.Config.ARGB_8888)
         val row = IntArray(imageSizePx)
@@ -204,24 +232,20 @@ class DeviceTestFixture(
                 intrinsicHeight = imageSizePx,
             )
         }
-        val store = ImageBranchStore(fileStore, ProtoBuf)
-        val existing = runCatching { store.readImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID) }.getOrDefault(emptyList())
-        store.writeImageObjects(noteId, DEFAULT_NOTE_BRANCH_ID, existing + objects)
+        rewrite(noteId) { SeededContent(it.pages, it.strokes, it.images + objects, it.math) }
         objects
     }
 
     fun strokeCount(noteId: Long): Int = strokeData(noteId).size
 
-    fun strokeData(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<StrokeData> = stored(
-        noteId, branchId,
+    fun strokeData(noteId: Long, branchId: String = DEFAULT_NOTE_BRANCH_ID): List<StrokeData> = stored(noteId, branchId) { store, manifest ->
         // A page's strokes include the document-global ones: each counts once.
-        { store, manifest -> manifest.pages.flatMap { store.readPageStrokeData(noteId, branchId, manifest, it.pageId) }.distinctBy { it.id } },
-        { StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId).values.toList() },
-    )
+        manifest.pages.flatMap { store.readPageStrokeData(noteId, branchId, manifest, it.pageId) }.distinctBy { it.id }
+    }
 
     fun seedStroke(noteId: Long, points: List<Offset>, id: Int = 7_001): StrokeData = runBlocking {
         require(points.size >= 2)
-        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val page = pagesOf(noteId).first()
         val stroke = StrokeData(
             id = id,
             points = points.mapIndexed { index, point ->
@@ -233,8 +257,7 @@ class DeviceTestFixture(
             pageIndex = 0,
             pageId = page.pageId,
         )
-        val store = StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
-        store.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, store.readMergedStrokeData(noteId).values + stroke)
+        rewrite(noteId) { SeededContent(it.pages, it.strokes + stroke, it.images, it.math) }
         stroke
     }
 
@@ -246,7 +269,7 @@ class DeviceTestFixture(
         width: Float = 6f,
         pageIndex: Int = 0,
     ): Int = runBlocking {
-        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single { it.pageIndex == pageIndex }
+        val page = pagesOf(noteId).single { it.pageIndex == pageIndex }
         val seeded = strokes.mapIndexed { strokeIndex, points ->
             require(points.size >= 2)
             StrokeData(
@@ -259,13 +282,12 @@ class DeviceTestFixture(
                 pageId = page.pageId,
             )
         }
-        val store = StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf)
-        store.writeSnapshot(noteId, DEFAULT_NOTE_BRANCH_ID, store.readMergedStrokeData(noteId).values + seeded)
+        rewrite(noteId) { SeededContent(it.pages, it.strokes + seeded, it.images, it.math) }
         seeded.size
     }
 
     fun seedMathEmbed(noteId: Long, bounds: RectF, id: Long = 9_001L): MathWidget = runBlocking {
-        val page = branchPageContentStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).first()
+        val page = pagesOf(noteId).first()
         val workspaceWidget = MathWidget(
             id = id - 1L,
             pageIndex = 0,
@@ -292,19 +314,15 @@ class DeviceTestFixture(
             embedSourceWorkspacePageIndex = workspaceWidget.pageIndex,
             embedSourceWidgetIds = listOf(workspaceWidget.id),
         )
-        BranchMathEmbedStore(fileStore, ProtoBuf).writeWidgets(
-            noteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(workspaceWidget, widget),
-        )
+        // The source in the note's math workspace, the embed on the page.
+        SharedNoteContentStore(context, fileStore, ProtoBuf).writeMathWorkspaceWidgets(noteId, listOf(workspaceWidget))
+        rewrite(noteId) { SeededContent(it.pages, it.strokes, it.images, it.math + widget) }
         widget
     }
 
-    fun mathWidgets(noteId: Long): List<MathWidget> = stored(
-        noteId, DEFAULT_NOTE_BRANCH_ID,
-        { store, manifest -> manifest.pages.flatMap { store.readPageMathWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) } },
-        { BranchMathEmbedStore(fileStore, ProtoBuf).readWidgets(noteId, DEFAULT_NOTE_BRANCH_ID) },
-    ).filter(MathWidget::isEmbedWidget)
+    fun mathWidgets(noteId: Long): List<MathWidget> = stored(noteId, DEFAULT_NOTE_BRANCH_ID) { store, manifest ->
+        manifest.pages.flatMap { store.readPageMathWidgets(noteId, DEFAULT_NOTE_BRANCH_ID, manifest, it.pageId) }
+    }.filter(MathWidget::isEmbedWidget)
 
     fun seedWorkspace(
         runId: String,
