@@ -12,17 +12,12 @@ import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 internal class NotePageService(
     private val sharedContentStore: SharedNoteContentStore,
     private val pageMetadataStore: PageMetadataStore,
-    private val branchPageContentStore: BranchPageContentStore,
-    private val branchContentMutationCoordinator: BranchContentMutationCoordinator,
     /** Records that an asset may have lost its last reference; the GC runs when the note unloads. */
     private val markAssetGcPending: (noteId: Long) -> Unit,
     /** (noteId, count, floor): see [PageMetadataStore.allocateImageObjectIds]. */
     private val allocateImageObjectIds: (Long, Int, Long) -> List<Long>,
     private val strokeManager: StrokeManager,
 ) {
-    fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> =
-        branchPageContentStore.loadPageContents(noteId, branchId)
-
     /**
      * [pages]: the branch's current page list, which the caller read; [pageContents] replaces it.
      * The page store drops the content of the pages the new list leaves out when it takes the list.
@@ -33,7 +28,7 @@ internal class NotePageService(
         pageContents: List<PageContentData>,
     ): PageListChange<Unit> {
         if (assetPathsDropped(pages.backgroundAssetPaths(), pageContents.backgroundAssetPaths())) markAssetGcPending(noteId)
-        return PageListChange(Unit, branchPageContentStore.canonicalPageContents(noteId, pageContents))
+        return PageListChange(Unit, pageMetadataStore.canonicalPageContents(noteId, pageContents))
     }
 
     fun loadPageDefaults(noteId: Long): NotePageDefaults = sharedContentStore.readPageDefaults(noteId)
@@ -65,7 +60,7 @@ internal class NotePageService(
             updatedAt = now,
         )
         val updated = (pages.take(index) + page + pages.drop(index)).withDerivedPageIndexes()
-        return PageListChange(PageOperationResult(updated, page.pageId), branchPageContentStore.canonicalPageContents(noteId, updated))
+        return PageListChange(PageOperationResult(updated, page.pageId), pageMetadataStore.canonicalPageContents(noteId, updated))
     }
 
     /** [pages]: the branch's current page list, which the caller read. Null result: [pageId] is not in it. */
@@ -81,7 +76,7 @@ internal class NotePageService(
         val page = reordered.removeAt(sourceIndex)
         reordered.add(targetPageIndex.coerceIn(0, reordered.size), page)
         val updated = reordered.withDerivedPageIndexes()
-        return PageListChange(PageOperationResult(updated, pageId), branchPageContentStore.canonicalPageContents(noteId, updated))
+        return PageListChange(PageOperationResult(updated, pageId), pageMetadataStore.canonicalPageContents(noteId, updated))
     }
 
     /** As [movePage]. */
@@ -106,7 +101,7 @@ internal class NotePageService(
         }
         val updated = remaining.withDerivedPageIndexes()
         markAssetGcPending(noteId)
-        return PageListChange(PageOperationResult(updated, pageId), branchPageContentStore.canonicalPageContents(noteId, updated))
+        return PageListChange(PageOperationResult(updated, pageId), pageMetadataStore.canonicalPageContents(noteId, updated))
     }
 
     /**

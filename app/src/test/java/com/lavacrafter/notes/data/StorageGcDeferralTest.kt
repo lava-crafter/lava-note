@@ -71,8 +71,6 @@ class StorageGcDeferralTest {
     fun a8_anAssetOnlyThePageStoreStillReferencesSurvives() = runBlocking {
         val (_, kept) = noteWithImage("kept.png")
         val orphan = asset("orphan.png")
-        // The legacy copy stops being updated (as it will once the legacy files are retired): it no longer lists the image.
-        ImageBranchStore(fileStore, ProtoBuf).writeImageObjects(noteId, branch, emptyList())
         marker.createNewFile()
 
         val result = repository.runPendingAssetGc(noteId)

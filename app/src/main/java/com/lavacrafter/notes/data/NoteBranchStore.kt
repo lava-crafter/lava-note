@@ -228,17 +228,8 @@ class NoteBranchStore(
         }
         branchIds.forEach { branchId ->
             // A page store's manifest says the branch is one; reading it is left to the branch's own reads.
-            if (fileStore.branchPageManifestFile(noteId, branchId).isFile) return@forEach
-            when (val pages = snapshots.read(
-                fileStore.branchPageContentFile(noteId, branchId),
-                PageContentSnapshot.serializer(),
-                PageContentSnapshot::version,
-                setOf(2),
-            )) {
-                is SnapshotReadResult.Present -> if (pages.value.entries.isEmpty() || pages.value.entries.any { it.pageId <= 0L }) {
-                    throw IOException("Invalid page snapshot while rebuilding branch registry noteId=$noteId branchId=$branchId")
-                }
-                else -> throw IOException("Cannot rebuild branch registry from unreadable page snapshot noteId=$noteId branchId=$branchId")
+            if (!fileStore.branchPageManifestFile(noteId, branchId).isFile) {
+                throw IOException("Cannot rebuild branch registry: no page store noteId=$noteId branchId=$branchId")
             }
         }
         return branchIds.mapIndexed { index, branchId ->

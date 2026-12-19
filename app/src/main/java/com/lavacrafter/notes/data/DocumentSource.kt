@@ -7,7 +7,6 @@ import android.net.Uri
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.matchesCanvasNotePage
-import com.lavacrafter.notes.math.mathPlacedOnPagesIfSavedInDocumentCoordinates
 
 data class DocumentPageSnapshot(
     val pageIndex: Int,
@@ -226,20 +225,6 @@ interface MathWorkspaceStore : NoteDocumentReader {
             })
         }
         return result
-    }
-
-    /**
-     * Writes the branch's math that an older version saved in document coordinates again, relative to its
-     * page, placed as the canvas lays out the pages now with [pageGapPx]. Run when a branch opens, before
-     * its pages can move: once they have, the old coordinates no longer match them. Returns whether
-     * anything was written.
-     */
-    suspend fun placeMathOnPages(noteId: Long, branchId: String, pageGapPx: Float): Boolean {
-        val pages = loadNote(noteId, branchId).pageContents
-        val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(loadMathWidgets(noteId, branchId), pages, pageGapPx)
-            ?: return false
-        saveMathWidgetsForPages(noteId, branchId, pages.mapTo(linkedSetOf(), PageContentData::pageId), placed)
-        return true
     }
 
     suspend fun saveMathWidgets(noteId: Long, pageIndex: Int, widgets: List<MathWidget>): NotePreviewGenerationResult

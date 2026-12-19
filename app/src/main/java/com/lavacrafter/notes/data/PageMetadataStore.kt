@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.data
 
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.model.PageLayout
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -17,6 +18,38 @@ class PageMetadataStore(
     private val proto: ProtoBuf = ProtoBuf,
 ) {
     private val snapshots = RecoverableCompressedSnapshotStore(proto)
+
+    /**
+     * [pageContents] in the form the page store writes (see [PageLayout.canonicalPageContents]):
+     * Cornell backgrounds read as blank, at least one page, the note's defaults filled in. Moves the
+     * page ID counter past the listed pages and may allocate IDs.
+     */
+    fun canonicalPageContents(noteId: Long, pageContents: List<PageContentData>): List<PageContentData> {
+        ensureNextPageIdAtLeast(noteId, (pageContents.maxOfOrNull { it.pageId } ?: 0L) + 1L)
+        return PageLayout.canonicalPageContents(
+            pageContents = pageContents.map(PageContentData::withLegacyCornellAsBlank),
+            minimumPageCount = 1,
+            defaults = readDefaults(noteId),
+            allocatePageId = { allocatePageIds(noteId, 1).single() },
+        )
+    }
+
+    /** The page list of a new empty branch: one page with the note's defaults. Writes only the page ID counter. */
+    fun emptyBranchPages(noteId: Long): List<PageContentData> {
+        val defaults = readDefaults(noteId)
+        val now = System.currentTimeMillis()
+        val page = PageContentData(
+            pageId = allocatePageIds(noteId, 1).single(),
+            pageIndex = 0,
+            pageKind = NotePageKind.STANDARD,
+            pageSize = defaults.defaultPageSize.copy(),
+            background = defaults.defaultBackground.copy(params = defaults.defaultBackground.params.toMap()),
+            createdAt = now,
+            updatedAt = now,
+        )
+        return listOf(page)
+    }
+
     @Synchronized
     fun initializeNote(noteId: Long, defaults: NotePageDefaults): PageContentData {
         fileStore.ensureNoteDir(noteId)
@@ -204,8 +237,8 @@ class PageMetadataStore(
     }
 
     /**
-     * Every page ID a branch directory shows: its page store's list and page directories, and the
-     * legacy page list, retired or not. Throws when none of them can be read.
+     * Every page ID a branch directory shows: its page store's list and page directories. Throws
+     * when neither can be read.
      */
     private fun recoverablePageIds(noteId: Long, directory: File): List<Long> {
         val branchId = directory.name
@@ -215,13 +248,9 @@ class PageMetadataStore(
             null
         }
         val shardIds = fileStore.branchPageShardsDir(noteId, branchId).listFiles().orEmpty().mapNotNull { it.name.toLongOrNull() }
-        val legacy = listOf(directory, File(directory, NoteContentFileStore.LEGACY_RETIRED_DIR)).mapNotNull { dir ->
-            (snapshots.read(File(dir, "page_content.bin"), PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))
-                as? SnapshotReadResult.Present)?.value?.entries?.map(PageContentData::pageId)
-        }
-        if (listed == null && shardIds.isEmpty() && legacy.isEmpty()) {
+        if (listed == null && shardIds.isEmpty()) {
             throw IOException("Cannot recover page ID allocator: no readable page list in ${directory.name}")
         }
-        return listed.orEmpty() + shardIds + legacy.flatten()
+        return listed.orEmpty() + shardIds
     }
 }

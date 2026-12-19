@@ -12,10 +12,7 @@ import com.lavacrafter.notes.model.PageLayout
  * coordinates; [boundsOnPage] are the same bounds relative to the page. A widget read from storage has
  * origin (0, 0): its bounds are page coordinates until [placedAt] puts them on a page.
  */
-/**
- * The gap between the canvas's pages, in dp: the layout that math an older version saved in document
- * coordinates was drawn in, and is placed by.
- */
+/** The gap between the canvas's pages, in dp. */
 const val CANVAS_PAGE_GAP_DP = 18f
 
 data class MathPagePlacement(
@@ -72,25 +69,6 @@ fun MathWidget.placedOnPageOrNull(pages: List<PageContentData>, origins: Map<Lon
     val pageId = notePageId ?: notePageIndexForCanvas()?.let { pages.getOrNull(it)?.pageId } ?: return null
     val (originX, originY) = origins[pageId] ?: return null
     return placedAt(originX, originY)
-}
-
-/**
- * [widgets] with the math an older version saved in document coordinates tied to its page, in the layout
- * [pages] and [pageGapPx] give (the layout it was drawn in); null when there is no such math. Must run
- * before that layout changes: afterwards the document coordinates no longer match the pages.
- */
-fun mathPlacedOnPagesIfSavedInDocumentCoordinates(
-    widgets: List<MathWidget>,
-    pages: List<PageContentData>,
-    pageGapPx: Float,
-): List<MathWidget>? {
-    val origins = pageOriginsOf(pages, pageGapPx)
-    var placedAny = false
-    val placed = widgets.map { widget ->
-        if (widget.pagePlacement != null) return@map widget
-        widget.placedOnPageOrNull(pages, origins)?.also { placedAny = true } ?: widget
-    }
-    return placed.takeIf { placedAny }
 }
 
 // Field arithmetic only (no RectF methods), so plain JVM tests can run this too.

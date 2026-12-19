@@ -44,7 +44,6 @@ class PageOperationsTest {
     private lateinit var repository: NoteContentRepository
     private lateinit var strokeManager: StrokeManager
     private lateinit var fileStore: NoteContentFileStore
-    private lateinit var pageStore: BranchPageContentStore
     private var noteId: Long = 0L
 
     @Before
@@ -53,9 +52,8 @@ class PageOperationsTest {
         strokeManager = StrokeManager()
         repository = NoteContentRepository(context, strokeManager)
         fileStore = NoteContentFileStore(context)
-        pageStore = BranchPageContentStore(context, fileStore, PageMetadataStore(fileStore), ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After
@@ -105,42 +103,6 @@ class PageOperationsTest {
         val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
         assertEquals(updated, reopened.loadNote(noteId, branchId).pageContents.single())
         assertEquals(updated, reopened.loadPage(noteId, branchId, 0).pageContent)
-        assertFalse(fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
-    }
-
-    @Test
-    fun aLegacyPageWriteThePageStoreNeverTookIsNotReplayed() = runBlocking {
-        val branchId = DEFAULT_NOTE_BRANCH_ID
-        val original = repository.loadPage(noteId, branchId, 0).pageContent!!
-        val second = original.copy(
-            pageId = PageMetadataStore(fileStore).allocatePageIds(noteId, 1).single(),
-            pageIndex = 1,
-            updatedAt = original.updatedAt + 1,
-        )
-        // Process death after the legacy page snapshot, before its page-store write, in a version
-        // that left a pending-sync marker for it.
-        fileStore.branchPageLegacySyncFile(noteId, branchId).writeText("1")
-        pageStore.savePageContents(noteId, branchId, listOf(original, second))
-
-        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
-        // The write was never acknowledged; the page store, the copy that counts, does not have it.
-        assertEquals(listOf(original.pageId), reopened.loadPageContents(noteId, branchId).map { it.pageId })
-        assertEquals(2, reopened.addStandardPage(noteId, branchId, null).pageContents.size)
-        assertFalse("the next write removes the leftover marker", fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
-    }
-
-    @Test
-    fun pageSnapshotRecoversVerifiedLegacyBackupBeforeLoading() = runBlocking {
-        val original = repository.loadPageContents(noteId)
-        val target = fileStore.branchPageContentFile(noteId, DEFAULT_NOTE_BRANCH_ID)
-        val backup = java.io.File("${target.path}.bak")
-        target.copyTo(backup, overwrite = true)
-        target.writeText("corrupt")
-
-        val recovered = repository.loadPageContents(noteId)
-
-        assertEquals(original, recovered)
-        assertFalse(backup.exists())
     }
 
     @Test
@@ -210,43 +172,8 @@ class PageOperationsTest {
             assertTrue(fileStore.branchesFile(freshNoteId).isFile)
             // A new note is a page store from the start.
             assertTrue(fileStore.branchPageManifestFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).isFile)
-            assertFalse(fileStore.branchPageContentFile(freshNoteId, DEFAULT_NOTE_BRANCH_ID).exists())
         } finally {
             fileStore.deleteNoteFiles(freshNoteId)
-        }
-    }
-
-    @Test
-    fun aLegacyStrokeAppendThePageStoreNeverTookIsNotReplayed() = runBlocking {
-        val branchId = DEFAULT_NOTE_BRANCH_ID
-        val page = repository.loadPage(noteId, branchId, 0)
-        val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
-        marker.writeText("1") // Process died after the legacy append, before the page-store commit.
-        StrokeBranchStore(fileStore, StrokeManager(), ProtoBuf).appendOperations(
-            noteId,
-            branchId,
-            listOf(NoteOperation(OpType.ADD, stroke = StrokeData(
-                id = 51,
-                points = listOf(PointData(1f, 2f, 1f, 1L), PointData(3f, 4f, 1f, 2L)),
-                color = 0xff000000.toInt(),
-                width = 4f,
-                toolType = 0,
-                pageIndex = 0,
-                pageId = page.pageId,
-            ))),
-        )
-
-        val reopened = NoteContentRepository(RuntimeEnvironment.getApplication(), StrokeManager())
-        val session = requireNotNull(reopened.openDocumentSession(noteId, branchId))
-        try {
-            assertEquals(page.pageId, session.manifest(refresh = true).pages.single().pageId)
-            val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-            assertTrue("the batch was never acknowledged", stored.readPageStrokeData(noteId, branchId, page.pageId).isEmpty())
-            assertFalse(marker.exists())
-            reopened.appendMutations(noteId, listOf(BranchNoteMutation(branchId, OpType.ADD, testStroke(52, page.pageContent!!))))
-            assertEquals(listOf(52), stored.readPageStrokeData(noteId, branchId, page.pageId).map { it.id })
-        } finally {
-            session.close()
         }
     }
 
@@ -261,11 +188,11 @@ class PageOperationsTest {
         // Written behind the repository's back, so this process's counter has not seen them. Empty
         // input points keep this metadata/routing test independent of the device-only Ink JNI.
         val writer = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
-        writer.replaceFromLegacy(
+        writer.replaceContent(
             noteId, branchId, writer.readManifest(noteId, branchId).pages,
             listOf(strokeData(2, first), strokeData(100, third)).map { it.copy(points = emptyList()) }, emptyList(), emptyList(), 0,
         )
-        writer.replaceFromLegacy(
+        writer.replaceContent(
             noteId, otherBranch.branchId, writer.readManifest(noteId, otherBranch.branchId).pages,
             listOf(strokeData(200, otherPage).copy(points = emptyList())), emptyList(), emptyList(), 0,
         )
@@ -511,19 +438,6 @@ class PageOperationsTest {
         repository.deletePage(noteId, copiedPageId)
         val remainingImages = repository.loadNote(noteId).imageObjects
         assertEquals(listOf(source.pageId), remainingImages.map { it.pageId })
-    }
-
-    @Test
-    fun missingBranchOwnedStateFailsClosedWithoutCreatingAnEmptyReplacement() = runBlocking {
-        val imageFile = fileStore.branchImageObjectFile(noteId, DEFAULT_NOTE_BRANCH_ID)
-        assertTrue(imageFile.delete())
-
-        try {
-            repository.loadNote(noteId)
-            throw AssertionError("Expected strict branch load to fail")
-        } catch (_: IOException) {
-            assertFalse(imageFile.exists())
-        }
     }
 
     @Test

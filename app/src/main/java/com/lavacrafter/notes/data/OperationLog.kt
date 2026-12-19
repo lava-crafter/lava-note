@@ -25,8 +25,7 @@ import java.util.zip.CRC32
 import kotlin.random.Random
 
 /**
- * Append-only log of records. Shared by the legacy `operation.bin`, the page-store `strokes.ops`
- * shards and `commit.log`.
+ * Append-only log of records: the page-store `strokes.ops` shards and `commit.log`.
  *
  * **Frames.** Each record is one frame, all integers big-endian:
  *
@@ -42,8 +41,6 @@ import kotlin.random.Random
  *
  * The position and the run keep leftover bytes of another place or of an earlier run from being
  * taken for a frame. There is no file header: its loss would hide that the log has frames at all.
- * A log that starts with anything but a frame was started by an older version; it keeps the format
- * below, for new records too, until it is emptied.
  *
  * **Where the valid prefix ends.** Every append is fsynced before it is acknowledged, so a power cut
  * can only damage the last, unacknowledged append. The first frame that is not whole ends the valid
@@ -56,20 +53,6 @@ import kotlin.random.Random
  *    Damage within the last acknowledged append is taken for a torn tail; see [append] for the copy kept.
  *  - A whole frame whose payload does not decode was written that way, by a newer version perhaps:
  *    corruption.
- *
- * **The older format**: `[int32 size][size bytes]...`, no checksum. Power-cut damage looks like a
- * prefix of the batch (process death), or a file size that reached the disk while some of the batch's
- * sectors did not, in any order (writeback is not ordered within a file); those read back as
- * zeros. The first record that is not usable ends the valid prefix:
- *  - fewer than 4 bytes left, or a size of 1..[MAX_RECORD_BYTES] whose payload runs past EOF: torn tail;
- *  - a size > [MAX_RECORD_BYTES]: a complete record is still read, because older writers had no
- *    limit; one running past EOF is corruption, since no later writer produces it;
- *  - a size <= 0, or a complete record that does not decode: torn tail when the bytes from there to
- *    EOF contain an unwritten-looking sector piece (see [looksUnwritten]), corruption otherwise. A record
- *    that fails to decode with no zeroed sector after it was written whole and is damaged or from a
- *    newer format; dropping it would destroy data, so it is reported.
- *  - if not even the first record is usable but there is a whole frame further on, it is a log of
- *    frames whose start is damaged.
  *
  * **Reading** never changes the file and throws [IOException] on corruption.
  *
@@ -106,14 +89,8 @@ internal class OperationLog<T>(
         /** Smallest unit a power cut can leave unwritten. */
         const val SECTOR_BYTES = 512
 
-        /**
-         * Shortest run of zeros, short of a whole sector, taken as an unwritten sector. A valid log
-         * has no longer run at a record start (a header has at most 3 leading zeros) or at EOF (a
-         * record ends in a nonzero varint byte, the sign/exponent byte of a nonzero float, or a
-         * fixed64 nonce), and encodeDefaults is off, so zero-valued fields are not written.
-         */
-        const val MIN_ZERO_PIECE_BYTES = 8
-        private const val HEADER_BYTES = 4
+        /** Bytes of the magic number that starts a frame. */
+        private const val MAGIC_LENGTH = 4
 
         /** The last byte is the frame format's version. */
         const val FRAME_MAGIC = -0x34b3b0ff // 0xCB4C4F01
@@ -123,7 +100,7 @@ internal class OperationLog<T>(
         /** Logs whose valid end is remembered; older entries only cost a rescan. */
         private const val VERIFIED_LIMIT = 256
         private const val TAG = "OperationLog"
-        private val MAGIC_BYTES: ByteArray = ByteBuffer.allocate(HEADER_BYTES).putInt(FRAME_MAGIC).array()
+        private val MAGIC_BYTES: ByteArray = ByteBuffer.allocate(MAGIC_LENGTH).putInt(FRAME_MAGIC).array()
     }
 
     /** Reads and writes frames, one at a time; a log has thousands, so it reuses its objects. */
@@ -173,7 +150,7 @@ internal class OperationLog<T>(
         fun endOf(run: Long): Long = byRun[run] ?: 0L
     }
 
-    /** What an append left: the [bytes] it wrote, and where the log ends. [run] is zero for a log without frames. */
+    /** What an append left: the [bytes] it wrote, where the log ends, and the [run] of its frames. */
     class Appended(val bytes: Long, val run: Long, val end: Long)
 
     class Contents<T>(
@@ -181,14 +158,14 @@ internal class OperationLog<T>(
         /** Offset where the last readable record ends. */
         val validEnd: Long,
         val length: Long,
-        /** Zero for an empty log or one without frames. */
+        /** Zero for a log with no readable frame. */
         val run: Long,
     ) {
         /** Bytes after the readable records: a torn tail that the next append removes. */
         val tornBytes: Long get() = length - validEnd
     }
 
-    /** [run] is zero for an empty log or one without frames; [synced]: an append of this instance fsynced it. */
+    /** [run] is zero for a log with no readable frame; [synced]: an append of this instance fsynced it. */
     private data class Verified(val length: Long, val lastModified: Long, val validEnd: Long, val run: Long, val synced: Boolean)
 
     private class Walked(val validEnd: Long, val run: Long)
@@ -261,14 +238,9 @@ internal class OperationLog<T>(
                         throw IOException("$name record of ${bytes.size} bytes exceeds $MAX_RECORD_BYTES: ${file.path}")
                     }
                     if (bytes.isEmpty()) throw IOException("$name record encodes to zero bytes: ${file.path}")
-                    if (run != 0L) {
-                        frames.putHeader(start + written, bytes, start, run)
-                        output.write(frames.bytes, 0, FRAME_HEADER_BYTES)
-                        written += FRAME_HEADER_BYTES
-                    } else {
-                        output.writeInt(bytes.size)
-                        written += HEADER_BYTES
-                    }
+                    frames.putHeader(start + written, bytes, start, run)
+                    output.write(frames.bytes, 0, FRAME_HEADER_BYTES)
+                    written += FRAME_HEADER_BYTES
                     output.write(bytes)
                     written += bytes.size
                 }
@@ -365,25 +337,6 @@ internal class OperationLog<T>(
      */
     private fun walk(file: File, length: Long, committed: CommittedEnds?, onRecord: (T) -> Unit): Walked {
         if (length == 0L) return Walked(0L, 0L)
-        val start = DataInputStream(FileInputStream(file)).use { if (length >= HEADER_BYTES) it.readInt() else 0 }
-        if (start == FRAME_MAGIC) return walkFrames(file, length, committed, onRecord)
-        var records = 0
-        // Only asked when the first record is unusable, so no record has been passed on yet.
-        fun startsDamaged() = records == 0 && findFrame(file, 0L, length) { true } != null
-        val end = try {
-            walkUnframed(file, length) { records += 1; onRecord(it) }
-        } catch (corrupt: CorruptOperationLogException) {
-            if (startsDamaged()) return walkFrames(file, length, committed, onRecord)
-            throw corrupt
-        }
-        if (startsDamaged()) return walkFrames(file, length, committed, onRecord)
-        if (records == 0 && committed != null && !committed.isEmpty) {
-            throw corruption(file, 0L, "acknowledged records are unreadable")
-        }
-        return Walked(end, 0L)
-    }
-
-    private fun walkFrames(file: File, length: Long, committed: CommittedEnds?, onRecord: (T) -> Unit): Walked {
         var offset = 0L
         var run = 0L
         // Of a first frame whose header is whole but whose payload is not.
@@ -431,8 +384,8 @@ internal class OperationLog<T>(
                 val count = minOf(length - start, buffer.size.toLong()).toInt()
                 raf.seek(start)
                 raf.readFully(buffer, 0, count)
-                for (index in 0..count - HEADER_BYTES) {
-                    if (buffer[index] != MAGIC_BYTES[0] || (1 until HEADER_BYTES).any { buffer[index + it] != MAGIC_BYTES[it] }) continue
+                for (index in 0..count - MAGIC_LENGTH) {
+                    if (buffer[index] != MAGIC_BYTES[0] || (1 until MAGIC_LENGTH).any { buffer[index + it] != MAGIC_BYTES[it] }) continue
                     val position = start + index
                     if (length - position < FRAME_HEADER_BYTES) break
                     raf.seek(position)
@@ -443,7 +396,7 @@ internal class OperationLog<T>(
                     if (frames.payloadCrc(payload) == frame.payloadCrc) return frame
                 }
                 // A magic number may straddle the two reads.
-                start += count - (HEADER_BYTES - 1)
+                start += count - (MAGIC_LENGTH - 1)
             }
             null
         }
@@ -458,20 +411,11 @@ internal class OperationLog<T>(
     /**
      * Every whole record of [file] in file order, also those after damage, for recovery when the
      * rules of [read] would stop early or the commits that vouch for records are lost. It does not
-     * know what was acknowledged, so it also returns what an interrupted append left. A log of the
-     * older format gives the records before its first unusable one.
+     * know what was acknowledged, so it also returns what an interrupted append left.
      */
     fun salvage(file: File): Salvaged<T> {
         val length = if (file.isFile) file.length() else 0L
         if (length == 0L) return Salvaged(emptyList(), damaged = false)
-        if (!startsWithFrame(file) && findFrame(file, 0L, length) { true } == null) {
-            val records = ArrayList<T>()
-            return try {
-                Salvaged(records, damaged = false, tornTail = walkUnframed(file, length) { records += it } < length)
-            } catch (_: IOException) {
-                Salvaged(records, damaged = true)
-            }
-        }
         val records = ArrayList<T>()
         var damaged = false
         var tornTail = false
@@ -505,9 +449,6 @@ internal class OperationLog<T>(
         return Salvaged(records, damaged, tornTail)
     }
 
-    /** False for an empty log and for one of the older format. */
-    fun startsWithFrame(file: File): Boolean = runOfFirstFrame(file) != 0L
-
     /** Zero when the log does not start with a frame. */
     private fun runOfFirstFrame(file: File): Long = RandomAccessFile(file, "r").use { raf ->
         if (raf.length() < FRAME_HEADER_BYTES) return 0L
@@ -519,58 +460,6 @@ internal class OperationLog<T>(
     private fun newRun(): Long {
         while (true) Random.nextLong().takeIf { it != 0L }?.let { return it }
     }
-
-    private fun walkUnframed(file: File, length: Long, onRecord: (T) -> Unit): Long {
-        var offset = 0L
-        DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
-            while (length - offset >= HEADER_BYTES) {
-                val size = input.readInt()
-                if (size <= 0) return tornOrCorrupt(file, offset, length, "size=$size")
-                val end = offset + HEADER_BYTES + size.toLong()
-                if (end > length) {
-                    if (size <= MAX_RECORD_BYTES) return offset
-                    throw corruption(file, offset, "size=$size exceeds $MAX_RECORD_BYTES and runs past EOF")
-                }
-                val payload = ByteArray(size)
-                input.readFully(payload)
-                val record = try {
-                    decode(payload)
-                } catch (failure: Exception) {
-                    return tornOrCorrupt(file, offset, length, "record of $size bytes does not decode", failure)
-                }
-                onRecord(record)
-                offset = end
-            }
-        }
-        return offset
-    }
-
-    private fun tornOrCorrupt(file: File, offset: Long, length: Long, reason: String, cause: Throwable? = null): Long =
-        if (looksUnwritten(file, offset, length)) offset else throw corruption(file, offset, reason, cause)
-
-    /**
-     * True when [from, length) of [file], cut at sector boundaries, has a piece that is all zeros:
-     * a sector that never reached the disk. The first piece starts at [from] (a zero size there is
-     * an unwritten header), the last ends at EOF; these two count only with at least
-     * [MIN_ZERO_PIECE_BYTES] bytes, so the leading zeros of a header that straddles a boundary, or
-     * the last bytes of a record, are not taken for a lost sector. Encoded records never contain an
-     * aligned sector of zeros, and a size of zero is never written, so this does not match a record
-     * that is whole.
-     */
-    private fun looksUnwritten(file: File, from: Long, length: Long): Boolean =
-        RandomAccessFile(file, "r").use { raf ->
-            raf.seek(from)
-            val buffer = ByteArray(SECTOR_BYTES)
-            var start = from
-            while (start < length) {
-                val end = minOf((start / SECTOR_BYTES + 1) * SECTOR_BYTES, length)
-                val count = (end - start).toInt()
-                raf.readFully(buffer, 0, count)
-                if (count >= MIN_ZERO_PIECE_BYTES && (0 until count).all { buffer[it] == 0.toByte() }) return true
-                start = end
-            }
-            false
-        }
 
     /**
      * Copies [start, length) to `<log>.dropped-<start>` (in the quarantine entry the caller names)

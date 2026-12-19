@@ -163,11 +163,11 @@ class TasksNoteLibraryBackupServiceTest {
         assertEquals(restored.targetsErased(), manifest(reexport).taskLibrary!!.toSnapshot().targetsErased())
     }
 
-    @Test fun v3RoundTripRestoresInitialConfigurationAndAllTaskRelations() = runBlocking {
+    @Test fun aRoundTripRestoresInitialConfigurationAndAllTaskRelations() = runBlocking {
         val before = fixture()
         val bytes = export()
         val archived = manifest(bytes)
-        assertEquals(4, archived.version)
+        assertEquals(NOTE_LIBRARY_BACKUP_VERSION, archived.version)
         assertEquals(before.targetsErased(), requireNotNull(archived.taskLibrary).toSnapshot().targetsErased())
         val result = import(bytes)
         assertEquals(5, result.taskCount)

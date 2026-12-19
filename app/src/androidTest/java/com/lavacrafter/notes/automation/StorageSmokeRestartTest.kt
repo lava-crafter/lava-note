@@ -60,7 +60,8 @@ import org.junit.Test
  * edited note's branch, and copy the edited note. It records what each note should contain.
  * [assertAfterRestart], in a new process: the notes' pages, ink and images, and the duplicated
  * branch's, match the record in the
- * page store (real Ink) and the legacy files, and the edited note opens in the canvas without the
+ * page store, read through a document session (real Ink) and page by page from the stored files, and
+ * the edited note opens in the canvas without the
  * unreadable-page placeholder.
  */
 @LargeTest
@@ -208,7 +209,7 @@ class StorageSmokeRestartTest {
     fun assertAfterRestart() {
         val saved = JSONObject(record.readText())
         assertTrue("must run in a new process", saved.getInt("pid") != android.os.Process.myPid())
-        // Both notes, read by a new process through document sessions (real Ink) and the legacy files.
+        // Both notes, read by a new process through document sessions (real Ink) and from the stored pages.
         for ((idKey, contentKey) in listOf("noteId" to "original", "restoredId" to "restored")) {
             assertEquals(idKey, saved.getJSONObject(contentKey).toString(), content(saved.getLong(idKey)).toString())
         }
@@ -250,13 +251,14 @@ class StorageSmokeRestartTest {
     }
 
     /**
-     * Pages in order with their kind, the ink ids on each page in both the page store (as loaded by a
-     * document session, real Ink) and the legacy files, and image counts per page.
+     * Pages in order with their kind, the ink ids on each page as a document session loads them (real
+     * Ink) and as the stored pages hold them, and image counts per page. The second set keeps the key
+     * `legacyInk`, which older builds' [prepare] write and this build's [assertAfterRestart] compares.
      */
     private fun content(noteId: Long, branchId: String = branch): JSONObject = runBlocking {
         val repository = NoteContentRepository(fixture.context, StrokeManager())
         val pages = repository.loadPageContents(noteId, branchId).sortedBy { it.pageIndex }
-        val legacy = fixture.strokeData(noteId, branchId).groupBy({ it.pageId }, { it.id })
+        val stored = fixture.strokeData(noteId, branchId).groupBy({ it.pageId }, { it.id })
         val session = repository.openDocumentSession(noteId, branchId)
         val states = try {
             session.updateDemand(DocumentPageDemand("smoke", pages.map { it.pageId }.toSet(),
@@ -272,7 +274,7 @@ class StorageSmokeRestartTest {
                 .put("kind", page.pageKind.name)
                 .put("pdfSource", page.background.pdfSourcePageIndex ?: -1)
                 .put("ink", JSONArray(ready.snapshot.strokes.map { it.id }.sorted()))
-                .put("legacyInk", JSONArray(legacy[page.pageId].orEmpty().sorted()))
+                .put("legacyInk", JSONArray(stored[page.pageId].orEmpty().sorted()))
                 .put("images", ready.snapshot.imageObjects.size))
         }
         JSONObject().put("pages", array)

@@ -21,7 +21,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.MainActivity
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageMetadataStore
@@ -64,13 +63,13 @@ class PdfViewportPerformanceE2eTest {
         assertTrue("generated PDF must contain bytes", source.isFile && source.length() > 0L)
 
         val metadataStore = PageMetadataStore(fixture.fileStore, ProtoBuf)
-        val pageStore = BranchPageContentStore(fixture.context, fixture.fileStore, metadataStore, ProtoBuf)
+        val pageStore = com.lavacrafter.notes.data.TestPageList(fixture.fileStore)
         val result = requireNotNull(
             PdfImportService(
                 context = fixture.context,
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
-                branchPageContentStore = pageStore,
+                branchPageStore = com.lavacrafter.notes.data.BranchPageStore(fixture.fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf),
                 readPageList = { _, _ -> null },
             ).importBlocking(
                 noteId = noteId,

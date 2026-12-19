@@ -292,10 +292,6 @@ internal class NoteFileFreezer(
             "page_defaults.bin",
             "preview.png",
             "math_snapshot.bin",
-            "snapshot.bin",
-            "page_content.bin",
-            "image_objects.bin",
-            "note_math_embeds.bin",
             "manifest.bin",
             "strokes.snapshot",
             "objects.bin",
@@ -314,9 +310,6 @@ internal class NoteFileFreezer(
                 top == QUARANTINE_DIR -> false
                 top in NoteContentFileStore.IMMUTABLE_ASSET_DIRECTORY_NAMES -> File(name).isImmutableNoteAssetFile()
                 name in SNAPSHOT_NAMES -> true
-                // page_transactions/<sequence>.bin, written through the snapshot store.
-                relative.size >= 2 && relative[relative.size - 2] == "page_transactions" &&
-                    name.removeSuffix(".bin").toLongOrNull() != null -> true
                 else -> false
             }
         }

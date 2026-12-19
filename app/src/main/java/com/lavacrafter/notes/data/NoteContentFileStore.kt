@@ -32,14 +32,6 @@ class NoteContentFileStore(
         return File(branchesDir(noteId), branchId.sanitizePathSegment())
     }
 
-    fun branchSnapshotFile(noteId: Long, branchId: String): File {
-        return File(branchDir(noteId, branchId), "snapshot.bin")
-    }
-
-    fun branchOperationFile(noteId: Long, branchId: String): File {
-        return File(branchDir(noteId, branchId), "operation.bin")
-    }
-
     fun mathDir(noteId: Long): File = File(noteDir(noteId), "math")
 
     fun mathSnapshotFile(noteId: Long): File = File(mathDir(noteId), "math_snapshot.bin")
@@ -53,18 +45,6 @@ class NoteContentFileStore(
 
     fun pageDefaultsFile(noteId: Long): File = File(noteDir(noteId), "page_defaults.bin")
 
-    fun branchImageObjectFile(noteId: Long, branchId: String): File {
-        return File(branchDir(noteId, branchId), "image_objects.bin")
-    }
-
-    fun branchPageContentFile(noteId: Long, branchId: String): File {
-        return File(branchDir(noteId, branchId), "page_content.bin")
-    }
-
-    fun branchMathEmbedFile(noteId: Long, branchId: String): File {
-        return File(branchDir(noteId, branchId), "note_math_embeds.bin")
-    }
-
     fun branchPageManifestFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "manifest.bin")
 
@@ -74,36 +54,15 @@ class NoteContentFileStore(
     fun branchGlobalShardDir(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "global")
 
-    /** Transaction files of the page store before `commit.log`; converted when the branch is opened. */
-    fun branchPageTransactionsDir(noteId: Long, branchId: String): File =
-        File(branchDir(noteId, branchId), "page_transactions")
-
     fun branchPageCommitLogFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "commit.log")
 
     /**
-     * Where a branch's legacy files go once its page store stands alone: kept as they were then,
-     * neither read nor written, as a fallback until they are deleted.
+     * Where older versions moved a branch's legacy files once its page store stood alone. Nothing
+     * reads or writes them.
      */
     fun branchLegacyRetiredDir(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), LEGACY_RETIRED_DIR)
-
-    /** A branch's legacy files: strokes (snapshot and log), page list, images and math. */
-    fun branchLegacyFiles(noteId: Long, branchId: String): List<File> = listOf(
-        branchSnapshotFile(noteId, branchId),
-        branchOperationFile(noteId, branchId),
-        branchPageContentFile(noteId, branchId),
-        branchImageObjectFile(noteId, branchId),
-        branchMathEmbedFile(noteId, branchId),
-    )
-
-    /** Durable handoff from legacy stroke writes to the page-store mirror. */
-    fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =
-        File(branchDir(noteId, branchId), "page_legacy_sync.pending")
-
-    /** Crash recovery for a legacy snapshot/log compaction interrupted between its two writes. */
-    fun branchLegacyCompactionFile(noteId: Long, branchId: String): File =
-        File(branchDir(noteId, branchId), "legacy_compaction.pending")
 
     /** Content that a repair or reconciliation would otherwise have deleted. */
     fun quarantineDir(noteId: Long): File = File(noteDir(noteId), "quarantine")
@@ -149,14 +108,6 @@ class NoteContentFileStore(
 
     /** Note directories found where a new note was about to be created, kept until retention removes them. */
     fun noteOrphansRoot(): File = besideNotesRoot("note-orphans")
-
-    /**
-     * The storage format marker ([NoteStorageFormat]): beside the notes, not among them, where only note
-     * directories belong. With an overridden root (tests) it sits beside that root.
-     */
-    fun storageFormatFile(): File =
-        if (notesRootOverride == null) File(context.filesDir, "note_storage_format")
-        else notesRoot.absoluteFile.let { root -> File(root.parentFile, "${root.name}-storage-format") }
 
     private fun besideNotesRoot(name: String): File =
         if (notesRootOverride == null) File(context.noBackupFilesDir, name)

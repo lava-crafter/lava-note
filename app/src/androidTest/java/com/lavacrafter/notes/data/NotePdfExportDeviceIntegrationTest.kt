@@ -72,7 +72,7 @@ class NotePdfExportDeviceIntegrationTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val fixture = DeviceTestFixture(context)
     private val metadataStore = PageMetadataStore(fixture.fileStore, ProtoBuf)
-    private val pageStore = BranchPageContentStore(context, fixture.fileStore, metadataStore, ProtoBuf)
+    private val pageStore = com.lavacrafter.notes.data.TestPageList(fixture.fileStore)
     private val workDir = File(context.cacheDir, "pdf-export-device-test")
 
     /** Source pages in points and their identifying base colour (red, blue). */
@@ -166,7 +166,7 @@ class NotePdfExportDeviceIntegrationTest {
         val source = File(workDir, "source.pdf")
         writeSourcePdf(source)
         val result = requireNotNull(
-            PdfImportService(context, fixture.fileStore, metadataStore, pageStore, readPageList = { _, _ -> null })
+            PdfImportService(context, fixture.fileStore, metadataStore, BranchPageStore(fixture.fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf), readPageList = { _, _ -> null })
                 .importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
         ) { "import failed" }
         assertEquals(sourcePages.size, result.insertedPageCount)
@@ -196,7 +196,7 @@ class NotePdfExportDeviceIntegrationTest {
     private fun reimport(testId: String, exported: File): Int {
         val noteId = fixture.seedNote(TestRun.runId, testId, "Reopened export")
         val result = requireNotNull(
-            PdfImportService(context, fixture.fileStore, metadataStore, pageStore, readPageList = { _, _ -> null })
+            PdfImportService(context, fixture.fileStore, metadataStore, BranchPageStore(fixture.fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf), readPageList = { _, _ -> null })
                 .importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(exported), insertAtPageIndex = 0)
         ) { "reimport of the exported file failed" }
         val pages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).filter { it.pageKind == NotePageKind.PDF }

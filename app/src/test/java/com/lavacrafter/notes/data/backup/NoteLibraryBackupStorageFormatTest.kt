@@ -10,7 +10,6 @@ import androidx.room.RoomDatabase
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
-import com.lavacrafter.notes.data.NoteStorageFormat
 import com.lavacrafter.notes.data.tasks.TaskSchema
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -23,7 +22,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -32,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** Version 5: written only by a device whose notes are all in the final storage format; older ones bring the upgrade back. */
+/** Only version 5 is written and restored: an older archive can hold storage formats this version no longer reads. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NoteLibraryBackupStorageFormatTest {
@@ -55,13 +54,8 @@ class NoteLibraryBackupStorageFormatTest {
 
     @After fun tearDown() {
         source.close(); target.close()
-        listOf(sourceRoot, targetRoot).forEach { root ->
-            root.deleteRecursively()
-            NoteContentFileStore(context, root).storageFormatFile().delete()
-        }
+        listOf(sourceRoot, targetRoot).forEach { it.deleteRecursively() }
     }
-
-    private fun format(root: File) = NoteStorageFormat(NoteContentFileStore(context, root))
 
     private suspend fun export(): ByteArray {
         source.noteDao().insertNote(NoteEntity(title = "Note", folderId = null))
@@ -88,46 +82,27 @@ class NoteLibraryBackupStorageFormatTest {
         }
     }.toByteArray()
 
-    /** Imports [bytes]; returns how many notes the target had each time the upgrade was asked to run. */
-    private suspend fun import(bytes: ByteArray): List<Int> {
-        val upgradeRuns = mutableListOf<Int>()
-        NoteLibraryBackupService(
-            context, target, NoteContentFileStore(context, targetRoot),
-            afterOlderFormatImport = { upgradeRuns += target.noteDao().getAllNotesSnapshot().size },
-        ).importFrom(ByteArrayInputStream(bytes))
-        return upgradeRuns
+    private suspend fun import(bytes: ByteArray) {
+        NoteLibraryBackupService(context, target, NoteContentFileStore(context, targetRoot)).importFrom(ByteArrayInputStream(bytes))
     }
 
-    @Test fun aDeviceWithTheMarkerWritesVersionFiveAndOneWithoutItVersionFour() = runBlocking {
-        assertEquals(4, manifest(export()).version)
-        format(sourceRoot).markFinal()
+    @Test fun everyExportIsVersionFive() = runBlocking {
         assertEquals(5, manifest(export()).version)
     }
 
-    @Test fun anOlderArchiveRemovesTheMarkerAndRunsTheUpgradeOnceItsNotesAreIn() = runBlocking {
-        val older = export()
-        assertEquals(4, manifest(older).version)
-        format(targetRoot).markFinal()
-
-        assertEquals(listOf(1), import(older))
-
-        assertFalse(format(targetRoot).isFinal())
-    }
-
-    @Test fun aVersionFiveArchiveKeepsTheMarkerAndNeedsNoUpgrade() = runBlocking {
-        format(sourceRoot).markFinal()
-        val final = export()
-        format(targetRoot).markFinal()
-
-        assertEquals(emptyList<Int>(), import(final))
-
-        assertTrue(format(targetRoot).isFinal())
+    @Test fun aVersionFiveArchiveIsRestored() = runBlocking {
+        import(export())
         assertEquals(1, target.noteDao().getAllNotesSnapshot().size)
     }
 
-    @Test fun aVersionThreeArchiveRunsTheUpgradeToo() = runBlocking {
+    @Test fun anOlderArchiveIsRefusedAndNothingOfItIsRestored() = runBlocking {
         val archive = export()
-        // Version 3 and later carry the task library, which this export has.
-        assertEquals(listOf(1), import(withVersion(archive, 3)))
+        // Version 3 is the oldest with a task library, which this export has.
+        for (version in listOf(4, 3)) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { runBlocking { import(withVersion(archive, version)) } }
+            assertTrue(failure.message!!.contains("older version (format $version)"))
+        }
+        assertEquals(0, target.noteDao().getAllNotesSnapshot().size)
+        assertEquals(emptyList<String>(), targetRoot.list().orEmpty().toList())
     }
 }

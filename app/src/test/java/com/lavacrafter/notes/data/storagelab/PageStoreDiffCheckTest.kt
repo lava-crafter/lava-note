@@ -81,9 +81,4 @@ class PageStoreDiffCheckTest {
         assertReported("repair losses")
     }
 
-    @Test
-    fun aPendingMarkerLeftBehindIsReported() {
-        lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId).apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(1))
-        assertReported("pending-sync marker")
-    }
 }

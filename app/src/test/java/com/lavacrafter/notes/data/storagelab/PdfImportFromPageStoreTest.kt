@@ -67,11 +67,6 @@ class PdfImportFromPageStoreTest {
         runBlocking { ops.forEach { op -> state = op.expected(state, op.run(repository, lab, state)) } }
     }
 
-    private fun assertLegacyFilesNotWritten() {
-        val written = lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId).filter(File::exists).map(File::getName)
-        assertEquals("legacy files written", emptyList<String>(), written)
-    }
-
     private fun pageStorePageIds(): List<Long> = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
 
     private fun publishedPdfs(): List<String> =
@@ -81,8 +76,6 @@ class PdfImportFromPageStoreTest {
     private fun replace(pageIndex: Int) = runBlocking {
         lab.newRepository().importPdfReplacingPage(lab.noteId, lab.branchId, lab.pdfSource(1), state.pageAt(pageIndex))
     }
-
-    private fun marker(): File = lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId)
 
     @Test
     fun anImportStartsFromThePageStoresList() {
@@ -95,28 +88,7 @@ class PdfImportFromPageStoreTest {
         val ids = pageStorePageIds()
         assertEquals(pages.map { it.pageId } + 9_000L, ids.take(3))
         assertEquals(5, ids.size)
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the import:")
-    }
-
-    @Test
-    fun aLeftoverPendingMarkerIsCleared() {
-        // An older version's marker says the legacy list may be newer. Nothing replays it now: the
-        // insertion point comes from the page store, whose order differs here.
-        run(AddPage(null))
-        val pages = store.readManifest(lab.noteId, lab.branchId).pages
-        store.applyPageList(lab.noteId, lab.branchId, pages.reversed().mapIndexed { index, page -> page.copy(pageIndex = index) })
-        marker().apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(1))
-
-        val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), 1) }
-
-        assertEquals(1, result?.insertedPageStart)
-        val ids = pageStorePageIds()
-        assertEquals(listOf(pages.last().pageId), ids.take(1))
-        assertEquals(listOf(pages.first().pageId), ids.takeLast(1))
-        assertEquals(pages.size + 2, ids.size)
-        assertFalse(marker().exists())
-        assertLegacyFilesNotWritten()
     }
 
     @Test
@@ -196,11 +168,9 @@ class PdfImportFromPageStoreTest {
         StorageWriteProbe.observer = null
 
         assertNull(result)
-        assertFalse(marker().exists())
         assertEquals(emptyList<String>(), publishedPdfs())
         lab.activatePageStore()
         assertEquals(state.pages, pageStorePageIds())
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after reopening:")
     }
 
@@ -215,7 +185,6 @@ class PdfImportFromPageStoreTest {
         StorageWriteProbe.observer = null
 
         assertNull(result)
-        assertFalse(marker().exists())
         assertEquals(1, publishedPdfs().size)
         lab.activatePageStore()
         assertEquals(state.pages.size + 2, pageStorePageIds().size)
@@ -228,7 +197,6 @@ class PdfImportFromPageStoreTest {
         assertNull(replace(1))
         StorageWriteProbe.observer = null
 
-        assertFalse(marker().exists())
         assertEquals(emptyList<String>(), publishedPdfs())
         lab.activatePageStore()
         assertEquals(state.pages, pageStorePageIds())

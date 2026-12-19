@@ -5,7 +5,6 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import android.graphics.RectF
-import com.lavacrafter.notes.data.BranchMathEmbedStore
 import com.lavacrafter.notes.data.BranchNoteMutation
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.NoteBranchStore
@@ -14,7 +13,6 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
-import com.lavacrafter.notes.data.makeLegacyOnlyBranch
 import com.lavacrafter.notes.data.previousFile
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.nextMathWidgetId
@@ -86,6 +84,17 @@ class ReadsFromPageStoreTest {
         directory.walkTopDown().filter { it.isFile }.associate { it.relativeTo(directory).invariantSeparatorsPath to it.readBytes() }
 
     @Test
+    fun theContentOfABranchThatDoesNotExistIsTheActiveOnes() = runBlocking {
+        val repository = lab.newRepository()
+        val active = repository.createEmptyNoteBranch(lab.noteId, "active").branchId
+
+        val loaded = repository.loadNoteBranchContent(lab.noteId, "missing")
+
+        assertEquals(active, loaded.branchId)
+        assertEquals(store.readManifest(lab.noteId, active).pages, loaded.pageContents)
+    }
+
+    @Test
     fun mathIdsAreReservedFromThePageStoreOfEveryBranch() = runBlocking {
         val repository = lab.newRepository()
         val other = repository.duplicateNoteBranch(lab.noteId, lab.branchId, "other").branchId
@@ -93,70 +102,10 @@ class ReadsFromPageStoreTest {
         // Far above anything this JVM has handed out: the counter is process-wide.
         val high = nextMathWidgetId() + 10_000_000L
         repository.saveMathWidgetsForPages(lab.noteId, other, setOf(page.pageId), listOf(StorageLab.mathWidget(high, "high", page.pageId, 0)))
-        // Only the page store has it now.
-        BranchMathEmbedStore(lab.fileStore, ProtoBuf).writeWidgets(lab.noteId, other, emptyList())
 
         openSession()
 
         assertTrue("past the other branch's page store", nextMathWidgetId() > high)
-    }
-
-    @Test
-    fun aBranchWhoseMathIsPlacedIsNotReadAgainForPlacement() = runBlocking {
-        val repository = lab.newRepository()
-        val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
-        repository.saveMathWidgetsForPages(
-            lab.noteId, lab.branchId, setOf(page.pageId),
-            listOf(StorageLab.mathWidget(1L, "a", page.pageId, 0).copy(bounds = RectF(10f, 20f, 110f, 70f))),
-        )
-        assertTrue("placed on its page", repository.placeMathOnPages(lab.noteId, lab.branchId, 18f))
-        val reopened = lab.newRepository()
-        openSession(repository = reopened)
-        // Both copies of the math are damaged now: a check that read the page store would rebuild it,
-        // one that read the legacy file would set it aside.
-        File(lab.pageDir(page.pageId), "math.bin").writeBytes(byteArrayOf(1, 2, 3))
-        lab.fileStore.branchMathEmbedFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
-
-        val (placed, stats) = lab.recording { runBlocking { reopened.placeMathOnPages(lab.noteId, lab.branchId, 18f) } }
-
-        assertFalse(placed)
-        assertEquals("nothing read, nothing rebuilt: $stats", 0, stats.writes)
-    }
-
-    @Test
-    fun mathSavedWithoutAPagePlacementIsPlacedOnTheNextCheck() = runBlocking {
-        val repository = lab.newRepository()
-        openSession(repository = repository)
-        val page = store.readManifest(lab.noteId, lab.branchId).pages.single()
-        // As an older version saved it: document coordinates, nothing tying it to the page.
-        val older = StorageLab.mathWidget(1L, "a", page.pageId, 0).copy(bounds = RectF(10f, 20f, 110f, 70f))
-        repository.saveMathWidgetsForPages(lab.noteId, lab.branchId, setOf(page.pageId), listOf(older))
-
-        assertTrue(repository.placeMathOnPages(lab.noteId, lab.branchId, 18f))
-        assertNotNull(repository.loadMathWidgets(lab.noteId, lab.branchId).single().pagePlacement)
-    }
-
-    @Test
-    fun thePageListIsReadFromThePageStore() = runBlocking {
-        lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null)
-        val expected = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
-        lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId).writeBytes(byteArrayOf(1, 2, 3))
-
-        assertEquals(expected, lab.newRepository().loadPageContents(lab.noteId, lab.branchId).map { it.pageId })
-    }
-
-    @Test
-    fun aLegacyLoadDoesNotDecodeTheOtherBranches() = runBlocking {
-        val repository = lab.newRepository()
-        val legacyOnly = repository.createEmptyNoteBranch(lab.noteId, "legacy").branchId
-        val unreadable = repository.createEmptyNoteBranch(lab.noteId, "unreadable").branchId
-        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, legacyOnly)
-        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, unreadable)
-        lab.fileStore.branchSnapshotFile(lab.noteId, unreadable).writeBytes(byteArrayOf(1, 2, 3))
-
-        val loaded = lab.newRepository().loadNote(lab.noteId, legacyOnly)
-
-        assertEquals(1, loaded.pageContents.size)
     }
 
     @Test
@@ -234,23 +183,6 @@ class ReadsFromPageStoreTest {
         assertTrue("$failure", failure is IOException)
         assertEquals(directoriesBefore, lab.fileStore.existingBranchIds(lab.noteId))
         assertEquals(branchesBefore, NoteBranchStore(lab.fileStore, ProtoBuf).ensureBranches(lab.noteId))
-    }
-
-    @Test
-    fun aBranchWithoutAPageStoreIsCopiedAsItsLegacyFiles() = runBlocking {
-        val repository = lab.newRepository()
-        val legacyOnly = repository.createEmptyNoteBranch(lab.noteId, "legacy").branchId
-        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, legacyOnly)
-
-        val copy = repository.duplicateNoteBranch(lab.noteId, legacyOnly, "copy").branchId
-
-        assertFalse(store.isActive(lab.noteId, copy))
-        assertEquals(
-            relativeFiles(lab.fileStore.branchDir(lab.noteId, legacyOnly)).keys,
-            relativeFiles(lab.fileStore.branchDir(lab.noteId, copy)).keys,
-        )
-        assertEquals(1, lab.newRepository().loadNote(lab.noteId, copy).pageContents.size)
-        assertTrue("migrated on open", store.isActive(lab.noteId, copy))
     }
 
     @Test

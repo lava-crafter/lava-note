@@ -33,7 +33,7 @@ class PdfImportServiceTest {
     private lateinit var sourceRoot: File
     private lateinit var fileStore: NoteContentFileStore
     private lateinit var pageMetadataStore: PageMetadataStore
-    private lateinit var pageStore: BranchPageContentStore
+    private lateinit var pageStore: TestPageList
     private val noteId = 601L
 
     @Before
@@ -42,8 +42,8 @@ class PdfImportServiceTest {
         sourceRoot = Files.createTempDirectory("pdf-import-source").toFile()
         fileStore = NoteContentFileStore(context, notesRoot)
         pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
-        pageStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
-        initializeLegacyNote(fileStore, noteId)
+        pageStore = TestPageList(fileStore)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After
@@ -284,7 +284,7 @@ class PdfImportServiceTest {
             context = context,
             fileStore = fileStore,
             pageMetadataStore = pageMetadataStore,
-            branchPageContentStore = pageStore,
+            branchPageStore = BranchPageStore(fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf),
             readPageList = { noteId, branchId -> pageStore.readPageContentsForAssetScan(noteId, branchId) },
             sourceInspector = inspector,
         )

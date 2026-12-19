@@ -27,9 +27,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Inserting a page no longer rewrites the legacy strokes, so the old first
- * page's ink keeps page index 0. The preview is painted from the legacy content with the real Ink
- * renderer: math saved on a blank page inserted first must preview without that ink.
+ * Inserting a page does not rewrite the strokes already stored, so the old first page's ink keeps
+ * page index 0. The preview, painted from the page store with the real Ink renderer, must go by page
+ * ID: math saved on a blank page inserted first must preview without that ink.
  */
 @LargeTest
 @RunWith(AndroidJUnit4::class)

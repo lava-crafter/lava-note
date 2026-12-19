@@ -50,7 +50,7 @@ class NativeBuildLockTest {
         repository = NoteContentRepository(context, StrokeManager())
         fileStore = NoteContentFileStore(context)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
         repository.loadPageContents(noteId, branch)
         repository.addStandardPage(noteId, branch, null)
         repository.loadPage(noteId, branch, 0) // Migrate to page storage.

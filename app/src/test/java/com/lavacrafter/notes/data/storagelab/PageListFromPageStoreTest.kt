@@ -4,7 +4,6 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
@@ -30,8 +29,7 @@ import org.robolectric.annotation.Config
 /**
  * Page-list operations start from the page store's page list and write only the page store. Each
  * case changes the page store behind the repository's back, runs an operation, and expects the
- * result to follow the page store, no legacy file to be written, and the page store to match a
- * repair from its own files. A branch without a page store is migrated first.
+ * result to follow the page store, and the page store to match a repair from its own files.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -40,7 +38,6 @@ class PageListFromPageStoreTest {
     private lateinit var context: Context
     private lateinit var lab: StorageLab
     private val store get() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
-    private val legacyPages get() = BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
 
     @Before
     fun setUp() {
@@ -64,16 +61,6 @@ class PageListFromPageStoreTest {
         return pages + stray
     }
 
-    /** After a migration the legacy files are in `legacy_retired/`; no write puts one back. */
-    private fun assertLegacyFilesNotWritten() {
-        val written = lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId).filter(File::exists).map(File::getName)
-        assertEquals("legacy files written", emptyList<String>(), written)
-    }
-
-    private fun retiredPageIds(): List<Long> = legacyPages.readPageContentsForAssetScan(
-        File(lab.fileStore.branchLegacyRetiredDir(lab.noteId, lab.branchId), "page_content.bin"),
-    ).orEmpty().map { it.pageId }
-
     private fun pageStorePageIds(): List<Long> = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
 
     @Test
@@ -86,7 +73,6 @@ class PageListFromPageStoreTest {
         val expected = before.map { it.pageId } + result.affectedPageId
         assertEquals(expected, result.pageContents.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the insert:")
     }
 
@@ -100,7 +86,6 @@ class PageListFromPageStoreTest {
         val result = runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) }
 
         assertEquals(1_234f, result.pageContents.last().pageSize.width)
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the insert:")
     }
 
@@ -152,7 +137,6 @@ class PageListFromPageStoreTest {
         val expected = before.drop(1) + before.first()
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the move:")
     }
 
@@ -164,7 +148,6 @@ class PageListFromPageStoreTest {
 
         val expected = listOf(STRAY_PAGE_ID) + before.dropLast(1)
         assertEquals(expected, result?.pageContents?.map { it.pageId })
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the move:")
     }
 
@@ -177,7 +160,6 @@ class PageListFromPageStoreTest {
         val expected = before.drop(1)
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the delete:")
     }
 
@@ -190,21 +172,6 @@ class PageListFromPageStoreTest {
         val expected = before.dropLast(1)
         assertEquals(expected, result?.pageContents?.map { it.pageId })
         assertEquals(expected, pageStorePageIds())
-        assertLegacyFilesNotWritten()
-        lab.assertPageStoreConsistent("after the delete:")
-    }
-
-    @Test
-    fun anUnreadableRetiredListDoesNotMatter() {
-        lab.activatePageStore()
-        runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) }
-        val before = pageStorePageIds()
-        File(lab.fileStore.branchLegacyRetiredDir(lab.noteId, lab.branchId), "page_content.bin").writeBytes(byteArrayOf(1, 2, 3))
-
-        runBlocking { lab.newRepository().deletePage(lab.noteId, lab.branchId, before.first()) }
-
-        assertEquals(before.drop(1), pageStorePageIds())
-        assertLegacyFilesNotWritten()
         lab.assertPageStoreConsistent("after the delete:")
     }
 
@@ -219,11 +186,6 @@ class PageListFromPageStoreTest {
         val repository = lab.newRepository()
         assertEquals(null, runBlocking { repository.movePage(lab.noteId, lab.branchId, legacyOnly, 0) })
         assertEquals(null, runBlocking { repository.deletePage(lab.noteId, lab.branchId, legacyOnly) })
-        assertLegacyFilesNotWritten()
-        assertFalse(
-            "nothing pending",
-            lab.fileStore.branchPageLegacySyncFile(lab.noteId, lab.branchId).exists(),
-        )
     }
 
     @Test
@@ -235,7 +197,6 @@ class PageListFromPageStoreTest {
         runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, saved) }
 
         assertEquals(saved.map { it.pageId }, pageStorePageIds())
-        assertLegacyFilesNotWritten()
         assertEquals("no rebuild", generation, store.readManifest(lab.noteId, lab.branchId).storageGeneration)
         lab.assertPageStoreConsistent("after the save:")
     }
@@ -265,21 +226,7 @@ class PageListFromPageStoreTest {
     }
 
     @Test
-    fun withoutAPageStoreAnInsertMigratesFirst() {
-        val legacy = legacyPages.readPageContents(lab.noteId, lab.branchId).map { it.pageId }
-
-        val result = runBlocking { lab.newRepository().addStandardPage(lab.noteId, lab.branchId, null) }
-
-        assertTrue("migrated", store.isActive(lab.noteId, lab.branchId))
-        assertEquals(result.pageContents.map { it.pageId }, pageStorePageIds())
-        assertEquals(legacy + result.affectedPageId, pageStorePageIds())
-        assertEquals("retired as they were", legacy, retiredPageIds())
-        assertLegacyFilesNotWritten()
-        lab.assertPageStoreConsistent("after the insert:")
-    }
-
-    @Test
-    fun withoutAPageStoreAMoveAndADeleteMigrateFirst() {
+    fun aMoveAndADeleteChangeThePageStoresList() {
         val repository = lab.newRepository()
         val ids = runBlocking {
             repository.addStandardPage(lab.noteId, lab.branchId, null)
@@ -290,20 +237,6 @@ class PageListFromPageStoreTest {
         assertEquals(ids.drop(1) + ids.first(), pageStorePageIds())
         runBlocking { repository.deletePage(lab.noteId, lab.branchId, ids.first()) }
         assertEquals(ids.drop(1), pageStorePageIds())
-        assertLegacyFilesNotWritten()
-    }
-
-    @Test
-    fun aBranchWhoseMigrationFailsIsNotWritten() {
-        val legacyFile = lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId)
-        legacyFile.writeBytes(byteArrayOf(1, 2, 3))
-        val pages = listOf(PageContentData(pageId = 77L))
-
-        val failure = runCatching { runBlocking { lab.newRepository().savePageContents(lab.noteId, lab.branchId, pages) } }
-
-        assertTrue("the save fails", failure.isFailure)
-        assertFalse("no page store", store.isActive(lab.noteId, lab.branchId))
-        assertTrue("the legacy list stays as it was", legacyFile.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
     }
 
     private companion object {

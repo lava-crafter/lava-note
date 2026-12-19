@@ -5,7 +5,6 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import com.lavacrafter.notes.data.BranchNoteMutation
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.CorruptOperationLogException
 import com.lavacrafter.notes.data.DocumentPageDemand
@@ -13,7 +12,6 @@ import com.lavacrafter.notes.data.DocumentPageState
 import com.lavacrafter.notes.data.DocumentViewportMotion
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
-import com.lavacrafter.notes.data.NoteSnapshot
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.OperationLog
 import com.lavacrafter.notes.data.PageContentData
@@ -23,7 +21,6 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.manager.StrokeManager
 import java.io.File
 import java.io.FileOutputStream
@@ -82,11 +79,6 @@ class StorageCorruptionIsolationTest {
         pageStore().replaceMathPage(noteId, branchId, 1, emptyList())
         val pages = pageStore().readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }
         pages[0] to pages[1]
-    }
-
-    /** Leaves the pending-sync marker an interrupted write would: the next open rebuilds from the legacy files. */
-    private fun markPendingSync() {
-        lab.fileStore.branchPageLegacySyncFile(noteId, branchId).apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(1))
     }
 
     private fun shardFile(pageId: Long, name: String): File {
@@ -250,10 +242,10 @@ class StorageCorruptionIsolationTest {
         val manifest = lab.fileStore.branchPageManifestFile(noteId, branchId)
 
         manifest.writeText("not a manifest")
-        val first = store.replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
+        val first = store.replaceContent(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
         clock = 10L
         manifest.writeText("not a manifest")
-        val second = store.replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
+        val second = store.replaceContent(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), 0).revision
 
         assertTrue("$first then $second", second > first)
     }
@@ -293,48 +285,12 @@ class StorageCorruptionIsolationTest {
         val (first, second) = twoPages()
         runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, second))) }
         shardFile(first.pageId, "strokes.snapshot").writeText("not a snapshot")
-        // The legacy page list is not needed for the repair.
-        lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
 
         runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
 
         assertEquals(0L, shardFile(second.pageId, "strokes.ops").length())
         assertEquals(listOf(1), pageStore().readPageStrokeData(noteId, branchId, second.pageId).map { it.id })
         assertTrue(pageStore().readPageStrokeData(noteId, branchId, first.pageId).isEmpty())
-        assertEquals(1, quarantineEntries("page-store-repair").size)
-    }
-
-    @Test
-    fun a3_compactionWithBothCopiesDamagedLeavesNoMarkerAndRepairsThePage() {
-        val (first, second) = twoPages()
-        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
-        lab.fileStore.branchSnapshotFile(noteId, branchId).writeText("not a legacy snapshot")
-
-        // The legacy compaction meets the damaged snapshot and cannot repair it from the page store.
-        runBlocking { lab.newRepository().compact(noteId, branchId, emptyList()) }
-
-        assertFalse(lab.fileStore.branchLegacyCompactionFile(noteId, branchId).exists())
-        val states = demand(first.pageId, second.pageId)
-        assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
-        assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        assertEquals(1, pageStore().readPageStrokeData(noteId, branchId, first.pageId).single().id)
-    }
-
-    @Test
-    fun a3_interruptedLegacyCompactionWithADamagedShardStillOpensEveryPage() {
-        val (first, second) = twoPages()
-        val marker = lab.fileStore.branchLegacyCompactionFile(noteId, branchId)
-        marker.parentFile!!.mkdirs()
-        marker.writeBytes(byteArrayOf(1))
-        shardFile(second.pageId, "strokes.snapshot").writeText("not a snapshot")
-
-        val states = demand(first.pageId, second.pageId)
-
-        assertTrue("$states", states[first.pageId] is DocumentPageState.Ready)
-        assertTrue("$states", states[second.pageId] is DocumentPageState.Ready)
-        // An older version's marker: the legacy strokes it covers are retired, never restored.
-        assertFalse(marker.exists())
         assertEquals(1, quarantineEntries("page-store-repair").size)
     }
 
@@ -347,17 +303,15 @@ class StorageCorruptionIsolationTest {
         runBlocking {
             setup.appendMutations(noteId, listOf(BranchNoteMutation(other, OpType.ADD, StorageLab.stroke(500, page.pageId, page.pageIndex))))
         }
-        val files = listOf(
-            lab.fileStore.branchPageManifestFile(noteId, other),
-            lab.fileStore.branchSnapshotFile(noteId, other),
-            lab.fileStore.branchOperationFile(noteId, other),
-        ).filter(File::isFile)
+        // The manifest and its previous version: a repair cannot tell the page list.
+        val manifest = lab.fileStore.branchPageManifestFile(noteId, other)
+        val files = listOf(manifest, File(manifest.path + ".prev")).filter(File::isFile)
         val saved = files.associateWith(File::readBytes)
         files.forEach { it.writeText("damaged") }
 
         val strokeManager = StrokeManager()
         val repository = NoteContentRepository(RuntimeEnvironment.getApplication(), strokeManager)
-        // Opening the active branch skips the branch neither copy of which can be read.
+        // Opening the active branch skips the branch whose page list cannot be read.
         repository.openDocumentSession(noteId, branchId).use { runBlocking { it.manifest(refresh = true) } }
         saved.forEach { (file, bytes) -> file.writeBytes(bytes) }
         repository.openDocumentSession(noteId, other).use { runBlocking { it.manifest(refresh = true) } }
@@ -384,7 +338,6 @@ class StorageCorruptionIsolationTest {
 
         val observation = lab.observe()
         assertEquals(mapOf(1 to second.pageId, 2 to second.pageId), observation.strokes)
-        assertFalse(lab.fileStore.branchPageLegacySyncFile(noteId, branchId).exists())
     }
 
     private val tornRecord = byteArrayOf(0, 0, 0, 40, 1, 2, 3)
@@ -415,21 +368,6 @@ class StorageCorruptionIsolationTest {
         assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
         assertEquals("no repair", generation, pageStore().readManifest(noteId, branchId).storageGeneration)
         assertEquals(1, quarantineEntries("dropped-tail").size)
-    }
-
-    /** An older version's legacy compaction marker: nothing is restored from it, it just goes. */
-    @Test
-    fun aLeftoverLegacyCompactionMarkerIsCleared() {
-        val (first, _) = twoPages()
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(1, first))) }
-        val marker = lab.fileStore.branchLegacyCompactionFile(noteId, branchId)
-        mark(marker)
-        blockQuarantine()
-
-        runBlocking { lab.newRepository().appendMutations(noteId, listOf(add(2, first))) }
-
-        assertEquals(mapOf(1 to first.pageId, 2 to first.pageId), lab.observe().strokes)
-        assertFalse(marker.exists())
     }
 
     /** Nothing after the committed end of a page log was ever acknowledged. */
@@ -514,7 +452,7 @@ class StorageCorruptionIsolationTest {
             }
             assertEquals(file, failure.file)
 
-            // The repository treats it as damage and rebuilds the page from the legacy files.
+            // The repository treats it as damage and repairs the page store from its own files.
             assertTrue(demand(second.pageId)[second.pageId] is DocumentPageState.Ready)
             assertTrue(name, shardFile(second.pageId, name).isFile)
         }
@@ -529,13 +467,12 @@ class StorageCorruptionIsolationTest {
                 session.updateDemand(DocumentPageDemand("pane", setOf(first.pageId, second.pageId), motion = DocumentViewportMotion.PowerSaver))
                 assertTrue(shardFile(second.pageId, "math.bin").delete())
 
-                // The legacy files rebuild the page store.
+                // A repair from the page store's own files rebuilds it.
                 assertEquals(2, session.refreshMathWidgets(setOf(first.pageId, second.pageId)).size)
                 assertTrue(shardFile(second.pageId, "math.bin").isFile)
 
-                // With the legacy copy damaged too, that page keeps its math and the other refreshes.
+                // Again: each page keeps its math.
                 assertTrue(shardFile(second.pageId, "math.bin").delete())
-                lab.fileStore.branchPageContentFile(noteId, branchId).writeText("not a page list")
                 assertEquals(2, session.refreshMathWidgets(setOf(first.pageId, second.pageId)).size)
             }
         } finally {
@@ -545,29 +482,4 @@ class StorageCorruptionIsolationTest {
 
     // --- A5 ------------------------------------------------------------------------------------
 
-    @Test
-    fun a5_reconciliationKeepsContentWhosePageLeftTheListInQuarantine() {
-        val (first, second) = twoPages()
-
-        // A branch an older version never opened, so it has no page store, whose legacy page list
-        // lost a page (cut short by damage or a bad merge), and a migration from it.
-        pageStore().delete(noteId, branchId)
-        lab.fileStore.branchLegacyRetiredDir(noteId, branchId).listFiles()!!.forEach { retired ->
-            assertTrue(retired.renameTo(File(lab.fileStore.branchDir(noteId, branchId), retired.name)))
-        }
-        StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).writeSnapshot(
-            noteId, branchId,
-            listOf(add(1, first), add(2, second)).map { StrokeManager().toStrokeData(requireNotNull(it.stroke)) },
-        )
-        BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
-            .savePageContents(noteId, branchId, listOf(first))
-
-        assertEquals(mapOf(1 to first.pageId), lab.observe().strokes)
-        val entry = quarantineEntries("orphans").single()
-        val kept = ProtoBuf.decodeFromByteArray(NoteSnapshot.serializer(), File(entry, "strokes.bin").readBytes())
-        assertEquals(listOf(2), kept.strokes.map { it.id })
-        assertEquals(second.pageId, kept.strokes.single().pageId)
-        assertNull(File(entry, "images.bin").takeIf(File::exists))
-        assertNotNull(File(entry, "reason.txt").readText())
-    }
 }

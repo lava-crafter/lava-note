@@ -22,12 +22,12 @@ import java.io.File
  *  - capture the disk image at an event and abort, to emulate a crash at that exact point.
  *
  * fsyncs counted: explicit `fd.sync()` calls issued by our
- * code, one per snapshot install, log append, truncation of a legacy log and marker
+ * code, one per snapshot install, log append, log truncation and marker
  * write. The framework's own `AtomicFile.finishWrite` sync is not included. Removing a marker or
  * a tree that does not exist reports nothing.
  */
 internal enum class StorageWriteKind {
-    /** Atomic gzip/protobuf snapshot install (manifest, transactions, shards, legacy files). */
+    /** Atomic gzip/protobuf snapshot install (manifest, shards). */
     SNAPSHOT,
 
     /** Records appended to an operation log. */
@@ -89,13 +89,6 @@ internal enum class StorageWriteKind {
      * [StorageWriteEvent.bytes].
      */
     KEEP_PREVIOUS,
-
-    /**
-     * A legacy file renamed into `legacy_retired/` once its branch's page store stands alone
-     * ([NoteContentFileStore.branchLegacyRetiredDir]). [StorageWriteEvent.file] is the new name. Not
-     * counted as a written file: it keeps bytes already on disk.
-     */
-    RETIRE,
 }
 
 /** Kinds that remove data instead of writing it; they put no bytes on disk. */
@@ -105,7 +98,7 @@ internal val StorageWriteKind.isDeletion: Boolean
 /** Kinds that put a file's contents on disk. */
 internal val StorageWriteKind.writesFile: Boolean
     get() = !isDeletion && this != StorageWriteKind.DIRECTORY_SYNC && this != StorageWriteKind.NOTE_DIR_ADOPT &&
-        this != StorageWriteKind.FILE_SYNC && this != StorageWriteKind.KEEP_PREVIOUS && this != StorageWriteKind.RETIRE
+        this != StorageWriteKind.FILE_SYNC && this != StorageWriteKind.KEEP_PREVIOUS
 
 internal enum class StorageWritePhase { BEFORE, STAGED, AFTER }
 

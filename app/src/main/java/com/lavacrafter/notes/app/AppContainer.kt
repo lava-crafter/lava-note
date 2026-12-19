@@ -11,7 +11,6 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.LocalActiveBranches
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteContentFileStore
-import com.lavacrafter.notes.data.NoteStorageUpgrade
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
 import com.lavacrafter.notes.data.publishPreview
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
@@ -76,19 +75,11 @@ class AppContainer(context: Context) {
     val noteContentRepository = NoteContentRepository(
         applicationContext, strokeManager, pdfSourceInspector = null, localActiveBranches = localActiveBranches,
     )
-    /** This transitional version's one-time storage upgrade ([NoteStorageUpgrade]), started by [startStorageUpgrade]. */
-    val storageUpgrade = NoteStorageUpgrade(
-        repository = noteContentRepository,
-        fileStore = contentFileStore,
-        noteIds = { noteDao.getAllNotesSnapshot().map { it.id } },
-        pageGapPx = com.lavacrafter.notes.math.CANVAS_PAGE_GAP_DP * applicationContext.resources.displayMetrics.density,
-    )
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,
         database = database,
         fileStore = contentFileStore,
         noteFiles = noteContentRepository,
-        afterOlderFormatImport = { storageUpgrade.run(force = true) },
     )
     val libraryRepository = LibraryRepository(
         noteDao = noteDao,
@@ -176,15 +167,21 @@ class AppContainer(context: Context) {
     }
 
     /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens; deliberately not part of construction. */
-    /** In the background: notes opened meanwhile are upgraded as they are used, under the same note locks. */
-    fun startStorageUpgrade() {
+    /**
+     * Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens:
+     * deletes the legacy files older versions retired, note by note. A note that fails is tried again
+     * by the next process.
+     */
+    fun startRetiredLegacyCleanup() {
         backgroundScope.launch {
-            try {
-                storageUpgrade.run()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                Log.w("AppContainer", "Storage upgrade stopped", failure)
+            noteDao.getAllNotesSnapshot().forEach { note ->
+                try {
+                    noteContentRepository.deleteRetiredLegacyFiles(note.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("AppContainer", "Retired legacy files not deleted noteId=${note.id}", failure)
+                }
             }
         }
     }

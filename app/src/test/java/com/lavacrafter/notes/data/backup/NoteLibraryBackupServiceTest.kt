@@ -247,7 +247,7 @@ class NoteLibraryBackupServiceTest {
             )
         )
 
-        writeFile(sourceFileStore.branchPageContentFile(sourceNoteId, DEFAULT_NOTE_BRANCH_ID), byteArrayOf(1, 2, 3))
+        writeFile(sourceFileStore.branchPageManifestFile(sourceNoteId, DEFAULT_NOTE_BRANCH_ID), byteArrayOf(1, 2, 3))
         writeFile(sourceFileStore.branchesFile(sourceNoteId), byteArrayOf(4, 5, 6))
         writeFile(File(sourceFileStore.ensureBranchDir(sourceNoteId, "main"), "snapshot.bin"), byteArrayOf(7, 8))
         writeFile(sourceFileStore.mathSnapshotFile(sourceNoteId), byteArrayOf(9, 10))
@@ -311,7 +311,7 @@ class NoteLibraryBackupServiceTest {
 
         assertArrayEquals(
             byteArrayOf(1, 2, 3),
-            targetFileStore.branchPageContentFile(importedRoundTripNote.id, DEFAULT_NOTE_BRANCH_ID).readBytes(),
+            targetFileStore.branchPageManifestFile(importedRoundTripNote.id, DEFAULT_NOTE_BRANCH_ID).readBytes(),
         )
         assertArrayEquals(
             byteArrayOf(4, 5, 6),
@@ -362,7 +362,9 @@ class NoteLibraryBackupServiceTest {
 
         val malformedBackupBytes = createBackupZip(
             manifest = NoteLibraryBackupManifest(
+                version = NOTE_LIBRARY_BACKUP_VERSION,
                 exportedAt = 123L,
+                taskLibrary = com.lavacrafter.notes.tasks.domain.TaskDefaults.snapshot().toArchive(),
                 folders = emptyList(),
                 notes = listOf(
                     ArchivedNote(

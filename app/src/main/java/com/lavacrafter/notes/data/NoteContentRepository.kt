@@ -10,7 +10,6 @@ import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
-import com.lavacrafter.notes.math.mathPlacedOnPagesIfSavedInDocumentCoordinates
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
@@ -51,11 +50,7 @@ class NoteContentRepository internal constructor(
 ) : DocumentSource, NoteFileSnapshots {
     constructor(context: Context, strokeManager: StrokeManager) : this(context, strokeManager, null)
 
-    /**
-     * Each branch is stored in its page store ([BranchPageStore], see `docs/storage-format.md`).
-     * A branch an older version left with legacy files only is migrated by its first change; its
-     * legacy files are then retired, never read or written again.
-     */
+    /** Each branch is stored in its page store ([BranchPageStore], see `docs/storage-format.md`). */
     private companion object {
         const val TAG = "NoteContentRepository"
     }
@@ -64,19 +59,12 @@ class NoteContentRepository internal constructor(
     private val fileStore = NoteContentFileStore(context)
     private val branchStore = NoteBranchStore(fileStore, proto, localActiveBranches)
     private val quarantine = NoteQuarantine(fileStore)
-    private val strokeBranchStore = StrokeBranchStore(fileStore, strokeManager, proto, quarantine)
-    private val imageBranchStore = ImageBranchStore(fileStore, proto)
     // Setting aside an unreadable math source changes the note, also under readLocked.
     private val sharedContentStore = SharedNoteContentStore(context, fileStore, proto) { noteId ->
         mutexFor(noteId).markWritten()
     }
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
-    private val branchPageContentStore = BranchPageContentStore(context, fileStore, pageMetadataStore, proto)
-    private val branchMathEmbedStore = BranchMathEmbedStore(fileStore, proto)
     private val branchPageStore = BranchPageStore(fileStore, strokeManager, proto, quarantine = quarantine, maxCommitBytes = maxPageCommitBytes)
-    private val branchContentMutationCoordinator = BranchContentMutationCoordinator(
-        branchPageContentStore, strokeBranchStore, imageBranchStore, branchMathEmbedStore, quarantine,
-    )
     /**
      * Damaged page-store files a repair already failed for, by path, with their length and mtime
      * then. A failed page is retried after every write; without this each retry would read the whole
@@ -89,7 +77,7 @@ class NoteContentRepository internal constructor(
     private val repairedWithLosses = MutableStateFlow<Set<Long>>(emptySet())
     private val assetGarbageCollector = NoteAssetGarbageCollector(
         fileStore = fileStore,
-        scanner = NoteAssetReferenceScanner(fileStore, branchPageContentStore, imageBranchStore, branchPageStore),
+        scanner = NoteAssetReferenceScanner(branchPageStore),
     )
     private val appendMutexByNote = mutableMapOf<Long, NoteLock>()
     /**
@@ -97,13 +85,6 @@ class NoteContentRepository internal constructor(
      * neither copy of which could be read stays out, so the next reservation reads it again.
      */
     private val strokeIdsReservedForBranches = ConcurrentHashMap<Long, MutableSet<String>>()
-    /**
-     * Branches, by note, known in this process to hold no math in document coordinates that
-     * [placeMathOnPages] would place: found so by the math ID reservation (no widget without a page
-     * placement) or by a placement check, or placed since. A save that writes a page widget without a
-     * placement takes its branch out again.
-     */
-    private val mathPlacementSettled = ConcurrentHashMap<Long, MutableSet<String>>()
     private val previewGenerator = previewGeneratorFactory?.invoke(fileStore) ?: NotePreviewGenerator(context, fileStore)
     private val noteFileFreezer = NoteFileFreezer(fileStore)
     /** Open page sessions by note; previews borrow their ready page models. */
@@ -111,21 +92,10 @@ class NoteContentRepository internal constructor(
     /** Notes whose import staging leftovers this process has already removed. */
     private val stagingLeftoversSwept: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val retainedPageModels = RetainedPageModelPool()
-    private val documentLoader = NoteDocumentLoader(
-        branchContentMutationCoordinator = branchContentMutationCoordinator,
-        strokeBranchStore = strokeBranchStore,
-        branchMathEmbedStore = branchMathEmbedStore,
-        sharedContentStore = sharedContentStore,
-        strokeManager = strokeManager,
-    )
     private val noteBranchService = NoteBranchService(
         fileStore = fileStore,
         branchStore = branchStore,
-        strokeBranchStore = strokeBranchStore,
-        imageBranchStore = imageBranchStore,
-        branchPageContentStore = branchPageContentStore,
-        branchMathEmbedStore = branchMathEmbedStore,
-        documentLoader = documentLoader,
+        pageMetadataStore = pageMetadataStore,
         branchPageStore = branchPageStore,
         markAssetGcPending = ::markAssetGcPending,
     )
@@ -134,15 +104,14 @@ class NoteContentRepository internal constructor(
         fileStore = fileStore,
         sharedContentStore = sharedContentStore,
         branchStore = branchStore,
-        imageBranchStore = imageBranchStore,
-        branchPageContentStore = branchPageContentStore,
+        branchPageStore = branchPageStore,
         quarantine = quarantine,
     )
     private val pdfImportService = PdfImportService(
         context = context,
         fileStore = fileStore,
         pageMetadataStore = pageMetadataStore,
-        branchPageContentStore = branchPageContentStore,
+        branchPageStore = branchPageStore,
         readPageList = { noteId, branchId ->
             try {
                 branchPageStore.readManifest(noteId, branchId).pages
@@ -156,19 +125,11 @@ class NoteContentRepository internal constructor(
     private val notePageService = NotePageService(
         sharedContentStore = sharedContentStore,
         pageMetadataStore = pageMetadataStore,
-        branchPageContentStore = branchPageContentStore,
-        branchContentMutationCoordinator = branchContentMutationCoordinator,
         markAssetGcPending = ::markAssetGcPending,
         allocateImageObjectIds = ::allocateImageObjectIds,
         strokeManager = strokeManager,
     )
-    private val mathWorkspaceService = MathWorkspaceService(
-        strokeBranchStore = strokeBranchStore,
-        sharedContentStore = sharedContentStore,
-        branchPageContentStore = branchPageContentStore,
-        branchMathEmbedStore = branchMathEmbedStore,
-        documentLoader = documentLoader,
-    )
+    private val mathWorkspaceService = MathWorkspaceService(sharedContentStore = sharedContentStore)
 
     private val unsavedStrokes = UnsavedStrokes(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -403,23 +364,9 @@ class NoteContentRepository internal constructor(
         val build: () -> NoteLoadResult = mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
             val branches = branchStore.ensureBranches(noteId)
-            if (!pageStoreReadyLocked(noteId, branchId)) {
-                reservePersistedStrokeIdsLocked(noteId, branches)
-                val legacy = documentLoader.loadData(noteId, branchId, branches)
-                runCatching { syncPageStoreFromLegacyLocked(noteId, branchId) }
-                    .onFailure { failure ->
-                        android.util.Log.e(
-                            TAG,
-                            "Page-store migration failed after legacy load noteId=$noteId branchId=$branchId",
-                            failure,
-                        )
-                    }
-                legacy::build
-            } else {
-                reservePersistedStrokeIdsLocked(noteId, branches)
-                val aggregate = withPageStoreRecoveryLocked(noteId, branchId) { readAggregateLocked(noteId, branchId, branches) }
-                return@withLock { aggregate.build(loadContext::ensureActive) }
-            }
+            reservePersistedStrokeIdsLocked(noteId, branches)
+            val aggregate = withPageStoreRecoveryLocked(noteId, branchId) { readAggregateLocked(noteId, branchId, branches) }
+            return@withLock { aggregate.build(loadContext::ensureActive) }
         }
         build()
     }
@@ -438,9 +385,7 @@ class NoteContentRepository internal constructor(
     internal suspend fun readAllPages(noteId: Long, branchId: String) = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
             val branches = branchStore.ensureBranches(noteId)
-            if (pageStoreReadyLocked(noteId, branchId)) {
-                withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readAggregateData(noteId, branchId) }
-            }
+            withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readAggregateData(noteId, branchId) }
             branches.size
         }
     }
@@ -457,18 +402,14 @@ class NoteContentRepository internal constructor(
         val build: () -> DocumentPageSnapshot = mutexFor(noteId).withLock {
             initializeEmptyNoteIfNeeded(noteId)
             val branches = branchStore.ensureBranches(noteId)
-            if (preparePageStoreOrLegacyFallbackLocked(noteId, branchId)) {
-                reservePersistedStrokeIdsLocked(noteId, branches)
-                val data = withPageStoreRecoveryLocked(noteId, branchId) {
-                    val manifest = branchPageStore.readManifest(noteId, branchId)
-                    val page = manifest.pages.firstOrNull { it.pageIndex == pageIndex }
-                        ?: throw IndexOutOfBoundsException("Unknown pageIndex=$pageIndex noteId=$noteId branchId=$branchId")
-                    readResolvedPageLocked(noteId, branchId, manifest, page.pageId)
-                }
-                ({ branchPageStore.buildPage(data) })
-            } else {
-                readLegacyPageLocked(noteId, branchId, pageIndex, branches)
+            reservePersistedStrokeIdsLocked(noteId, branches)
+            val data = withPageStoreRecoveryLocked(noteId, branchId) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                val page = manifest.pages.firstOrNull { it.pageIndex == pageIndex }
+                    ?: throw IndexOutOfBoundsException("Unknown pageIndex=$pageIndex noteId=$noteId branchId=$branchId")
+                readResolvedPageLocked(noteId, branchId, manifest, page.pageId)
             }
+            ({ branchPageStore.buildPage(data) })
         }
         build()
     }
@@ -484,28 +425,14 @@ class NoteContentRepository internal constructor(
             readUnsavedStrokes = { unsavedStrokes.startRead(noteId, branchId) },
             manifestLoader = {
                 withContext(Dispatchers.IO) {
-                    // A first open may initialize or migrate, but only for the manifest it returns.
+                    // A first open may initialize, but only for the manifest it returns.
                     mutexFor(noteId).readLocked {
                         initializeEmptyNoteIfNeeded(noteId)
                         val branches = branchStore.ensureBranches(noteId)
-                        if (preparePageStoreOrLegacyFallbackLocked(noteId, branchId, forRead = true)) {
-                            reservePersistedStrokeIdsLocked(noteId, branches)
-                            withPageStoreRecoveryLocked(noteId, branchId) {
-                                branchPageStore.readManifest(noteId, branchId)
-                            }.toNoteManifest(noteId, branches)
-                        } else {
-                            // Only the page list is needed: no ink is built.
-                            reservePersistedStrokeIdsLocked(noteId, branches)
-                            val legacy = documentLoader.loadData(noteId, branchId, branches)
-                            NoteManifest(
-                                noteId = noteId,
-                                branchId = branchId,
-                                revision = 0L,
-                                pages = legacy.pageContents,
-                                noteBranches = branches,
-                                pendingOperationCount = legacy.pendingOperationCount,
-                            )
-                        }
+                        reservePersistedStrokeIdsLocked(noteId, branches)
+                        withPageStoreRecoveryLocked(noteId, branchId) {
+                            branchPageStore.readManifest(noteId, branchId)
+                        }.toNoteManifest(noteId, branches)
                     }
                 }
             },
@@ -514,21 +441,14 @@ class NoteContentRepository internal constructor(
             mathWidgetLoader = { manifest, pageId ->
                 withContext(Dispatchers.IO) {
                     mutexFor(noteId).readLocked {
-                        if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                            // Damage met here is rebuilt as for a page load.
-                            withPageStoreRecoveryLocked(noteId, branchId) {
-                                val stored = branchPageStore.readManifest(noteId, branchId)
-                                require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
-                                val page = stored.pages.firstOrNull { it.pageId == pageId }
-                                    ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
-                                sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
-                                    .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
-                            }
-                        } else {
-                            val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
-                                ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
-                            mathWorkspaceService.loadMathWidgets(noteId, branchId)
-                                .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(pageIndex) }
+                        // Damage met here is rebuilt as for a page load.
+                        withPageStoreRecoveryLocked(noteId, branchId) {
+                            val stored = branchPageStore.readManifest(noteId, branchId)
+                            require(stored.revision >= manifest.revision) { "Page manifest revision moved backwards" }
+                            val page = stored.pages.firstOrNull { it.pageId == pageId }
+                                ?: throw IndexOutOfBoundsException("Unknown pageId=$pageId")
+                            sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, stored, pageId))
+                                .filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(page.pageIndex) }
                         }
                     }
                 }
@@ -574,127 +494,10 @@ class NoteContentRepository internal constructor(
         renderAndPublishPreview(capture)
     }
 
-    override suspend fun placeMathOnPages(noteId: Long, branchId: String, pageGapPx: Float): Boolean = withContext(Dispatchers.IO) {
-        // Most notes have nothing to place: find out with a plain read first. A page list that needs
-        // writing (a new note) is left to the load that writes it: math in it is placed on a later open.
-        // A branch already settled in this process (see mathPlacementSettled) is not read at all.
-        if (mathPlacementSettledFor(noteId).contains(branchId)) return@withContext false
-        val needsPlacing = mutexFor(noteId).readLocked {
-            val needs = if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                withPageStoreRecoveryLocked(noteId, branchId) {
-                    val manifest = branchPageStore.readManifest(noteId, branchId)
-                    val widgets = manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
-                    mathPlacedOnPagesIfSavedInDocumentCoordinates(widgets, manifest.pages, pageGapPx) != null
-                }
-            } else {
-                branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)?.let { pages ->
-                    mathPlacedOnPagesIfSavedInDocumentCoordinates(documentLoader.loadResolvedMathWidgets(noteId, branchId, pages), pages, pageGapPx) != null
-                }
-            }
-            // Under the same lock as the read: a save after it that writes math without a
-            // placement takes the branch out again, which must not be undone here.
-            if (needs == false) mathPlacementSettledFor(noteId) += branchId
-            needs
-        }
-        if (needsPlacing != true) return@withContext false
-        mutexFor(noteId).withLock {
-            // Read again under the write lock, in one step with the write: a page operation in between
-            // would move the pages the old coordinates belong to.
-            withPageContentMutationLocked(
-                noteId, branchId,
-                read = { content -> content.pages.associate { it.pageId to content.math(it.pageId) } },
-            ) { content, before ->
-                val placed = mathPlacedOnPagesIfSavedInDocumentCoordinates(before.values.flatten(), content.pages, pageGapPx)
-                if (placed == null) {
-                    mathPlacementSettledFor(noteId) += branchId
-                    return@withPageContentMutationLocked PageContentChange(false)
-                }
-                val change = saveMathPagesLocked(noteId, branchId, content.pages, before, placed, withWorkspace = true)
-                android.util.Log.i(TAG, "Placed older math on its pages noteId=$noteId branchId=$branchId")
-                // What could not be placed now cannot be placed on a later open either.
-                mathPlacementSettledFor(noteId) += branchId
-                PageContentChange(true, math = change.math)
-            }
-        }
-    }
-
-    private fun mathPlacementSettledFor(noteId: Long): MutableSet<String> =
-        mathPlacementSettled.getOrPut(noteId) { ConcurrentHashMap.newKeySet() }
-
-    /**
-     * Brings [branchId] to the final storage format ([NoteStorageUpgrade]) with the steps that
-     * otherwise run when it is used: a branch with legacy files only is migrated and they are
-     * retired, as are legacy files beside a page store; a version 1 manifest and its transaction
-     * files are converted; logs of the older format are emptied by a compaction (the next append
-     * starts them with a frame); math in document coordinates is placed on its pages, [pageGapPx]
-     * apart, as the canvas would. Each step can be redone. Returns what [finalFormatProblems] still
-     * finds; throws when a step fails (a migration that cannot read the legacy files, say). A branch
-     * whose directory is gone has nothing to upgrade.
-     */
-    internal suspend fun upgradeBranchToFinalFormat(noteId: Long, branchId: String, pageGapPx: Float): List<String> =
-        withContext(Dispatchers.IO) {
-            if (!fileStore.branchDir(noteId, branchId).isDirectory) return@withContext emptyList()
-            mutexFor(noteId).withLock {
-                ensurePageStoreLocked(noteId, branchId, forRead = false)
-                // On reads a retirement that fails waits for the next access; here it is the step.
-                retireLegacyFilesOrThrowLocked(noteId, branchId)
-                withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
-                if (withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.hasOlderFormatLog(noteId, branchId) }) {
-                    val compaction = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.compact(noteId, branchId) }
-                    // A skipped shard keeps its log; a repair rebuilds it in a new generation, logs empty.
-                    compaction.skipped.firstOrNull()?.let { damage -> tryRepairPageStoreLocked(noteId, branchId, damage) }
-                    android.util.Log.i(TAG, "Emptied older-format logs noteId=$noteId branchId=$branchId")
-                }
-            }
-            placeMathOnPages(noteId, branchId, pageGapPx)
-            finalFormatProblems(noteId, branchId, pageGapPx)
-        }
-
-    /**
-     * What keeps [branchId] from the final storage format, each named; empty when nothing does, or
-     * when its directory is gone. Final means: a page store with a version 2 manifest and no
-     * transaction files; no legacy files, nor their recovery files or the markers of older versions,
-     * beside it (`legacy_retired/` may stay); every log of the current generation empty or starting
-     * with a frame; no math that [placeMathOnPages] would place with [pageGapPx]. Reads only.
-     */
-    internal suspend fun finalFormatProblems(noteId: Long, branchId: String, pageGapPx: Float): List<String> =
-        withContext(Dispatchers.IO) {
-            val branchDir = fileStore.branchDir(noteId, branchId)
-            if (!branchDir.isDirectory) return@withContext emptyList()
-            mutexFor(noteId).readLocked {
-                val problems = mutableListOf<String>()
-                val legacyNames = fileStore.branchLegacyFiles(noteId, branchId).map(File::getName)
-                val markers = listOf(fileStore.branchLegacyCompactionFile(noteId, branchId), fileStore.branchPageLegacySyncFile(noteId, branchId))
-                branchDir.listFiles().orEmpty().filter { file ->
-                    file.isFile && legacyNames.any { name -> file.name == name || file.name.startsWith("$name.") }
-                }.forEach { problems += "legacy file ${it.name}" }
-                markers.filter(File::exists).forEach { problems += "marker ${it.name}" }
-                if (!branchPageStore.isActive(noteId, branchId)) {
-                    problems += "no page store"
-                    return@readLocked problems
-                }
-                try {
-                    val olderParts = branchPageStore.olderFormatParts(noteId, branchId)
-                    problems += olderParts
-                    // Reading the manifest would convert an older one: math is judged once it is converted.
-                    if (olderParts.none { it.startsWith("manifest") || it.startsWith("transaction") }) {
-                        val manifest = branchPageStore.readManifest(noteId, branchId)
-                        val widgets = manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
-                        if (mathPlacedOnPagesIfSavedInDocumentCoordinates(widgets, manifest.pages, pageGapPx) != null) {
-                            problems += "math in document coordinates"
-                        }
-                    }
-                } catch (failure: IOException) {
-                    problems += "unreadable: ${failure.message}"
-                }
-                problems
-            }
-        }
-
     /**
      * Saves [widgets] as the math of [before]'s pages, each a page of [pages]: page identities
-     * from [pages], embeds resolved against the note's workspace, which is written too, as the
-     * legacy save has always written them. [withWorkspace]: [widgets] holds only page widgets, so
+     * from [pages], embeds resolved against the note's workspace, which is written too.
+     * [withWorkspace]: [widgets] holds only page widgets, so
      * the workspace's are added for resolving (and written back as they were). Widgets on other
      * pages are not taken. The page store gets the pages whose math changes. The preview is read
      * after the write ([previewAfterWriteLocked]).
@@ -709,10 +512,8 @@ class NoteContentRepository internal constructor(
     ): PageContentChange<NotePreviewInputReader> = sharedContentStore.mathTransaction(noteId) {
         // A canvas's copy of the workspace must not replace it: only page widgets are taken from it.
         val source = if (withWorkspace) sharedContentStore.readMathWorkspaceWidgets(noteId) + widgets.filter(MathWidget::isRenderableOnMainNote) else widgets
-        val after = branchContentMutationCoordinator.mathByPage(pages, mathWorkspaceService.resolveAndWriteWorkspace(noteId, pages, source))
+        val after = mathByPage(pages, mathWorkspaceService.resolveAndWriteWorkspace(noteId, pages, source))
         val byPage = before.keys.associateWith { pageId -> after[pageId].orEmpty() }
-        // Math in document coordinates written now is placed on the next open.
-        if (byPage.values.any { widgets -> widgets.any { it.pagePlacement == null } }) mathPlacementSettledFor(noteId) -= branchId
         val changed = byPage.filter { (pageId, math) -> math.map(MathWidget::toSnapshot) != before[pageId].orEmpty().map(MathWidget::toSnapshot) }
         PageContentChange({ previewAfterWriteLocked(noteId, branchId) }, math = changed)
     }
@@ -721,22 +522,15 @@ class NoteContentRepository internal constructor(
         loadMathWidgets(noteId, activeBranchIdForOperation(noteId))
 
     override suspend fun loadMathWidgets(noteId: Long, branchId: String): List<MathWidget> = withContext(Dispatchers.IO) {
-        // A plain read unless the page list needs writing first. Every page's math, resolved.
+        // A plain read. Every page's math, resolved.
         mutexFor(noteId).readLocked {
-            if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                withPageStoreRecoveryLocked(noteId, branchId) {
-                    val manifest = branchPageStore.readManifest(noteId, branchId)
-                    sharedContentStore.resolveMathEmbeds(
-                        noteId,
-                        manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) },
-                    )
-                }
-            } else {
-                branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)
-                    ?.let { pages -> documentLoader.loadResolvedMathWidgets(noteId, branchId, pages) }
+            withPageStoreRecoveryLocked(noteId, branchId) {
+                val manifest = branchPageStore.readManifest(noteId, branchId)
+                sharedContentStore.resolveMathEmbeds(
+                    noteId,
+                    manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) },
+                )
             }
-        } ?: mutexFor(noteId).withLock {
-            mathWorkspaceService.loadMathWidgets(noteId, branchId)
         }
     }
 
@@ -864,9 +658,8 @@ class NoteContentRepository internal constructor(
         return MathWorkspaceDeleteResult(true, referenceCount)
     }
 
-    /** [branchId]'s math on its pages, from its page store (migrated first when it has none). */
+    /** [branchId]'s math on its pages, from its page store. */
     private fun branchMathLocked(noteId: Long, branchId: String): List<MathWidget> {
-        ensurePageStoreLocked(noteId, branchId, forRead = false)
         return withPageStoreRecoveryLocked(noteId, branchId) {
             val manifest = branchPageStore.readManifest(noteId, branchId)
             manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
@@ -879,23 +672,14 @@ class NoteContentRepository internal constructor(
         loadPageContents(noteId, activeBranchIdForOperation(noteId))
 
     override suspend fun loadPageContents(noteId: Long, branchId: String): List<PageContentData> = withContext(Dispatchers.IO) {
-        // A plain read unless the note is new or its page list needs writing: the page store's list
-        // when reading it takes no write, as page operations start from it, else the legacy one.
+        // A plain read unless the note is new or its page store needs repairing: the page store's
+        // list, as page operations start from it.
         mutexFor(noteId).readLocked {
-            if (branchPageStore.isActive(noteId, branchId)) {
-                pageStorePagesWithoutWriteLocked(noteId, branchId)?.map(PageContentData::withLegacyCornellAsBlank)
-            } else {
-                branchPageContentStore.loadPageContentsWithoutWrite(noteId, branchId)
-            }
+            pageStorePagesWithoutWriteLocked(noteId, branchId)?.map(PageContentData::withLegacyCornellAsBlank)
         }
             ?: mutexFor(noteId).withLock {
                 initializeEmptyNoteIfNeeded(noteId)
-                // A page store that needs converting or repairing gets it here.
-                if (pageStoreReadyLocked(noteId, branchId)) {
-                    currentManifestLocked(noteId, branchId).pages.map(PageContentData::withLegacyCornellAsBlank)
-                } else {
-                    notePageService.loadPageContents(noteId, branchId)
-                }
+                currentManifestLocked(noteId, branchId).pages.map(PageContentData::withLegacyCornellAsBlank)
             }
     }
 
@@ -960,8 +744,7 @@ class NoteContentRepository internal constructor(
 
     override suspend fun copyPage(noteId: Long, branchId: String, pageId: Long, insertAtPageIndex: Int?): PageOperationResult? = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            // Before the writes: it suspends, and a cancellation between the legacy write and the
-            // page store's would leave them apart. The copy below does not suspend.
+            // Before the writes: it suspends. The copy below does not.
             val branches = branchStore.ensureBranches(noteId)
             copyPageLocked(noteId, branchId, branches, pageId, insertAtPageIndex)
         }
@@ -981,8 +764,6 @@ class NoteContentRepository internal constructor(
         pageId: Long,
         insertAtPageIndex: Int?,
     ): PageOperationResult? {
-        ensurePageStoreLocked(noteId, branchId, forRead = false)
-        // After the migration above: a branch reserved here sees what it wrote.
         reservePersistedStrokeIdsLocked(noteId, branches)
         // Rerun after a repair, which publishes a new generation: the manifest is read in here.
         val (reader, source) = withPageStoreRecoveryLocked(noteId, branchId) {
@@ -1001,7 +782,7 @@ class NoteContentRepository internal constructor(
             noteId, branchId, copy.result.pageContents, pageId, copy.result.affectedPageId,
             copy.strokes, copy.images, copy.math, stored,
         )
-        val written = branchPageContentStore.canonicalPageContents(noteId, copy.result.pageContents)
+        val written = pageMetadataStore.canonicalPageContents(noteId, copy.result.pageContents)
         writeOrRepairLocked(noteId, branchId, stored) { manifest ->
             branchPageStore.copyPage(
                 noteId, branchId, written,
@@ -1025,7 +806,7 @@ class NoteContentRepository internal constructor(
                     noteId, branchId,
                     read = { content -> content.pages.associate { it.pageId to content.images(it.pageId) } },
                 ) { content, before ->
-                    val after = branchContentMutationCoordinator.imagesByPage(content.pages, imageObjects)
+                    val after = imagesByPage(content.pages, imageObjects)
                     writeImagePagesLocked(noteId, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
                 }
             }
@@ -1047,7 +828,7 @@ class NoteContentRepository internal constructor(
                     // Pages the list no longer has are left alone: their images went with them.
                     read = { content -> content.pages.filter { it.pageId in pageIds }.associate { it.pageId to content.images(it.pageId) } },
                 ) { content, before ->
-                    val after = branchContentMutationCoordinator.imagesByPage(content.pages, imageObjects)
+                    val after = imagesByPage(content.pages, imageObjects)
                     writeImagePagesLocked(noteId, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
                 }
             }
@@ -1103,25 +884,22 @@ class NoteContentRepository internal constructor(
         // The lock covers reading; the ink is built after it is released.
         val build: () -> NoteBranchContent = mutexFor(noteId).withLock {
             val branches = branchStore.ensureBranches(noteId)
-            if (pageStoreReadyLocked(noteId, branchId)) {
-                reservePersistedStrokeIdsLocked(noteId, branches)
-                val aggregate = withPageStoreRecoveryLocked(noteId, branchId) { readAggregateLocked(noteId, branchId, branches) }
-                val read: () -> NoteLoadResult = { aggregate.build(loadContext::ensureActive) }
-                ({
-                    val loaded = read()
-                    NoteBranchContent(
-                        branchId = branchId,
-                        pageContents = loaded.pageContents,
-                        strokes = loaded.strokes,
-                        mathWidgets = loaded.mathWidgets,
-                        imageObjects = loaded.imageObjects,
-                        pendingOperationCount = loaded.pendingOperationCount,
-                    )
-                })
-            } else {
-                reservePersistedStrokeIdsLocked(noteId, branches)
-                noteBranchService.loadContentData(noteId, branchId)
-            }
+            // A branch that does not exist is answered with the active one.
+            val readBranchId = branches.firstOrNull { it.branchId == branchId }?.branchId ?: branches.first { it.isActive }.branchId
+            reservePersistedStrokeIdsLocked(noteId, branches)
+            val aggregate = withPageStoreRecoveryLocked(noteId, readBranchId) { readAggregateLocked(noteId, readBranchId, branches) }
+            val read: () -> NoteLoadResult = { aggregate.build(loadContext::ensureActive) }
+            ({
+                val loaded = read()
+                NoteBranchContent(
+                    branchId = readBranchId,
+                    pageContents = loaded.pageContents,
+                    strokes = loaded.strokes,
+                    mathWidgets = loaded.mathWidgets,
+                    imageObjects = loaded.imageObjects,
+                    pendingOperationCount = loaded.pendingOperationCount,
+                )
+            })
         }
         build()
     }
@@ -1130,7 +908,6 @@ class NoteContentRepository internal constructor(
         // The copy takes the branch's files as they are: strokes still waiting to be saved first, as for a note copy.
         unsavedStrokes.retry(noteId)
         mutexFor(noteId).withLock {
-            pageStoreReadyLocked(noteId, branchStore.activeBranchId(noteId))
             noteBranchService.createFromActive(noteId, displayName)
         }
     }
@@ -1151,10 +928,6 @@ class NoteContentRepository internal constructor(
         // As createNoteBranch.
         unsavedStrokes.retry(noteId)
         mutexFor(noteId).withLock {
-            val branches = branchStore.ensureBranches(noteId)
-            val sourceId = sourceBranchId.takeIf { id -> branches.any { it.branchId == id } }
-                ?: branchStore.activeBranchId(noteId)
-            pageStoreReadyLocked(noteId, sourceId)
             noteBranchService.duplicate(noteId, sourceBranchId, displayName)
         }
     }
@@ -1278,11 +1051,7 @@ class NoteContentRepository internal constructor(
         withContext(Dispatchers.IO) {
             mutexFor(noteId).readLocked {
                 try {
-                    val pages = if (branchPageStore.isActive(noteId, branchId)) {
-                        pageStorePagesWithoutWriteLocked(noteId, branchId) ?: return@readLocked null
-                    } else {
-                        branchPageContentStore.readPageContents(noteId, branchId)
-                    }
+                    val pages = pageStorePagesWithoutWriteLocked(noteId, branchId) ?: return@readLocked null
                     PageInsertionAnchor.at(pages, index)
                 } catch (failure: IOException) {
                     android.util.Log.w(TAG, "No insertion anchor noteId=$noteId branchId=$branchId", failure)
@@ -1305,9 +1074,8 @@ class NoteContentRepository internal constructor(
         }
 
     override suspend fun importPdfReplacingPage(noteId: Long, branchId: String, sourceUri: Uri, replacePageId: Long): PdfImportResult? =
-        // One page-list write. The replaced page holds nothing, so the legacy strokes, images and
-        // math are not rewritten and no asset loses a reference (no GC mark); the page store drops
-        // the page as it drops any page leaving the list.
+        // One page-list write. The replaced page holds nothing, so no asset loses a reference (no
+        // GC mark); the page store drops the page as it drops any page leaving the list.
         importPdfStaged(
             noteId, branchId,
             stage = { pdfImportService.stage(noteId, sourceUri) },
@@ -1352,8 +1120,7 @@ class NoteContentRepository internal constructor(
     ): PdfImportResult? = withContext(Dispatchers.IO) {
         val staged = stage() ?: return@withContext null
         commitStagedImportLocked(noteId, staged) {
-            ensurePageStoreLocked(noteId, branchId, forRead = false)
-            if (!canCommit()) return@commitStagedImportLocked null
+                if (!canCommit()) return@commitStagedImportLocked null
             val manifest = currentManifestLocked(noteId, branchId)
             try {
                 commit(staged, manifest.pages.map(PageContentData::withLegacyCornellAsBlank)) { written ->
@@ -1440,22 +1207,9 @@ class NoteContentRepository internal constructor(
         renderAndPublishPreview(capture)
     }
 
-    /**
-     * The preview input after a content write, read under the note lock: the branch's first page
-     * from the page store when it is ready (as after a compaction), else the legacy files. Called
-     * once both stores are written.
-     */
+    /** The preview input after a content write, read under the note lock: the branch's first page. */
     private fun previewAfterWriteLocked(noteId: Long, branchId: String): NotePreviewBuild =
-        if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-            withPageStoreRecoveryLocked(noteId, branchId) { readPreviewInputLocked(noteId, branchId) }
-        } else {
-            mathWorkspaceService.legacyPreviewBuild(
-                noteId,
-                branchId,
-                branchPageContentStore.loadPageContents(noteId, branchId),
-                sharedContentStore.resolveMathEmbeds(noteId, branchMathEmbedStore.readWidgets(noteId, branchId)),
-            )
-        }
+        withPageStoreRecoveryLocked(noteId, branchId) { readPreviewInputLocked(noteId, branchId) }
 
     /**
      * Takes a preview input under the note lock. [previewContent] runs inside the guard:
@@ -1549,7 +1303,7 @@ class NoteContentRepository internal constructor(
         pageMetadataStore.allocateImageObjectIds(noteId, count, floor) { recoverNextImageObjectId(noteId) }
 
     /**
-     * The note's largest image ID plus one, from both stores of every branch. An unreadable branch
+     * The note's largest image ID plus one, from the page store of every branch. An unreadable branch
      * is skipped: IDs only need to be unique within a branch, and each allocation's floor covers
      * the branch it writes to.
      */
@@ -1557,8 +1311,7 @@ class NoteContentRepository internal constructor(
         var max = 0L
         // Every branch directory, as the page ID recovery reads them.
         fileStore.branchesDir(noteId).listFiles().orEmpty().filter { it.isDirectory }.map { it.name }.forEach { branchId ->
-            // Each source on its own: a migrated branch has no legacy image file, and one that cannot
-            // be read must not hide the others.
+            // One that cannot be read must not hide the others.
             if (branchPageStore.isActive(noteId, branchId)) {
                 try {
                     max = maxOf(max, branchPageStore.readAssetSourcesForScan(noteId, branchId).images.maxOfOrNull { it.id } ?: 0L)
@@ -1566,13 +1319,6 @@ class NoteContentRepository internal constructor(
                     android.util.Log.w(TAG, "image ID recovery skipped page store noteId=$noteId branchId=$branchId", error)
                 }
             }
-            listOf(fileStore.branchImageObjectFile(noteId, branchId), File(fileStore.branchLegacyRetiredDir(noteId, branchId), fileStore.branchImageObjectFile(noteId, branchId).name))
-                .filter(File::isFile)
-                .forEach { file ->
-                    val images = imageBranchStore.readImageObjectsForAssetScan(file)
-                    if (images == null) android.util.Log.w(TAG, "image ID recovery skipped $file noteId=$noteId")
-                    max = maxOf(max, images?.maxOfOrNull { it.id } ?: 0L)
-                }
         }
         return max + 1L
     }
@@ -1742,7 +1488,6 @@ class NoteContentRepository internal constructor(
     /** [strokes] is not needed any more: the page store compacts what it holds. */
     @Suppress("UNUSED_PARAMETER")
     private fun compactLocked(noteId: Long, branchId: String, strokes: List<Stroke>): PreviewCapture {
-        ensurePageStoreLocked(noteId, branchId, forRead = false)
         return compactPageStoreAndCapturePreviewLocked(noteId, branchId)
     }
 
@@ -1758,20 +1503,10 @@ class NoteContentRepository internal constructor(
         val capture = mutexFor(noteId).withLock {
             previewContext.ensureActive()
             initializeEmptyNoteIfNeeded(noteId)
-            if (pageStoreReadyLocked(noteId, branchId)) {
-                val build = withPageStoreRecoveryLocked(noteId, branchId) {
-                    readPreviewInputLocked(noteId, branchId) { previewContext.ensureActive() }
-                }
-                return@withLock capturePreviewLocked(noteId, branchId, "explicit page-stream refresh") { build }
+            val build = withPageStoreRecoveryLocked(noteId, branchId) {
+                readPreviewInputLocked(noteId, branchId) { previewContext.ensureActive() }
             }
-            capturePreviewLocked(noteId, branchId, "explicit refresh") {
-                mathWorkspaceService.legacyPreviewBuild(
-                    noteId,
-                    branchId,
-                    branchPageContentStore.loadPageContents(noteId, branchId),
-                    branchMathEmbedStore.readWidgets(noteId, branchId),
-                )
-            }
+            capturePreviewLocked(noteId, branchId, "explicit page-stream refresh") { build }
         }
         // No suspension after the publication: withContext may still discard the result on return
         // if the caller was cancelled, so hand it over here.
@@ -1783,6 +1518,29 @@ class NoteContentRepository internal constructor(
     override suspend fun refreshPreview(noteId: Long): NotePreviewGenerationResult =
         refreshPreview(noteId, activeBranchIdForOperation(noteId))
 
+    /**
+     * Deletes the `legacy_retired/` directories older versions left in [noteId]'s branches: nothing
+     * reads them. Under the note lock, so no copy or backup takes half of one. A deletion cut short
+     * is finished by the next call. Returns how many directories it deleted.
+     */
+    suspend fun deleteRetiredLegacyFiles(noteId: Long): Int = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            fileStore.existingBranchIds(noteId).count { branchId ->
+                val retired = fileStore.branchLegacyRetiredDir(noteId, branchId)
+                if (!retired.exists()) return@count false
+                try {
+                    StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, retired) {
+                        if (!retired.deleteRecursively()) throw IOException("Unable to delete $retired")
+                    }
+                } finally {
+                    mutexFor(noteId).markWritten()
+                }
+                android.util.Log.i(TAG, "Deleted retired legacy files noteId=$noteId branchId=$branchId")
+                true
+            }
+        }
+    }
+
     override fun deleteNoteFiles(noteId: Long) {
         retainedPageModels.forget(noteId)
         unsavedStrokes.drop(noteId)
@@ -1793,7 +1551,6 @@ class NoteContentRepository internal constructor(
             mutexFor(noteId).markWritten()
         }
         strokeIdsReservedForBranches.remove(noteId)
-        mathPlacementSettled.remove(noteId)
     }
 
     /**
@@ -1827,20 +1584,12 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * Appends to the legacy log, then commits the batch to the page store of each branch that has
-     * one. The page store is the copy that counts: a crash between the two leaves the legacy log one
-     * batch ahead, which nothing reads back. A damaged page store is repaired from its own files and
-     * takes the batch then.
-     */
-    /**
-     * Appends [mutations] to the page store of each branch they name, migrating a branch that has
-     * none first ([ensurePageStoreLocked]). A branch whose migration fails is not written: the
-     * legacy files are not written any more, so the batch fails and stays unsaved.
+     * Appends [mutations] to the page store of each branch they name. A damaged page store is
+     * repaired from its own files and takes the batch then.
      */
     private fun appendLocked(noteId: Long, mutations: List<BranchNoteMutation>) {
         mutations.groupBy(BranchNoteMutation::branchId).forEach { (branchId, batch) ->
-            ensurePageStoreLocked(noteId, branchId, forRead = false)
-            withPageStoreRecoveryLocked(noteId, branchId) {
+                withPageStoreRecoveryLocked(noteId, branchId) {
                 branchPageStore.appendMutations(noteId, branchId, batch)
             }
         }
@@ -1934,37 +1683,6 @@ class NoteContentRepository internal constructor(
         strokeIdsReservedForBranches[noteId]?.remove(branchId)
     }
 
-    /**
-     * Rewrites [branchId]'s legacy stroke snapshot from the page store and empties its log, after
-     * [damage] to either. Both originals are copied into quarantine first. Returns false when the
-     * page store cannot be read either.
-     *
-     * The page store has every acknowledged batch: it is the copy that counts.
-     */
-    private fun repairLegacyStrokesFromPageStoreLocked(noteId: Long, branchId: String, damage: StorageCorruptionException): Boolean {
-        if (!branchPageStore.isActive(noteId, branchId)) return false
-        val strokes = try {
-            readPageStoreStrokesLocked(noteId, branchId)
-        } catch (failure: IOException) {
-            damage.addSuppressed(failure)
-            android.util.Log.e(TAG, "Legacy stroke repair impossible noteId=$noteId branchId=$branchId", failure)
-            return false
-        }
-        android.util.Log.w(TAG, "Repairing legacy strokes from page store noteId=$noteId branchId=$branchId: ${damage.message}")
-        val entry = quarantine.newEntry(noteId, "legacy-strokes", "branch=$branchId ${damage.message}")
-        quarantine.copyFile(entry, fileStore.branchSnapshotFile(noteId, branchId))
-        quarantine.copyFile(entry, fileStore.branchOperationFile(noteId, branchId))
-        strokeBranchStore.restoreSnapshot(noteId, branchId, strokes)
-        return true
-    }
-
-    /** Every stroke in [branchId]'s page store, page-local and global, each once. */
-    private fun readPageStoreStrokesLocked(noteId: Long, branchId: String): List<StrokeData> {
-        val manifest = branchPageStore.readManifest(noteId, branchId)
-        return manifest.pages.flatMap { page -> branchPageStore.readPageStrokeData(noteId, branchId, page.pageId) }
-            .distinctBy(StrokeData::id)
-    }
-
     private fun isPageStoreFile(noteId: Long, branchId: String, file: File): Boolean {
         val path = file.absoluteFile
         return path == fileStore.branchPageManifestFile(noteId, branchId).absoluteFile ||
@@ -1972,13 +1690,8 @@ class NoteContentRepository internal constructor(
             listOf(
                 fileStore.branchPageShardsDir(noteId, branchId),
                 fileStore.branchGlobalShardDir(noteId, branchId),
-                fileStore.branchPageTransactionsDir(noteId, branchId),
             ).any { directory -> path.startsWith(directory.absoluteFile) }
     }
-
-    private fun isLegacyStrokeFile(noteId: Long, branchId: String, file: File): Boolean =
-        file.absoluteFile == fileStore.branchSnapshotFile(noteId, branchId).absoluteFile ||
-            file.absoluteFile == fileStore.branchOperationFile(noteId, branchId).absoluteFile
 
     private fun writeDurableMarker(marker: File) {
         marker.parentFile?.mkdirs()
@@ -2000,111 +1713,16 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * Whether [branchId] has a page store, after clearing the markers older versions left.
-     * [forRead] is kept for the callers that only read.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    private fun pageStoreReadyLocked(noteId: Long, branchId: String, forRead: Boolean = false): Boolean {
-        if (!branchPageStore.isActive(noteId, branchId)) return false
-        // Left by a version that still compacted the legacy files: they are not read any more.
-        val legacyCompaction = fileStore.branchLegacyCompactionFile(noteId, branchId)
-        if (legacyCompaction.exists()) {
-            clearDurableMarker(legacyCompaction)
-            mutexFor(noteId).markWritten()
-        }
-        // Left by a version that replayed interrupted writes from the legacy files; the page store
-        // now stands on its own, and the write the marker covered was never acknowledged.
-        val marker = fileStore.branchPageLegacySyncFile(noteId, branchId)
-        if (marker.exists()) {
-            clearDurableMarker(marker)
-            mutexFor(noteId).markWritten()
-        }
-        retireLegacyFilesLocked(noteId, branchId)
-        // A commit log ending in a commit that is not whole is an append cut short: the next append
-        // drops it, and its batch, never acknowledged, does not count.
-        return true
-    }
-
-    /**
-     * Moves [branchId]'s legacy files, with the recovery files their writes may have left
-     * (`.bak`, `.new`, `.tmp`), into `legacy_retired/`: the page store is the only copy that counts,
-     * and nothing reads or writes them any more; the image ID counter is moved past the legacy
-     * images first. Each is renamed, so this takes no space and can
-     * stop anywhere: the next access moves the rest. A file already retired is replaced by a newer
-     * one of the same name (an older version wrote it again). Both directories are fsynced after.
-     * It runs on reads too, so a failure is logged and left for the next access: the legacy files
-     * are not read once the page store is ready, and the note still opens.
-     */
-    private fun retireLegacyFilesLocked(noteId: Long, branchId: String) {
-        try {
-            retireLegacyFilesOrThrowLocked(noteId, branchId)
-        } catch (error: IOException) {
-            android.util.Log.w(TAG, "Legacy files not retired yet noteId=$noteId branchId=$branchId", error)
-        }
-    }
-
-    private fun retireLegacyFilesOrThrowLocked(noteId: Long, branchId: String) {
-        val branchDir = fileStore.branchDir(noteId, branchId)
-        val legacyNames = fileStore.branchLegacyFiles(noteId, branchId).map(File::getName)
-        val present = branchDir.listFiles().orEmpty().filter { file ->
-            file.isFile && legacyNames.any { name -> file.name == name || file.name.startsWith("$name.") }
-        }
-        if (present.isEmpty()) return
-        // Image IDs are kept apart by the counter and the target page's images only. Until now the
-        // whole legacy image file, which every image write updated, set the floor too: move the
-        // counter past it once, in case an older version left it behind.
-        imageBranchStore.readImageObjectsForAssetScan(noteId, branchId)?.let { raiseImageCounterPastLocked(noteId, it) }
-        val retired = fileStore.branchLegacyRetiredDir(noteId, branchId)
-        if (!retired.isDirectory && !retired.mkdirs()) throw IOException("Unable to create $retired")
-        try {
-            present.forEach { file ->
-                val target = File(retired, file.name)
-                StorageWriteProbe.bracket(StorageWriteKind.RETIRE, target, bytes = file.length()) {
-                    // rename(2): replaces a file already there in one step.
-                    if (!file.renameTo(target)) throw IOException("Unable to retire $file")
-                }
-            }
-            StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, retired, fsyncs = 1) { fsyncDirectory(retired) }
-            StorageWriteProbe.bracket(StorageWriteKind.DIRECTORY_SYNC, branchDir, fsyncs = 1) { fsyncDirectory(branchDir) }
-        } finally {
-            // Also when it stops part way: some files may have moved.
-            mutexFor(noteId).markWritten()
-        }
-        android.util.Log.i(TAG, "Retired legacy files noteId=$noteId branchId=$branchId files=${present.map(File::getName)}")
-    }
-
-    private fun ensurePageStoreLocked(noteId: Long, branchId: String, forRead: Boolean) {
-        if (!branchPageStore.isActive(noteId, branchId)) {
-            syncPageStoreFromLegacyLocked(noteId, branchId)
-        } else {
-            pageStoreReadyLocked(noteId, branchId, forRead)
-        }
-    }
-
-    private fun preparePageStoreOrLegacyFallbackLocked(noteId: Long, branchId: String, forRead: Boolean = false): Boolean {
-        return try {
-            ensurePageStoreLocked(noteId, branchId, forRead)
-            true
-        } catch (failure: Exception) {
-            if (branchPageStore.isActive(noteId, branchId)) throw failure
-            android.util.Log.e(TAG, "Page-store migration failed; legacy remains authoritative noteId=$noteId branchId=$branchId", failure)
-            false
-        }
-    }
-
-    /**
      * A change to [branchId]'s page list. [mutation] gets the current list from
      * [currentManifestLocked] and returns the new one, which the page store then takes. New pages
      * have no shard files until written, and a deleted page's strokes, index entries and directory
-     * go. A branch without a page store is migrated first; if that fails, nothing is written.
-     * Cornell backgrounds are read as blank, so the list the mutation returns is the one written.
+     * go. Cornell backgrounds are read as blank, so the list the mutation returns is the one written.
      */
     private suspend fun <T> withPageListMutationLocked(
         noteId: Long,
         branchId: String,
         mutation: suspend (pages: List<PageContentData>) -> PageListChange<T>,
     ): T {
-        ensurePageStoreLocked(noteId, branchId, forRead = false)
         // Read once: the manifest carries the whole stroke index, and only assets are written before
         // applyPageList takes it.
         val manifest = currentManifestLocked(noteId, branchId)
@@ -2131,7 +1749,7 @@ class NoteContentRepository internal constructor(
 
         /** The images on [pageId], a page of [pages], as a rebuild would write them. */
         fun images(pageId: Long): List<ImageObjectData> =
-            branchContentMutationCoordinator.imagesByPage(pages, branchPageStore.readPageImages(noteId, branchId, manifest, pageId))[pageId].orEmpty()
+            imagesByPage(pages, branchPageStore.readPageImages(noteId, branchId, manifest, pageId))[pageId].orEmpty()
 
         /** The math on [pageId], a page of [pages]. */
         fun math(pageId: Long): List<MathWidget> = branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId)
@@ -2148,8 +1766,7 @@ class NoteContentRepository internal constructor(
      * A change to some pages' images or math on [branchId], computed from the page store. [read]
      * takes what the change needs through a [PageContentReader]; damage met there repairs the page
      * store and runs it again. [write] returns the pages' new content, which the page store then
-     * takes with one manifest write. A branch without a page store is migrated first; if that fails,
-     * nothing is written.
+     * takes with one manifest write.
      */
     private suspend fun <I, T> withPageContentMutationLocked(
         noteId: Long,
@@ -2157,7 +1774,6 @@ class NoteContentRepository internal constructor(
         read: (PageContentReader) -> I,
         write: suspend (PageContentReader, I) -> PageContentChange<T>,
     ): T {
-        ensurePageStoreLocked(noteId, branchId, forRead = false)
         // Rerun after a repair, which publishes a new generation: the manifest is read in here.
         val (reader, input) = withPageStoreRecoveryLocked(noteId, branchId) {
             val manifest = branchPageStore.readManifest(noteId, branchId)
@@ -2178,37 +1794,12 @@ class NoteContentRepository internal constructor(
     }
 
     /**
-     * [branchId]'s manifest as a page operation starts from (repaired if damaged). The page ID counter is moved past every listed page, as reading the legacy list does.
+     * [branchId]'s manifest as a page operation starts from (repaired if damaged). The page ID counter is moved past every listed page.
      */
     private fun currentManifestLocked(noteId: Long, branchId: String): PageStoreManifestSnapshot {
         val manifest = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
         pageMetadataStore.ensureNextPageIdAtLeast(noteId, (manifest.pages.maxOfOrNull { it.pageId } ?: 0L) + 1L)
         return manifest
-    }
-
-    private fun syncPageStoreFromLegacyLocked(noteId: Long, branchId: String) {
-        val content = try {
-            branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
-        } catch (damage: StorageCorruptionException) {
-            // Damaged legacy strokes: the page store, when it exists, is the other copy of them.
-            if (!isLegacyStrokeFile(noteId, branchId, damage.file)) throw damage
-            if (!repairLegacyStrokesFromPageStoreLocked(noteId, branchId, damage)) throw damage
-            branchContentMutationCoordinator.loadAndReconcile(noteId, branchId)
-        }
-        // The legacy files may hold IDs the counter never saw: a branch skipped when the counter was
-        // recovered, or a write that predates raising the counter first.
-        raiseImageCounterPastLocked(noteId, content.images)
-        branchPageStore.replaceFromLegacy(
-            noteId = noteId,
-            branchId = branchId,
-            pages = content.pages,
-            strokes = content.strokes,
-            images = content.images,
-            mathWidgets = content.mathWidgets,
-            pendingOperationCount = strokeBranchStore.readOperations(noteId, branchId).size,
-        )
-        // The page store now stands alone.
-        retireLegacyFilesLocked(noteId, branchId)
     }
 
     /** Reserve stroke and math IDs from every branch before a partially loaded document can accept new content. */
@@ -2227,9 +1818,8 @@ class NoteContentRepository internal constructor(
             }
         }
         strokeManager.ensureNextIdAtLeast((reservations.maxOfOrNull(StrokeIdReservation::maximum) ?: 0) + 1)
-        val manifests = reservations.mapNotNull { reservation -> reservation.manifest?.let { reservation.branchId to it } }.toMap()
-        pending.forEach { branchId -> reservePersistedMathIdsLocked(noteId, branchId, manifests[branchId]) }
-        reservations.filter(StrokeIdReservation::complete).forEach { reserved += it.branchId }
+        reservations.forEach { reservation -> reservePersistedMathIdsLocked(noteId, reservation.branchId, reservation.manifest) }
+        reservations.forEach { reserved += it.branchId }
     }
 
     /**
@@ -2237,47 +1827,29 @@ class NoteContentRepository internal constructor(
      * read. A document reads its pages one at a time and saves only those, so a widget made before
      * every page was read could take the ID of one on a page not read yet; read the branch's math
      * once as it opens: every written page of [manifest], the page store as the stroke reservation
-     * read it, else the legacy file (also when a pending batch is in it alone). A branch whose math
-     * all has a page placement is settled for [placeMathOnPages]. This runs under the read lock, so
+     * read it. This runs under the read lock, so
      * an unreadable file is only skipped, never set aside and replaced.
      */
-    private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot?) {
+    private fun reservePersistedMathIdsLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
         try {
-            val widgets = if (manifest != null) {
-                manifest.pages.flatMap { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
-            } else {
-                branchMathEmbedStore.reserveWidgetIds(noteId, branchId)
-            }
-            if (widgets.none { it.pagePlacement == null }) mathPlacementSettledFor(noteId) += branchId
+            manifest.pages.forEach { page -> branchPageStore.readPageMathWidgets(noteId, branchId, manifest, page.pageId) }
         } catch (failure: IOException) {
             android.util.Log.e(TAG, "Math IDs of an unreadable branch skipped noteId=$noteId branchId=$branchId", failure)
         }
     }
 
-    /**
-     * [complete] is false when IDs may exist above [maximum] that could not be read. [manifest] is
-     * the page store's, when the IDs came from it alone: it then holds every widget too.
-     */
+    /** [manifest]: the page store's, which holds every widget too. */
     private class StrokeIdReservation(
         val branchId: String,
         val maximum: Int,
-        val complete: Boolean,
-        val manifest: PageStoreManifestSnapshot? = null,
+        val manifest: PageStoreManifestSnapshot,
     )
 
-    /**
-     * The page store's stroke IDs, read or repaired; a branch not migrated yet has only its legacy
-     * strokes. Damage that cannot be repaired is thrown: the legacy files of a migrated branch are
-     * no longer written, so they may lack IDs.
-     */
+    /** The page store's stroke IDs, read or repaired. Damage that cannot be repaired is thrown. */
     private fun persistedStrokeIdReservationLocked(noteId: Long, branchId: String): StrokeIdReservation {
-        if (!pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-            val legacyMaximum = strokeBranchStore.readMergedStrokeData(noteId, branchId).keys.maxOrNull() ?: 0
-            return StrokeIdReservation(branchId, legacyMaximum, complete = true)
-        }
         val manifest = withPageStoreRecoveryLocked(noteId, branchId) { branchPageStore.readManifest(noteId, branchId) }
         val maximum = manifest.strokePageIndex.keys.maxOrNull() ?: 0
-        return StrokeIdReservation(branchId, maximum, complete = true, manifest)
+        return StrokeIdReservation(branchId, maximum, manifest)
     }
 
     /** A page-store branch read under the note lock; [build] makes its ink without the lock. */
@@ -2340,25 +1912,14 @@ class NoteContentRepository internal constructor(
         val loadContext = currentCoroutineContext()
         // The lock covers reading; the ink is built after it is released.
         val build: () -> DocumentPageSnapshot = mutexFor(noteId).readLocked {
-            if (pageStoreReadyLocked(noteId, branchId, forRead = true)) {
-                val data = withPageStoreRecoveryLocked(noteId, branchId) {
-                    val stored = branchPageStore.readManifest(noteId, branchId)
-                    require(stored.revision >= manifest.revision) {
-                        "Page manifest revision moved backwards"
-                    }
-                    readResolvedPageLocked(noteId, branchId, stored, pageId)
+            val data = withPageStoreRecoveryLocked(noteId, branchId) {
+                val stored = branchPageStore.readManifest(noteId, branchId)
+                require(stored.revision >= manifest.revision) {
+                    "Page manifest revision moved backwards"
                 }
-                ({ branchPageStore.buildPage(data, loadContext::ensureActive, reusable) })
-            } else {
-                val pageIndex = manifest.pages.firstOrNull { it.pageId == pageId }?.pageIndex
-                    ?: throw IndexOutOfBoundsException("Unknown legacy pageId=$pageId")
-                readLegacyPageLocked(
-                    noteId,
-                    branchId,
-                    pageIndex,
-                    branchStore.ensureBranches(noteId),
-                )
+                readResolvedPageLocked(noteId, branchId, stored, pageId)
             }
+            ({ branchPageStore.buildPage(data, loadContext::ensureActive, reusable) })
         }
         build()
     }
@@ -2393,30 +1954,6 @@ class NoteContentRepository internal constructor(
         val math = sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId))
             .filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
         return { NotePreviewContent(strokes = reused, pageContents = manifest.pages, mathWidgets = math) }
-    }
-
-    /** One legacy page, read under the note lock; the returned build makes the branch's ink. */
-    private fun readLegacyPageLocked(
-        noteId: Long,
-        branchId: String,
-        pageIndex: Int,
-        branches: List<NoteBranchMeta>,
-    ): () -> DocumentPageSnapshot {
-        reservePersistedStrokeIdsLocked(noteId, branches)
-        val read = documentLoader.loadData(noteId, branchId, branches)
-        val page = read.pageContents.firstOrNull { it.pageIndex == pageIndex }
-            ?: throw IndexOutOfBoundsException("Unknown legacy pageIndex=$pageIndex")
-        return {
-            val result = read.build()
-            DocumentPageSnapshot(
-                pageIndex = pageIndex,
-                pageId = page.pageId,
-                pageContent = page,
-                strokes = result.strokes.filter { it.pageId == page.pageId },
-                mathWidgets = result.mathWidgets.filter { it.isRenderableOnMainNote() && it.matchesCanvasNotePage(pageIndex) },
-                imageObjects = result.imageObjects.filter { it.pageId == page.pageId },
-            )
-        }
     }
 
     private fun compactPageStoreAndCapturePreviewLocked(

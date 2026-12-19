@@ -29,7 +29,7 @@ class NoteBranchServiceTest {
     private lateinit var notesRoot: File
     private lateinit var fileStore: NoteContentFileStore
     private lateinit var branchStore: NoteBranchStore
-    private lateinit var pageStore: BranchPageContentStore
+    private lateinit var pageStore: TestPageList
     private lateinit var service: NoteBranchService
     private val noteId = 401L
 
@@ -40,35 +40,15 @@ class NoteBranchServiceTest {
         val strokeManager = StrokeManager()
         val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
         branchStore = NoteBranchStore(fileStore, ProtoBuf)
-        val strokeStore = StrokeBranchStore(fileStore, strokeManager, ProtoBuf)
-        val imageStore = ImageBranchStore(fileStore, ProtoBuf)
-        val sharedStore = SharedNoteContentStore(context, fileStore, ProtoBuf)
-        pageStore = BranchPageContentStore(context, fileStore, pageMetadataStore, ProtoBuf)
-        val mathStore = BranchMathEmbedStore(fileStore, ProtoBuf)
-        val loader = NoteDocumentLoader(
-            branchContentMutationCoordinator = BranchContentMutationCoordinator(
-                pages = pageStore,
-                strokes = strokeStore,
-                images = imageStore,
-                math = mathStore,
-            ),
-            strokeBranchStore = strokeStore,
-            branchMathEmbedStore = mathStore,
-            sharedContentStore = sharedStore,
-            strokeManager = strokeManager,
-        )
+        pageStore = TestPageList(fileStore)
         service = NoteBranchService(
             fileStore = fileStore,
             branchStore = branchStore,
-            strokeBranchStore = strokeStore,
-            imageBranchStore = imageStore,
-            branchPageContentStore = pageStore,
-            branchMathEmbedStore = mathStore,
-            documentLoader = loader,
+            pageMetadataStore = pageMetadataStore,
             branchPageStore = BranchPageStore(fileStore, strokeManager, ProtoBuf),
             markAssetGcPending = {},
         )
-        initializeLegacyNote(fileStore, noteId)
+        initializeTestNote(fileStore, noteId)
     }
 
     @After
@@ -84,12 +64,11 @@ class NoteBranchServiceTest {
 
         assertEquals("Empty", created.displayName)
         assertTrue(created.isActive)
-        // A page store from the start, with one page and no content; no legacy file.
+        // A page store from the start, with one page and no content.
         val manifest = BranchPageStore(fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, created.branchId)
         assertEquals(1, manifest.pages.size)
         assertNotEquals(sourcePageId, manifest.pages.single().pageId)
         assertTrue(manifest.strokePageIndex.isEmpty())
-        assertEquals(emptyList<File>(), fileStore.branchLegacyFiles(noteId, created.branchId).filter(File::exists))
     }
 
     @Test
@@ -105,14 +84,4 @@ class NoteBranchServiceTest {
         assertEquals(created.branchId, service.list(noteId).first { it.isActive }.branchId)
     }
 
-    @Test
-    fun loadUnknownBranchFallsBackToActiveBranch() = runBlocking {
-        val active = service.createEmpty(noteId, "Active")
-        // Loading by this service reads the legacy files: a branch not migrated yet.
-        makeLegacyOnlyBranch(fileStore, noteId, active.branchId)
-
-        val loaded = service.loadContent(noteId, "missing")
-
-        assertEquals(active.branchId, loaded.branchId)
-    }
 }

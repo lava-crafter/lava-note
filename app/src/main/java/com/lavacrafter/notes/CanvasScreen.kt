@@ -980,23 +980,6 @@ internal fun CanvasScreen(
         mathController.persistMathWidgets()
     }
 
-    // Math an older version saved in document coordinates is written again relative to its page, for the
-    // whole branch, once it has loaded and before a page can move: later layout changes (a wider PDF page,
-    // pages inserted before it) then move it with the page. Pages read afterwards bring it placed.
-    val mathPlacementBranchId = documentState.activeNoteBranchId
-    val documentHasPages = documentState.pageContents.isNotEmpty()
-    LaunchedEffect(noteId, mathPlacementBranchId, documentHasPages, canvasPageGapPx) {
-        if (!documentHasPages) return@LaunchedEffect
-        try {
-            contentRepository.placeMathOnPages(noteId, mathPlacementBranchId, canvasPageGapPx)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            // Not a user edit: the math stays where it is, and is placed on a later open.
-            Log.w("CanvasScreen", "placeMathOnPages failed noteId=$noteId branchId=$mathPlacementBranchId", failure)
-        }
-    }
-
     // Exact coordinates and measurements for math widgets placed directly on note pages, computed
     // by the math plugin once edits settle (as on the math page). Embeds show their workspace
     // source's values and are not computed here. Geometry is never changed: answers are merged

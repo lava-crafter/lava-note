@@ -124,8 +124,6 @@ class StorageCorruptionDeviceTest {
         // The only compaction: the snapshot it replaced held nothing.
         repository().compact(noteId, branch, emptyList())
         shard(noteId, second.pageId, "strokes.snapshot").writeText("not a snapshot")
-        // The legacy files are not read for a branch with a page store.
-        fileStore.branchSnapshotFile(noteId, branch).writeText("not a legacy snapshot")
 
         val states = open(noteId, first.pageId, second.pageId)
 
@@ -144,7 +142,6 @@ class StorageCorruptionDeviceTest {
             mapOf(first.pageId to (1..8).toList(), second.pageId to (101..109).toList()),
             open(noteId, first.pageId, second.pageId),
         )
-        assertTrue(!fileStore.branchPageLegacySyncFile(noteId, branch).exists())
     }
 
 }

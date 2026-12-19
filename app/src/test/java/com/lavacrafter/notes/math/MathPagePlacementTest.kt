@@ -102,11 +102,11 @@ class MathPagePlacementTest {
     }
 
     /**
-     * Older math is tied to its page in the layout it was drawn in: page 1 centered on the wider
-     * page 2, an 18 px gap. Math already tied to a page, and math whose page is gone, stay as they are.
+     * Math in document coordinates is tied to its page in the canvas layout: page 1 centered on the
+     * wider page 2, an 18 px gap. Math already tied to a page moves with it; math whose page is gone stays as it is.
      */
     @Test
-    fun olderMathIsPlacedOnItsPageInTheLayoutItWasDrawnIn() {
+    fun mathIsPlacedOnItsPageInTheCanvasLayout() {
         val pages = listOf(
             PageContentData(pageId = 7L, pageIndex = 0, pageSize = PageSizeData(794f, 1123f)),
             PageContentData(pageId = 8L, pageIndex = 1, pageSize = PageSizeData(1123f, 794f)),
@@ -118,10 +118,12 @@ class MathPagePlacementTest {
             bounds = RectF(10f, 1123f + 18f + 5f, 110f, 1123f + 18f + 55f))
         val pageGone = older.copy(id = 4L, notePageId = 99L)
 
-        assertNull("nothing to place", mathPlacedOnPagesIfSavedInDocumentCoordinates(listOf(tied, pageGone), pages, 18f))
-        val placed = requireNotNull(mathPlacedOnPagesIfSavedInDocumentCoordinates(listOf(tied, older, onSecond, pageGone), pages, 18f))
+        val origins = pageOriginsOf(pages, 18f)
+        assertNull("its page is gone", pageGone.placedOnPageOrNull(pages, origins))
+        val placed = listOf(tied, older, onSecond, pageGone).map { it.placedOnPageOrNull(pages, origins) ?: it }
 
-        assertSame(tied, placed[0])
+        assertEquals(RectF(10f, 20f, 110f, 70f), placed[0].boundsOnPageOrNull())
+        assertEquals(RectF(shift + 10f, 20f, shift + 110f, 70f), placed[0].bounds)
         assertEquals(RectF(10f, 20f, 110f, 70f), placed[1].boundsOnPageOrNull())
         assertEquals(older.bounds, placed[1].bounds)
         assertEquals(RectF(10f, 5f, 110f, 55f), placed[2].boundsOnPageOrNull())

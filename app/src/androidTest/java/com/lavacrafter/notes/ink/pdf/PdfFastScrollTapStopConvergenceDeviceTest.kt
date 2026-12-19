@@ -28,7 +28,6 @@ import com.lavacrafter.notes.automation.DebugTestDiagnostics
 import com.lavacrafter.notes.automation.DeviceTestFixture
 import com.lavacrafter.notes.automation.TestRun
 import com.lavacrafter.notes.data.AppPreferences
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PdfImportService
@@ -762,13 +761,13 @@ class PdfFastScrollTapStopConvergenceDeviceTest {
 
     private fun importFixture(fixture: DeviceTestFixture, noteId: Long, source: File) {
         val metadataStore = PageMetadataStore(fixture.fileStore, ProtoBuf)
-        val pageStore = BranchPageContentStore(fixture.context, fixture.fileStore, metadataStore, ProtoBuf)
+        val pageStore = com.lavacrafter.notes.data.TestPageList(fixture.fileStore)
         val result = requireNotNull(
             PdfImportService(
                 context = fixture.context,
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
-                branchPageContentStore = pageStore,
+                branchPageStore = com.lavacrafter.notes.data.BranchPageStore(fixture.fileStore, com.lavacrafter.notes.manager.StrokeManager(), ProtoBuf),
                 readPageList = { _, _ -> null },
             ).importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0),
         )
