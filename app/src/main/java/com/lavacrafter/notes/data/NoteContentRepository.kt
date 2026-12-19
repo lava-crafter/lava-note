@@ -1518,6 +1518,29 @@ class NoteContentRepository internal constructor(
     override suspend fun refreshPreview(noteId: Long): NotePreviewGenerationResult =
         refreshPreview(noteId, activeBranchIdForOperation(noteId))
 
+    /**
+     * Deletes the `legacy_retired/` directories older versions left in [noteId]'s branches: nothing
+     * reads them. Under the note lock, so no copy or backup takes half of one. A deletion cut short
+     * is finished by the next call. Returns how many directories it deleted.
+     */
+    suspend fun deleteRetiredLegacyFiles(noteId: Long): Int = withContext(Dispatchers.IO) {
+        mutexFor(noteId).withLock {
+            fileStore.existingBranchIds(noteId).count { branchId ->
+                val retired = fileStore.branchLegacyRetiredDir(noteId, branchId)
+                if (!retired.exists()) return@count false
+                try {
+                    StorageWriteProbe.bracket(StorageWriteKind.DELETE_TREE, retired) {
+                        if (!retired.deleteRecursively()) throw IOException("Unable to delete $retired")
+                    }
+                } finally {
+                    mutexFor(noteId).markWritten()
+                }
+                android.util.Log.i(TAG, "Deleted retired legacy files noteId=$noteId branchId=$branchId")
+                true
+            }
+        }
+    }
+
     override fun deleteNoteFiles(noteId: Long) {
         retainedPageModels.forget(noteId)
         unsavedStrokes.drop(noteId)

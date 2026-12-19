@@ -167,6 +167,25 @@ class AppContainer(context: Context) {
     }
 
     /** Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens; deliberately not part of construction. */
+    /**
+     * Started once per process by [com.lavacrafter.notes.LavaNoteApplication] when the app UI opens:
+     * deletes the legacy files older versions retired, note by note. A note that fails is tried again
+     * by the next process.
+     */
+    fun startRetiredLegacyCleanup() {
+        backgroundScope.launch {
+            noteDao.getAllNotesSnapshot().forEach { note ->
+                try {
+                    noteContentRepository.deleteRetiredLegacyFiles(note.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Log.w("AppContainer", "Retired legacy files not deleted noteId=${note.id}", failure)
+                }
+            }
+        }
+    }
+
     fun startRetentionCleanup() {
         val prefs = applicationContext.getSharedPreferences("retention_cleanup", Context.MODE_PRIVATE)
         backgroundScope.launch {
