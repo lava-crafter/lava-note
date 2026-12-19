@@ -125,6 +125,20 @@ class CanvasToolbarBehaviorRobolectricTest {
     }
 
     @Test
+    fun aQuickColorCountsAsAnEditOfTheSelectedHighlighter() {
+        val harness = setToolbar(visibleActions = ToolbarLayoutConfig.defaultActions, initialTool = ToolType.HIGHLIGHTER)
+
+        composeRule.onNodeWithContentDescription(
+            composeRule.activity.getString(R.string.canvas_quick_color_number, 2),
+        ).performClick()
+
+        // A new highlighter copies the one edited last.
+        composeRule.runOnIdle {
+            assertEquals(listOf(harness.brushState.selectedHighlighterPresetId), harness.editedPresets)
+        }
+    }
+
+    @Test
     fun aToolSelectedOutOfViewIsShownClearOfTheFade() {
         val harness = setToolbar(visibleActions = ToolbarLayoutConfig.defaultActions, toolbarWidth = 192.dp)
         val fade = resolveToolbarMetrics(ToolbarLayoutConfig()).actionSlotSize / 2
@@ -348,6 +362,7 @@ class CanvasToolbarBehaviorRobolectricTest {
         val undoCalls: androidx.compose.runtime.MutableState<Int>,
         val shapesModeCalls: androidx.compose.runtime.MutableState<Int>,
         val outerBackCalls: androidx.compose.runtime.MutableState<Int>,
+        val editedPresets: MutableList<com.lavacrafter.notes.canvas.tools.BrushPresetId> = mutableListOf(),
     )
 
     private fun setToolbar(
@@ -399,6 +414,7 @@ class CanvasToolbarBehaviorRobolectricTest {
                         onSelectedHighlighterPresetIdChange = { brushState.selectedHighlighterPresetId = it },
                         penPresets = brushState.penPresets,
                         highlighterPresets = brushState.highlighterPresets,
+                        onPenPresetEdited = { harness.editedPresets += it },
                         quickColorSettings = QuickColorSettingsSnapshot(),
                         onQuickColorSelect = { _, _ -> },
                         onQuickColorUpdate = { _, _, _ -> },

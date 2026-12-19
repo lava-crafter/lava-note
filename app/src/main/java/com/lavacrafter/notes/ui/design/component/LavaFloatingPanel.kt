@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.CornerSize
@@ -57,11 +56,12 @@ internal object LavaFloatingPanelDefaults {
     val windowMargin = 8.dp
     val anchorGap = 8.dp
 
-    /** As high as the toolbar is lifted while it is dragged. */
-    val elevation = 10.dp
-
-    /** Transparent room around the card inside its window, so the shadow is not cut off. */
-    val shadowRoom = 12.dp
+    /**
+     * The highest shadow a popup window draws whole: Compose gives its popup windows room outside their
+     * edges for an 8 dp shadow. The panel fills its window to the edge, so a touch just outside the panel
+     * goes to what is below.
+     */
+    val elevation = 8.dp
 }
 
 /**
@@ -119,7 +119,6 @@ internal fun BoxScope.LavaFloatingPanel(
     val windowHeight = with(density) { window.height.toDp() }
     val sheet = windowWidth < LavaFloatingPanelDefaults.sheetBelowWindowWidth
     val margin = LavaFloatingPanelDefaults.windowMargin
-    val room = LavaFloatingPanelDefaults.shadowRoom
     var transformOrigin by remember { mutableStateOf(TransformOrigin.Center) }
     val positionProvider = remember(side, sheet, density) {
         FloatingPanelPositionProvider(
@@ -127,7 +126,6 @@ internal fun BoxScope.LavaFloatingPanel(
             sheet = sheet,
             marginPx = with(density) { margin.roundToPx() },
             gapPx = with(density) { LavaFloatingPanelDefaults.anchorGap.roundToPx() },
-            roomPx = with(density) { room.roundToPx() },
             visibleAnchor = { visibleAnchor },
             onPlaced = { transformOrigin = it },
         )
@@ -135,17 +133,14 @@ internal fun BoxScope.LavaFloatingPanel(
     val panelWidth: Dp
     val maxHeight: Dp
     val shape: Shape
-    val roomModifier: Modifier
     if (sheet) {
         panelWidth = min(windowWidth, LavaFloatingPanelDefaults.sheetMaxWidth)
         maxHeight = (windowHeight - margin * 4).coerceAtLeast(0.dp)
         shape = MaterialTheme.shapes.extraLarge.topOnly()
-        roomModifier = Modifier.padding(top = room)
     } else {
         panelWidth = min(LavaFloatingPanelDefaults.cardWidth, windowWidth - margin * 2)
         maxHeight = (windowHeight - margin * 2).coerceAtLeast(0.dp)
         shape = MaterialTheme.shapes.extraLarge
-        roomModifier = Modifier.padding(room)
     }
 
     Popup(
@@ -158,7 +153,7 @@ internal fun BoxScope.LavaFloatingPanel(
         ),
     ) {
         Surface(
-            modifier = roomModifier
+            modifier = Modifier
                 .graphicsLayer {
                     val p = progress.value
                     alpha = p.coerceIn(0f, 1f)
@@ -194,7 +189,6 @@ private class FloatingPanelPositionProvider(
     private val sheet: Boolean,
     private val marginPx: Int,
     private val gapPx: Int,
-    private val roomPx: Int,
     private val visibleAnchor: () -> IntRect?,
     private val onPlaced: (TransformOrigin) -> Unit,
 ) : PopupPositionProvider {
@@ -207,12 +201,9 @@ private class FloatingPanelPositionProvider(
         val anchor = visibleAnchor()?.let { visible ->
             if (visible.overlaps(anchorBounds)) visible.intersect(anchorBounds) else null
         } ?: anchorBounds
-        // The popup holds the panel inside transparent room for its shadow: the sheet has it on top only.
-        val roomX = if (sheet) 0 else roomPx
-        val panel = IntSize(popupContentSize.width - 2 * roomX, popupContentSize.height - (if (sheet) 1 else 2) * roomPx)
-        val placement = floatingPanelPlacement(anchor, windowSize, panel, side, layoutDirection, marginPx, gapPx, sheet)
+        val placement = floatingPanelPlacement(anchor, windowSize, popupContentSize, side, layoutDirection, marginPx, gapPx, sheet)
         onPlaced(placement.transformOrigin)
-        return IntOffset(placement.offset.x - roomX, placement.offset.y - roomPx)
+        return placement.offset
     }
 }
 
@@ -222,7 +213,9 @@ internal data class FloatingPanelPlacement(val offset: IntOffset, val transformO
  * Where a panel of size [panel] goes for a control at [anchor], both in window pixels. A card goes
  * on [side] of the control, or on the opposite side when only that one has room, lined up with the
  * control's start edge, and is pushed inside the window by at least [margin]. A sheet sits centered
- * on the bottom edge. The transform origin is the point of the panel nearest the control.
+ * on the bottom edge, or just above the control when it would cover the control and there is room
+ * above (a toolbar docked at the bottom). The transform origin is the point of the panel nearest the
+ * control.
  */
 internal fun floatingPanelPlacement(
     anchor: IntRect,
@@ -235,10 +228,9 @@ internal fun floatingPanelPlacement(
     sheet: Boolean,
 ): FloatingPanelPlacement {
     if (sheet) {
-        return FloatingPanelPlacement(
-            IntOffset((window.width - panel.width) / 2, window.height - panel.height),
-            TransformOrigin(0.5f, 1f),
-        )
+        val aboveControl = anchor.top - gap - panel.height
+        val y = if (anchor.bottom > window.height - panel.height && aboveControl >= 0) aboveControl else window.height - panel.height
+        return FloatingPanelPlacement(IntOffset((window.width - panel.width) / 2, y), TransformOrigin(0.5f, 1f))
     }
     fun clampX(x: Int) = x.coerceIn(margin, (window.width - margin - panel.width).coerceAtLeast(margin))
     fun clampY(y: Int) = y.coerceIn(margin, (window.height - margin - panel.height).coerceAtLeast(margin))

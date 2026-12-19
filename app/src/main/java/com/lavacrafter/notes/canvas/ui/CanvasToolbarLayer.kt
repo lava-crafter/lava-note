@@ -295,7 +295,7 @@ internal fun BoxScope.CanvasToolbarLayer(
                                         QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }
                                     }
                                     preset?.color = color
-                                    if (current.family == QuickColorFamily.PEN && preset != null) onPenPresetEdited(preset.id)
+                                    if (preset != null) onPenPresetEdited(preset.id)
                                 }
                             }
                         },
@@ -460,7 +460,10 @@ internal fun BoxScope.CanvasToolbarLayer(
                         penPresets.firstOrNull { it.id == selectedPenPresetId }?.color = color
                         onPenPresetEdited(selectedPenPresetId)
                     }
-                    QuickColorFamily.HIGHLIGHTER -> highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                    QuickColorFamily.HIGHLIGHTER -> {
+                        highlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId }?.color = color
+                        onPenPresetEdited(selectedHighlighterPresetId)
+                    }
                 }
                 onQuickColorSelect(quickColorFamily, colorIndex)
                 toolSelectedInPlace = displayedWritingToolType

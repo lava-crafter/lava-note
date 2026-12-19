@@ -103,4 +103,18 @@ class LavaFloatingPanelPlacementTest {
         assertEquals(IntOffset((2000 - 1280) / 2, 1200 - 600), placement.offset)
         assertEquals(TransformOrigin(0.5f, 1f), placement.transformOrigin)
     }
+
+    @Test
+    fun aSheetOpensAboveAToolbarDockedAtTheBottom() {
+        val placement = place(IntRect(400, 1104, 496, 1200), LavaPanelSide.ABOVE, panel = IntSize(1280, 600), sheet = true)
+
+        assertEquals(IntOffset((2000 - 1280) / 2, 1104 - 16 - 600), placement.offset)
+    }
+
+    @Test
+    fun aSheetWithNoRoomAboveTheControlStaysOnTheBottomEdge() {
+        val placement = place(IntRect(400, 500, 496, 596), LavaPanelSide.ABOVE, panel = IntSize(1280, 1000), sheet = true)
+
+        assertEquals(1200 - 1000, placement.offset.y)
+    }
 }
