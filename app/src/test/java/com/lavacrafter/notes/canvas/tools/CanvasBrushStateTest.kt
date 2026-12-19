@@ -211,6 +211,73 @@ class CanvasBrushStateTest {
         assertEquals(BrushPresetId.DefaultPencil, restored.selectedPenPresetId)
     }
 
+    @Test
+    fun aNewHighlighterCopiesTheLastHighlighterEditedAndIsSelected() {
+        val state = CanvasBrushState()
+        val pens = state.penPresets.map { it.id }
+        val edited = state.presetState(BrushPresetId.DefaultHighlighter2)
+        edited.size = 18f
+        edited.alpha = 0.3f
+        state.markPenEdited(edited.id)
+        // Editing a pen does not change which highlighter a new one copies.
+        state.markPenEdited(BrushPresetId.DefaultPen1)
+
+        val added = state.addPenPreset(BrushKind.HIGHLIGHTER)
+
+        assertEquals(pens, state.penPresets.map { it.id })
+        assertEquals(listOf(BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2, added.id),
+            state.highlighterPresets.map { it.id })
+        assertEquals(added.id, state.selectedHighlighterPresetId)
+        assertEquals(BrushPresetId.DefaultPen1, state.selectedPenPresetId)
+        assertEquals(edited.snapshot().copy(id = added.id.value), added.snapshot())
+    }
+
+    @Test
+    fun withNoHighlighterEditedANewHighlighterCopiesTheFirstDefault() {
+        val state = CanvasBrushState()
+        val default = state.presetState(BrushPresetId.DefaultHighlighter1).snapshot()
+        state.presetState(BrushPresetId.DefaultHighlighter1).size = 12f
+
+        val added = state.addPenPreset(BrushKind.HIGHLIGHTER)
+
+        assertEquals(default.copy(id = added.id.value), added.snapshot())
+    }
+
+    @Test
+    fun highlightersAreDeletedAndMovedAmongHighlightersAndOneStays() {
+        val state = CanvasBrushState()
+        val third = state.addPenPreset(BrushKind.HIGHLIGHTER).id
+
+        assertEquals(true, state.movePenPreset(third, 0))
+        assertEquals(listOf(third, BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2),
+            state.highlighterPresets.map { it.id })
+        assertEquals(3, state.penPresets.size)
+
+        assertEquals(true, state.deletePenPreset(third))
+        assertEquals(BrushPresetId.DefaultHighlighter1, state.selectedHighlighterPresetId)
+        assertEquals(BrushPresetId.DefaultPen1, state.selectedPenPresetId)
+        assertEquals(true, state.deletePenPreset(BrushPresetId.DefaultHighlighter1))
+        assertEquals(false, state.deletePenPreset(BrushPresetId.DefaultHighlighter2))
+        assertEquals(listOf(BrushPresetId.DefaultHighlighter2), state.highlighterPresets.map { it.id })
+        assertEquals(BrushPresetId.DefaultHighlighter2, state.selectedHighlighterPresetId)
+        assertEquals(false, state.movePenPreset(BrushPresetId("missing"), 0))
+    }
+
+    @Test
+    fun addedHighlightersAndTheLastOneEditedSurviveARestore() {
+        val state = CanvasBrushState()
+        val added = state.addPenPreset(BrushKind.HIGHLIGHTER)
+        added.rename("重点")
+        added.size = 22f
+        state.markPenEdited(added.id)
+
+        val restored = CanvasBrushState().apply { restore(state.snapshot()) }
+
+        assertEquals(state.snapshot(), restored.snapshot())
+        assertEquals(added.id, restored.selectedHighlighterPresetId)
+        assertEquals(22f, restored.addPenPreset(BrushKind.HIGHLIGHTER).size, 0f)
+    }
+
     private fun preset(
         id: BrushPresetId,
         kind: BrushKind,

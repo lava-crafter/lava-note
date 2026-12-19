@@ -303,13 +303,15 @@ internal fun BoxScope.CanvasToolbarLayer(
                     )
                 }
                 is BrushPresetId -> {
-                    val index = penPresets.indexOfFirst { it.id == current }
-                    val preset = penPresets.getOrNull(index)
+                    // A highlighter has a page too; it is counted among the highlighters.
+                    val presets = if (penPresets.any { it.id == current }) penPresets else highlighterPresets
+                    val index = presets.indexOfFirst { it.id == current }
+                    val preset = presets.getOrNull(index)
                     if (preset != null) {
                         PenDetailsPanel(
                             preset = preset,
                             displayName = presetDisplayName(preset, index),
-                            canDelete = penPresets.size > 1,
+                            canDelete = presets.size > 1,
                             onBack = { penPageTarget = null },
                             onEdited = { onPenPresetEdited(preset.id) },
                             onDelete = {

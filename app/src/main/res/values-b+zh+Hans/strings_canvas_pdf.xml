@@ -42,7 +42,6 @@
     <string name="canvas_tool_fountain_pen_status">钢笔，%1$s，粗细 %2$s</string>
     <string name="canvas_fountain_pens">钢笔</string>
     <string name="canvas_fountain_pen">钢笔</string>
-    <string name="canvas_highlighter_settings">荧光笔设置</string>
     <string name="canvas_manage_fountain_pens">管理钢笔</string>
     <string name="canvas_delete_selected_preset">删除已选预设</string>
     <string name="canvas_done">完成</string>
@@ -191,10 +190,12 @@
     <string name="canvas_pdf_grayscale">灰度</string>
     <string name="canvas_pdf_page_preview_description">第 %1$d 页预览</string>
     <string name="canvas_new_pen">新建笔</string>
+    <string name="canvas_new_highlighter">新建荧光笔</string>
     <string name="canvas_ballpoint_pen">圆珠笔</string>
     <string name="canvas_custom_pen">%1$s %2$d</string>
     <string name="canvas_delete_pen">删除笔</string>
     <string name="canvas_keep_one_pen">至少保留一支笔。</string>
+    <string name="canvas_keep_one_highlighter">至少保留一支荧光笔。</string>
     <string name="canvas_pen_name">笔名称</string>
     <string name="canvas_pen_name_length">1–10 个字符，修改后自动保存。</string>
     <string name="pdf_import_preview_title">选择要导入的页面</string>

@@ -108,6 +108,9 @@ class BrushPresetManagementTest {
     fun newPenSurvivesImmediateExit() = assertImmediateExitPersists { it.addPenPreset(BrushKind.PENCIL) }
 
     @Test
+    fun newHighlighterSurvivesImmediateExit() = assertImmediateExitPersists { it.addPenPreset(BrushKind.HIGHLIGHTER) }
+
+    @Test
     fun deletionSurvivesImmediateExit() = assertImmediateExitPersists { it.deletePenPreset(BrushPresetId.DefaultPencil) }
 
     @Test

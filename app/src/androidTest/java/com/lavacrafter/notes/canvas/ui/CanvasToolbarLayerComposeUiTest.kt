@@ -641,6 +641,48 @@ class CanvasToolbarLayerComposeUiTest {
     }
 
     @Test
+    fun highlighterShelfAddsNamesAndDeletesHighlightersInsideTheToolbarPopup() {
+        val harness = setToolbarContent(
+            visibleActions = listOf(ToolbarAction.PEN, ToolbarAction.HIGHLIGHTER),
+            initialSelectedTool = ToolType.HIGHLIGHTER,
+        )
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter).fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.onNodeWithTag(AutomationTags.canvasActionHighlighter).performClick()
+        composeRule.onNodeWithTag(AutomationTags.canvasHighlighterPanel).assertIsDisplayed()
+        composeRule.onNodeWithTag("pen-preset-add").performClick()
+        var addedId = BrushPresetId.DefaultHighlighter1
+        composeRule.runOnIdle {
+            assertEquals(3, harness.brushState.highlighterPresets.size)
+            assertEquals(3, harness.brushState.penPresets.size)
+            addedId = harness.brushState.selectedHighlighterPresetId
+            assertEquals(harness.brushState.highlighterPresets.last().id, addedId)
+        }
+
+        composeRule.onNodeWithTag("pen-open-page").performClick()
+        composeRule.onNodeWithTag("pen-preset-name").performTextReplacement("重点")
+        // A highlighter has one kind and no pressure.
+        composeRule.onAllNodesWithTag("pen-kind-FOUNTAIN_PEN").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("pen-pressure-${addedId.value}").assertCountEquals(0)
+        composeRule.onNodeWithTag("panel-page-back").performClick()
+        composeRule.onNodeWithTag("pen-preset-${addedId.value}").assertContentDescriptionContains("重点")
+
+        composeRule.onNodeWithTag("pen-open-page").performClick()
+        composeRule.onNodeWithTag("pen-preset-delete").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("pen-preset-options").fetchSemanticsNode() }.isSuccess
+        }
+        composeRule.runOnIdle {
+            assertEquals(
+                listOf(BrushPresetId.DefaultHighlighter1, BrushPresetId.DefaultHighlighter2),
+                harness.brushState.highlighterPresets.map { it.id },
+            )
+            assertEquals(BrushPresetId.DefaultHighlighter2, harness.brushState.selectedHighlighterPresetId)
+        }
+    }
+
+    @Test
     fun quickColorEditBecomesTheNewPenSourceEvenAfterSelectingAnotherPen() {
         val harness = setToolbarContent(visibleActions = listOf(ToolbarAction.PEN))
         composeRule.waitUntil(5_000) {

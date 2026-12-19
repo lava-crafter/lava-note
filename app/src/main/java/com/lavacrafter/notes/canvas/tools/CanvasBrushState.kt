@@ -27,9 +27,14 @@ internal class CanvasBrushState {
     var selectedHighlighterPresetId by mutableStateOf(BrushPresetId.DefaultHighlighter1)
     var eraserSize by mutableStateOf(40f)
     private var lastEditedPenPresetId by mutableStateOf<BrushPresetId?>(null)
+    private var lastEditedHighlighterPresetId by mutableStateOf<BrushPresetId?>(null)
 
+    /** Records that pen [id] was edited; a new pen, or a new highlighter, copies the last one edited. */
     fun markPenEdited(id: BrushPresetId) {
-        if (mutablePenPresets.any { it.id == id }) lastEditedPenPresetId = id
+        when {
+            mutablePenPresets.any { it.id == id } -> lastEditedPenPresetId = id
+            mutableHighlighterPresets.any { it.id == id } -> lastEditedHighlighterPresetId = id
+        }
     }
 
     fun presetState(id: BrushPresetId): BrushPresetState {
@@ -43,8 +48,12 @@ internal class CanvasBrushState {
     fun selectedHighlighterPreset(): BrushPresetState =
         mutableHighlighterPresets.firstOrNull { it.id == selectedHighlighterPresetId } ?: mutableHighlighterPresets.first()
 
+    /**
+     * Adds a pen that copies the last one edited, of [kind] when given, and selects it. A highlighter
+     * ([BrushKind.HIGHLIGHTER]) is added to the highlighters and copies the last highlighter edited.
+     */
     fun addPenPreset(kind: BrushKind? = null): BrushPresetState {
-        require(kind != BrushKind.HIGHLIGHTER)
+        if (kind == BrushKind.HIGHLIGHTER) return addHighlighterPreset()
         val source = mutablePenPresets.firstOrNull {
             it.id == lastEditedPenPresetId && (kind == null || it.kind == kind)
         } ?: defaultPenPresets().first { kind == null || it.kind == kind }
@@ -62,14 +71,31 @@ internal class CanvasBrushState {
         return added
     }
 
+    private fun addHighlighterPreset(): BrushPresetState {
+        val source = mutableHighlighterPresets.firstOrNull { it.id == lastEditedHighlighterPresetId }
+            ?: defaultHighlighterPresets().first()
+        val added = preset(
+            id = BrushPresetId(UUID.randomUUID().toString()),
+            kind = BrushKind.HIGHLIGHTER,
+            name = null,
+            color = source.color,
+            size = source.size,
+            alpha = source.alpha,
+        )
+        mutableHighlighterPresets.add(added)
+        selectedHighlighterPresetId = added.id
+        return added
+    }
+
+    /** Deletes pen or highlighter [id], unless it is the last of its tool. */
     fun deletePenPreset(id: BrushPresetId = selectedPenPresetId): Boolean {
-        if (mutablePenPresets.size <= 1) return false
-        val index = mutablePenPresets.indexOfFirst { it.id == id }
-        if (index < 0) return false
-        mutablePenPresets.removeAt(index)
-        if (selectedPenPresetId == id) {
-            selectedPenPresetId = mutablePenPresets[index.coerceAtMost(mutablePenPresets.lastIndex)].id
-        }
+        val presets = presetsHolding(id) ?: return false
+        if (presets.size <= 1) return false
+        val index = presets.indexOfFirst { it.id == id }
+        presets.removeAt(index)
+        val next = presets[index.coerceAtMost(presets.lastIndex)].id
+        if (selectedPenPresetId == id) selectedPenPresetId = next
+        if (selectedHighlighterPresetId == id) selectedHighlighterPresetId = next
         return true
     }
 
@@ -98,13 +124,20 @@ internal class CanvasBrushState {
         return changed.id
     }
 
+    /** Moves pen or highlighter [id] to [targetIndex] among the presets of its tool. */
     fun movePenPreset(id: BrushPresetId, targetIndex: Int): Boolean {
-        val sourceIndex = mutablePenPresets.indexOfFirst { it.id == id }
-        if (sourceIndex < 0) return false
-        val destination = targetIndex.coerceIn(0, mutablePenPresets.lastIndex)
+        val presets = presetsHolding(id) ?: return false
+        val sourceIndex = presets.indexOfFirst { it.id == id }
+        val destination = targetIndex.coerceIn(0, presets.lastIndex)
         if (sourceIndex == destination) return false
-        mutablePenPresets.add(destination, mutablePenPresets.removeAt(sourceIndex))
+        presets.add(destination, presets.removeAt(sourceIndex))
         return true
+    }
+
+    private fun presetsHolding(id: BrushPresetId): MutableList<BrushPresetState>? = when {
+        mutablePenPresets.any { it.id == id } -> mutablePenPresets
+        mutableHighlighterPresets.any { it.id == id } -> mutableHighlighterPresets
+        else -> null
     }
 
     fun snapshot(): BrushSettingsSnapshot {
@@ -115,11 +148,13 @@ internal class CanvasBrushState {
             penPresets = mutablePenPresets.map(BrushPresetState::snapshot),
             highlighterPresets = mutableHighlighterPresets.map(BrushPresetState::snapshot),
             lastEditedPenPresetId = lastEditedPenPresetId?.value,
+            lastEditedHighlighterPresetId = lastEditedHighlighterPresetId?.value,
         )
     }
 
     fun restore(snapshot: BrushSettingsSnapshot) {
         lastEditedPenPresetId = snapshot.lastEditedPenPresetId?.let(::BrushPresetId)
+        lastEditedHighlighterPresetId = snapshot.lastEditedHighlighterPresetId?.let(::BrushPresetId)
         val restoredPens = snapshot.penPresets
             .filter { it.kind.isPenFamily() && it.id.isNotBlank() }
             .map { preset ->

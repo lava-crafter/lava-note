@@ -41,6 +41,7 @@ data class BrushSettingsSnapshot(
     val penPresets: List<BrushPresetSnapshot> = emptyList(),
     val highlighterPresets: List<BrushPresetSnapshot> = emptyList(),
     val lastEditedPenPresetId: String? = null,
+    val lastEditedHighlighterPresetId: String? = null,
 )
 
 internal fun BrushSettingsSnapshot.migratePressureSettings(settings: AdvancedPressureSettings): BrushSettingsSnapshot =
