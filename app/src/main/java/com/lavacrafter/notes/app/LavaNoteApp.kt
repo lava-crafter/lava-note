@@ -193,6 +193,10 @@ fun LavaNoteApp(
             val repairedTitles by produceState(emptyList<String>(), repairedNotes) {
                 value = repairedNotes.mapNotNull { appContainer.libraryRepository.noteTitle(it) }
             }
+            val upgradeFailures by appContainer.storageUpgrade.failures.collectAsState()
+            val upgradeFailureTitles by produceState(emptyList<String>(), upgradeFailures) {
+                value = upgradeFailures.map { it.noteId }.distinct().map { appContainer.libraryRepository.noteTitle(it) ?: "#$it" }
+            }
             Column(
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -202,6 +206,13 @@ fun LavaNoteApp(
                     RepairLossesNotice(
                         titles = repairedTitles,
                         onDismiss = { appContainer.noteContentRepository.acknowledgeRepairLosses(repairedNotes) },
+                    )
+                }
+                if (upgradeFailures.isNotEmpty()) {
+                    StorageUpgradeFailedNotice(
+                        branchCount = upgradeFailures.size,
+                        titles = upgradeFailureTitles,
+                        onDismiss = { appContainer.storageUpgrade.acknowledgeFailures() },
                     )
                 }
                 if (unsavedNotes.isNotEmpty()) {

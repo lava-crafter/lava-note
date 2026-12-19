@@ -43,6 +43,17 @@ internal fun RepairLossesNotice(titles: List<String>, onDismiss: () -> Unit, mod
     modifier = modifier,
 )
 
+/** Some branches could not be brought to the final storage format ([com.lavacrafter.notes.data.NoteStorageUpgrade]); the next start tries again. */
+@Composable
+internal fun StorageUpgradeFailedNotice(branchCount: Int, titles: List<String>, onDismiss: () -> Unit, modifier: Modifier = Modifier) = StorageNotice(
+    text = stringResource(R.string.storage_upgrade_failed_notice, branchCount, titles.joinToString(", ")),
+    action = stringResource(R.string.repair_losses_dismiss),
+    onAction = onDismiss,
+    tag = "storage-upgrade-failed-notice",
+    actionTag = "storage-upgrade-failed-action-dismiss",
+    modifier = modifier,
+)
+
 @Composable
 private fun StorageNotice(
     text: String,

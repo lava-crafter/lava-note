@@ -366,6 +366,35 @@ internal class BranchPageStore(
         return withCommitsApplied(noteId, branchId, stored).pages
     }
 
+    /**
+     * What of [branchId]'s page store is still in an older format, each part named: a version 1
+     * manifest, transaction files, a log that does not start with a frame (in the current
+     * generation, or `commit.log`). Empty when there is none. Reads only, and only the stored
+     * manifest: nothing is converted. A damaged log that starts with no whole frame is named too.
+     */
+    fun olderFormatParts(noteId: Long, branchId: String): List<String> {
+        val stored = readManifestWithoutRecovery(noteId, branchId)
+        val parts = mutableListOf<String>()
+        if (stored.version < MANIFEST_VERSION) parts += "manifest version ${stored.version}"
+        if (fileStore.branchPageTransactionsDir(noteId, branchId).exists()) parts += "transaction files"
+        val branchDir = fileStore.branchDir(noteId, branchId)
+        olderFormatLogs(noteId, branchId, stored).forEach { parts += "older log ${it.relativeTo(branchDir).path}" }
+        return parts
+    }
+
+    /** Whether a log of [branchId] is of the older format: emptying it, as [compact] does, ends that. */
+    fun hasOlderFormatLog(noteId: Long, branchId: String): Boolean =
+        olderFormatLogs(noteId, branchId, readManifestWithoutRecovery(noteId, branchId)).isNotEmpty()
+
+    private fun olderFormatLogs(noteId: Long, branchId: String, stored: PageStoreManifestSnapshot): List<File> {
+        val shardLogs = (stored.pages.map(PageContentData::pageId) + GLOBAL_PAGE_ID).map { pageId ->
+            operationFile(noteId, branchId, stored.storageGeneration, pageId)
+        }
+        return (shardLogs + fileStore.branchPageCommitLogFile(noteId, branchId)).filter { log ->
+            log.isFile && log.length() > 0L && !operationLog.startsWithFrame(log)
+        }
+    }
+
     private fun withCommitsApplied(noteId: Long, branchId: String, stored: PageStoreManifestSnapshot): PageStoreManifestSnapshot {
         val manifest = applyTransactions(stored, commitsAfter(noteId, branchId, stored.lastAppliedTransactionSequence))
         revisionsSeen.merge(fileStore.branchPageManifestFile(noteId, branchId).absolutePath, manifest.revision, ::maxOf)

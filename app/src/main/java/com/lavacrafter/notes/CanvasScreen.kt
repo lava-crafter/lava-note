@@ -385,7 +385,7 @@ internal fun CanvasScreen(
         mutableStateOf(com.lavacrafter.notes.math.MathRenderConfig.Default)
     }
     val canvasConfig = defaultCanvasConfig
-    val canvasPageGapPx = with(density) { 18.dp.toPx() }
+    val canvasPageGapPx = with(density) { com.lavacrafter.notes.math.CANVAS_PAGE_GAP_DP.dp.toPx() }
     fun publishFinalViewportMotion(reason: String) {
         if (reason == "fling_finished" || reason == "motion_cancelled" || reason == "rebound_finished") {
             persistentLayerHostRef.value?.dispatchNavigationAnimationEnded()

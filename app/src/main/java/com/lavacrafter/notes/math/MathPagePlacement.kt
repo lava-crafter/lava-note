@@ -12,6 +12,12 @@ import com.lavacrafter.notes.model.PageLayout
  * coordinates; [boundsOnPage] are the same bounds relative to the page. A widget read from storage has
  * origin (0, 0): its bounds are page coordinates until [placedAt] puts them on a page.
  */
+/**
+ * The gap between the canvas's pages, in dp: the layout that math an older version saved in document
+ * coordinates was drawn in, and is placed by.
+ */
+const val CANVAS_PAGE_GAP_DP = 18f
+
 data class MathPagePlacement(
     val originX: Float,
     val originY: Float,
