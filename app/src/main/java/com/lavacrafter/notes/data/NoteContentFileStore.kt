@@ -81,6 +81,22 @@ class NoteContentFileStore(
     fun branchPageCommitLogFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "commit.log")
 
+    /**
+     * Where a branch's legacy files go once its page store stands alone: kept as they were then,
+     * neither read nor written, as a fallback until they are deleted.
+     */
+    fun branchLegacyRetiredDir(noteId: Long, branchId: String): File =
+        File(branchDir(noteId, branchId), LEGACY_RETIRED_DIR)
+
+    /** A branch's legacy files: strokes (snapshot and log), page list, images and math. */
+    fun branchLegacyFiles(noteId: Long, branchId: String): List<File> = listOf(
+        branchSnapshotFile(noteId, branchId),
+        branchOperationFile(noteId, branchId),
+        branchPageContentFile(noteId, branchId),
+        branchImageObjectFile(noteId, branchId),
+        branchMathEmbedFile(noteId, branchId),
+    )
+
     /** Durable handoff from legacy stroke writes to the page-store mirror. */
     fun branchPageLegacySyncFile(noteId: Long, branchId: String): File =
         File(branchDir(noteId, branchId), "page_legacy_sync.pending")
@@ -245,6 +261,9 @@ class NoteContentFileStore(
     internal companion object {
         /** Directories whose files are written once and never changed. */
         val IMMUTABLE_ASSET_DIRECTORY_NAMES = setOf("pdf", "images")
+
+        /** See [branchLegacyRetiredDir]. */
+        const val LEGACY_RETIRED_DIR = "legacy_retired"
     }
 }
 

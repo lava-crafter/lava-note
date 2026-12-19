@@ -423,6 +423,10 @@ internal class BranchPageStore(
         return manifest.copy(version = MANIFEST_VERSION)
     }
 
+    /** Starts [branchId]'s page store with [pages] and no content: a new note's or a new empty branch's. */
+    fun initializeEmpty(noteId: Long, branchId: String, pages: List<PageContentData>): PageStoreManifestSnapshot =
+        replaceFromLegacy(noteId, branchId, pages, emptyList(), emptyList(), emptyList(), pendingOperationCount = 0)
+
     fun replaceFromLegacy(
         noteId: Long,
         branchId: String,

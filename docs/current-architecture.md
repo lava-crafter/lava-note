@@ -161,18 +161,18 @@ Ownership rules:
 - Math workspaces and math workspace pages are note-owned shared source data.
 - PDF and image binaries are immutable note-owned assets referenced by branches.
 - Page IDs are stable within a note; page indexes are current visual order only.
-- `BranchContentMutationCoordinator` reconciles branch snapshots. Page metadata
-  is the visibility commit point for multi-file page mutations.
-- `BranchPageStore` publishes the migrated page manifest and independently
-  readable stable-page-ID shards. A generation/manifest publication protocol and
-  committed transaction records cover migration, compaction, and cross-page
-  crash recovery. Once a branch has a page store, the legacy files are still written
-  but never read back: damage is repaired from the page store's own files, and the
-  canvas asks first when the page list itself is unreadable (see
-  [storage-format.md](storage-format.md#damage-and-quarantine)).
+- `BranchContentMutationCoordinator` reconciles the legacy files of a branch being
+  migrated to a page store.
+- `BranchPageStore` publishes the page manifest and independently readable
+  stable-page-ID shards. A generation/manifest publication protocol and committed
+  transaction records cover migration, compaction, and cross-page crash recovery.
+  The page store is the only copy that is written: a branch that still has legacy
+  files is migrated by its first change, and its legacy files are then moved to
+  `legacy_retired/`, neither read nor written again. Damage is repaired from the page
+  store's own files, and the canvas asks first when the page list itself is
+  unreadable (see [storage-format.md](storage-format.md#damage-and-quarantine)).
 - Page-list changes (inserting, moving and deleting pages, PDF imports, saving the
-  whole list) start from the page store's list when the branch has one, write the
-  legacy page list, and give the page store the list as written there.
+  whole list) start from the page store's list and write only the manifest.
 
 `NoteContentRepository` implements the broad compatibility-facing
 `DocumentSource` API and coordinates the smaller stores. New persistence work

@@ -97,12 +97,12 @@ class FailedStrokeSaveTest {
             assertEquals("after a failure at ${events.lastOrNull()}", listOf(3, 2), storedIds())
             assertFalse(repository.hasUnsavedStrokes(lab.noteId))
             assertTrue(repository.notesWithUnsavedStrokes.value.isEmpty())
-            lab.assertPageStoreMatchesLegacy()
+            lab.assertPageStoreConsistent()
             if (!failed) break
             failAt++
         }
-        // Before and after each of the legacy log, the page log and the commit log.
-        assertEquals("$events", 6, events.count { it.first == StorageWriteKind.APPEND })
+        // Before and after each of the page log and the commit log.
+        assertEquals("$events", 4, events.count { it.first == StorageWriteKind.APPEND })
     }
 
     @Test
@@ -190,6 +190,6 @@ class FailedStrokeSaveTest {
 
         pageId = second
         assertEquals(listOf(4), storedIds())
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 }

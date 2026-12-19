@@ -96,7 +96,8 @@ class BranchPageContentStore(
         writePageContents(noteId, branchId, normalized)
     }
 
-    fun initializeEmptyBranch(noteId: Long, branchId: String): List<PageContentData> {
+    /** The page list of a new empty branch: one page with the note's defaults. Writes only the page ID counter. */
+    fun emptyBranchPages(noteId: Long): List<PageContentData> {
         val defaults = pageMetadataStore.readDefaults(noteId)
         val now = System.currentTimeMillis()
         val page = PageContentData(
@@ -108,7 +109,6 @@ class BranchPageContentStore(
             createdAt = now,
             updatedAt = now,
         )
-        writePageContents(noteId, branchId, listOf(page))
         return listOf(page)
     }
 
@@ -135,12 +135,15 @@ class BranchPageContentStore(
         return pages
     }
 
-    internal fun readPageContentsForAssetScan(noteId: Long, branchId: String): List<PageContentData>? {
-        val pageContentFile = fileStore.branchPageContentFile(noteId, branchId)
+    internal fun readPageContentsForAssetScan(noteId: Long, branchId: String): List<PageContentData>? =
+        readPageContentsForAssetScan(fileStore.branchPageContentFile(noteId, branchId))
+
+    /** As [readPageContentsForAssetScan], from [pageContentFile] wherever it is (a retired legacy file). */
+    internal fun readPageContentsForAssetScan(pageContentFile: File): List<PageContentData>? {
         return when (val result = snapshots.read(pageContentFile, PageContentSnapshot.serializer(), PageContentSnapshot::version, setOf(2))) {
             is SnapshotReadResult.Present -> result.value.entries
             else -> {
-                Log.w(TAG, "asset scan skipped unreadable page content noteId=$noteId branchId=$branchId result=$result")
+                Log.w(TAG, "asset scan skipped unreadable page content file=$pageContentFile result=$result")
                 null
             }
         }

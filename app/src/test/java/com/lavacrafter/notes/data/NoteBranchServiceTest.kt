@@ -68,7 +68,7 @@ class NoteBranchServiceTest {
             branchPageStore = BranchPageStore(fileStore, strokeManager, ProtoBuf),
             markAssetGcPending = {},
         )
-        pageMetadataStore.initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After
@@ -81,17 +81,15 @@ class NoteBranchServiceTest {
         val sourcePageId = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single().pageId
 
         val created = service.createEmpty(noteId, " Empty ")
-        val content = service.loadContent(noteId, created.branchId)
 
         assertEquals("Empty", created.displayName)
         assertTrue(created.isActive)
-        assertEquals(1, content.pageContents.size)
-        assertNotEquals(sourcePageId, content.pageContents.single().pageId)
-        assertTrue(content.strokes.isEmpty())
-        assertTrue(content.imageObjects.isEmpty())
-        assertTrue(fileStore.branchSnapshotFile(noteId, created.branchId).isFile)
-        assertTrue(fileStore.branchOperationFile(noteId, created.branchId).isFile)
-        assertTrue(fileStore.branchMathEmbedFile(noteId, created.branchId).isFile)
+        // A page store from the start, with one page and no content; no legacy file.
+        val manifest = BranchPageStore(fileStore, StrokeManager(), ProtoBuf).readManifest(noteId, created.branchId)
+        assertEquals(1, manifest.pages.size)
+        assertNotEquals(sourcePageId, manifest.pages.single().pageId)
+        assertTrue(manifest.strokePageIndex.isEmpty())
+        assertEquals(emptyList<File>(), fileStore.branchLegacyFiles(noteId, created.branchId).filter(File::exists))
     }
 
     @Test
@@ -110,6 +108,8 @@ class NoteBranchServiceTest {
     @Test
     fun loadUnknownBranchFallsBackToActiveBranch() = runBlocking {
         val active = service.createEmpty(noteId, "Active")
+        // Loading by this service reads the legacy files: a branch not migrated yet.
+        makeLegacyOnlyBranch(fileStore, noteId, active.branchId)
 
         val loaded = service.loadContent(noteId, "missing")
 

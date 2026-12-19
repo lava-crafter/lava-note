@@ -66,7 +66,7 @@ class FailedImportTest {
         val (result, stats) = lab.recording { runBlocking { ImportImage(1, unreadable = true).run(repository, lab, state) } }
         assertNull(result.imageId)
         assertUnchanged(stats, "unreadable image")
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test
@@ -75,7 +75,7 @@ class FailedImportTest {
         val (result, stats) = lab.recording { runBlocking { ImportPdf(1, pageCount = 2, unreadable = true).run(repository, lab, state) } }
         assertEquals(emptyList<Long>(), result.addedPageIds)
         assertUnchanged(stats, "unreadable pdf")
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     /** A file that is not a PDF fails after the asset was copied. */
@@ -89,7 +89,7 @@ class FailedImportTest {
             }
             assertNull(result)
             assertUnchanged(stats, "not a pdf")
-            lab.assertPageStoreMatchesLegacy()
+            lab.assertPageStoreConsistent()
         } finally {
             notPdf.delete()
         }
@@ -124,6 +124,6 @@ class FailedImportTest {
         assertUnchanged(stats, "cancelled image")
         lab.activatePageStore()
         assertTrue(state.matches(lab.observe()))
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 }

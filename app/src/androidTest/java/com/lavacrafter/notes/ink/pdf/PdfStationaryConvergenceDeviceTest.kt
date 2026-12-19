@@ -203,6 +203,7 @@ class PdfStationaryConvergenceDeviceTest {
                 fileStore = fixture.fileStore,
                 pageMetadataStore = metadataStore,
                 branchPageContentStore = pageStore,
+                readPageList = { _, _ -> null },
             ).importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0),
         )
         assertEquals(2, result.insertedPageCount)

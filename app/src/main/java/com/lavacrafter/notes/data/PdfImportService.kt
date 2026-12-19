@@ -109,9 +109,9 @@ internal data class PageInsertionAnchor(val index: Int, val afterPageId: Long?, 
  * [commitLocked] publishes the copy and commits the page list while the caller holds the lock.
  */
 /**
- * An import's page-list write failed and may still have replaced the file, so whether the legacy
- * list holds the imported pages is not known. The import is not reported, and the page store, whose list
- * is the one that counts, is not written; the published PDF stays, as the legacy list may name it.
+ * An import's page-list write failed and may still have landed, so whether the page list holds the
+ * imported pages is not known. The import is not reported; the published PDF stays, as the list may
+ * name it (the asset GC frees it otherwise).
  */
 internal class UncertainPageListWriteException(noteId: Long, branchId: String, cause: Throwable) :
     java.io.IOException("Page-list write of an import may have landed noteId=$noteId branchId=$branchId", cause)
@@ -121,6 +121,11 @@ internal class PdfImportService(
     private val fileStore: NoteContentFileStore,
     private val pageMetadataStore: PageMetadataStore,
     private val branchPageContentStore: BranchPageContentStore,
+    /**
+     * [branchId]'s page list as it stands, to tell whether a failed import's asset is referenced;
+     * null when it cannot be read, and the asset is then kept.
+     */
+    private val readPageList: (noteId: Long, branchId: String) -> List<PageContentData>?,
     private val sourceInspector: PdfSourceInspector = PdfiumSourceInspector(context),
     private val quarantine: NoteQuarantine = NoteQuarantine(fileStore),
 ) {
@@ -217,8 +222,9 @@ internal class PdfImportService(
      * holds nothing; a null result when it is gone). [sourcePageIndexes]: the source pages to
      * commit, in order (null: all).
      *
-     * A failure before the page-list write gives a null result and writes nothing. A failed
-     * page-list write may still have replaced the file, so it throws [UncertainPageListWriteException].
+     * [writePageList] writes the new page list; the caller passes the page store's write. A failure
+     * before it gives a null result and writes nothing. A failed page-list write may still have
+     * landed, so it throws [UncertainPageListWriteException].
      */
     fun commitLocked(
         staged: StagedPdf,
@@ -228,7 +234,8 @@ internal class PdfImportService(
         sourcePageIndexes: List<Int>? = null,
         replacePageId: Long? = null,
         insertionAnchor: PageInsertionAnchor? = null,
-    ): PageListChange<PdfImportResult?> {
+        writePageList: (List<PageContentData>) -> Unit,
+    ): PdfImportResult? {
         val noteId = staged.noteId
         val selected = sourcePageIndexes ?: staged.pageSizes.indices.toList()
         require(selected.isNotEmpty() && selected.distinct().size == selected.size && selected.all { it in staged.pageSizes.indices }) {
@@ -241,7 +248,7 @@ internal class PdfImportService(
         var writingPageList = false
         return try {
             val replacedIndex = replacePageId?.let { id -> pages.indexOfFirst { it.pageId == id } }
-            if (replacedIndex != null && replacedIndex < 0) return PageListChange(null, null)
+            if (replacedIndex != null && replacedIndex < 0) return null
             val existingPages = if (replacedIndex == null) pages else pages.filterIndexed { index, _ -> index != replacedIndex }
             val insertedPageStart = replacedIndex
                 ?: insertionAnchor?.resolve(existingPages)
@@ -276,8 +283,8 @@ internal class PdfImportService(
             val written = branchPageContentStore.canonicalPageContents(noteId, updatedPages)
             // Only from here on can the page list on disk have changed.
             writingPageList = true
-            branchPageContentStore.writeCanonicalPageContents(noteId, branchId, written)
-            PageListChange(PdfImportResult(insertedPageStart, selected.size, relativePath), written)
+            writePageList(written)
+            PdfImportResult(insertedPageStart, selected.size, relativePath)
         } catch (error: Throwable) {
             Log.w(TAG, "import failed noteId=$noteId", error)
             // The page-list write can fail after its own rename; only then is the asset referenced.
@@ -286,28 +293,29 @@ internal class PdfImportService(
             staged.asset.created?.let { created -> if (!isAssetCommitted(noteId, branchId, relativePath)) created.delete() }
             if (error !is Exception) throw error
             if (writingPageList) throw UncertainPageListWriteException(noteId, branchId, error)
-            PageListChange(null, null)
+            null
         }
     }
 
     /**
-     * [stage] and [commitLocked] in one go, without the note lock, the deleted-note check or the
-     * page-store mirror. Tests only; production imports go through [NoteContentRepository.importPdf].
+     * [stage] and [commitLocked] in one go, without the note lock or the deleted-note check, on the
+     * legacy page list, which stands in for the page store. Tests of this service only; production
+     * imports go through [NoteContentRepository.importPdf].
      */
     @VisibleForTesting
     suspend fun import(noteId: Long, branchId: String, sourceUri: Uri, insertAtPageIndex: Int?): PdfImportResult? =
         stage(noteId, sourceUri)?.use { staged ->
             try {
-                commitLocked(staged, branchId, branchPageContentStore.loadPageContents(noteId, branchId), insertAtPageIndex).result
+                commitLocked(staged, branchId, branchPageContentStore.loadPageContents(noteId, branchId), insertAtPageIndex) { written ->
+                    branchPageContentStore.writeCanonicalPageContents(noteId, branchId, written)
+                }
             } catch (_: UncertainPageListWriteException) {
                 null
             }
         }
 
     private fun isAssetCommitted(noteId: Long, branchId: String, relativePath: String): Boolean =
-        branchPageContentStore.readPageContentsForAssetScan(noteId, branchId)
-            .orEmpty()
-            .any { it.background.assetPath == relativePath }
+        readPageList(noteId, branchId)?.any { it.background.assetPath == relativePath } ?: true
 
     private companion object {
         const val TAG = "PdfImportService"

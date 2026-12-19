@@ -39,7 +39,7 @@ class StorageIdAllocationTest {
         root = Files.createTempDirectory("pr6-ids").toFile()
         fileStore = NoteContentFileStore(context, root)
         metadata = PageMetadataStore(fileStore, ProtoBuf)
-        metadata.initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After
@@ -196,12 +196,12 @@ class StorageIdAllocationTest {
             val page = repository.loadPageContents(note, DEFAULT_NOTE_BRANCH_ID).single()
             assertEquals(1L, repository.imageObjectIdFloor(note))
             // Written by an older version before this branch had a page store: the counter never moved.
+            makeLegacyOnlyBranch(repoFiles, note, DEFAULT_NOTE_BRANCH_ID)
             ImageBranchStore(repoFiles, ProtoBuf).writeImageObjects(
                 note, DEFAULT_NOTE_BRANCH_ID,
                 listOf(ImageObjectData(id = 80L, pageIndex = 0, pageId = page.pageId, sourcePath = "images/a.png",
                     xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f)),
             )
-            BranchPageStore(repoFiles, StrokeManager(), ProtoBuf).delete(note, DEFAULT_NOTE_BRANCH_ID)
 
             val reopened = NoteContentRepository(context, StrokeManager())
             assertEquals(listOf(80L), reopened.loadNote(note, DEFAULT_NOTE_BRANCH_ID).imageObjects.map { it.id })

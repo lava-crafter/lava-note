@@ -153,7 +153,7 @@ class NoteLockReadTest {
     @Test
     fun aLostPageCounterFallsBackToTheWriteLockWithoutAPageStore() = runBlocking {
         openExistingNote()
-        BranchPageStore(fileStore, StrokeManager(), ProtoBuf).delete(noteId, branch)
+        makeLegacyOnlyBranch(fileStore, noteId, branch)
         assertTrue(fileStore.pageIdAllocatorFile(noteId).delete())
 
         val modes = recordModes { repository.loadPageContents(noteId, branch) }
@@ -163,7 +163,7 @@ class NoteLockReadTest {
 
     /** A note as the app leaves it after the first open: page store migrated, math workspace saved. */
     private suspend fun openExistingNote(): MathWorkspacePageData {
-        PageMetadataStore(fileStore).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
         repository.loadPageContents(noteId, branch)
         repository.loadPage(noteId, branch, 0)
         return repository.ensureDefaultMathWorkspacePage(noteId)

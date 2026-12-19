@@ -168,6 +168,7 @@ class MainActivityLargePdfOpenE2eTest {
             fileStore = fixture.fileStore,
             pageMetadataStore = metadataStore,
             branchPageContentStore = BranchPageContentStore(fixture.context, fixture.fileStore, metadataStore, ProtoBuf),
+            readPageList = { _, _ -> null },
         ).importBlocking(noteId, DEFAULT_NOTE_BRANCH_ID, Uri.fromFile(source), insertAtPageIndex = 0)
         assertEquals(PAGE_COUNT, imported?.insertedPageCount)
         assertTrue(source.delete())

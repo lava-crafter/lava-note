@@ -4,15 +4,10 @@
 package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
-import com.lavacrafter.notes.data.BranchNoteMutation
-import com.lavacrafter.notes.data.BranchPageStore
-import com.lavacrafter.notes.data.ImageObjectData
-import com.lavacrafter.notes.data.OpType
-import com.lavacrafter.notes.manager.StrokeManager
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,8 +19,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * The rebuild comparison is what the incremental mirrors are judged by, so it must itself see
- * every kind of divergence. Each case changes the page store behind the legacy files' back.
+ * The repair comparison is what the page store's writes are judged by, so it must itself see when
+ * the manifest and the shards disagree, or when something is damaged. Each case breaks the page
+ * store behind the repository's back.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -33,7 +29,6 @@ import org.robolectric.annotation.Config
 class PageStoreDiffCheckTest {
     private lateinit var lab: StorageLab
     private lateinit var state: ModelState
-    private lateinit var pageStore: BranchPageStore
 
     @Before
     fun setUp() {
@@ -46,8 +41,9 @@ class PageStoreDiffCheckTest {
         runBlocking {
             listOf(AddPage(null), AddStrokes(0, listOf(1, 2)), AddStrokes(1, listOf(3)), ImportImage(1), SaveMath(0, listOf("a")))
                 .forEach { op -> state = op.expected(state, op.run(repository, lab, state)) }
+            // Folds the strokes into the shard snapshots, so the manifest alone carries the index.
+            repository.compact(lab.noteId, lab.branchId, emptyList())
         }
-        pageStore = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
     }
 
     @After
@@ -55,7 +51,7 @@ class PageStoreDiffCheckTest {
         lab.close()
     }
 
-    private fun differences(): List<String> = lab.pageStoreDifferencesFromRebuild()
+    private fun differences(): List<String> = lab.pageStoreDifferencesFromRepair()
 
     private fun assertReported(what: String) {
         val found = differences()
@@ -68,34 +64,21 @@ class PageStoreDiffCheckTest {
     }
 
     @Test
-    fun aStrokeOnlyThePageStoreHasIsReported() {
-        pageStore.appendMutations(
-            lab.noteId, lab.branchId,
-            listOf(BranchNoteMutation(lab.branchId, OpType.ADD, StorageLab.stroke(50, state.pageAt(1), 1))),
-        )
-        assertReported("strokes of page ${state.pageAt(1)}")
+    fun anIndexEntryOnTheWrongPageIsReported() {
+        lab.rewriteManifest { it.copy(strokePageIndex = it.strokePageIndex + (1 to state.pageAt(1))) }
         assertReported("strokePageIndex")
     }
 
     @Test
-    fun anImageOnlyThePageStoreLacksIsReported() {
-        pageStore.replaceImagePages(lab.noteId, lab.branchId, setOf(state.pageAt(1)), emptyList<ImageObjectData>())
-        assertReported("images of page ${state.pageAt(1)}")
+    fun anIndexEntryForAStrokeNoShardHasIsReported() {
+        lab.rewriteManifest { it.copy(strokePageIndex = it.strokePageIndex + (50 to state.pageAt(0))) }
+        assertReported("strokePageIndex")
     }
 
     @Test
-    fun mathOnlyThePageStoreHasIsReported() {
-        val page = state.pageAt(1)
-        pageStore.replaceMathPage(lab.noteId, lab.branchId, 1, listOf(StorageLab.mathWidget(9_999, "stray", page, 1)))
-        assertReported("math of page $page")
-    }
-
-    @Test
-    fun aPageListInAnotherOrderIsReported() {
-        val manifest = pageStore.readManifest(lab.noteId, lab.branchId)
-        val swapped = manifest.pages.reversed().mapIndexed { index, page -> page.copy(pageIndex = index) }
-        pageStore.replaceFromLegacy(lab.noteId, lab.branchId, swapped, emptyList(), emptyList(), emptyList(), 0)
-        assertReported("pages")
+    fun aDamagedShardIsReported() {
+        File(lab.pageDir(state.pageAt(1)), "strokes.snapshot").writeBytes(byteArrayOf(1, 2, 3))
+        assertReported("repair losses")
     }
 
     @Test

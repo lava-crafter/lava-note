@@ -5,11 +5,9 @@ package com.lavacrafter.notes.data.storagelab
 
 import android.content.Context
 import com.lavacrafter.notes.data.BranchNoteMutation
-import com.lavacrafter.notes.data.BranchPageContentStore
 import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.ImportStaging
 import com.lavacrafter.notes.data.OpType
-import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.StorageWriteEvent
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
@@ -37,7 +35,8 @@ import org.robolectric.annotation.Config
 
 /**
  * PDF imports start from the page store's page list, ask the page store whether a page can be
- * replaced, and leave a page-list write that failed (and may have landed) to a rebuild.
+ * replaced, and write only the page store. A page-list write that failed may have landed: the
+ * import is not reported, and the PDF stays exactly when the page list names it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -47,7 +46,6 @@ class PdfImportFromPageStoreTest {
     private lateinit var lab: StorageLab
     private lateinit var state: ModelState
     private val store get() = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
-    private val legacyPages get() = BranchPageContentStore(context, lab.fileStore, PageMetadataStore(lab.fileStore), ProtoBuf)
 
     @Before
     fun setUp() {
@@ -69,7 +67,10 @@ class PdfImportFromPageStoreTest {
         runBlocking { ops.forEach { op -> state = op.expected(state, op.run(repository, lab, state)) } }
     }
 
-    private fun legacyPageIds(): List<Long> = legacyPages.readPageContents(lab.noteId, lab.branchId).map { it.pageId }
+    private fun assertLegacyFilesNotWritten() {
+        val written = lab.fileStore.branchLegacyFiles(lab.noteId, lab.branchId).filter(File::exists).map(File::getName)
+        assertEquals("legacy files written", emptyList<String>(), written)
+    }
 
     private fun pageStorePageIds(): List<Long> = store.readManifest(lab.noteId, lab.branchId).pages.map { it.pageId }
 
@@ -94,12 +95,12 @@ class PdfImportFromPageStoreTest {
         val ids = pageStorePageIds()
         assertEquals(pages.map { it.pageId } + 9_000L, ids.take(3))
         assertEquals(5, ids.size)
-        assertEquals(ids, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after the import:")
+        assertLegacyFilesNotWritten()
+        lab.assertPageStoreConsistent("after the import:")
     }
 
     @Test
-    fun aLeftoverPendingMarkerDoesNotMakeTheLegacyListTheStart() {
+    fun aLeftoverPendingMarkerIsCleared() {
         // An older version's marker says the legacy list may be newer. Nothing replays it now: the
         // insertion point comes from the page store, whose order differs here.
         run(AddPage(null))
@@ -115,7 +116,7 @@ class PdfImportFromPageStoreTest {
         assertEquals(listOf(pages.first().pageId), ids.takeLast(1))
         assertEquals(pages.size + 2, ids.size)
         assertFalse(marker().exists())
-        assertEquals(ids, legacyPageIds())
+        assertLegacyFilesNotWritten()
     }
 
     @Test
@@ -123,14 +124,14 @@ class PdfImportFromPageStoreTest {
         assertNotNull(replace(1))
         assertEquals(2, pageStorePageIds().size)
         assertFalse(state.pageAt(1) in pageStorePageIds())
-        lab.assertPageStoreMatchesLegacy("after the replace:")
+        lab.assertPageStoreConsistent("after the replace:")
     }
 
     @Test
     fun aPageWhoseStrokesWereAllRemovedIsReplaced() {
         run(AddStrokes(1, listOf(5)), RemoveStrokes(listOf(5)))
         assertNotNull(replace(1))
-        lab.assertPageStoreMatchesLegacy("after the replace:")
+        lab.assertPageStoreConsistent("after the replace:")
     }
 
     @Test
@@ -176,9 +177,9 @@ class PdfImportFromPageStoreTest {
         assertNull(replace(1))
     }
 
-    /** Fails the legacy page-list write once, at [phase]: BEFORE leaves the old file, AFTER the new one. */
+    /** Fails the manifest write once, at [phase]: BEFORE leaves the old manifest, AFTER the new one. */
     private fun failingPageListWrite(phase: StorageWritePhase): StorageWriteObserver {
-        val target = lab.fileStore.branchPageContentFile(lab.noteId, lab.branchId).absoluteFile
+        val target = lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId).absoluteFile
         var fired = false
         return StorageWriteObserver { event: StorageWriteEvent ->
             if (!fired && event.kind == StorageWriteKind.SNAPSHOT && event.phase == phase && event.file.absoluteFile == target) {
@@ -199,16 +200,16 @@ class PdfImportFromPageStoreTest {
         assertEquals(emptyList<String>(), publishedPdfs())
         lab.activatePageStore()
         assertEquals(state.pages, pageStorePageIds())
-        assertEquals(state.pages, legacyPageIds())
-        lab.assertPageStoreMatchesLegacy("after reopening:")
+        assertLegacyFilesNotWritten()
+        lab.assertPageStoreConsistent("after reopening:")
     }
 
     /**
-     * The legacy list took the pages, the page store did not: the import failed, and the page store,
-     * the copy that counts, is as before. The PDF stays while the legacy list names it.
+     * The manifest took the pages, then the write failed: the import is not reported, but the pages
+     * are there, and so is the PDF they name.
      */
     @Test
-    fun aPageListWriteThatFailedAfterLandingLeavesThePageStoreAsItWas() {
+    fun aPageListWriteThatFailedAfterLandingKeepsThePdf() {
         StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.AFTER)
         val result = runBlocking { lab.newRepository().importPdf(lab.noteId, lab.branchId, lab.pdfSource(2), null) }
         StorageWriteProbe.observer = null
@@ -217,19 +218,19 @@ class PdfImportFromPageStoreTest {
         assertFalse(marker().exists())
         assertEquals(1, publishedPdfs().size)
         lab.activatePageStore()
-        assertEquals(state.pages, pageStorePageIds())
-        assertEquals("the legacy list is one write ahead", 4, legacyPageIds().size)
+        assertEquals(state.pages.size + 2, pageStorePageIds().size)
+        lab.assertPageStoreConsistent("after reopening:")
     }
 
     @Test
-    fun aFailedReplaceLeavesThePageStoreAsItWas() {
-        StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.AFTER)
+    fun aReplaceWhoseWriteFailedBeforeLandingLeavesThePageStoreAsItWas() {
+        StorageWriteProbe.observer = failingPageListWrite(StorageWritePhase.BEFORE)
         assertNull(replace(1))
         StorageWriteProbe.observer = null
 
         assertFalse(marker().exists())
+        assertEquals(emptyList<String>(), publishedPdfs())
         lab.activatePageStore()
         assertEquals(state.pages, pageStorePageIds())
-        assertFalse(state.pageAt(1) in legacyPageIds())
     }
 }

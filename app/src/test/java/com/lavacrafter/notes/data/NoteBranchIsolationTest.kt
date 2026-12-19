@@ -50,7 +50,7 @@ class NoteBranchIsolationTest {
         imageStore = ImageBranchStore(fileStore, ProtoBuf)
         mathEmbedStore = BranchMathEmbedStore(fileStore, ProtoBuf)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After
@@ -61,6 +61,23 @@ class NoteBranchIsolationTest {
     @Test
     fun duplicateCopiesAllPageBoundStateAndBranchesDiverge() = runBlocking {
         val sourceFirstPage = repository.loadPageContents(noteId).single()
+        // Written before the first write migrates the branch, so the page store gets it from the legacy files.
+        strokeStore.writeSnapshot(
+            noteId,
+            DEFAULT_NOTE_BRANCH_ID,
+            listOf(
+                StrokeData(
+                    id = 41,
+                    points = listOf(PointData(10f, 20f, 1f, 1L), PointData(30f, 40f, 1f, 2L)),
+                    color = 0xFF000000.toInt(),
+                    width = 4f,
+                    toolType = 0,
+                    pageIndex = 0,
+                    pageId = sourceFirstPage.pageId,
+                    coordinateSpace = StrokeCoordinateSpace.PageLocal,
+                )
+            ),
+        )
         repository.updatePageDefaults(noteId, NotePageDefaults(PageSizeData(420f, 640f), PageBackgroundData(PageBackgroundKind.GRID, params = mapOf("spacing" to "24"))))
         val sourceSecondPage = requireNotNull(repository.addStandardPage(noteId)).pageContents.last()
 
@@ -90,26 +107,13 @@ class NoteBranchIsolationTest {
             embedSourceWorkspacePageIndex = 0,
         )
         repository.saveMathWidgets(noteId, listOf(workspace, embed))
-        strokeStore.writeSnapshot(
-            noteId,
-            DEFAULT_NOTE_BRANCH_ID,
-            listOf(
-                StrokeData(
-                    id = 41,
-                    points = listOf(PointData(10f, 20f, 1f, 1L), PointData(30f, 40f, 1f, 2L)),
-                    color = 0xFF000000.toInt(),
-                    width = 4f,
-                    toolType = 0,
-                    pageIndex = 1,
-                    pageId = sourceSecondPage.pageId,
-                    coordinateSpace = StrokeCoordinateSpace.PageLocal,
-                )
-            ),
-        )
 
         val duplicated = repository.duplicateNoteBranch(noteId, DEFAULT_NOTE_BRANCH_ID, "Copy")
-        val sourcePages = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
-        val copiedPages = pageStore.loadPageContents(noteId, duplicated.branchId)
+        val stored = BranchPageStore(fileStore, StrokeManager(), ProtoBuf)
+        fun pages(branchId: String) = stored.readManifest(noteId, branchId).pages.sortedBy { it.pageIndex }
+        val sourcePages = pages(DEFAULT_NOTE_BRANCH_ID)
+        val copiedPages = pages(duplicated.branchId)
+        val copiedManifest = stored.readManifest(noteId, duplicated.branchId)
 
         assertEquals(DEFAULT_NOTE_BRANCH_ID, duplicated.sourceBranchId)
         // The branch's files are copied as they are: page, stroke, image and math IDs stay.
@@ -117,26 +121,24 @@ class NoteBranchIsolationTest {
         assertEquals(sourcePages.map { it.pageSize }, copiedPages.map { it.pageSize })
         assertEquals(sourcePages.map { it.background }, copiedPages.map { it.background })
 
-        val copiedStroke = strokeStore.readMergedStrokeData(noteId, duplicated.branchId).getValue(41)
-        assertEquals(sourceSecondPage.pageId, copiedStroke.pageId)
-        assertEquals(1, copiedStroke.pageIndex)
-        assertEquals(sourceSecondPage.pageId, imageStore.readImageObjects(noteId, duplicated.branchId).single().pageId)
-        assertEquals(sourceSecondPage.pageId, mathEmbedStore.readWidgets(noteId, duplicated.branchId).single().notePageId)
+        val copiedStroke = stored.readPageStrokeData(noteId, duplicated.branchId, sourceFirstPage.pageId).single { it.id == 41 }
+        assertEquals(sourceFirstPage.pageId, copiedStroke.pageId)
+        assertEquals(sourceSecondPage.pageId, stored.readPageImages(noteId, duplicated.branchId, copiedManifest, sourceSecondPage.pageId).single().pageId)
+        assertEquals(sourceSecondPage.pageId, stored.readPageMathWidgets(noteId, duplicated.branchId, copiedManifest, sourceSecondPage.pageId).single().notePageId)
         assertEquals(1, repository.loadMathWidgets(noteId).count { it.storageRole == MathWidgetStorageRole.WORKSPACE })
 
         repository.addStandardPage(noteId)
-        val unchangedSource = pageStore.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
-        val changedCopy = pageStore.loadPageContents(noteId, duplicated.branchId)
+        val unchangedSource = pages(DEFAULT_NOTE_BRANCH_ID)
+        val changedCopy = pages(duplicated.branchId)
         assertEquals(PageBackgroundKind.BLANK, unchangedSource.first().background.kind)
         assertEquals(PageBackgroundKind.BLANK, changedCopy.first().background.kind)
         assertEquals(2, unchangedSource.size)
         assertEquals(3, changedCopy.size)
 
-        assertTrue(fileStore.branchPageContentFile(noteId, duplicated.branchId).isFile)
-        assertTrue(fileStore.branchSnapshotFile(noteId, duplicated.branchId).isFile)
-        assertTrue(fileStore.branchOperationFile(noteId, duplicated.branchId).isFile)
-        assertTrue(fileStore.branchImageObjectFile(noteId, duplicated.branchId).isFile)
-        assertTrue(fileStore.branchMathEmbedFile(noteId, duplicated.branchId).isFile)
+        assertTrue(fileStore.branchPageManifestFile(noteId, duplicated.branchId).isFile)
+        // Neither the legacy files nor the source's retired ones.
+        assertEquals(emptyList<File>(), fileStore.branchLegacyFiles(noteId, duplicated.branchId).filter(File::exists))
+        assertFalse(fileStore.branchLegacyRetiredDir(noteId, duplicated.branchId).exists())
         assertTrue(fileStore.mathSnapshotFile(noteId).isFile)
         assertFalse(File(fileStore.noteDir(noteId), "page_content.bin").exists())
         assertFalse(File(fileStore.noteDir(noteId), "math_snapshot.bin").exists())

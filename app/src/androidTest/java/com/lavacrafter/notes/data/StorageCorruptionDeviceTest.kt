@@ -147,20 +147,4 @@ class StorageCorruptionDeviceTest {
         assertTrue(!fileStore.branchPageLegacySyncFile(noteId, branch).exists())
     }
 
-    @Test
-    fun corruptLegacyLogIsRepairedFromThePageStore() = runBlocking {
-        val (noteId, first, second) = noteWithInk()
-        appendUndecodableRecord(fileStore.branchOperationFile(noteId, branch))
-
-        repository().appendMutations(noteId, listOf(add(9, first)))
-
-        assertEquals(
-            mapOf(first.pageId to (1..9).toList(), second.pageId to (101..108).toList()),
-            open(noteId, first.pageId, second.pageId),
-        )
-        val legacy = StrokeBranchStore(fileStore, StrokeManager(), kotlinx.serialization.protobuf.ProtoBuf)
-            .readMergedStrokeData(noteId, branch).keys.sorted()
-        assertEquals((1..9).toList() + (101..108).toList(), legacy)
-        assertEquals(listOf("legacy"), quarantineReasons(noteId))
-    }
 }

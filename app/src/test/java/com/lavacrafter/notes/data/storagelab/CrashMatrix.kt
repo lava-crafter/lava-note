@@ -59,9 +59,9 @@ internal class MatrixResult(
  * The legacy files are still written, but nothing recovers from them: after a crash they may be one
  * change ahead of the page store, and that is not judged.
  *
- * Without a crash, every op must also leave the page store item for item as a rebuild from the
- * legacy files would ([StorageLab.pageStoreDifferencesFromRebuild]); the next crash recovery
- * would otherwise change what the user sees.
+ * Without a crash, every op must also leave the page store item for item as a repair from its own
+ * files would ([StorageLab.pageStoreDifferencesFromRepair]); the next crash recovery would
+ * otherwise change what the user sees.
  */
 internal class CrashMatrix(private val lab: StorageLab) {
     companion object {
@@ -102,7 +102,7 @@ internal class CrashMatrix(private val lab: StorageLab) {
             if (!state.matches(observed)) {
                 baselineProblems += "${script.name} op#$index '${op.label}' (no crash): expected $state but found $observed"
             }
-            lab.pageStoreDifferencesFromRebuild().forEach { difference ->
+            lab.pageStoreDifferencesFromRepair().forEach { difference ->
                 baselineProblems += "${script.name} op#$index '${op.label}' (no crash): $difference"
             }
         }

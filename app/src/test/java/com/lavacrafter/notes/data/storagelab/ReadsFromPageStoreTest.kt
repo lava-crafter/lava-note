@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.StorageWriteProbe
+import com.lavacrafter.notes.data.makeLegacyOnlyBranch
 import com.lavacrafter.notes.data.previousFile
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.nextMathWidgetId
@@ -149,7 +150,8 @@ class ReadsFromPageStoreTest {
         val repository = lab.newRepository()
         val legacyOnly = repository.createEmptyNoteBranch(lab.noteId, "legacy").branchId
         val unreadable = repository.createEmptyNoteBranch(lab.noteId, "unreadable").branchId
-        assertFalse(store.isActive(lab.noteId, legacyOnly))
+        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, legacyOnly)
+        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, unreadable)
         lab.fileStore.branchSnapshotFile(lab.noteId, unreadable).writeBytes(byteArrayOf(1, 2, 3))
 
         val loaded = lab.newRepository().loadNote(lab.noteId, legacyOnly)
@@ -163,8 +165,10 @@ class ReadsFromPageStoreTest {
         repository.addStandardPage(lab.noteId, lab.branchId, null)
         repository.appendMutations(lab.noteId, listOf(add(1, 0), add(2, 1)))
         assertTrue("commits not yet compacted", lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId).length() > 0L)
-        // Kept previous versions are this branch's recovery aid; a copy does not take them, and gets a manifest.bin.prev of its own.
-        val sourceFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, lab.branchId)).filterKeys { !it.endsWith(".prev") }
+        // Kept previous versions and retired legacy files are this branch's recovery aids; a copy does
+        // not take them, and gets a manifest.bin.prev of its own.
+        val sourceFiles = relativeFiles(lab.fileStore.branchDir(lab.noteId, lab.branchId))
+            .filterKeys { !it.endsWith(".prev") && !it.startsWith("legacy_retired/") }
 
         val copy = lab.newRepository().duplicateNoteBranch(lab.noteId, lab.branchId, "copy").branchId
 
@@ -186,7 +190,7 @@ class ReadsFromPageStoreTest {
         assertEquals("opened without a rebuild", generation, store.readManifest(lab.noteId, copy).storageGeneration)
         assertEquals(strokes(lab.branchId), strokes(copy))
         assertEquals(copy, NoteBranchStore(lab.fileStore, ProtoBuf).ensureBranches(lab.noteId).single { it.isActive }.branchId)
-        lab.assertPageStoreMatchesLegacy("after the copy:")
+        lab.assertPageStoreConsistent("after the copy:")
     }
 
     @Test
@@ -210,7 +214,7 @@ class ReadsFromPageStoreTest {
         assertEquals("the page copy's stroke", 4, copied.size)
         assertEquals(3, store.readManifest(lab.noteId, copy).pages.size)
         assertEquals(1, store.readManifest(lab.noteId, lab.branchId).pages.size)
-        lab.assertPageStoreMatchesLegacy("after both changed:")
+        lab.assertPageStoreConsistent("after both changed:")
     }
 
     @Test
@@ -236,7 +240,7 @@ class ReadsFromPageStoreTest {
     fun aBranchWithoutAPageStoreIsCopiedAsItsLegacyFiles() = runBlocking {
         val repository = lab.newRepository()
         val legacyOnly = repository.createEmptyNoteBranch(lab.noteId, "legacy").branchId
-        assertFalse(store.isActive(lab.noteId, legacyOnly))
+        makeLegacyOnlyBranch(lab.fileStore, lab.noteId, legacyOnly)
 
         val copy = repository.duplicateNoteBranch(lab.noteId, legacyOnly, "copy").branchId
 

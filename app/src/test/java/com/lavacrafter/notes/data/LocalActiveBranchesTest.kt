@@ -51,7 +51,7 @@ class LocalActiveBranchesTest {
         root = Files.createTempDirectory("local-active-branches").toFile()
         fileStore = NoteContentFileStore(context, File(root, "notes"))
         file = File(root, LocalActiveBranches.FILE_NAME)
-        PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
         restart()
     }
 

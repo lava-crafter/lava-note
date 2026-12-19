@@ -79,7 +79,7 @@ class UnappliedCommitsTest {
     private fun assertMatchesAfterRestart(context: String) {
         val observed = lab.observe()
         assertTrue("$context: expected $state, found $observed", state.matches(observed))
-        lab.assertPageStoreMatchesLegacy(context)
+        lab.assertPageStoreConsistent(context)
     }
 
     @Test
@@ -135,7 +135,7 @@ class UnappliedCommitsTest {
             runBlocking { lab.newRepository().copyNoteFilesTo(lab.noteId, lab.fileStore.noteDir(copy.noteId)) }
             val observed = copy.observe()
             assertTrue("expected $state, found $observed", state.matches(observed))
-            copy.assertPageStoreMatchesLegacy()
+            copy.assertPageStoreConsistent()
         } finally {
             copy.close()
         }

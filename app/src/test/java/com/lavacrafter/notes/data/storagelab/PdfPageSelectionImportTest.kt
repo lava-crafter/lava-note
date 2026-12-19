@@ -75,11 +75,14 @@ class PdfPageSelectionImportTest {
         assertEquals(setOf("pdf/${asset.name}"), pages.drop(1).mapTo(mutableSetOf()) { it.background.assetPath })
         assertTrue("no copy left behind", previewDir.listFiles().orEmpty().isEmpty())
         assertFalse("the preview is used up", preview.file.exists())
-        lab.assertPageStoreMatchesLegacy()
+        lab.assertPageStoreConsistent()
     }
 
     @Test
     fun aNewNoteBecomesTheChosenPagesInOneCommit() {
+        // A note made now: a page store from the start.
+        lab.noteDir.deleteRecursively()
+        lab.initializeNewNote()
         val repository = lab.newRepository()
         val placeholder = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }.single()
         val preview = requireNotNull(runBlocking { repository.stagePdfImportPreview(lab.pdfSource(3)) })
@@ -96,7 +99,7 @@ class PdfPageSelectionImportTest {
 
         assertNotNull(result)
         val pageListWrites = stats.events.count {
-            it.kind == StorageWriteKind.SNAPSHOT && it.phase.name == "AFTER" && it.file.name.startsWith("page_content")
+            it.kind == StorageWriteKind.SNAPSHOT && it.phase.name == "AFTER" && it.file.name == "manifest.bin"
         }
         assertEquals("one page-list write: $stats", 1, pageListWrites)
         val pages = runBlocking { repository.loadPageContents(lab.noteId, lab.branchId) }

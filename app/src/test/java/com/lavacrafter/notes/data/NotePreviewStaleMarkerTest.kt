@@ -42,7 +42,7 @@ class NotePreviewStaleMarkerTest {
         repository = newRepository()
         fileStore = NoteContentFileStore(context)
         noteId = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
-        PageMetadataStore(fileStore, ProtoBuf).initializeNote(noteId, NotePageDefaults())
+        initializeLegacyNote(fileStore, noteId)
     }
 
     @After

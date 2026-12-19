@@ -44,7 +44,7 @@ class NoteAssetPhase5Test {
         imageStore = ImageBranchStore(fileStore, ProtoBuf)
         collector = NoteAssetGarbageCollector(
             fileStore = fileStore,
-            scanner = NoteAssetReferenceScanner(pageStore, imageStore),
+            scanner = NoteAssetReferenceScanner(fileStore, pageStore, imageStore, BranchPageStore(fileStore, StrokeManager(), ProtoBuf)),
         )
     }
 
@@ -110,8 +110,8 @@ class NoteAssetPhase5Test {
         val orphanImage = File(fileStore.imageAssetsDir(noteId), "orphan.png").apply { writeText("orphan") }
         val mutableTemp = File(fileStore.pdfAssetsDir(noteId), "in-progress.pdf.tmp").apply { writeText("temporary") }
 
-        val mainPage = pageStore.initializeEmptyBranch(noteId, mainBranch).single()
-        val copyPage = pageStore.initializeEmptyBranch(noteId, copyBranch).single()
+        val mainPage = legacyEmptyBranch(noteId, mainBranch).single()
+        val copyPage = legacyEmptyBranch(noteId, copyBranch).single()
         pageStore.savePageContents(noteId, mainBranch, listOf(mainPage.asPdfPage("pdf/shared.pdf")))
         pageStore.savePageContents(noteId, copyBranch, listOf(copyPage.asPdfPage("pdf/shared.pdf")))
         imageStore.writeImageObjects(noteId, mainBranch, listOf(imageObject(1L, mainPage, "images/shared.png")))
@@ -196,7 +196,7 @@ class NoteAssetPhase5Test {
         val noteId = 40L
         val branchId = DEFAULT_NOTE_BRANCH_ID
         val asset = File(fileStore.ensurePdfAssetsDir(noteId), "protected.pdf").apply { writeText("pdf") }
-        pageStore.initializeEmptyBranch(noteId, branchId)
+        legacyEmptyBranch(noteId, branchId)
         imageStore.initializeEmptyBranchImages(noteId, branchId)
         fileStore.branchImageObjectFile(noteId, branchId).writeText("corrupt")
 
@@ -236,4 +236,9 @@ class NoteAssetPhase5Test {
             height = 10f,
         )
     }
+
+    /** A branch that only has legacy files: one page with the note's defaults. */
+    private fun legacyEmptyBranch(noteId: Long, branchId: String): List<PageContentData> =
+        pageStore.savePageContents(noteId, branchId, pageStore.emptyBranchPages(noteId))
+
 }

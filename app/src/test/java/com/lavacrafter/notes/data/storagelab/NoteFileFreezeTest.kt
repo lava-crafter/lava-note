@@ -18,7 +18,6 @@ import com.lavacrafter.notes.data.NoteFileFreezer
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.StorageWriteEvent
-import com.lavacrafter.notes.data.StrokeBranchStore
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWriteObserver
 import com.lavacrafter.notes.data.StorageWritePhase
@@ -97,9 +96,13 @@ class NoteFileFreezeTest {
     private fun contents(root: File): Map<String, List<Byte>> =
         root.walkTopDown().filter { it.isFile }.associate { it.relativeTo(root).invariantSeparatorsPath to it.readBytes().toList() }
 
+    /** [contents] as a capture or copy takes them: without the page store's kept previous versions and retired legacy files. */
+    private fun capturable(root: File): Map<String, List<Byte>> =
+        contents(root).filterKeys { !it.endsWith(".prev") && "/legacy_retired/" !in it }
+
     /**
      * Starts a stroke batch that stops inside the note's lock just before its page-log append: the
-     * legacy log already has the batch, the page store does not.
+     * page store does not have the batch yet.
      */
     private inner class StalledWrite(repository: NoteContentRepository, page: PageContentData) {
         val reached = CountDownLatch(1)
@@ -126,10 +129,6 @@ class NoteFileFreezeTest {
                 }
             }
             assertTrue("the write never reached the page log", reached.await(10, TimeUnit.SECONDS))
-            assertTrue(
-                "the stalled write should be half done on disk",
-                StrokeBranchStore(lab.fileStore, StrokeManager(), ProtoBuf).readMergedStrokeData(noteId, branchId).containsKey(1),
-            )
         }
 
         fun finish() {
@@ -191,7 +190,8 @@ class NoteFileFreezeTest {
                 "the backup holds a pending-sync marker: ${entries.keys}",
                 entries.keys.any { it.endsWith("page_legacy_sync.pending") },
             )
-            // Restoring the packed files gives a note whose two copies agree on the whole batch.
+            assertFalse("the backup holds retired legacy files: ${entries.keys}", entries.keys.any { "/legacy_retired/" in it })
+            // Restoring the packed files gives a note with the whole batch.
             lab.noteDir.deleteRecursively()
             entries.filterKeys { it.startsWith(prefix) }.forEach { (name, bytes) ->
                 File(lab.noteDir, name.removePrefix(prefix)).apply { parentFile?.mkdirs() }.writeBytes(bytes)
@@ -199,7 +199,6 @@ class NoteFileFreezeTest {
             val restored = lab.observe()
             assertNull(restored.openError)
             assertEquals(setOf(1), restored.strokes.keys)
-            assertEquals(restored.strokes, restored.legacyStrokes)
         } finally {
             database.close()
         }
@@ -218,8 +217,8 @@ class NoteFileFreezeTest {
         copier.join(10_000)
         copied.get()!!.getOrThrow()
         assertFalse(lab.fileStore.branchPageLegacySyncFile(targetNoteId, branchId).exists())
-        // A copy leaves out the page store's kept previous versions.
-        assertEquals(contents(lab.noteDir).filterKeys { !it.endsWith(".prev") }, contents(lab.fileStore.noteDir(targetNoteId)))
+        // A copy leaves out the page store's kept previous versions and the retired legacy files.
+        assertEquals(capturable(lab.noteDir), contents(lab.fileStore.noteDir(targetNoteId)))
     }
 
     @Test
@@ -231,10 +230,10 @@ class NoteFileFreezeTest {
 
         repository.readFrozenNoteFiles(noteId) { frozen ->
             val captured = contents(frozen)
-            assertEquals(contents(lab.noteDir).filterKeys { !it.endsWith(".prev") }, captured)
+            assertEquals(capturable(lab.noteDir), captured)
             // Garbage collection unlinks an asset; the held descriptor keeps its bytes.
             assertTrue(asset.delete())
-            // Appends grow both logs in place; page-store compaction installs a new snapshot and
+            // Appends grow the logs in place; page-store compaction installs a new snapshot and
             // truncates the page log in place.
             repository.appendMutations(noteId, listOf(add(2, page)))
             BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf).compact(noteId, branchId)
@@ -375,8 +374,9 @@ class NoteFileFreezeTest {
         cleanup += lab.fileStore.noteDir(targetNoteId)
         repository.copyNoteFilesTo(noteId, lab.fileStore.noteDir(targetNoteId))
 
-        // Without the kept previous versions, see [isRedundantPreviousFile].
-        val sourceFiles = lab.noteDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".prev") }.toList()
+        // Without the kept previous versions, see [isRedundantPreviousFile], and the retired legacy files.
+        val sourceFiles = lab.noteDir.walkTopDown()
+            .filter { it.isFile && !it.name.endsWith(".prev") && "legacy_retired" !in it.invariantSeparatorsPath }.toList()
         assertTrue(sourceFiles.isNotEmpty())
         sourceFiles.forEach { source ->
             val target = File(lab.fileStore.noteDir(targetNoteId), source.relativeTo(lab.noteDir).path)
