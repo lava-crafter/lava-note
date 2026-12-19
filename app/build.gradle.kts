@@ -216,6 +216,18 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
+// RealBackupRehearsalTest restores a real backup and runs only when given one:
+// -PrehearsalZip=<archive> [-PrehearsalReport=<file>]. It reads every note of the archive.
+val rehearsalZip = providers.gradleProperty("rehearsalZip").orNull
+val rehearsalReport = providers.gradleProperty("rehearsalReport").orNull
+tasks.withType<Test>().configureEach {
+    if (rehearsalZip != null) {
+        systemProperty("lava.rehearsalZip", file(rehearsalZip).absolutePath)
+        rehearsalReport?.let { systemProperty("lava.rehearsalReport", file(it).absolutePath) }
+        maxHeapSize = "6g"
+    }
+}
+
 tasks.register("verifyFast") {
     group = "verification"
     description = "Runs deterministic tests, Android-test compilation, and debug dex packaging."
