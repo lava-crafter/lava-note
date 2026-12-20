@@ -7,8 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.rememberNavController
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.*
 import com.lavacrafter.notes.R
@@ -37,7 +35,7 @@ class TaskSidebarDeviceTest {
     private lateinit var container: AppContainer
     private lateinit var library: LibraryRepository
     private lateinit var workspace: WorkspaceViewModel
-    private lateinit var nav: NavHostController
+    private lateinit var nav: AppNavigator
     private var folder: Long? = null
     private val notes = mutableListOf<Long>()
     private val tasks = mutableListOf<String>()
@@ -69,17 +67,17 @@ class TaskSidebarDeviceTest {
         compose.runOnUiThread { workspace = ViewModelProvider(compose.activity, container.viewModelFactory)[WorkspaceViewModel::class.java] }
         compose.setContent {
             LavaTheme(lavaColorScheme(false, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
-                nav = rememberNavController()
+                nav = rememberAppNavigator()
                 val settings = androidx.compose.runtime.remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                 AppNavHost(nav, calculateLavaWindowClass(compose.activity), settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> })
             }
         }
-        compose.waitUntil(15_000) { nav.currentDestination?.route == "home" }
+        compose.waitUntil(15_000) { nav.current == AppKey.Home }
         compose.runOnIdle {
             previousWorkspaceId = workspace.managerState.value.activeWorkspaceId
             runBlocking { assertEquals(OpenNoteResult.Opened, workspace.openStandaloneNote(a)) }
             testWorkspaceId = workspace.state.value.workspaceId
-            nav.navigate("workspace")
+            nav.open(AppKey.Workspace)
         }
         compose.waitUntil(15_000) { workspace.state.value.tabs.values.any { it.noteId == a } }
         compose.runOnIdle {

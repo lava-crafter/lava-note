@@ -5,24 +5,29 @@ package com.lavacrafter.notes.app
 
 import android.util.Log
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collect
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavGraphBuilder
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.NavType
-import androidx.navigation.navArgument
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.NavEntryDecorator
+import androidx.navigation3.runtime.NavMetadataKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.get
+import androidx.navigation3.runtime.metadata
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.Scene
+import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.launch
 import com.lavacrafter.notes.tasks.TasksViewModel
 import com.lavacrafter.notes.tasks.ui.TasksRoute
 import com.lavacrafter.notes.references.libraryTargetOpeners
@@ -39,9 +44,15 @@ import com.lavacrafter.notes.workspace.library.WorkspaceLibraryViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
 
+/**
+ * The app's root destinations on one Navigation 3 back stack.
+ *
+ * [entryOwners] is for tests only: when given, each destination puts its view model store owner
+ * there, so a test can reach the view models of a destination that is not on screen.
+ */
 @Composable
 internal fun AppNavHost(
-    navController: NavHostController,
+    navigator: AppNavigator,
     windowClass: LavaWindowClass,
     settingsViewModel: SettingsViewModel,
     workspaceViewModel: WorkspaceViewModel,
@@ -51,26 +62,24 @@ internal fun AppNavHost(
     onDismissExternalNote: (Long) -> Unit,
     onPreviewPathUpdated: (Long, NotePreviewGenerationResult) -> Unit,
     taskShortcutRequests: kotlinx.coroutines.flow.Flow<com.lavacrafter.notes.tasks.shortcuts.TaskOpenRequest> = kotlinx.coroutines.flow.emptyFlow(),
+    entryOwners: MutableMap<AppKey, ViewModelStoreOwner>? = null,
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val scope = rememberCoroutineScope()
     val editors = remember { com.lavacrafter.notes.tasks.shortcuts.TaskShortcutEditors() }
-    var shortcutRequest by rememberSaveable { mutableLongStateOf(0L) }
     LaunchedEffect(taskShortcutRequests) {
         taskShortcutRequests.collect { request ->
             editors.flush()
-            shortcutRequest++
-            navController.navigate(TASKS_ROUTE) { launchSingleTop = true }
-            navController.currentBackStackEntry?.savedStateHandle?.let { handle ->
-                // The task first: the board reacts to the request number.
-                handle["task.shortcut.taskId"] = request.taskId
-                handle["task.shortcut.request"] = shortcutRequest
-            }
+            navigator.openTasks(request)
         }
     }
     CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
-    LavaNavHost(navController) {
-        composable(HOME_ROUTE) {
+    LavaNavDisplay(
+        backStack = navigator.backStack,
+        onBack = navigator::back,
+        entryProvider = entryProvider {
+        entry<AppKey.Home> { key ->
+            RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
                 windowClass = windowClass,
@@ -80,70 +89,73 @@ internal fun AppNavHost(
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = { workspaceId ->
                     workspaceViewModel.activateWorkspace(workspaceId)
-                    navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                    navigator.open(AppKey.Workspace)
                 },
                 onNavigateToCanvas = { noteId ->
                     Log.d("LavaNote", "Opening workspace note: $noteId")
                     scope.launch {
                         when (workspaceViewModel.openStandaloneNote(noteId)) {
-                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
                             OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
                         }
                     }
                 },
-                onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },
-                onNavigateToTasks = { navController.navigate(TASKS_ROUTE) { launchSingleTop = true } },
+                onNavigateToSettings = { navigator.open(AppKey.Settings) },
+                onNavigateToTasks = { navigator.open(AppKey.Tasks) },
             )
         }
-        composable(TASKS_ROUTE) { entry ->
-            val request by entry.savedStateHandle.getStateFlow("task.shortcut.request", 0L).collectAsState()
-            val requestTaskId by entry.savedStateHandle.getStateFlow<String?>("task.shortcut.taskId", null).collectAsState()
+        entry<AppKey.Tasks> { key ->
+            RegisterEntryOwner(entryOwners, key)
+            val delivery = navigator.shortcutDelivery
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
             val openers = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
-                showWorkspace = { navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
-                showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
+                showWorkspace = { navigator.open(AppKey.Workspace) },
+                showFolder = { id -> navigator.open(AppKey.TaskFolder(id)) })
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
-                onBack = { navController.popBackStack() }, onOpenTarget = { openers.open(it.identity) }, shortcutRequest = request,
-                shortcutTaskId = requestTaskId)
+                onBack = navigator::back, onOpenTarget = { openers.open(it.identity) },
+                shortcutRequest = delivery?.request ?: 0L, shortcutTaskId = delivery?.taskId)
         }
-        composable("task-folder/{folderId}", arguments = listOf(navArgument("folderId") { type = NavType.LongType })) { entry ->
+        entry<AppKey.TaskFolder> { key ->
+            RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            ResetWhenReopened(navigator, key) { libraryViewModel.selectFolder(key.folderId) }
             HomeRoute(
                 windowClass = windowClass, viewModel = libraryViewModel,
-                initialFolderId = entry.arguments?.getLong("folderId"),
-                onInitialFolderBack = { navController.popBackStack() },
+                initialFolderId = key.folderId,
+                onInitialFolderBack = navigator::back,
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = { workspaceId ->
                     workspaceViewModel.activateWorkspace(workspaceId)
-                    navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                    navigator.open(AppKey.Workspace)
                 },
                 onNavigateToCanvas = { id -> scope.launch {
                     when (workspaceViewModel.openStandaloneNote(id)) {
-                        OpenNoteResult.Opened, OpenNoteResult.Activated -> navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                        OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
                         else -> Unit
                     }
                 } },
-                onNavigateToSettings = { navController.navigate(SETTINGS_ROUTE) },
+                onNavigateToSettings = { navigator.open(AppKey.Settings) },
                 onNavigateToTasks = {
-                    if (!navController.popBackStack(TASKS_ROUTE, inclusive = false))
-                        navController.navigate(TASKS_ROUTE) { launchSingleTop = true }
+                    if (!navigator.popTo(AppKey.Tasks)) navigator.open(AppKey.Tasks)
                 },
             )
         }
-        composable(SETTINGS_ROUTE) {
+        entry<AppKey.Settings> { key ->
+            RegisterEntryOwner(entryOwners, key)
             SettingsScreen(
-                onNavigateBack = navController::popBackStack,
+                onNavigateBack = navigator::back,
                 viewModel = settingsViewModel,
                 backupViewModel = backupViewModel,
                 windowClass = windowClass,
             )
         }
-        composable(WORKSPACE_ROUTE) {
+        entry<AppKey.Workspace>(metadata = WithoutTransition) { key ->
+            RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: WorkspaceLibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             val taskOpeners = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
-                showWorkspace = {}, showFolder = { id -> navController.navigate("task-folder/$id") { launchSingleTop = true } })
+                showWorkspace = {}, showFolder = { id -> navigator.open(AppKey.TaskFolder(id)) })
             WorkspaceRoute(
                 workspaceViewModel = workspaceViewModel,
                 strokeManager = appContainer.strokeManager,
@@ -160,72 +172,83 @@ internal fun AppNavHost(
                 taskFactory = appContainer.viewModelFactory,
                 onOpenTaskTarget = { taskOpeners.open(it.identity) },
                 onOpenTaskReference = { taskOpeners.open(it) },
-                onWorkspaceEmpty = {
-                    returnFromWorkspace(navController)
-                },
+                onWorkspaceEmpty = navigator::returnFromWorkspace,
             )
         }
-    }
+        },
+    )
     }
 }
 
-internal const val HOME_ROUTE = "home"
-private const val SETTINGS_ROUTE = "settings"
-internal const val WORKSPACE_ROUTE = "workspace"
-internal const val TASKS_ROUTE = "tasks"
-
-/** Empty workspaces unwind one source entry, including Tasks or its folder browser. */
-internal fun returnFromWorkspace(navController: NavHostController) {
-    if (navController.currentDestination?.route != WORKSPACE_ROUTE) return
-    if (!navController.popBackStack()) navController.navigate(HOME_ROUTE) { launchSingleTop = true }
-}
-
-/** The app's NavHost with its transitions; the workspace never animates. */
 @Composable
-internal fun LavaNavHost(navController: NavHostController, builder: NavGraphBuilder.() -> Unit) {
+private fun RegisterEntryOwner(entryOwners: MutableMap<AppKey, ViewModelStoreOwner>?, key: AppKey) {
+    if (entryOwners == null) return
+    val owner = checkNotNull(LocalViewModelStoreOwner.current) { "No view model store owner for $key" }
+    SideEffect { entryOwners[key] = owner }
+}
+
+/**
+ * Runs [reset] once each time [key] is opened again from lower on the back stack, so a task folder
+ * shows the folder it was opened for, not the subfolder it was left in. Returning to it with back
+ * keeps its place. Keyed on the mark itself, so it also runs when the screen never left composition.
+ */
+@Composable
+internal fun ResetWhenReopened(navigator: AppNavigator, key: AppKey.TaskFolder, reset: () -> Unit) {
+    val reopened = navigator.isReopened(key)
+    val currentReset by rememberUpdatedState(reset)
+    LaunchedEffect(navigator, key, reopened) {
+        if (reopened && navigator.takeReopened(key)) currentReset()
+    }
+}
+
+/** Marks a destination that switches in and out without animation, as the workspace does. */
+private object NoTransitionKey : NavMetadataKey<Boolean>
+
+/** Metadata for a destination that never animates: the workspace. */
+internal val WithoutTransition: Map<String, Any> = metadata { put(NoTransitionKey, true) }
+
+private fun Scene<*>.animates(): Boolean = metadata[NoTransitionKey] != true
+
+/**
+ * The app's NavDisplay with its transitions; a destination marked [WithoutTransition] never
+ * animates, in either direction. Each entry gets its own saved state and view model store.
+ */
+@Composable
+internal fun <T : Any> LavaNavDisplay(
+    backStack: List<T>,
+    onBack: () -> Unit,
+    entryDecorators: List<NavEntryDecorator<T>> = listOf(
+        rememberSaveableStateHolderNavEntryDecorator(),
+        rememberViewModelStoreNavEntryDecorator(),
+    ),
+    entryProvider: (T) -> NavEntry<T>,
+) {
     val motion = LocalLavaMotion.current
-    val popEnterTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
-        if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-            EnterTransition.None
-        } else {
-            fadeIn(motion.defaultEffects())
-        }
+    val still = EnterTransition.None togetherWith ExitTransition.None
+    fun AnimatedContentTransitionScope<out Scene<T>>.animated() = initialState.animates() && targetState.animates()
+    val pop: AnimatedContentTransitionScope<Scene<T>>.() -> ContentTransform = {
+        if (animated()) fadeIn(motion.defaultEffects()) togetherWith fadeOut(motion.fastEffects()) else still
     }
-    val popExitTransition: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
-        if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-            ExitTransition.None
-        } else {
-            fadeOut(motion.fastEffects())
-        }
-    }
-    NavHost(
-        navController = navController,
-        startDestination = HOME_ROUTE,
-        enterTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                EnterTransition.None
-            } else {
+    NavDisplay(
+        backStack = backStack,
+        onBack = onBack,
+        entryDecorators = entryDecorators,
+        transitionSpec = {
+            if (animated()) {
                 fadeIn(motion.defaultEffects()) + slideInHorizontally(
                     animationSpec = motion.defaultSpatial(),
                     initialOffsetX = { it / 12 },
-                )
-            }
-        },
-        exitTransition = {
-            if (initialState.destination.route == WORKSPACE_ROUTE || targetState.destination.route == WORKSPACE_ROUTE) {
-                ExitTransition.None
-            } else {
-                fadeOut(motion.fastEffects()) + slideOutHorizontally(
+                ) togetherWith fadeOut(motion.fastEffects()) + slideOutHorizontally(
                     animationSpec = motion.fastSpatial(),
                     targetOffsetX = { -it / 12 },
                 )
+            } else {
+                still
             }
         },
-        popEnterTransition = popEnterTransition,
-        popExitTransition = popExitTransition,
-        // These don't inherit the pop transitions: the library's default shrinks the screen.
-        predictivePopEnterTransition = { popEnterTransition() },
-        predictivePopExitTransition = { popExitTransition() },
-        builder = builder,
+        popTransitionSpec = pop,
+        // Not the library's default, which shrinks the screen: a back gesture looks like back.
+        predictivePopTransitionSpec = { pop() },
+        entryProvider = entryProvider,
     )
 }

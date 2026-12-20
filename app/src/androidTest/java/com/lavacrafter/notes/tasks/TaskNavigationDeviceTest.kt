@@ -19,8 +19,6 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.rememberNavController
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
@@ -50,7 +48,8 @@ class TaskNavigationDeviceTest {
     private val args get() = InstrumentationRegistry.getArguments()
     private lateinit var container: AppContainer
     private lateinit var library: LibraryRepository
-    private lateinit var nav: NavHostController
+    private lateinit var nav: AppNavigator
+    private val entryOwners = mutableMapOf<AppKey, androidx.lifecycle.ViewModelStoreOwner>()
     private lateinit var workspace: WorkspaceViewModel
     private var taskId: String? = null
     private var folderId: Long? = null
@@ -94,19 +93,21 @@ class TaskNavigationDeviceTest {
                 LocalContext provides if (wrappedContext) wrapper else baseContext,
             ) {
                 LavaTheme(lavaColorScheme(args.getString("taskTheme") == "dark", ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
-                    nav = rememberNavController()
+                    nav = rememberAppNavigator()
                     val settings = remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                     val window = if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity)
                     androidx.compose.material3.Surface(if (compact) Modifier.width(390.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                        AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> })
+                        AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> },
+                            entryOwners = entryOwners)
                     }
                 }
             }
         }
     }
 
-    private fun tasks(): TasksViewModel = ViewModelProvider(nav.getBackStackEntry("tasks"), container.viewModelFactory)[TasksViewModel::class.java]
-    private fun waitForRoute(route: String) { compose.waitUntil(15_000) { nav.currentDestination?.route == route }; compose.waitForIdle() }
+    private fun tasks(): TasksViewModel = ViewModelProvider(entryOwners.getValue(AppKey.Tasks), container.viewModelFactory)[TasksViewModel::class.java]
+    private fun waitForDestination(done: (AppKey) -> Boolean) { compose.waitUntil(15_000) { done(nav.current) }; compose.waitForIdle() }
+    private fun waitForDestination(key: AppKey) = waitForDestination { it == key }
     private fun assertSystemBarsVisible(visible: Boolean) {
         compose.waitUntil(10_000) {
             val insets = androidx.core.view.ViewCompat.getRootWindowInsets(compose.activity.window.decorView)
@@ -118,7 +119,7 @@ class TaskNavigationDeviceTest {
         // Compact mode opens the app's modal drawer first; other modes expose the rail.
         if (compact) compose.onRoot().performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
-        waitForRoute("tasks")
+        waitForDestination(AppKey.Tasks)
         lateinit var vm: TasksViewModel
         compose.runOnIdle { vm = tasks() }
         compose.waitUntil(15_000) { !vm.state.value.loading }
@@ -141,12 +142,10 @@ class TaskNavigationDeviceTest {
 
     @Test fun noteOpenAndEmptyWorkspaceReturnPreserveEditorSearchFiltersAndEntry() {
         val vm = enterTasks()
-        lateinit var original: androidx.navigation.NavBackStackEntry
-        compose.runOnIdle { original = nav.getBackStackEntry("tasks") }
         val before = vm.state.value.session
         compose.onNodeWithTag("task-editor-title").performTextReplacement("Unsaved $suffix")
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
-        waitForRoute("workspace")
+        waitForDestination(AppKey.Workspace)
         assertSystemBarsVisible(false)
         assertTrue(workspace.managerState.value.workspaces.values.flatMap { it.tabs.values }.any { it.noteId == noteId })
         compose.runOnIdle {
@@ -155,9 +154,10 @@ class TaskNavigationDeviceTest {
             val tab = state.tabs.getValue(pane.tabIds.first())
             workspace.close(WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId))
         }
-        waitForRoute("tasks")
+        waitForDestination(AppKey.Tasks)
         assertSystemBarsVisible(false)
-        assertSame(original, nav.currentBackStackEntry)
+        // The same Tasks screen, not a new one: its view model is still the one from before.
+        compose.runOnIdle { assertSame(vm, tasks()) }
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Unsaved $suffix")
         assertEquals("Unsaved $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
@@ -168,14 +168,14 @@ class TaskNavigationDeviceTest {
         val vm = enterTasks()
         val before = vm.state.value.session
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onLast().performScrollTo().performClick()
-        waitForRoute("task-folder/{folderId}")
+        waitForDestination { it is AppKey.TaskFolder }
         assertSystemBarsVisible(true)
         lateinit var libraryVm: LibraryViewModel
-        compose.runOnIdle { libraryVm = ViewModelProvider(nav.currentBackStackEntry!!, container.viewModelFactory)[LibraryViewModel::class.java] }
+        compose.runOnIdle { libraryVm = ViewModelProvider(entryOwners.getValue(nav.current), container.viewModelFactory)[LibraryViewModel::class.java] }
         compose.waitUntil(15_000) { libraryVm.selectedFolderId.value == folderId }
         capture("folder-open")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
-        waitForRoute("tasks")
+        waitForDestination(AppKey.Tasks)
         assertSystemBarsVisible(false)
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Phase4 task $suffix")
@@ -207,7 +207,7 @@ class TaskNavigationDeviceTest {
         assertSystemBarsVisible(false)
         capture("browser-system-bars-hidden")
         compose.onNodeWithTag("task-back").performClick()
-        waitForRoute("home")
+        waitForDestination(AppKey.Home)
         assertSystemBarsVisible(true)
         capture("home-system-bars-restored")
     }
@@ -220,7 +220,7 @@ class TaskNavigationDeviceTest {
         compose.waitUntil(15_000) { vm.state.value.session.editor == null }
         assertSystemBarsVisible(false)
         compose.onNodeWithTag("task-back").performClick()
-        waitForRoute("home")
+        waitForDestination(AppKey.Home)
         assertSystemBarsVisible(true)
     }
 
@@ -237,7 +237,7 @@ class TaskNavigationDeviceTest {
         assertEquals(200, container.noteContentRepository.loadNote(target).pageContents.size)
         enterTasks()
         compose.onAllNodesWithText(text(R.string.task_editor_open)).onFirst().performScrollTo().performClick()
-        waitForRoute("workspace")
+        waitForDestination(AppKey.Workspace)
         withContext(Dispatchers.Main) { workspace.openStandaloneNote(other) }
         compose.waitUntil(15000) { compose.onAllNodesWithTag("workspace-action-collapse-tabs").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("workspace-action-collapse-tabs").performClick()

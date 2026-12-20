@@ -14,13 +14,24 @@ document and does not replace the production math workspace. Release/Profile do 
 the PoC entry or its API dependency.
 
 The project currently ships as one Android `:app` module. `MainActivity` hosts the
-Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has three
+Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has five
 destinations:
 
 ```text
-home -> settings
-home -> workspace -> canvas or math page per pane
+home or task folder -> settings
+home -> tasks -> task folder (a library folder opened from a task, also from the workspace)
+home, tasks or task folder -> workspace -> canvas or math page per pane
 ```
+
+They are the `AppKey` keys on one Navigation 3 back stack (`NavBackStack<AppKey>`), shown by
+`AppNavHost` through `LavaNavDisplay`, which sets the transitions: the workspace switches in and
+out without animation, and the back gesture uses the back transition. Every navigation goes through
+`AppNavigator`. A destination appears on the stack at most once: opening one that is already on it
+moves it to the top with its state, so a task shortcut reuses the Tasks screen instead of opening a
+second one. A task folder moved up this way goes back to the folder it was opened for. Each entry
+has its own saved state and ViewModel store, and the back stack is saved with the keys' serializer,
+so it survives process death. The workspace is one destination; its tabs and panes are
+`WorkspaceViewModel` state.
 
 Dependencies are assembled manually. There is no Hilt or Koin container.
 `AppContainer` owns application-scoped dependencies and `AppViewModelFactory`
@@ -88,7 +99,8 @@ permission when the first reminder is set. Due reminders and set reminders have 
 notification channels.
 
 Tapping a reminder opens the task board through the same path as the recent board shortcut
-(`TaskOpenRequest` from `MainActivity` to `AppNavHost`, which first flushes open editors), with
+(`TaskOpenRequest` from `MainActivity` to `AppNavHost`, which first flushes open editors and then
+calls `AppNavigator.openTasks`), with
 the task's ID: `TasksViewModel.openRecentBoard` opens the task's editor on the recent board when
 the task is on it and on the global board otherwise, and says so when the task is gone or in
 Trash. The notification's Done button completes the task through `TaskRepository.complete`;
