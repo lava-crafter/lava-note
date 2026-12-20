@@ -118,6 +118,7 @@ internal fun AppNavHost(
         entry<AppKey.TaskFolder> { key ->
             RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            ResetWhenReopened(navigator, key) { libraryViewModel.selectFolder(key.folderId) }
             HomeRoute(
                 windowClass = windowClass, viewModel = libraryViewModel,
                 initialFolderId = key.folderId,
@@ -184,6 +185,20 @@ private fun RegisterEntryOwner(entryOwners: MutableMap<AppKey, ViewModelStoreOwn
     if (entryOwners == null) return
     val owner = checkNotNull(LocalViewModelStoreOwner.current) { "No view model store owner for $key" }
     SideEffect { entryOwners[key] = owner }
+}
+
+/**
+ * Runs [reset] once each time [key] is opened again from lower on the back stack, so a task folder
+ * shows the folder it was opened for, not the subfolder it was left in. Returning to it with back
+ * keeps its place. Keyed on the mark itself, so it also runs when the screen never left composition.
+ */
+@Composable
+internal fun ResetWhenReopened(navigator: AppNavigator, key: AppKey.TaskFolder, reset: () -> Unit) {
+    val reopened = navigator.isReopened(key)
+    val currentReset by rememberUpdatedState(reset)
+    LaunchedEffect(navigator, key, reopened) {
+        if (reopened && navigator.takeReopened(key)) currentReset()
+    }
 }
 
 /** Marks a destination that switches in and out without animation, as the workspace does. */

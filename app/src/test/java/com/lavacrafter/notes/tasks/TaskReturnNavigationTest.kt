@@ -23,6 +23,7 @@ import androidx.navigation3.runtime.entryProvider
 import com.lavacrafter.notes.app.AppKey
 import com.lavacrafter.notes.app.AppNavigator
 import com.lavacrafter.notes.app.LavaNavDisplay
+import com.lavacrafter.notes.app.ResetWhenReopened
 import com.lavacrafter.notes.app.TaskShortcutDelivery
 import com.lavacrafter.notes.app.WithoutTransition
 import com.lavacrafter.notes.app.rememberAppNavigator
@@ -78,11 +79,19 @@ class TaskReturnNavigationTest {
 
     private class Borrowed(val handle: SavedStateHandle) : ViewModel()
 
+    /** Stands in for the folder screen's library view model: the folder it shows. */
+    private class FolderScreen(var shown: Long) : ViewModel()
+    private var folder: FolderScreen? = null
+
     /** The app's destinations, with a Tasks screen built the way the app builds it. */
     private val entries = entryProvider<AppKey> {
         entry<AppKey.Home> { }
         entry<AppKey.Settings> { }
-        entry<AppKey.TaskFolder> { }
+        entry<AppKey.TaskFolder> { key ->
+            val screen = viewModel { FolderScreen(key.folderId) }
+            folder = screen
+            ResetWhenReopened(navigator, key) { screen.shown = key.folderId }
+        }
         entry<AppKey.Workspace>(metadata = WithoutTransition) {
             // As the workspace task editor does: its own store, the entry's creation extras.
             val parent = LocalViewModelStoreOwner.current as HasDefaultViewModelProviderFactory
@@ -174,6 +183,50 @@ class TaskReturnNavigationTest {
             assertNotSame(original, tasks)
             assertEquals("", search())
             assertEquals("", draft!!.value)
+        }
+    }
+
+    @Test
+    fun taskFolderOpenedAgainFromTasksShowsItsFolder() {
+        show(AppKey.Home)
+        compose.runOnIdle { navigator.open(AppKey.TaskFolder(1)) }
+        val original = compose.runOnIdle { folder!! }
+        compose.runOnIdle {
+            original.shown = 3 // browsed into a subfolder
+            navigator.openTasks(TaskOpenRequest())
+        }
+        compose.runOnIdle { navigator.open(AppKey.TaskFolder(1)) }
+        compose.runOnIdle {
+            assertEquals(listOf(AppKey.Home, AppKey.Tasks, AppKey.TaskFolder(1)), navigator.backStack.toList())
+            assertSame(original, folder)
+            assertEquals(1L, original.shown)
+            assertEquals(false, navigator.isReopened(AppKey.TaskFolder(1)))
+        }
+        // Coming back to it with back keeps its place.
+        compose.runOnIdle {
+            original.shown = 4
+            navigator.open(AppKey.Settings)
+        }
+        compose.runOnIdle { navigator.back() }
+        compose.runOnIdle {
+            assertEquals(AppKey.TaskFolder(1), navigator.current)
+            assertEquals(4L, original.shown)
+        }
+    }
+
+    @Test
+    fun taskFolderOpenedAgainFromTheWorkspaceShowsItsFolder() {
+        show(AppKey.Home, AppKey.Tasks, AppKey.TaskFolder(1))
+        val original = compose.runOnIdle { folder!! }
+        compose.runOnIdle {
+            original.shown = 3
+            navigator.open(AppKey.Workspace)
+        }
+        compose.runOnIdle { navigator.open(AppKey.TaskFolder(1)) }
+        compose.runOnIdle {
+            assertEquals(listOf(AppKey.Home, AppKey.Tasks, AppKey.Workspace, AppKey.TaskFolder(1)), navigator.backStack.toList())
+            assertSame(original, folder)
+            assertEquals(1L, original.shown)
         }
     }
 

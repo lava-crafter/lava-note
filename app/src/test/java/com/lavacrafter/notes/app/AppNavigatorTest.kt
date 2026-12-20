@@ -190,6 +190,56 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun aFolderMovedUpIsMarkedReopenedOnce() {
+        val folder = AppKey.TaskFolder(1)
+        val nav = navigator(AppKey.Home)
+        nav.open(folder)
+        assertFalse(nav.isReopened(folder))
+        nav.openTasks(TaskOpenRequest())
+        nav.open(folder)
+        assertEquals(listOf(AppKey.Home, AppKey.Tasks, folder), nav.stack())
+        assertTrue(nav.isReopened(folder))
+        assertTrue(nav.takeReopened(folder))
+        assertFalse(nav.isReopened(folder))
+        assertFalse(nav.takeReopened(folder))
+        // Opening it again while it is on top is no reopening.
+        nav.open(folder)
+        assertFalse(nav.isReopened(folder))
+    }
+
+    @Test
+    fun aFolderReachedWithBackIsNotReopened() {
+        val folder = AppKey.TaskFolder(1)
+        val nav = navigator(AppKey.Home, folder, AppKey.Tasks, AppKey.Workspace)
+        nav.back()
+        nav.back()
+        assertEquals(folder, nav.current)
+        assertFalse(nav.isReopened(folder))
+        nav.open(AppKey.Workspace)
+        nav.returnFromWorkspace()
+        assertFalse(nav.isReopened(folder))
+    }
+
+    @Test
+    fun theReopenedMarkGoesWithItsFolder() {
+        val folder = AppKey.TaskFolder(1)
+        val other = AppKey.TaskFolder(2)
+        val nav = navigator(AppKey.Home, folder, other, AppKey.Tasks)
+        nav.open(folder)
+        nav.open(other)
+        assertTrue(nav.isReopened(folder))
+        assertTrue(nav.isReopened(other))
+        nav.back()
+        assertFalse(nav.isReopened(other))
+        assertTrue(nav.isReopened(folder))
+        nav.popTo(AppKey.Home)
+        assertFalse(nav.isReopened(folder))
+        // A folder opened after its old screen left starts fresh, without a stale mark.
+        nav.open(folder)
+        assertFalse(nav.isReopened(folder))
+    }
+
+    @Test
     fun everyKeySurvivesSavedStateRoundTrip() {
         val serializer = NavBackStackSerializer(AppKey.serializer())
         val stack = NavBackStack<AppKey>(AppKey.Home, AppKey.Tasks, AppKey.TaskFolder(42), AppKey.Settings, AppKey.Workspace)

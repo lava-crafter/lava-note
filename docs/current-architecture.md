@@ -28,9 +28,10 @@ They are the `AppKey` keys on one Navigation 3 back stack (`NavBackStack<AppKey>
 out without animation, and the back gesture uses the back transition. Every navigation goes through
 `AppNavigator`. A destination appears on the stack at most once: opening one that is already on it
 moves it to the top with its state, so a task shortcut reuses the Tasks screen instead of opening a
-second one. Each entry has its own saved state and ViewModel store, and the back stack is saved
-with the keys' serializer, so it survives process death. The workspace is one destination; its
-tabs and panes are `WorkspaceViewModel` state.
+second one. A task folder moved up this way goes back to the folder it was opened for. Each entry
+has its own saved state and ViewModel store, and the back stack is saved with the keys' serializer,
+so it survives process death. The workspace is one destination; its tabs and panes are
+`WorkspaceViewModel` state.
 
 Dependencies are assembled manually. There is no Hilt or Koin container.
 `AppContainer` owns application-scoped dependencies and `AppViewModelFactory`

@@ -6,9 +6,11 @@ package com.lavacrafter.notes.app
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSerializable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
@@ -51,6 +53,9 @@ internal data class TaskShortcutState(val lastRequest: Long = 0, val delivery: T
  * The rule that keeps the back stack free of duplicates: opening a destination that is already
  * on the stack moves it to the top, with its view models and saved state, instead of adding a
  * second copy. Two equal keys would share one view model store and one saved state.
+ *
+ * A task folder moved up this way is marked as reopened: its screen goes back to the folder it
+ * was opened for, leaving the subfolder it was left in (see [isReopened]).
  */
 @Stable
 internal class AppNavigator(
@@ -61,6 +66,12 @@ internal class AppNavigator(
         require(backStack.isNotEmpty()) { "The back stack needs a root destination" }
     }
 
+    /**
+     * Task folders moved to the top by [open] that have not gone back to their folder yet. Kept in
+     * memory only: after process death the screen has a new view model, which starts at its folder.
+     */
+    private var reopenedFolders by mutableStateOf(emptySet<AppKey.TaskFolder>())
+
     val current: AppKey get() = backStack.last()
 
     /** The shortcut request for the Tasks screen, or null when there is none. */
@@ -70,9 +81,20 @@ internal class AppNavigator(
     fun open(key: AppKey) {
         if (backStack.last() == key) return
         Snapshot.withMutableSnapshot {
-            backStack.remove(key)
+            val moved = backStack.remove(key)
             backStack.add(key)
+            if (moved && key is AppKey.TaskFolder) reopenedFolders = reopenedFolders + key
         }
+    }
+
+    /** True when [key] was opened again from lower on the stack and its screen has not reset yet. */
+    fun isReopened(key: AppKey.TaskFolder): Boolean = key in reopenedFolders
+
+    /** Clears [key]'s reopened mark; true when it was set, so the caller resets the screen once. */
+    fun takeReopened(key: AppKey.TaskFolder): Boolean {
+        if (key !in reopenedFolders) return false
+        reopenedFolders = reopenedFolders - key
+        return true
     }
 
     /** Leaves the top destination. The root stays: there is always something to show. */
@@ -80,7 +102,7 @@ internal class AppNavigator(
         if (backStack.size <= 1) return
         Snapshot.withMutableSnapshot {
             backStack.removeAt(backStack.lastIndex)
-            forgetDeliveryWithoutTasks()
+            forgetLeftDestinations()
         }
     }
 
@@ -90,7 +112,7 @@ internal class AppNavigator(
         if (index < 0) return false
         Snapshot.withMutableSnapshot {
             while (backStack.lastIndex > index) backStack.removeAt(backStack.lastIndex)
-            forgetDeliveryWithoutTasks()
+            forgetLeftDestinations()
         }
         return true
     }
@@ -104,7 +126,7 @@ internal class AppNavigator(
             Snapshot.withMutableSnapshot {
                 backStack.clear()
                 backStack.add(AppKey.Home)
-                forgetDeliveryWithoutTasks()
+                forgetLeftDestinations()
             }
         }
     }
@@ -121,11 +143,12 @@ internal class AppNavigator(
     /**
      * A delivery belongs to the Tasks screen it was made for. Once that screen leaves the stack,
      * a later Tasks screen starts without it, as a new screen with a fresh view model would
-     * otherwise replay the old request.
+     * otherwise replay the old request. A reopened mark goes with its folder screen the same way.
      */
-    private fun forgetDeliveryWithoutTasks() {
+    private fun forgetLeftDestinations() {
         val state = shortcutState.value
         if (state.delivery != null && AppKey.Tasks !in backStack) shortcutState.value = state.copy(delivery = null)
+        if (reopenedFolders.any { it !in backStack }) reopenedFolders = reopenedFolders.filterTo(HashSet()) { it in backStack }
     }
 }
 
