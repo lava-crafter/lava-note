@@ -56,21 +56,6 @@ internal data class CanvasChromeRegions(
 )
 
 private val WorkspaceTabRegionHeight = 56.dp
-private val WorkspaceSidebarPreferredWidth = 280.dp
-private val WorkspaceSidebarDismissGutter = 48.dp
-
-internal fun resolveWorkspaceSidebarWidth(
-    availableWidth: Dp,
-    leftReservedWidth: Dp,
-    rightReservedWidth: Dp,
-): Dp {
-    val usableSidebarExtent = availableWidth - leftReservedWidth - rightReservedWidth
-    return minOf(
-        WorkspaceSidebarPreferredWidth,
-        (usableSidebarExtent - WorkspaceSidebarDismissGutter).coerceAtLeast(0.dp),
-    )
-}
-
 internal fun resolveCanvasChromeRegions(
     tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
@@ -110,13 +95,13 @@ internal fun WorkspaceChromeHost(
         dockedRegionThickness = dockedRegionThickness,
     )
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
-    val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) dockedRegionThickness else 0.dp
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val sidebarWidth = resolveWorkspaceSidebarWidth(
+        val sidebarPlacement = sidebarCardPlacement(
             availableWidth = maxWidth,
-            leftReservedWidth = leftToolbarWidth,
-            rightReservedWidth = regions.rightChromeWidth,
+            availableHeight = maxHeight,
+            regions = regions,
+            dockEdge = dockEdge,
         )
         val sidebarVisible = sidebarState?.visible == true
         LaunchedEffect(
@@ -127,13 +112,13 @@ internal fun WorkspaceChromeHost(
             workspaceTabsOverlayVisible,
             dockEdge,
             regions,
-            sidebarWidth,
+            sidebarPlacement,
         ) {
             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
                 Log.d(
                     LONG_NOTE_INK_EXPERIMENT_TAG,
                     "workspaceInput: stage=workspaceChrome chrome=${chromeContent != null} sidebar=${sidebarContent != null} " +
-                        "sidebarVisible=$sidebarVisible sidebarWidth=$sidebarWidth tabBarExpanded=$tabBarExpanded " +
+                        "sidebarVisible=$sidebarVisible sidebar=$sidebarPlacement tabBarExpanded=$tabBarExpanded " +
                         "tabsOverlay=$workspaceTabsOverlayVisible dock=$dockEdge regions=$regions",
                 )
             }
@@ -238,15 +223,7 @@ internal fun WorkspaceChromeHost(
         if (sidebarContent != null && sidebarState != null) {
             WorkspaceSidebarFrame(
                 state = sidebarState,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = leftToolbarWidth,
-                        top = regions.topChromeHeight,
-                        bottom = regions.bottomChromeHeight,
-                    )
-                    .width(sidebarWidth)
-                    .fillMaxHeight(),
+                placement = sidebarPlacement,
                 content = sidebarContent,
             )
         }

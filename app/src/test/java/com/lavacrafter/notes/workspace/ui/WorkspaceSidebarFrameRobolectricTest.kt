@@ -11,7 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -184,6 +189,30 @@ class WorkspaceSidebarFrameRobolectricTest {
             assertEquals(CanvasSidebarMode.Tasks, restored.mode)
             assertFalse(restored.visible)
         }
+    }
+
+    @Test
+    fun swipingTheCardPastAThirdOfItsWidthTowardTheStartClosesIt() {
+        val state = CanvasSidebarHostState()
+        setHost(state)
+        composeRule.runOnIdle { state.open() }
+        composeRule.onNodeWithTag(sidebar).performTouchInput {
+            swipe(center, Offset(centerX - 200.dp.toPx(), centerY), durationMillis = 1_000)
+        }
+        composeRule.runOnIdle { assertFalse(state.visible) }
+    }
+
+    @Test
+    fun aShortSwipeLetsTheCardSpringBack() {
+        val state = CanvasSidebarHostState()
+        setHost(state)
+        composeRule.runOnIdle { state.open() }
+        val before = composeRule.onNodeWithTag(sidebar).getBoundsInRoot()
+        composeRule.onNodeWithTag(sidebar).performTouchInput {
+            swipe(center, Offset(centerX - 60.dp.toPx(), centerY), durationMillis = 1_000)
+        }
+        composeRule.runOnIdle { assertTrue(state.visible) }
+        assertEquals(before, composeRule.onNodeWithTag(sidebar).getBoundsInRoot())
     }
 
     private fun setHost(state: CanvasSidebarHostState, onOuterBack: () -> Unit = {}) {

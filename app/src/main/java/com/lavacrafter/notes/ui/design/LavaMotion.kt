@@ -17,9 +17,11 @@ import androidx.compose.material3.MotionScheme as MaterialMotionScheme
  *
  * - Effects springs animate colour, alpha and elevation; they never overshoot.
  * - Spatial springs animate position and size; in the expressive profile they overshoot a little.
- * - Calm spatial springs animate position and size next to the canvas (toolbar, canvas sidebar,
- *   workspace tab bar), where nothing should overshoot. They are critically damped and use the
- *   stiffness of the matching Material spatial spring.
+ * - Calm spatial springs animate position and size next to the canvas (toolbar, workspace tab
+ *   bar, the editor sidebar sliding out), where nothing should overshoot. They are critically damped
+ *   and use the stiffness of the matching Material spatial spring. The editor sidebar opens with the
+ *   default spatial spring: the one place in the editor that overshoots, and only in the expressive
+ *   profile.
  */
 @Immutable
 class LavaMotionScheme internal constructor(
