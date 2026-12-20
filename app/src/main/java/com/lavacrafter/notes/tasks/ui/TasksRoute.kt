@@ -3,8 +3,6 @@
 
 package com.lavacrafter.notes.tasks.ui
 
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -23,7 +21,6 @@ import com.lavacrafter.notes.tasks.editor.*
 import com.lavacrafter.notes.tasks.editor.ui.TaskEditorRoute
 import com.lavacrafter.notes.tasks.editor.ui.TaskDetailHost
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
-import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
@@ -65,11 +62,6 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     val lifecycleState by owner.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(state.session.boardId, state.loading, lifecycleState) {
         if (!state.loading && lifecycleState == Lifecycle.State.RESUMED) viewModel.markBoardVisited()
-    }
-    val activity = LocalActivity.current as? ComponentActivity
-    DisposableEffect(activity) {
-        val immersive = activity?.let(WindowExperienceController::enterImmersive)
-        onDispose { immersive?.restore() }
     }
     DisposableEffect(owner, viewModel) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh() }
