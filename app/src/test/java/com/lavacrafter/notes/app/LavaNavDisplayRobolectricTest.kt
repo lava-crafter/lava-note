@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.entryProvider
 import com.lavacrafter.notes.SettingsUiState
 import org.junit.Assert.assertEquals
@@ -33,6 +32,7 @@ class LavaNavDisplayRobolectricTest {
     private lateinit var navigator: AppNavigator
 
     private fun tag(key: AppKey) = when (key) {
+        AppKey.Recent -> "recent"
         AppKey.Home -> "home"
         AppKey.Tasks -> "tasks"
         AppKey.Settings -> "settings"
@@ -40,18 +40,21 @@ class LavaNavDisplayRobolectricTest {
         is AppKey.TaskFolder -> "task-folder"
     }
 
-    private fun show(vararg start: AppKey) {
+    private fun show(start: TopLevel = TopLevel.Home) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                navigator = remember { AppNavigator(NavBackStack(*start)) }
+                navigator = remember { AppNavigator(start) }
                 LavaNavDisplay(
-                    backStack = navigator.backStack,
+                    allKeys = navigator.allKeys,
+                    shownKeys = navigator.displayed,
                     onBack = navigator::back,
-                    // The same metadata as the app's workspace entry.
+                    // The same metadata as the app's entries.
                     entryProvider = entryProvider {
-                        entry<AppKey.Home> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
-                        entry<AppKey.Tasks> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
-                        entry<AppKey.Settings> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Recent>(metadata = topLevelRoot(TopLevel.Recent)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Home>(metadata = topLevelRoot(TopLevel.Home)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Tasks>(metadata = topLevelRoot(TopLevel.Tasks)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.TaskFolder> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
                         entry<AppKey.Workspace>(metadata = WithoutTransition) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
                     },
                 )
@@ -66,14 +69,18 @@ class LavaNavDisplayRobolectricTest {
     fun backSwipeToHomeDoesNotShrinkTheScreen() = assertBackSwipeKeepsSize(listOf(AppKey.Tasks), AppKey.Home)
 
     @Test
+    fun backSwipeWithinADestinationDoesNotShrinkTheScreen() =
+        assertBackSwipeKeepsSize(listOf(AppKey.Tasks, AppKey.TaskFolder(1)), AppKey.Tasks, top = AppKey.TaskFolder(1))
+
+    @Test
     fun backSwipeToWorkspaceDoesNotShrinkTheScreen() =
         assertBackSwipeKeepsSize(listOf(AppKey.Workspace, AppKey.Tasks), AppKey.Workspace)
 
-    private fun assertBackSwipeKeepsSize(path: List<AppKey>, target: AppKey) {
-        show(AppKey.Home)
+    private fun assertBackSwipeKeepsSize(path: List<AppKey>, target: AppKey, top: AppKey = AppKey.Tasks) {
+        show()
         path.forEach { key -> composeRule.runOnIdle { navigator.open(key) } }
         composeRule.waitForIdle()
-        val full = composeRule.onAllNodesWithTag(tag(AppKey.Tasks)).fetchSemanticsNodes().single().boundsInRoot
+        val full = composeRule.onAllNodesWithTag(tag(top)).fetchSemanticsNodes().single().boundsInRoot
 
         val dispatcher = composeRule.activity.onBackPressedDispatcher
         fun event(progress: Float) = BackEventCompat(0f, 100f, progress, BackEventCompat.EDGE_LEFT)
@@ -84,7 +91,7 @@ class LavaNavDisplayRobolectricTest {
 
         // The gesture really is in progress: the screen behind is already composed.
         assertTrue(shown(target) > 0)
-        composeRule.onAllNodesWithTag(tag(AppKey.Tasks)).fetchSemanticsNodes().forEach { assertEquals(full, it.boundsInRoot) }
+        composeRule.onAllNodesWithTag(tag(top)).fetchSemanticsNodes().forEach { assertEquals(full, it.boundsInRoot) }
 
         composeRule.runOnIdle { dispatcher.onBackPressed() }
         composeRule.waitForIdle()
@@ -108,12 +115,54 @@ class LavaNavDisplayRobolectricTest {
         return frames
     }
 
+    /** Runs [change] and records the left edge of [to] in every frame until [from] is no longer drawn. */
+    private fun leftEdgesWhileSwitching(from: AppKey, to: AppKey, change: () -> Unit): List<Float> {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            change()
+            Snapshot.sendApplyNotifications()
+        }
+        val edges = mutableListOf<Float>()
+        var frames = 0
+        while (shown(from) > 0 && frames < 120) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.onAllNodesWithTag(tag(to)).fetchSemanticsNodes().forEach { edges += it.boundsInRoot.left }
+            frames++
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+        return edges
+    }
+
+    @Test
+    fun switchingTopLevelDestinationsFadesWithoutSliding() {
+        show()
+        val forward = leftEdgesWhileSwitching(AppKey.Home, AppKey.Tasks) { navigator.selectTab(TopLevel.Tasks) }
+        val sideways = leftEdgesWhileSwitching(AppKey.Tasks, AppKey.Settings) { navigator.selectTab(TopLevel.Settings) }
+        val back = leftEdgesWhileSwitching(AppKey.Settings, AppKey.Home) { navigator.back() }
+        listOf(forward, sideways, back).forEach { edges ->
+            // It animates (many frames), and the incoming screen never moves.
+            assertTrue("edges: $edges", edges.size > 2 * SWITCH_FRAMES)
+            edges.forEach { assertEquals("edges: $edges", 0f, it) }
+        }
+    }
+
+    @Test
+    fun openingADestinationWithinATopLevelOneStillSlides() {
+        show()
+        composeRule.runOnIdle { navigator.selectTab(TopLevel.Tasks) }
+        composeRule.waitForIdle()
+        val edges = leftEdgesWhileSwitching(AppKey.Tasks, AppKey.TaskFolder(1)) { navigator.open(AppKey.TaskFolder(1)) }
+        assertTrue("edges: $edges", edges.any { it > 0f })
+    }
+
     @Test
     fun workspaceSwitchesInAndOutWithoutAnimation() {
-        show(AppKey.Home)
+        show()
         val counts = listOf(
             framesUntilGone(AppKey.Home) { navigator.open(AppKey.Workspace) },
-            framesUntilGone(AppKey.Workspace) { navigator.open(AppKey.Tasks) },
+            // A shortcut to Tasks over the workspace, then back to it: still no animation.
+            framesUntilGone(AppKey.Workspace) { navigator.openTasks(com.lavacrafter.notes.tasks.shortcuts.TaskOpenRequest()) },
             framesUntilGone(AppKey.Tasks) { navigator.back() },
             framesUntilGone(AppKey.Workspace) { navigator.returnFromWorkspace() },
         )
@@ -124,10 +173,12 @@ class LavaNavDisplayRobolectricTest {
 
     @Test
     fun otherDestinationsAnimateBothWays() {
-        show(AppKey.Home)
+        show()
         val counts = listOf(
             framesUntilGone(AppKey.Home) { navigator.open(AppKey.Settings) },
             framesUntilGone(AppKey.Settings) { navigator.back() },
+            framesUntilGone(AppKey.Home) { navigator.open(AppKey.TaskFolder(1)) },
+            framesUntilGone(AppKey.TaskFolder(1)) { navigator.back() },
         )
         counts.forEach { assertTrue("frames: $counts", it > 2 * SWITCH_FRAMES) }
         assertEquals(1, shown(AppKey.Home))

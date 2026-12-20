@@ -24,6 +24,7 @@ import androidx.navigation3.runtime.NavMetadataKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.get
 import androidx.navigation3.runtime.metadata
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
@@ -45,7 +46,7 @@ import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
 
 /**
- * The app's root destinations on one Navigation 3 back stack.
+ * The app's destinations: one Navigation 3 back stack per top-level destination (see [AppNavigator]).
  *
  * [entryOwners] is for tests only: when given, each destination puts its view model store owner
  * there, so a test can reach the view models of a destination that is not on screen.
@@ -75,10 +76,36 @@ internal fun AppNavHost(
     }
     CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
     LavaNavDisplay(
-        backStack = navigator.backStack,
+        allKeys = navigator.allKeys,
+        shownKeys = navigator.displayed,
         onBack = navigator::back,
         entryProvider = entryProvider {
-        entry<AppKey.Home> { key ->
+        entry<AppKey.Recent>(metadata = topLevelRoot(TopLevel.Recent)) { key ->
+            RegisterEntryOwner(entryOwners, key)
+            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            HomeRoute(
+                windowClass = windowClass,
+                viewModel = libraryViewModel,
+                pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
+                stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
+                workspaceViewModel = workspaceViewModel,
+                onNavigateToWorkspace = { workspaceId ->
+                    workspaceViewModel.activateWorkspace(workspaceId)
+                    navigator.open(AppKey.Workspace)
+                },
+                onNavigateToCanvas = { noteId ->
+                    scope.launch {
+                        when (workspaceViewModel.openStandaloneNote(noteId)) {
+                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
+                            OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
+                        }
+                    }
+                },
+                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
+                onNavigateToTasks = { navigator.selectTab(TopLevel.Tasks) },
+            )
+        }
+        entry<AppKey.Home>(metadata = topLevelRoot(TopLevel.Home)) { key ->
             RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
             HomeRoute(
@@ -100,11 +127,11 @@ internal fun AppNavHost(
                         }
                     }
                 },
-                onNavigateToSettings = { navigator.open(AppKey.Settings) },
-                onNavigateToTasks = { navigator.open(AppKey.Tasks) },
+                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
+                onNavigateToTasks = { navigator.selectTab(TopLevel.Tasks) },
             )
         }
-        entry<AppKey.Tasks> { key ->
+        entry<AppKey.Tasks>(metadata = topLevelRoot(TopLevel.Tasks)) { key ->
             RegisterEntryOwner(entryOwners, key)
             val delivery = navigator.shortcutDelivery
             val tasksViewModel: TasksViewModel = viewModel(factory = appContainer.viewModelFactory)
@@ -136,13 +163,13 @@ internal fun AppNavHost(
                         else -> Unit
                     }
                 } },
-                onNavigateToSettings = { navigator.open(AppKey.Settings) },
+                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
                 onNavigateToTasks = {
-                    if (!navigator.popTo(AppKey.Tasks)) navigator.open(AppKey.Tasks)
+                    if (!navigator.popTo(AppKey.Tasks)) navigator.selectTab(TopLevel.Tasks)
                 },
             )
         }
-        entry<AppKey.Settings> { key ->
+        entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { key ->
             RegisterEntryOwner(entryOwners, key)
             SettingsScreen(
                 onNavigateBack = navigator::back,
@@ -207,15 +234,34 @@ private object NoTransitionKey : NavMetadataKey<Boolean>
 /** Metadata for a destination that never animates: the workspace. */
 internal val WithoutTransition: Map<String, Any> = metadata { put(NoTransitionKey, true) }
 
+/** Marks the root entry of a top-level destination; the value names the destination. */
+private object TopLevelRootKey : NavMetadataKey<Any>
+
+/** Metadata for the root entry of the top-level destination [tab]. */
+internal fun topLevelRoot(tab: Any): Map<String, Any> = metadata { put(TopLevelRootKey, tab) }
+
 private fun Scene<*>.animates(): Boolean = metadata[NoTransitionKey] != true
 
 /**
- * The app's NavDisplay with its transitions; a destination marked [WithoutTransition] never
- * animates, in either direction. Each entry gets its own saved state and view model store.
+ * The top-level destination a scene belongs to: the last root entry at or below it. The display
+ * shows the start destination's stack and then the current one's, so that is the current one.
+ */
+private fun Scene<*>.topLevel(): Any? =
+    (previousEntries + entries).lastOrNull { it.metadata[TopLevelRootKey] != null }?.metadata?.get(TopLevelRootKey)
+
+/**
+ * The app's NavDisplay with its transitions. [allKeys] are the keys of every back stack, each once;
+ * [shownKeys] the ones on display, a subset. Every key in [allKeys] keeps its entry's saved state
+ * and view model store, also while it is not shown, so a back stack that is switched away keeps
+ * its state and a key moved from one stack to another keeps it too.
+ *
+ * Switching between top-level destinations (root entries marked with [topLevelRoot]) fades without
+ * sliding. A destination marked [WithoutTransition] never animates, in either direction.
  */
 @Composable
 internal fun <T : Any> LavaNavDisplay(
-    backStack: List<T>,
+    allKeys: List<T>,
+    shownKeys: List<T>,
     onBack: () -> Unit,
     entryDecorators: List<NavEntryDecorator<T>> = listOf(
         rememberSaveableStateHolderNavEntryDecorator(),
@@ -223,32 +269,37 @@ internal fun <T : Any> LavaNavDisplay(
     ),
     entryProvider: (T) -> NavEntry<T>,
 ) {
+    val decorated = rememberDecoratedNavEntries(allKeys, entryDecorators, entryProvider)
+    // The decorated entries come in the order of their keys.
+    val byKey = remember(allKeys, decorated) { allKeys.zip(decorated).toMap() }
+    val entries = shownKeys.map { key -> checkNotNull(byKey[key]) { "$key is shown but on no back stack" } }
+
     val motion = LocalLavaMotion.current
     val still = EnterTransition.None togetherWith ExitTransition.None
+    val fade = fadeIn(motion.defaultEffects()) togetherWith fadeOut(motion.fastEffects())
     fun AnimatedContentTransitionScope<out Scene<T>>.animated() = initialState.animates() && targetState.animates()
+    fun AnimatedContentTransitionScope<out Scene<T>>.switchesTopLevel() = initialState.topLevel() != targetState.topLevel()
     val pop: AnimatedContentTransitionScope<Scene<T>>.() -> ContentTransform = {
-        if (animated()) fadeIn(motion.defaultEffects()) togetherWith fadeOut(motion.fastEffects()) else still
+        if (animated()) fade else still
     }
     NavDisplay(
-        backStack = backStack,
+        entries = entries,
         onBack = onBack,
-        entryDecorators = entryDecorators,
         transitionSpec = {
-            if (animated()) {
-                fadeIn(motion.defaultEffects()) + slideInHorizontally(
+            when {
+                !animated() -> still
+                switchesTopLevel() -> fade
+                else -> fadeIn(motion.defaultEffects()) + slideInHorizontally(
                     animationSpec = motion.defaultSpatial(),
                     initialOffsetX = { it / 12 },
                 ) togetherWith fadeOut(motion.fastEffects()) + slideOutHorizontally(
                     animationSpec = motion.fastSpatial(),
                     targetOffsetX = { -it / 12 },
                 )
-            } else {
-                still
             }
         },
         popTransitionSpec = pop,
         // Not the library's default, which shrinks the screen: a back gesture looks like back.
         predictivePopTransitionSpec = { pop() },
-        entryProvider = entryProvider,
     )
 }
