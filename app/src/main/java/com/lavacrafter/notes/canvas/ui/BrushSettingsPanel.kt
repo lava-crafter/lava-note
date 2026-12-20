@@ -27,10 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -38,7 +36,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +85,9 @@ import com.lavacrafter.notes.canvas.tools.sliderForBrushSize
 import com.lavacrafter.notes.data.BrushKind
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.ui.design.LavaSpacing
+import com.lavacrafter.notes.ui.design.component.LavaButton
+import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -275,17 +275,19 @@ internal fun PenDetailsPanel(
             modifier = Modifier.fillMaxWidth().testTag("pen-preset-name"),
         )
         if (isPen) {
-            TextButton(
+            LavaButton(
                 onClick = { pressureOpen = true },
+                style = LavaButtonStyle.Text,
                 modifier = Modifier.testTag("pen-pressure-${preset.id.value}"),
             ) {
                 Text(stringResource(R.string.canvas_pressure_settings_entry))
             }
         }
-        TextButton(
+        LavaButton(
             onClick = onDelete,
+            style = LavaButtonStyle.Text,
             enabled = canDelete,
-            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            destructive = true,
             modifier = Modifier.testTag("pen-preset-delete"),
         ) {
             Icon(Icons.Default.Delete, contentDescription = null)
@@ -304,8 +306,12 @@ internal fun PenDetailsPanel(
 @Composable
 internal fun PanelPageHeader(title: String, onBack: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack, modifier = Modifier.testTag("panel-page-back")) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.canvas_back))
+        LavaIconButton(
+            onClick = onBack,
+            contentDescription = stringResource(R.string.canvas_back),
+            modifier = Modifier.testTag("panel-page-back"),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
         }
         Text(
             title,

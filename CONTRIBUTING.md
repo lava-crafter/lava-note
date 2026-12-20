@@ -183,6 +183,13 @@ Current prefixes:
 
 Renaming a tag means updating the tests that use it in the same change.
 
+### Buttons
+
+New code uses `LavaButton` for text buttons and `LavaIconButton` or
+`LavaSelectableIconButton` for icon buttons, not Material's `Button`,
+`FilledTonalButton`, `OutlinedButton` or `TextButton` directly. The Lava
+buttons share one press feedback and follow the chosen shape style.
+
 ## Commits and pull requests
 
 - Keep a pull request to one topic, and link the issue it addresses.
