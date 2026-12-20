@@ -12,7 +12,6 @@ import com.lavacrafter.notes.data.LocalActiveBranches
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
-import com.lavacrafter.notes.data.publishPreview
 import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.DocumentLibraryPdfImportGateway
@@ -198,7 +197,7 @@ class AppContainer(context: Context) {
 
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
         try {
-            noteDao.publishPreview(noteId, result)
+            database.libraryStore.transaction { it.publishPreview(noteId, result) }
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             Log.e("LavaNote", "Failed to publish preview for noteId=$noteId", error)

@@ -1185,7 +1185,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         val pageMetadataStore = PageMetadataStore(fileStore, ProtoBuf)
 
         suspend fun createNote(title: String): Long {
-            val noteId = database.noteDao().insertNote(NoteEntity(title = title, folderId = null))
+            val noteId = database.libraryStore.transaction { it.insertNote(NoteEntity(title = title, folderId = null)) }
             repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
             return noteId
         }

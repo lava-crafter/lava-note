@@ -176,7 +176,7 @@ class NoteLibraryBackupService(
             var importedFolderCount = 0
             var importedNoteCount = 0
 
-            database.withNoteDirAdoption(fileStore) { adoption ->
+            database.withNoteDirAdoption(fileStore) { library, adoption ->
                 val localTasks = taskStore.snapshot()
                 val restoreInitialConfiguration = localTasks == TaskDefaults.snapshot() &&
                     noteDao.getAllNotesSnapshot().isEmpty() && noteDao.getAllFoldersSnapshot().isEmpty() &&
@@ -213,7 +213,7 @@ class NoteLibraryBackupService(
                             "Backup folder name must contain 1 to 30 characters."
                         }
                         val uuid = uuidFor(folder.uuid, ObjectKinds.FOLDER, noteDao::folderUuidExists)
-                        val newFolderId = noteDao.insertFolder(
+                        val newFolderId = library.insertFolder(
                             FolderEntity(
                                 uuid = uuid,
                                 name = trimmedFolderName,
@@ -255,7 +255,7 @@ class NoteLibraryBackupService(
                         canvasPageHeight = archivedNote.canvasPageHeight,
                         deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
                     )
-                    val newNoteId = noteDao.insertNote(insertedNote)
+                    val newNoteId = library.insertNote(insertedNote)
                     noteIdMap[archivedNote.id] = newNoteId
                     val identity = ObjectIdentity(ObjectKinds.NOTE, insertedNote.uuid)
                     targetIdentities[ObjectIdentity(ObjectKinds.LEGACY_NOTE, archivedNote.id.toString())] = identity
@@ -271,7 +271,7 @@ class NoteLibraryBackupService(
                         ?.absolutePath
 
                     if (previewPath != null) {
-                        noteDao.updateNote(insertedNote.copy(id = newNoteId, previewPath = previewPath))
+                        library.updateNote(insertedNote.copy(id = newNoteId, previewPath = previewPath))
                     }
 
                     importedNoteCount += 1
