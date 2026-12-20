@@ -66,7 +66,7 @@ class TaskEditorProcessRecoveryTest {
         compose.waitForIdle()
         compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
-        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && !browser().state.value.loading }
+        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && AppKey.Tasks in entryOwners && !browser().state.value.loading }
     }
     private fun openNew() {
         compose.onNodeWithTag("task-new").performClick()
@@ -108,7 +108,7 @@ class TaskEditorProcessRecoveryTest {
         compose.waitUntil(15_000) { nav.current != AppKey.Tasks }
         compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
-        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && !browser().state.value.loading }
+        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && AppKey.Tasks in entryOwners && !browser().state.value.loading }
         openExisting(id)
         assertEquals(source, editor().state.value.session!!.value.description)
         close()
