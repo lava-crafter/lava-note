@@ -10,6 +10,8 @@ import com.lavacrafter.notes.sync.wire.Close
 import com.lavacrafter.notes.sync.wire.CloseBody
 import com.lavacrafter.notes.sync.wire.CloseCode
 import com.lavacrafter.notes.sync.wire.DataBody
+import com.lavacrafter.notes.sync.wire.Done
+import com.lavacrafter.notes.sync.wire.DoneBody
 import com.lavacrafter.notes.sync.wire.Hello
 import com.lavacrafter.notes.sync.wire.HelloBody
 import com.lavacrafter.notes.sync.wire.IndexUpdateBody
@@ -251,6 +253,67 @@ class SyncSessionTest {
 
         assertTrue(link.finished)
         assertEquals(setOf("during"), b.lines(key("2")))
+    }
+
+    @Test
+    fun changeAfterTheLastConfirmedDoneIsReportedAsUnsent() {
+        a.editLines(key("1")) { setOf("x") }
+        val link = Link(a, b, random)
+        // Deliver to b first, until the next frame for a is a Done that mirrors one a already sent:
+        // a ends the session when it reads it.
+        fun mirrorsOneSentByA(frame: WireFrame?): Boolean {
+            val done = (frame?.body as? DoneBody)?.done ?: return false
+            return link.sentByA.any { (it.body as? DoneBody)?.done == Done(done.peerSequence, done.localSequence) }
+        }
+        while (!mirrorsOneSentByA(link.peekTo(a))) {
+            check(link.deliverTo(b) || link.deliverTo(a)) { "no mirrored Done on its way to a" }
+        }
+        // A local change while that Done is on its way: a announces it, but b ends the session on
+        // a's earlier Done and never reads the announcement.
+        a.editLines(key("2")) { setOf("late") }
+        link.localChanged(a)
+        link.runToEnd()
+
+        assertTrue(link.finished)
+        assertNull(b.lines(key("2")))
+        assertTrue(link.sessionA.hasUnsentChanges)
+        assertFalse(link.sessionB.hasUnsentChanges)
+
+        sync()
+
+        assertConverged(a, b)
+    }
+
+    @Test
+    fun requestedBytesStayWithinTheBudget() {
+        repeat(6) { i -> a.put(key("o$i", OPAQUE_TYPE), ByteArray(3_000) { (it + i).toByte() }) }
+        a.put(key("huge", OPAQUE_TYPE), ByteArray(20_000) { it.toByte() })
+        val config = SyncConfig(maxBytesInFlight = 7_000, chunkBytes = 1_000)
+        val link = Link(a, b, random, config)
+
+        var mostRequests = 0
+        while (link.step()) {
+            val session = link.sessionB
+            assertTrue("${session.bytesInFlight} bytes requested", session.bytesInFlight <= 7_000 || session.requestsInFlight == 1)
+            mostRequests = maxOf(mostRequests, session.requestsInFlight)
+        }
+
+        assertTrue(link.finished)
+        assertEquals(2, mostRequests)
+        assertConverged(a, b)
+    }
+
+    @Test
+    fun contentWrittenBeforeItsIndexEntryIsAdopted() {
+        a.editLines(key("1")) { setOf("v1") }
+        sync()
+        a.editLines(key("1")) { setOf("v2") }
+        // b wrote a's new content, and the process died before the index entry was stored.
+        b.repository.objects[key("1")] = encodeSet(setOf("v2"))
+
+        sync()
+
+        assertConverged(a, b)
     }
 
     @Test

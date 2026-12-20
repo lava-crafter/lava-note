@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.wire.FrameCodec
 import com.lavacrafter.notes.sync.wire.SyncProtocolException
@@ -21,7 +22,7 @@ data class SyncResult(
     val finished: Boolean,
     val failure: String?,
     val deferredKeys: Set<ObjectKey>,
-    /** Local changes came in after the last announcement; run another session to send them. */
+    /** The peer has not confirmed everything this side has ([SyncSession.hasUnsentChanges]); run another session. */
     val hasUnsentChanges: Boolean,
     val stats: SyncStats,
 )
@@ -32,6 +33,9 @@ data class SyncResult(
  * calls [run], so the repository and state store are only ever touched from there. Writing on its
  * own thread means both sides can send large replies at the same time without deadlocking on full
  * stream buffers.
+ *
+ * While [run] runs, report local changes through [notifyLocalChange], which records them on the
+ * session's thread; record them in the [SyncIndex] directly only when no session is running.
  *
  * [run] closes both streams before it returns. An exception from the repository or the state
  * store ends [run] with that exception.
@@ -45,7 +49,7 @@ class StreamSyncRunner(
 ) {
     private sealed interface Event {
         class Frame(val frame: WireFrame) : Event
-        data object LocalChange : Event
+        class LocalChange(val key: ObjectKey, val hash: ContentHash?, val size: Long) : Event
         class InputEnded(val error: IOException?) : Event
         class OutputFailed(val error: IOException) : Event
     }
@@ -54,9 +58,18 @@ class StreamSyncRunner(
     private val outgoing = LinkedBlockingQueue<Any>()
     private val endOfOutput = Any()
 
-    /** Tells the running session that the app recorded a local change. Safe from any thread. */
-    fun notifyLocalChange() {
-        events.put(Event.LocalChange)
+    private val acceptLock = Any()
+    private var accepting = true
+
+    /**
+     * Records that the app changed [key] to content with [hash] and [size] (null hash: deleted), on
+     * the session's thread, and lets the session send it. Safe from any thread. Changes reported
+     * before [run] returns are recorded before it returns. Returns false once [run] has ended: record
+     * the change with [SyncIndex.recordLocalHash] then.
+     */
+    fun notifyLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): Boolean = synchronized(acceptLock) {
+        if (accepting) events.put(Event.LocalChange(key, hash, size))
+        accepting
     }
 
     fun run(): SyncResult {
@@ -66,11 +79,18 @@ class StreamSyncRunner(
         writer.start()
         try {
             send(session.start())
+            // Only frames from the peer count as a sign of life; local changes do not.
+            var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis)
             while (session.isActive) {
-                when (val event = events.poll(idleTimeoutMillis, TimeUnit.MILLISECONDS)) {
+                val left = deadline - System.nanoTime()
+                val event = if (left > 0) events.poll(left, TimeUnit.NANOSECONDS) else null
+                when (event) {
                     null -> session.streamClosed("no frame from the peer for $idleTimeoutMillis ms")
-                    is Event.Frame -> send(session.receive(event.frame))
-                    Event.LocalChange -> send(session.localChanged())
+                    is Event.Frame -> {
+                        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis)
+                        send(session.receive(event.frame))
+                    }
+                    is Event.LocalChange -> send(session.recordLocalChange(event.key, event.hash, event.size))
                     is Event.InputEnded -> session.streamClosed(
                         event.error?.let { "stream failed: ${it.message}" } ?: "peer closed the stream",
                     )
@@ -81,6 +101,12 @@ class StreamSyncRunner(
             // Only encoding throws this here: a frame this side built is too large to send.
             session.streamClosed("cannot send: ${e.message}")
         } finally {
+            synchronized(acceptLock) { accepting = false }
+            if (session.isActive) session.streamClosed("the session stopped")
+            // Local changes reported but not yet handled still go into the index, for the next session.
+            for (event in generateSequence { events.poll() }) {
+                if (event is Event.LocalChange) session.recordLocalChange(event.key, event.hash, event.size)
+            }
             outgoing.put(endOfOutput)
             writer.join(idleTimeoutMillis)
             closeQuietly(output)

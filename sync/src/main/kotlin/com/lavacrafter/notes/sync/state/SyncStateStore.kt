@@ -22,7 +22,8 @@ data class PeerState(
  * progress, its index as last announced, and the common ancestor of every object shared with it.
  *
  * Every method is one atomic step: a crash between two calls must leave a state the engine can
- * resume from. Implementations need not be thread-safe; one session uses the store at a time.
+ * resume from. Implementations need not be thread-safe: the session and the
+ * [com.lavacrafter.notes.sync.engine.SyncIndex] use the store from one thread at a time.
  */
 interface SyncStateStore {
     /** Random, regenerated whenever the local data may have gone back in time (restore, reinstall). */

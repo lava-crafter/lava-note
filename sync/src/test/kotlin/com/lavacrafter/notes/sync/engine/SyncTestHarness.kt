@@ -107,6 +107,10 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
     val framesToA = ArrayList<WireFrame>()
     val framesToB = ArrayList<WireFrame>()
 
+    /** Every frame each side sent, in order. */
+    val sentByA = ArrayList<WireFrame>()
+    val sentByB = ArrayList<WireFrame>()
+
     init {
         send(sessionA.start(), toB)
         send(sessionB.start(), toA)
@@ -131,6 +135,23 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
             toB.isEmpty() -> true
             else -> random.nextBoolean()
         }
+        deliver(pickA)
+        return true
+    }
+
+    /** The next frame on its way to [device], without delivering it. */
+    fun peekTo(device: Device): WireFrame? =
+        (if (device === a) toA else toB).firstOrNull()?.let { FrameCodec.decodeBody(stripLength(it)) }
+
+    /** Delivers one frame to [device]; false when none is on its way to it. */
+    fun deliverTo(device: Device): Boolean {
+        val toSideA = device === a
+        if ((if (toSideA) toA else toB).isEmpty()) return false
+        deliver(toSideA)
+        return true
+    }
+
+    private fun deliver(pickA: Boolean) {
         if (pickA) {
             val frame = FrameCodec.decodeBody(stripLength(toA.removeFirst()))
             framesToA += frame
@@ -140,7 +161,6 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
             framesToB += frame
             send(sessionB.receive(frame), toA)
         }
-        return true
     }
 
     /** Runs until nothing is in flight; returns the number of frames delivered. */
@@ -154,6 +174,7 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
     }
 
     private fun send(frames: List<WireFrame>, queue: ArrayDeque<ByteArray>) {
+        (if (queue === toB) sentByA else sentByB) += frames
         frames.forEach { queue.addLast(FrameCodec.encode(it)) }
     }
 

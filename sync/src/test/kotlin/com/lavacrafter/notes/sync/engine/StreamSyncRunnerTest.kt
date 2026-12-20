@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import java.io.InputStream
 import java.io.OutputStream
@@ -11,6 +12,7 @@ import java.io.PipedOutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -80,5 +82,50 @@ class StreamSyncRunnerTest {
 
         assertFalse(result.finished)
         assertTrue(result.failure!!.isNotEmpty())
+    }
+
+    @Test
+    fun localChangesDoNotKeepASilentPeerAlive() {
+        // The peer keeps the stream open and says nothing.
+        val silent = Pipe()
+        val runner = StreamSyncRunner(a.session(), silent.input, OutputStream.nullOutputStream(), 300)
+        val accepted = ArrayList<ObjectKey>()
+        val stop = AtomicBoolean(false)
+        val editor = Thread {
+            var i = 0
+            // At most 5 s of edits, so that a runner that never times out fails the test instead of hanging.
+            while (!stop.get() && i < 100) {
+                val content = "edit $i".toByteArray()
+                val key = ObjectKey(OPAQUE_TYPE, "k${i++}")
+                if (!runner.notifyLocalChange(key, ContentHash.of(content), content.size.toLong())) break
+                synchronized(accepted) { accepted += key }
+                Thread.sleep(50)
+            }
+        }
+        editor.start()
+
+        val started = System.nanoTime()
+        val result = runner.run()
+        val elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+        stop.set(true)
+        editor.join(5_000)
+        silent.output.close()
+
+        assertFalse(result.finished)
+        assertTrue("ended after $elapsedMillis ms", elapsedMillis < 3_000)
+        // Every change the runner accepted is in the index, so the next session sends it.
+        assertTrue(accepted.isNotEmpty())
+        for (key in synchronized(accepted) { accepted.toList() }) assertNotNull("$key recorded", a.state.localRecord(key))
+        assertTrue(result.hasUnsentChanges)
+    }
+
+    @Test
+    fun localChangeIsRefusedOnceTheRunEnded() {
+        val toA = Pipe()
+        toA.output.close()
+        val runner = StreamSyncRunner(a.session(), toA.input, OutputStream.nullOutputStream(), 5_000)
+        runner.run()
+
+        assertFalse(runner.notifyLocalChange(ObjectKey(OPAQUE_TYPE, "1"), null, 0))
     }
 }

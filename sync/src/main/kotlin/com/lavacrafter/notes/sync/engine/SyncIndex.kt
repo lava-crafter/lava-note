@@ -12,6 +12,9 @@ import com.lavacrafter.notes.sync.state.SyncStateStore
 /**
  * This replica's index of object versions. The app reports each local change here after writing
  * it; every change, local or received, becomes a new entry with the next sequence number.
+ *
+ * Not thread-safe: use it from the thread that runs the session, or while no session runs (see
+ * [SyncSession.recordLocalChange] and [StreamSyncRunner.notifyLocalChange]).
  */
 class SyncIndex(
     private val state: SyncStateStore,

@@ -83,7 +83,7 @@ Both sides run the same steps; there is no client or server.
    | --- | --- |
    | Equal | Nothing to fetch. The content becomes the common ancestor with this peer. |
    | Own is newer | Nothing; the peer fetches it. |
-   | Peer's is newer | If the hashes are equal (or both deleted), store the peer's record. If the peer's is a deletion, delete. Otherwise request the content by hash and write it. The write is a compare-and-set against the local hash; if the local content moved on meanwhile, nothing is written and the next local change decides. |
+   | Peer's is newer | If the hashes are equal (or both deleted), store the peer's record. If the peer's is a deletion, delete. Otherwise request the content by hash and write it. The write is a compare-and-set against the local hash; if the local content moved on meanwhile, nothing is written and the next local change decides, unless the local content already is the peer's (written before the record was stored), in which case the record is stored. |
    | Concurrent, same hash | Store the element-wise maximum of both version vectors, with no new counter. Both sides compute the same record. |
    | Concurrent, different hash | Only the side with the **smaller device ID** merges: it fetches the peer's content and asks the repository for a three-way merge of (common ancestor, own, peer's). The result is written with the version vector max(own, peer's) plus one change of its own instance, and announced like any other change; the other side then sees a newer version and fetches it. |
 
@@ -142,7 +142,7 @@ Defaults of the current implementation:
 | Frame size | 4 MiB (fixed) |
 | `Data` chunk | 1 MiB |
 | Largest object fetched | 64 MiB |
-| Requests in flight | 8 |
+| Requests in flight | 8, and 16 MiB of requested content (one larger object at a time is still fetched) |
 | Records per `IndexUpdate` | 256, and about 1 MiB |
 
 ## Compatibility

@@ -37,6 +37,11 @@ import java.util.TreeSet
 /** Limits of one session. The defaults keep every frame well under [FrameCodec.MAX_FRAME_BYTES]. */
 data class SyncConfig(
     val maxRequestsInFlight: Int = 8,
+    /**
+     * Requests stop while the objects already requested add up to this many bytes, so that replies
+     * held in memory stay bounded; one object of any size up to [maxObjectBytes] is always let through.
+     */
+    val maxBytesInFlight: Long = 16L shl 20,
     val chunkBytes: Int = 1 shl 20,
     /** Objects larger than this are not fetched; they stay out of sync and are reported as deferred. */
     val maxObjectBytes: Long = 64L shl 20,
@@ -45,6 +50,7 @@ data class SyncConfig(
 ) {
     init {
         require(maxRequestsInFlight > 0)
+        require(maxBytesInFlight > 0)
         require(chunkBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
         require(maxRecordsPerUpdate > 0)
         require(maxUpdateBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
@@ -73,8 +79,14 @@ data class SyncStats(
  * then record the agreed content as the common ancestor for the next merge. The session ends when
  * both sides have nothing left to do and say so with matching [Done] frames.
  *
- * Local changes made while the session runs are picked up whenever the session gets control: after
- * recording one in the [SyncIndex], call [localChanged].
+ * The session, its [SyncIndex] and its [SyncStateStore] are used from one thread at a time. A local
+ * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
+ * the index followed by [localChanged]); recording it from another thread could lose it.
+ *
+ * Writing an object and recording it in the index are two steps, for the app and for the session. If
+ * the process dies between them, the index no longer describes the repository, and the object can stay
+ * out of sync until it changes again. After the process starts, bring the index up to date (for
+ * example with [SyncIndex.scan]) before the first session.
  */
 class SyncSession(
     private val deviceId: String,
@@ -102,8 +114,19 @@ class SyncSession(
     /** Objects left out of sync in this session: deferred by the repository or too large. */
     val deferredKeys: Set<ObjectKey> get() = deferred
 
-    /** Local changes recorded after this side's last announcement; the next session sends them. */
-    val hasUnsentChanges: Boolean get() = (sentSequence ?: -1) < state.localSequence
+    /**
+     * This side has something the peer has not confirmed: local changes after the last index entry
+     * the peer acknowledged, or, once finished, requests or keys still open. Run another session.
+     */
+    val hasUnsentChanges: Boolean
+        get() {
+            val confirmed = confirmedSequence ?: return (sentSequence ?: -1) < state.localSequence
+            return confirmed < state.localSequence || inFlight.isNotEmpty() || waitingForSlot.isNotEmpty() || dirty.isNotEmpty()
+        }
+
+    /** Requests waiting for their reply, and the bytes they will bring. */
+    internal val requestsInFlight: Int get() = inFlight.size
+    internal val bytesInFlight: Long get() = inFlight.values.sumOf { it.remote.size }
 
     private enum class Purpose { APPLY, MERGE }
 
@@ -145,6 +168,9 @@ class SyncSession(
     private var lastReceivedDone: Done? = null
     private val sentDones = HashSet<Done>()
 
+    /** When finished: the newest local sequence the peer confirmed with its mirrored [Done]. */
+    private var confirmedSequence: Long? = null
+
     val isActive: Boolean get() = status == Status.HANDSHAKE || status == Status.RUNNING
 
     /** Starts the session; returns the frames to send. */
@@ -165,6 +191,15 @@ class SyncSession(
             fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
         }
         return drain()
+    }
+
+    /**
+     * Records a local change in the [SyncIndex] ([SyncIndex.recordLocalHash]) and, while the session
+     * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
+     */
+    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
+        index.recordLocalHash(key, hash, size)
+        return localChanged()
     }
 
     /** Picks up local changes recorded in the [SyncIndex] since the last call; returns the frames to send. */
@@ -221,7 +256,10 @@ class SyncSession(
      */
     private fun onDone(done: Done) {
         lastReceivedDone = done
-        if (Done(done.peerSequence, done.localSequence) in sentDones) status = Status.FINISHED
+        if (Done(done.peerSequence, done.localSequence) in sentDones) {
+            status = Status.FINISHED
+            confirmedSequence = done.peerSequence
+        }
     }
 
     private fun onClose(close: Close) {
@@ -331,6 +369,9 @@ class SyncSession(
     private fun finishRequest(pending: Pending) {
         inFlight.remove(pending.requestId)
         requestedKeys.remove(pending.key)
+        // Room for another request: the waiting keys try again.
+        dirty += waitingForSlot
+        waitingForSlot.clear()
     }
 
     private fun onContent(pending: Pending, content: ByteArray) {
@@ -360,9 +401,6 @@ class SyncSession(
                     staleKeys -= record.key
                 }
                 localSeen = state.localSequence
-            }
-            while (inFlight.size < config.maxRequestsInFlight && waitingForSlot.isNotEmpty()) {
-                dirty += waitingForSlot.pollFirst()!!
             }
             val key = dirty.pollFirst() ?: break
             evaluate(key)
@@ -402,7 +440,7 @@ class SyncSession(
             deferred += key
             return
         }
-        if (inFlight.size >= config.maxRequestsInFlight) {
+        if (inFlight.isNotEmpty() && (inFlight.size >= config.maxRequestsInFlight || bytesInFlight + remote.size > config.maxBytesInFlight)) {
             waitingForSlot += key
             return
         }
@@ -415,7 +453,9 @@ class SyncSession(
     private fun applyRemote(key: ObjectKey, local: ObjectRecord?, remote: ObjectRecord, content: ByteArray?) {
         when (repository.write(key, local?.hash, content)) {
             WriteResult.WRITTEN -> adopt(remote)
-            WriteResult.STALE -> staleKeys += key
+            // The repository may already hold the peer's content: written in an earlier session that
+            // ended before its index entry. Then only the entry is missing.
+            WriteResult.STALE -> if (content != null && repository.read(key, remote.hash!!) != null) adopt(remote) else staleKeys += key
             WriteResult.DEFERRED -> deferred += key
         }
     }
@@ -508,7 +548,10 @@ class SyncSession(
             lastSentDone = done
             sentDones += done
         }
-        if (lastReceivedDone == Done(done.peerSequence, done.localSequence)) status = Status.FINISHED
+        if (lastReceivedDone == Done(done.peerSequence, done.localSequence)) {
+            status = Status.FINISHED
+            confirmedSequence = done.localSequence
+        }
     }
 
     /**
