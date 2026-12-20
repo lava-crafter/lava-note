@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -23,16 +24,15 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.rememberNavController
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.entryProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
-import com.lavacrafter.notes.app.HOME_ROUTE
-import com.lavacrafter.notes.app.LavaNavHost
+import com.lavacrafter.notes.app.AppKey
+import com.lavacrafter.notes.app.AppNavigator
+import com.lavacrafter.notes.app.LavaNavDisplay
 import com.lavacrafter.notes.app.LavaNoteTheme
-import com.lavacrafter.notes.app.TASKS_ROUTE
-import com.lavacrafter.notes.app.WORKSPACE_ROUTE
+import com.lavacrafter.notes.app.WithoutTransition
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import org.junit.Assert.assertEquals
@@ -50,11 +50,11 @@ class BackNavigationDeviceTest {
     private val device get() = UiDevice.getInstance(instrumentation)
 
     @Test
-    fun swipeToHomeKeepsScreenSize() = assertSwipeKeepsScreenSize(listOf(TASKS_ROUTE), HOME_ROUTE)
+    fun swipeToHomeKeepsScreenSize() = assertSwipeKeepsScreenSize(listOf(AppKey.Tasks), AppKey.Home)
 
     @Test
     fun swipeToWorkspaceKeepsScreenSize() =
-        assertSwipeKeepsScreenSize(listOf(WORKSPACE_ROUTE, TASKS_ROUTE), WORKSPACE_ROUTE)
+        assertSwipeKeepsScreenSize(listOf(AppKey.Workspace, AppKey.Tasks), AppKey.Workspace)
 
     @Test
     fun backKeyClosesSubmenuThenMenu() = assertClosesSubmenuThenMenu { device.pressBack() }
@@ -65,30 +65,42 @@ class BackNavigationDeviceTest {
         assertClosesSubmenuThenMenu { swipeBack {} }
     }
 
-    private fun assertSwipeKeepsScreenSize(path: List<String>, target: String) {
+    private fun tag(key: AppKey) = when (key) {
+        AppKey.Home -> "home"
+        AppKey.Tasks -> "tasks"
+        AppKey.Workspace -> "workspace"
+        else -> error("not used here: $key")
+    }
+
+    private fun assertSwipeKeepsScreenSize(path: List<AppKey>, target: AppKey) {
         assumeGestureNavigation()
         assumeTrue("predictive back is on by default from Android 16", Build.VERSION.SDK_INT >= 36)
-        lateinit var nav: NavHostController
+        lateinit var nav: AppNavigator
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                nav = rememberNavController()
-                LavaNavHost(nav) {
-                    listOf(HOME_ROUTE, WORKSPACE_ROUTE, TASKS_ROUTE).forEach { route ->
-                        composable(route) { Box(Modifier.fillMaxSize().testTag(route)) }
-                    }
-                }
+                nav = remember { AppNavigator(NavBackStack(AppKey.Home)) }
+                LavaNavDisplay(
+                    backStack = nav.backStack,
+                    onBack = nav::back,
+                    // The same metadata as the app's workspace entry.
+                    entryProvider = entryProvider {
+                        entry<AppKey.Home> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Tasks> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Workspace>(metadata = WithoutTransition) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                    },
+                )
             }
         }
-        path.forEach { route -> compose.runOnIdle { nav.navigate(route) } }
+        path.forEach { key -> compose.runOnIdle { nav.open(key) } }
         compose.waitForIdle()
-        val full = compose.onNodeWithTag(TASKS_ROUTE).fetchSemanticsNode().boundsInRoot
+        val full = compose.onNodeWithTag(tag(AppKey.Tasks)).fetchSemanticsNode().boundsInRoot
 
         swipeBack {
             compose.waitForIdle()
-            assertTrue("swipe is in progress", compose.onAllNodesWithTag(target).fetchSemanticsNodes().isNotEmpty())
-            compose.onAllNodesWithTag(TASKS_ROUTE).fetchSemanticsNodes().forEach { assertEquals(full, it.boundsInRoot) }
+            assertTrue("swipe is in progress", compose.onAllNodesWithTag(tag(target)).fetchSemanticsNodes().isNotEmpty())
+            compose.onAllNodesWithTag(tag(AppKey.Tasks)).fetchSemanticsNodes().forEach { assertEquals(full, it.boundsInRoot) }
         }
-        compose.waitUntil(5_000) { nav.currentDestination?.route == target }
+        compose.waitUntil(5_000) { nav.current == target }
     }
 
     private fun assertClosesSubmenuThenMenu(back: () -> Unit) {

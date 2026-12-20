@@ -12,8 +12,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
-import androidx.navigation.NavHostController
-import androidx.navigation.compose.rememberNavController
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
@@ -41,24 +39,26 @@ class TaskEditorProcessRecoveryTest {
     private val metadata get() = File(context.noBackupFilesDir, "phase4-process-$token.fixture")
     private val source get() = "# Markdown raw 📝\n\n- [x] retained\n".repeat(30)
     private lateinit var container: AppContainer
-    private lateinit var nav: NavHostController
+    private lateinit var nav: AppNavigator
+    private val entryOwners = mutableMapOf<AppKey, androidx.lifecycle.ViewModelStoreOwner>()
     private fun text(id: Int) = compose.activity.getString(id)
     private fun fixture() = Json.parseToJsonElement(metadata.readText()).jsonObject
     private fun field(key: String) = fixture().getValue(key).jsonPrimitive.content
-    private fun browser() = ViewModelProvider(nav.getBackStackEntry("tasks"), container.viewModelFactory)[TasksViewModel::class.java]
+    private fun browser() = ViewModelProvider(entryOwners.getValue(AppKey.Tasks), container.viewModelFactory)[TasksViewModel::class.java]
     private fun editor(): TaskEditorViewModel {
         val request = requireNotNull(browser().state.value.session.editor)
-        return ViewModelProvider(nav.getBackStackEntry("tasks"), container.viewModelFactory.taskEditorFactory(request))[
+        return ViewModelProvider(entryOwners.getValue(AppKey.Tasks), container.viewModelFactory.taskEditorFactory(request))[
             "task-editor:${request.sessionId}", TaskEditorViewModel::class.java]
     }
     private fun launchNormalEntry() {
         compose.setContent {
             MaterialTheme {
-                nav = rememberNavController()
+                nav = rememberAppNavigator()
                 val provider = ViewModelProvider(compose.activity, container.viewModelFactory)
                 Box(Modifier.fillMaxSize().testTag("phase4-app")) {
                     AppNavHost(nav, LavaWindowClass.Compact, provider[SettingsViewModel::class.java],
-                        provider[WorkspaceViewModel::class.java], container, emptySet(), { _, _ -> }, {}, { _, _ -> })
+                        provider[WorkspaceViewModel::class.java], container, emptySet(), { _, _ -> }, {}, { _, _ -> },
+                        entryOwners = entryOwners)
                 }
             }
         }
@@ -66,7 +66,7 @@ class TaskEditorProcessRecoveryTest {
         compose.waitForIdle()
         compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
-        compose.waitUntil(15_000) { nav.currentDestination?.route == "tasks" && !browser().state.value.loading }
+        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && !browser().state.value.loading }
     }
     private fun openNew() {
         compose.onNodeWithTag("task-new").performClick()
@@ -105,10 +105,10 @@ class TaskEditorProcessRecoveryTest {
         close()
         // Leaving the real tasks route must retain the draft too.
         compose.onNodeWithTag("task-back").performClick()
-        compose.waitUntil(15_000) { nav.currentDestination?.route != "tasks" }
+        compose.waitUntil(15_000) { nav.current != AppKey.Tasks }
         compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
         compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
-        compose.waitUntil(15_000) { nav.currentDestination?.route == "tasks" && !browser().state.value.loading }
+        compose.waitUntil(15_000) { nav.current == AppKey.Tasks && !browser().state.value.loading }
         openExisting(id)
         assertEquals(source, editor().state.value.session!!.value.description)
         close()

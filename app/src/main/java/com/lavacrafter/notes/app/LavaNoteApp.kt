@@ -30,7 +30,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.compose.rememberNavController
 import com.lavacrafter.notes.PdfImportPreviewScreen
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
@@ -55,7 +54,7 @@ fun LavaNoteApp(
     val workspaceViewModel: WorkspaceViewModel = viewModel(factory = appContainer.viewModelFactory)
     val externalPdfSessionViewModel: ExternalPdfOpenSessionViewModel = viewModel()
     val pendingPlacementNoteIds by externalPdfSessionViewModel.pendingPlacementNoteIds.collectAsState()
-    val navController = rememberNavController()
+    val navigator = rememberAppNavigator()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var externalPdfImportInProgress by remember {
@@ -108,7 +107,7 @@ fun LavaNoteApp(
                         )
                     },
                     navigateToWorkspace = {
-                        navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true }
+                        navigator.open(AppKey.Workspace)
                     },
                 )
             } finally {
@@ -133,7 +132,7 @@ fun LavaNoteApp(
     LavaNoteTheme(settingsState) {
         Box(Modifier.fillMaxSize()) {
             AppNavHost(
-                navController = navController,
+                navigator = navigator,
                 windowClass = windowClass,
                 settingsViewModel = settingsViewModel,
                 workspaceViewModel = workspaceViewModel,
