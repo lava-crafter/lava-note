@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
@@ -43,7 +42,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +70,8 @@ import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
+import com.lavacrafter.notes.ui.design.component.LavaButton
+import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
@@ -119,6 +119,7 @@ private fun LibraryPlaceItem(
         selected = selected,
         onClick = onClick,
         icon = { Icon(icon, contentDescription = null) },
+        shape = MaterialTheme.shapes.extraLarge,
         modifier = modifier
             .padding(horizontal = 8.dp)
             .heightIn(min = 48.dp),
@@ -175,7 +176,7 @@ internal fun FolderTreeRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(MaterialTheme.shapes.large)
             .background(rowBackground)
             .automationTag(AutomationTags.folderItem(node.folder.id))
             .lavaFocusIndicator()
@@ -513,15 +514,16 @@ private fun AddFolderDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            LavaButton(
                 onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName, selectedIconColor) },
+                style = LavaButtonStyle.Text,
                 enabled = trimmedName.isNotBlank() && nameCodePoints <= 30 && selectedParentDepth < 9,
             ) {
                 Text(stringResource(R.string.home_create))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            LavaButton(onClick = onDismiss, style = LavaButtonStyle.Text) {
                 Text(stringResource(R.string.common_cancel))
             }
         }

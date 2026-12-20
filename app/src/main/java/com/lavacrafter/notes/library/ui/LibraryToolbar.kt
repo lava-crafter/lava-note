@@ -173,6 +173,7 @@ fun LibraryTopBar(
 
         AppBarWithSearch(
             state = searchBarState,
+            shape = MaterialTheme.shapes.extraLarge,
             inputField = {
                 LibrarySearchInput(
                     queryState = queryState,
@@ -232,6 +233,7 @@ fun LibraryTopBar(
         if (!isCompact) {
             ExpandedDockedSearchBarWithGap(
                 state = searchBarState,
+                shape = MaterialTheme.shapes.extraLarge,
                 inputField = {
                     LibrarySearchInput(
                         queryState = queryState,
@@ -322,6 +324,7 @@ private fun LibrarySearchInput(
         } else {
             null
         },
+        shape = MaterialTheme.shapes.extraLarge,
         modifier = Modifier.testTag(inputTag),
     )
 }
