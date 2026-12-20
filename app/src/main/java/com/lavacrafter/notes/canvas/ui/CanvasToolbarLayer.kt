@@ -740,6 +740,8 @@ internal fun BoxScope.CanvasToolbarLayer(
 @Composable
 internal fun BoxScope.CanvasMoreMenuLayer(
     interactionKey: Any?,
+    sidebarVisible: Boolean = false,
+    onMenuOpened: () -> Unit = {},
     activeStylusStroke: Boolean = false,
     onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     pdfImportInFlight: Boolean,
@@ -762,6 +764,10 @@ internal fun BoxScope.CanvasMoreMenuLayer(
     LaunchedEffect(interactionKey, activeStylusStroke) {
         showMoreMenu = false
     }
+    // One thing floats over the page at a time: the sidebar and this menu close each other.
+    LaunchedEffect(sidebarVisible) {
+        if (sidebarVisible) showMoreMenu = false
+    }
     Box(
         modifier = modifier.then(
             if (embedded) {
@@ -776,7 +782,12 @@ internal fun BoxScope.CanvasMoreMenuLayer(
         val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
         LavaTooltip(text = moreDescription) {
             LavaIconButton(
-                onClick = { if (!activeStylusStroke) showMoreMenu = true },
+                onClick = {
+                    if (!activeStylusStroke) {
+                        showMoreMenu = true
+                        onMenuOpened()
+                    }
+                },
                 contentDescription = moreDescription,
                 containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
                 minimumSize = buttonSize,

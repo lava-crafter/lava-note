@@ -60,6 +60,7 @@ internal data class CanvasToolbarUiState(
     val sidebarVisible: Boolean,
     val onSidebarVisibleChange: (Boolean) -> Unit,
     val sidebarToggleEligible: Boolean,
+    val onMoreMenuOpened: () -> Unit = {},
     val twoFingerScrollOnlyEnabled: Boolean = false,
     val onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
     val activeStylusStroke: Boolean = false,
@@ -85,6 +86,7 @@ internal data class CanvasToolbarUiState(
             sidebarVisible: Boolean,
             onSidebarVisibleChange: (Boolean) -> Unit,
             sidebarToggleEligible: Boolean,
+            onMoreMenuOpened: () -> Unit = {},
             twoFingerScrollOnlyEnabled: Boolean = false,
             onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
             activeStylusStroke: Boolean = false,
@@ -116,6 +118,7 @@ internal data class CanvasToolbarUiState(
                 sidebarVisible = sidebarVisible,
                 onSidebarVisibleChange = onSidebarVisibleChange,
                 sidebarToggleEligible = sidebarToggleEligible,
+                onMoreMenuOpened = onMoreMenuOpened,
                 twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
                 onTwoFingerScrollOnlyChange = onTwoFingerScrollOnlyChange,
                 activeStylusStroke = activeStylusStroke,
@@ -264,6 +267,8 @@ internal fun BoxScope.CanvasToolbarChrome(
     if (isHorizontalDocked) {
         CanvasMoreMenuLayer(
             interactionKey = toolbarUiState.interactionKey,
+            sidebarVisible = toolbarUiState.sidebarVisible,
+            onMenuOpened = toolbarUiState.onMoreMenuOpened,
             activeStylusStroke = toolbarUiState.activeStylusStroke,
             onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
             pdfImportInFlight = toolbarUiState.pdfImportInFlight,
@@ -294,6 +299,8 @@ internal fun BoxScope.CanvasMoreMenuChrome(
 ) {
     CanvasMoreMenuLayer(
         interactionKey = toolbarUiState.interactionKey,
+        sidebarVisible = toolbarUiState.sidebarVisible,
+        onMenuOpened = toolbarUiState.onMoreMenuOpened,
         activeStylusStroke = toolbarUiState.activeStylusStroke,
         onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
         pdfImportInFlight = toolbarUiState.pdfImportInFlight,

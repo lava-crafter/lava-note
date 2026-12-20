@@ -38,13 +38,58 @@ internal enum class CanvasSidebarMode {
     Tasks,
 }
 
+/** Why the sidebar closed. Only a close by a touch that goes on to draw skips the exit motion. */
+internal enum class SidebarCloseReason {
+    Toggle,
+    Back,
+    PaperTouch,
+    Swipe,
+    NoteOpened,
+    ReadingMode,
+    DragOut,
+    OtherPanel,
+}
+
 internal typealias CanvasSidebarContent = @Composable BoxScope.() -> Unit
 
+/**
+ * The editor sidebar's state, one per workspace and shared by its panes. The frame only draws it;
+ * every way of closing the sidebar goes through [close].
+ */
 @Stable
 internal class CanvasSidebarHostState {
     var visible by mutableStateOf(false)
+        private set
+
+    /** Kept composed while hidden, for a note dragged out of it: the drag gesture lives in the sidebar. */
     var keepComposed by mutableStateOf(false)
     var mode by mutableStateOf(CanvasSidebarMode.Notes)
+
+    /** Set with a close that hides the sidebar at once: the frame removes it in the same frame. */
+    var closedWithoutAnimation by mutableStateOf(false)
+        private set
+
+    fun open() {
+        if (visible) return
+        closedWithoutAnimation = false
+        visible = true
+    }
+
+    /**
+     * Closes the sidebar. Cheap when it is already closed: the canvas calls it on every touch down.
+     * A touch on the page draws at once, and a sidebar sliding out would cover the stroke, so that
+     * close, like hiding the sidebar under a dragged note, has no exit motion.
+     */
+    fun close(reason: SidebarCloseReason) {
+        if (!visible) return
+        // Set first, in the same snapshot as visible.
+        closedWithoutAnimation = reason == SidebarCloseReason.PaperTouch || reason == SidebarCloseReason.DragOut
+        visible = false
+    }
+
+    fun toggle() {
+        if (visible) close(SidebarCloseReason.Toggle) else open()
+    }
 }
 
 @Composable

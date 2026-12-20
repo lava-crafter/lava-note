@@ -68,6 +68,7 @@ internal object AutomationTags {
     inline val canvasActionTwoFingerScroll: String? get() = null
     inline val canvasActionMore: String? get() = null
     inline val canvasActionToggleSidebar: String? get() = null
+    inline val canvasSidebar: String? get() = null
     inline val canvasActionApplyPageDefaults: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null
