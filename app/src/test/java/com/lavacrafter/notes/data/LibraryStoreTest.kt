@@ -154,6 +154,66 @@ class LibraryStoreTest {
         assertEquals(listOf("Kept"), dao.getAllFoldersSnapshot().map { it.name })
     }
 
+    @Test fun failureActionsRunBeforeTheRollbackAndOnlyOnFailure() = runBlocking {
+        var seenInside: String? = null
+        var ran = 0
+        store.addChangeListener { error("listener failed") }.use {
+            try {
+                store.transaction { tx ->
+                    val id = tx.insertFolder(FolderEntity(name = "Rolled back"))
+                    tx.onFailureBeforeCommit { failure ->
+                        ran++
+                        assertEquals("listener failed", failure.message)
+                        seenInside = database.openHelper.writableDatabase
+                            .query("SELECT name FROM folders WHERE id = ?", arrayOf<Any>(id))
+                            .use { if (it.moveToFirst()) it.getString(0) else null }
+                        error("action failed")
+                    }
+                }
+                fail("The listener's failure must reach the caller")
+            } catch (expected: IllegalStateException) {
+                assertEquals("listener failed", expected.message)
+                // Coroutine stack trace recovery may rethrow a copy whose cause is the original.
+                val suppressed = generateSequence<Throwable>(expected) { it.cause }.flatMap { it.suppressed.asSequence() }
+                assertEquals(listOf("action failed"), suppressed.map { it.message }.toList())
+            }
+        }
+        assertEquals(1, ran)
+        assertEquals("The action runs while the row is still there", "Rolled back", seenInside)
+        assertTrue(dao.getAllFoldersSnapshot().isEmpty())
+
+        store.transaction { tx ->
+            tx.insertFolder(FolderEntity(name = "Kept"))
+            tx.onFailureBeforeCommit { ran++ }
+        }
+        assertEquals("Not run when the transaction commits", 1, ran)
+    }
+
+    /** A listener runs after the block; its failure must still remove the adopted directories inside the transaction. */
+    @Test fun aFailingListenerRemovesTheAdoptedNoteDirectory() = runBlocking {
+        val fileStore = NoteContentFileStore(context, notesRoot)
+        val staged = NoteDirStaging.newDir(fileStore).apply {
+            writeFile("branches.bin", ByteArrayInputStream(byteArrayOf(1)))
+            seal()
+        }
+        var noteId = 0L
+        store.addChangeListener { error("listener failed") }.use {
+            try {
+                database.withNoteDirAdoption(fileStore) { tx, adoption ->
+                    noteId = tx.insertNote(NoteEntity(title = "Copy", folderId = null))
+                    adoption.adopt(staged, noteId)
+                }
+                fail("The listener's failure must reach the caller")
+            } catch (expected: IllegalStateException) {
+                assertEquals("listener failed", expected.message)
+            }
+        }
+        staged.close()
+        assertNull(dao.getNoteById(noteId))
+        assertTrue("the adopted directory was left behind", !fileStore.noteDir(noteId).exists())
+        assertTrue(!NoteDirStaging.isLive(fileStore.noteDir(noteId).absoluteFile))
+    }
+
     @Test fun aFailingBlockWritesAndReportsNothing() = runBlocking {
         try {
             store.transaction { tx ->

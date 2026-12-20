@@ -40,7 +40,8 @@ class LibraryStore internal constructor(private val database: AppDatabase) {
     /**
      * Runs [block] in one Room transaction; the library rows it writes through its [LibraryTransaction]
      * commit together with anything else the block writes. A call inside another [transaction] of this
-     * store shares the outer one's [LibraryTransaction], so listeners hear once, from the outermost call.
+     * store shares the outer one's [LibraryTransaction], so listeners hear once, from the outermost call,
+     * and its [LibraryTransaction.onFailureBeforeCommit] actions run when the outermost one fails.
      */
     suspend fun <T> transaction(block: suspend (LibraryTransaction) -> T): T {
         val outer = currentCoroutineContext()[ActiveLibraryTransaction]?.takeIf { it.store === this }
@@ -48,10 +49,15 @@ class LibraryStore internal constructor(private val database: AppDatabase) {
             if (outer != null) return@withTransaction block(outer.transaction)
             val transaction = LibraryTransaction(dao)
             withContext(ActiveLibraryTransaction(this, transaction)) {
-                val result = block(transaction)
-                val changes = transaction.changes()
-                if (!changes.isEmpty) listeners.forEach { it.onLibraryChanged(changes) }
-                result
+                try {
+                    val result = block(transaction)
+                    val changes = transaction.changes()
+                    if (!changes.isEmpty) listeners.forEach { it.onLibraryChanged(changes) }
+                    result
+                } catch (failure: Throwable) {
+                    transaction.failedBeforeCommit(failure)
+                    throw failure
+                }
             }
         }
     }
@@ -87,6 +93,29 @@ data class LibraryChanges(
 class LibraryTransaction internal constructor(private val dao: NoteDao) {
     private val folders = linkedMapOf<Long, RowChange<FolderEntity>>()
     private val notes = linkedMapOf<Long, RowChange<NoteEntity>>()
+    private val failureActions = mutableListOf<(Throwable) -> Unit>()
+
+    /**
+     * Runs [action] with the failure if the transaction fails before it commits: the block or a change
+     * listener threw. It runs before Room rolls back, while the transaction still holds the write lock,
+     * so it can undo work outside the database that is keyed by IDs this transaction was given: no other
+     * transaction can be given them yet. It does not run when the commit itself fails. A failure of
+     * [action] is added to the transaction's failure as suppressed.
+     */
+    fun onFailureBeforeCommit(action: (Throwable) -> Unit) {
+        failureActions += action
+    }
+
+    internal fun failedBeforeCommit(failure: Throwable) {
+        failureActions.forEach { action ->
+            try {
+                action(failure)
+            } catch (error: Throwable) {
+                failure.addSuppressed(error)
+            }
+        }
+        failureActions.clear()
+    }
 
     /** Inserts [folder] and returns its local ID. Never replaces: a clash on the unique uuid fails. */
     suspend fun insertFolder(folder: FolderEntity): Long {

@@ -287,11 +287,12 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
 /**
  * Runs [block] in a library transaction ([LibraryStore.transaction]) that puts note directories in
  * place through the [NoteDirAdoption] it gets, fsyncs the notes root before the commit and finishes the adoption
- * after it. When [block] fails, the adopted directories are deleted while the transaction still
- * holds the write lock, so no other note can have been given their IDs yet. When the transaction
- * fails after [block] returned (a change listener or the commit failed, or a cancellation was noticed only after it), the
- * adoption finishes if every adopted row is there, and otherwise the directories keep their markers
- * for the leftover sweep: deleting them by ID could hit another note that was given a rolled-back ID.
+ * after it. When the transaction fails before its commit ([block] or a change listener threw), the adopted
+ * directories are deleted while it still holds the write lock ([LibraryTransaction.onFailureBeforeCommit]),
+ * so no other note can have been given their IDs yet. When the commit itself fails, or a cancellation
+ * is noticed only after it, the adoption finishes if every adopted row is there, and otherwise the
+ * directories keep their markers for the leftover sweep: deleting them by ID could hit another note
+ * that was given a rolled-back ID.
  */
 internal suspend fun <T> AppDatabase.withNoteDirAdoption(
     fileStore: NoteContentFileStore,
@@ -300,12 +301,8 @@ internal suspend fun <T> AppDatabase.withNoteDirAdoption(
     val adoption = NoteDirAdoption(fileStore)
     val result = try {
         libraryStore.transaction { library ->
-            try {
-                block(library, adoption).also { adoption.syncNotesRoot() }
-            } catch (failure: Throwable) {
-                adoption.rollback()?.let(failure::addSuppressed)
-                throw failure
-            }
+            library.onFailureBeforeCommit { failure -> adoption.rollback()?.let(failure::addSuppressed) }
+            block(library, adoption).also { adoption.syncNotesRoot() }
         }
     } catch (failure: Throwable) {
         withContext(NonCancellable) {
