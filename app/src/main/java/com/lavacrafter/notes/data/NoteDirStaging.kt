@@ -4,7 +4,6 @@
 package com.lavacrafter.notes.data
 
 import android.util.Log
-import androidx.room.withTransaction
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -286,23 +285,23 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
 }
 
 /**
- * Runs [block] in a Room transaction that puts note directories in place through the
- * [NoteDirAdoption] it gets, fsyncs the notes root before the commit and finishes the adoption
+ * Runs [block] in a library transaction ([LibraryStore.transaction]) that puts note directories in
+ * place through the [NoteDirAdoption] it gets, fsyncs the notes root before the commit and finishes the adoption
  * after it. When [block] fails, the adopted directories are deleted while the transaction still
  * holds the write lock, so no other note can have been given their IDs yet. When the transaction
- * fails after [block] returned (the commit failed, or a cancellation was noticed only after it), the
+ * fails after [block] returned (a change listener or the commit failed, or a cancellation was noticed only after it), the
  * adoption finishes if every adopted row is there, and otherwise the directories keep their markers
  * for the leftover sweep: deleting them by ID could hit another note that was given a rolled-back ID.
  */
 internal suspend fun <T> AppDatabase.withNoteDirAdoption(
     fileStore: NoteContentFileStore,
-    block: suspend (NoteDirAdoption) -> T,
+    block: suspend (LibraryTransaction, NoteDirAdoption) -> T,
 ): T {
     val adoption = NoteDirAdoption(fileStore)
     val result = try {
-        withTransaction {
+        libraryStore.transaction { library ->
             try {
-                block(adoption).also { adoption.syncNotesRoot() }
+                block(library, adoption).also { adoption.syncNotesRoot() }
             } catch (failure: Throwable) {
                 adoption.rollback()?.let(failure::addSuppressed)
                 throw failure

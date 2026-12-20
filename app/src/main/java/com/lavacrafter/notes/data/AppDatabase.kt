@@ -28,6 +28,9 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun workspaceDao(): WorkspaceDao
     internal abstract fun taskDao(): TaskDao
 
+    /** The only writer of the note library tables; see [LibraryStore]. */
+    val libraryStore: LibraryStore by lazy { LibraryStore(this) }
+
     companion object {
         /** The schema version; tests derive "newer than this app" from it. */
         internal const val VERSION = 12

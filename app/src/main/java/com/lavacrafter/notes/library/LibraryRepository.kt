@@ -6,8 +6,8 @@ package com.lavacrafter.notes.library
 import android.util.Log
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.AppDatabase
-import androidx.room.withTransaction
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.LibraryTransaction
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDao
 import com.lavacrafter.notes.data.NoteDirAdoption
@@ -23,7 +23,6 @@ import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.data.StagedNoteDir
 import com.lavacrafter.notes.data.newLibraryUuid
-import com.lavacrafter.notes.data.publishPreview
 import com.lavacrafter.notes.data.withNoteDirAdoption
 import com.lavacrafter.notes.data.tasks.folderIdentity
 import com.lavacrafter.notes.data.tasks.noteIdentity
@@ -58,6 +57,8 @@ class LibraryRepository(
     /** The app passes [com.lavacrafter.notes.data.NoteContentRepository], so a copy is captured under the source's lock. */
     private val noteFiles: NoteFileSnapshots = NoteFileSnapshots.unguarded(contentFileStore),
 ) : LibraryPdfImportStore {
+    /** Every library write goes through it, so it sees each change. */
+    private val library = database.libraryStore
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val trashFolders: Flow<List<FolderEntity>> = noteDao.getTrashFolders()
     val allNotes: Flow<List<NoteEntity>> = noteDao.getAllNotes()
@@ -92,10 +93,10 @@ class LibraryRepository(
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
-        database.withTransaction {
+        library.transaction { tx ->
             requireActiveDestination(parentId)
-            if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return@withTransaction
-            noteDao.insertFolder(
+            if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return@transaction
+            tx.insertFolder(
                 FolderEntity(
                     name = trimmedName,
                     parentId = parentId,
@@ -107,14 +108,14 @@ class LibraryRepository(
     }
 
     /** Returns the existing root-level folder with [name], or atomically creates it. */
-    suspend fun ensureRootFolder(name: String): Long = database.withTransaction { noteDao.ensureRootFolder(name) }
+    suspend fun ensureRootFolder(name: String): Long = library.transaction { it.ensureRootFolder(name) }
 
     suspend fun renameFolder(folderId: Long, name: String) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
-        database.withTransaction {
-            val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@withTransaction
-            if (folder.name != trimmedName) noteDao.updateFolder(folder.copy(name = trimmedName))
+        library.transaction { tx ->
+            val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@transaction
+            if (folder.name != trimmedName) tx.updateFolder(folder.copy(name = trimmedName))
         }
     }
 
@@ -123,27 +124,27 @@ class LibraryRepository(
         iconName: String,
         iconColor: String,
     ) {
-        database.withTransaction {
-            val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@withTransaction
+        library.transaction { tx ->
+            val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@transaction
             val updatedFolder = folder.copy(
                 iconName = normalizedFolderIconName(iconName),
                 iconColor = normalizedFolderIconColor(iconColor),
             )
-            if (updatedFolder == folder) return@withTransaction
-            noteDao.updateFolder(updatedFolder)
+            if (updatedFolder == folder) return@transaction
+            tx.updateFolder(updatedFolder)
         }
     }
 
     suspend fun moveFolder(folderId: Long, targetParentId: Long?) {
-        database.withTransaction {
+        library.transaction { tx ->
             // Preserve the existing no-op contract for an already missing picker destination.
-            if (targetParentId != null && noteDao.getFolderById(targetParentId) == null) return@withTransaction
+            if (targetParentId != null && noteDao.getFolderById(targetParentId) == null) return@transaction
             requireActiveDestination(targetParentId)
             val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
-            val folder = hierarchy.folder(folderId) ?: return@withTransaction
-            if (folder.parentId == targetParentId) return@withTransaction
-            if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return@withTransaction
-            noteDao.updateFolder(folder.copy(parentId = targetParentId))
+            val folder = hierarchy.folder(folderId) ?: return@transaction
+            if (folder.parentId == targetParentId) return@transaction
+            if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return@transaction
+            tx.updateFolder(folder.copy(parentId = targetParentId))
         }
     }
 
@@ -163,7 +164,7 @@ class LibraryRepository(
         val staged = mutableListOf<Pair<NoteEntity, StagedNoteDir>>()
         try {
             sourceNotes.forEach { staged += it to stageNoteCopy(it.id) }
-            return database.withNoteDirAdoption(contentFileStore) { adoption ->
+            return database.withNoteDirAdoption(contentFileStore) { tx, adoption ->
                 val targetFolderIdsBySource = linkedMapOf<Long, Long>()
                 sourceFolders.forEach { sourceFolder ->
                     val targetParentId = if (sourceFolder.id == sourceRoot.id) {
@@ -173,7 +174,7 @@ class LibraryRepository(
                             ?: error("Missing duplicated parent for folder ${sourceFolder.id}")
                     }
                     requireActiveDestination(targetParentId)
-                    targetFolderIdsBySource[sourceFolder.id] = noteDao.insertFolder(
+                    targetFolderIdsBySource[sourceFolder.id] = tx.insertFolder(
                         sourceFolder.copy(
                             id = 0,
                             name = if (sourceFolder.id == sourceRoot.id) {
@@ -191,7 +192,7 @@ class LibraryRepository(
                 staged.forEach { (sourceNote, stagedNote) ->
                     val targetFolderId = sourceNote.folderId?.let(targetFolderIdsBySource::get)
                         ?: error("Missing duplicated folder for note ${sourceNote.id}")
-                    insertNoteCopy(sourceNote, stagedNote, targetFolderId, sourceNote.title, adoption)
+                    insertNoteCopy(tx, sourceNote, stagedNote, targetFolderId, sourceNote.title, adoption)
                 }
                 targetFolderIdsBySource[sourceRoot.id]
             }
@@ -200,17 +201,17 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deleteFolderSubtree(folderId: Long): Set<Long> = database.withTransaction {
+    suspend fun deleteFolderSubtree(folderId: Long): Set<Long> = library.transaction { tx ->
         val subtree = FolderHierarchy(noteDao.getAllFoldersSnapshot()).subtree(folderId)
-        if (subtree.isEmpty() || subtree.first().deletedAt != null) return@withTransaction emptySet()
+        if (subtree.isEmpty() || subtree.first().deletedAt != null) return@transaction emptySet()
         val ids = subtree.map { it.id }.toSet()
         val batch = newBatchId()
         val deletedAt = now()
         subtree.filter { it.deletedAt == null }.forEach {
-            noteDao.updateFolder(it.copy(deletedAt = deletedAt, deletionBatchId = batch))
+            tx.updateFolder(it.copy(deletedAt = deletedAt, deletionBatchId = batch))
         }
         noteDao.getActiveNotesInFolders(ids.toList()).forEach {
-            noteDao.updateNote(it.copy(deletedAt = deletedAt, deletionBatchId = batch))
+            tx.updateNote(it.copy(deletedAt = deletedAt, deletionBatchId = batch))
         }
         ids
     }
@@ -219,7 +220,7 @@ class LibraryRepository(
     suspend fun restoreFolderSubtree(folderId: Long) = restoreFolder(folderId, null, useOriginal = true)
     suspend fun restoreFolderSubtree(folderId: Long, targetParentId: Long?) = restoreFolder(folderId, targetParentId, useOriginal = false)
 
-    private suspend fun restoreFolder(folderId: Long, requestedParentId: Long?, useOriginal: Boolean) = database.withTransaction {
+    private suspend fun restoreFolder(folderId: Long, requestedParentId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
         val root = requireNotNull(hierarchy.folder(folderId)) { "Folder no longer exists" }
         require(root.deletedAt != null) { "Folder is not in Trash" }
@@ -231,12 +232,12 @@ class LibraryRepository(
         val restoredFolders = hierarchy.restorableSubtree(folderId)
         val restoredIds = restoredFolders.map { it.id }.toSet()
         val batch = root.deletionBatchId
-        noteDao.updateFolder(root.copy(parentId = parent, deletedAt = null, deletionBatchId = null))
+        tx.updateFolder(root.copy(parentId = parent, deletedAt = null, deletionBatchId = null))
         restoredFolders.drop(1).forEach { child ->
-            noteDao.updateFolder(child.copy(deletedAt = null, deletionBatchId = null))
+            tx.updateFolder(child.copy(deletedAt = null, deletionBatchId = null))
         }
         if (batch != null) noteDao.getAllNotesSnapshot().filter { it.folderId in restoredIds && it.deletedAt != null && it.deletionBatchId == batch }.forEach {
-            noteDao.updateNote(it.copy(deletedAt = null, deletionBatchId = null))
+            tx.updateNote(it.copy(deletedAt = null, deletionBatchId = null))
         }
     }
 
@@ -249,22 +250,22 @@ class LibraryRepository(
     private suspend fun purgeFolderSubtree(folderId: Long, expiredBefore: Long?, unfinishedCleanup: MutableSet<Long>? = null): Int {
         fun expired(deletedAt: Long?) = deletedAt != null && (expiredBefore == null || deletedAt <= expiredBefore)
         val none = emptyList<Long>() to 0
-        val (noteIds, folderCount) = database.withTransaction {
+        val (noteIds, folderCount) = library.transaction { tx ->
             val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
             val subtree = hierarchy.subtree(folderId)
             if (expiredBefore == null) require(subtree.isNotEmpty() && subtree.all { it.deletedAt != null }) { "Folder tree is not in Trash" }
-            if (subtree.isEmpty() || !subtree.all { expired(it.deletedAt) }) return@withTransaction none
+            if (subtree.isEmpty() || !subtree.all { expired(it.deletedAt) }) return@transaction none
             // A folder deleted together with its parent is restored with, and therefore purged with, that parent.
-            if (expiredBefore != null && hierarchy.sharesTrashBatchWithParent(subtree.first())) return@withTransaction none
+            if (expiredBefore != null && hierarchy.sharesTrashBatchWithParent(subtree.first())) return@transaction none
             val folderIds = subtree.map { it.id }.toSet()
             val notes = folderIds.chunked(SQL_VARIABLE_BATCH).flatMap { noteDao.getNotesInFolders(it) }
             require(expiredBefore != null || notes.all { it.deletedAt != null }) { "An active note cannot be permanently deleted through Trash" }
-            if (!notes.all { expired(it.deletedAt) }) return@withTransaction none
+            if (!notes.all { expired(it.deletedAt) }) return@transaction none
             targetLifecycle.invalidateAll(notes.map { ObjectIdentity(ObjectKinds.NOTE, it.uuid) })
             subtree.forEach { targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.FOLDER, it.uuid)) }
             notes.forEach { database.workspaceDao().deleteNoteLastSession(it.id) }
-            notes.map { it.id }.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteNotesByIds(it) }
-            folderIds.chunked(SQL_VARIABLE_BATCH).forEach { noteDao.deleteFoldersByIds(it) }
+            notes.map { it.id }.chunked(SQL_VARIABLE_BATCH).forEach { tx.deleteNotes(it) }
+            folderIds.chunked(SQL_VARIABLE_BATCH).forEach { tx.deleteFolders(it) }
             notes.map { it.id } to subtree.size
         }
         cleanupAfterPurge(noteIds, unfinishedCleanup)
@@ -276,9 +277,9 @@ class LibraryRepository(
         val paperStyle = PaperStyle.fromStored(appPreferences.gridType.first())
         val width = config.dimensions?.width?.toFloat()
         val height = config.dimensions?.height?.toFloat()
-        val noteId = database.withTransaction {
+        val noteId = library.transaction { tx ->
             requireActiveDestination(folderId)
-            noteDao.insertNote(
+            tx.insertNote(
                 NoteEntity(
                     title = title,
                     folderId = folderId,
@@ -309,10 +310,10 @@ class LibraryRepository(
         } catch (failure: Throwable) {
             withContext(NonCancellable) {
                 try {
-                    database.withTransaction {
+                    library.transaction { tx ->
                         invalidateNote(noteId)
                         database.workspaceDao().deleteNoteLastSession(noteId)
-                        noteDao.deleteNotesByIds(listOf(noteId))
+                        tx.deleteNotes(listOf(noteId))
                     }
                     cleanupCommittedNotes(listOf(noteId))
                 } catch (cleanupFailure: Throwable) {
@@ -326,10 +327,10 @@ class LibraryRepository(
 
     suspend fun deleteNote(note: NoteEntity) {
         if (note.deletedAt != null) { permanentlyDeleteNote(note.id); return }
-        database.withTransaction {
-            val current = noteDao.getNoteById(note.id) ?: return@withTransaction
+        library.transaction { tx ->
+            val current = noteDao.getNoteById(note.id) ?: return@transaction
             // A repeated action from a stale active card must never become permanent deletion.
-            if (current.deletedAt == null) noteDao.updateNote(current.copy(deletedAt = now(), deletionBatchId = null))
+            if (current.deletedAt == null) tx.updateNote(current.copy(deletedAt = now(), deletionBatchId = null))
         }
     }
 
@@ -337,19 +338,19 @@ class LibraryRepository(
 
     /** Removes a Trash note; with [expiredBefore] it is re-read and skipped inside the transaction unless it still expired by then. */
     private suspend fun purgeNote(noteId: Long, expiredBefore: Long?, unfinishedCleanup: MutableSet<Long>? = null): Int {
-        val deleted = database.withTransaction {
-            val current = noteDao.getNoteById(noteId) ?: return@withTransaction false
+        val deleted = library.transaction { tx ->
+            val current = noteDao.getNoteById(noteId) ?: return@transaction false
             if (expiredBefore == null) require(current.deletedAt != null) { "Note is not in Trash" }
             else {
-                if (current.deletedAt == null || current.deletedAt > expiredBefore) return@withTransaction false
+                if (current.deletedAt == null || current.deletedAt > expiredBefore) return@transaction false
                 // A note deleted together with its folder is restored with, and therefore purged with, that folder.
                 val folder = current.folderId?.let { noteDao.getFolderById(it) }
                 if (current.deletionBatchId != null && folder?.deletedAt != null && folder.deletionBatchId == current.deletionBatchId)
-                    return@withTransaction false
+                    return@transaction false
             }
             targetLifecycle.invalidate(ObjectIdentity(ObjectKinds.NOTE, current.uuid))
             database.workspaceDao().deleteNoteLastSession(noteId)
-            noteDao.deleteNote(current)
+            tx.deleteNotes(listOf(current.id))
             true
         }
         if (deleted) cleanupAfterPurge(listOf(noteId), unfinishedCleanup)
@@ -427,36 +428,36 @@ class LibraryRepository(
 
     /** Removes a note created by an unfinished coordinator operation; it never enters Trash. */
     override suspend fun discardCreatedNote(noteId: Long) = withContext(NonCancellable) {
-        database.withTransaction {
+        library.transaction { tx ->
             invalidateNote(noteId)
             database.workspaceDao().deleteNoteLastSession(noteId)
-            noteDao.deleteNotesByIds(listOf(noteId))
+            tx.deleteNotes(listOf(noteId))
         }
         cleanupCommittedNotes(listOf(noteId))
     }
 
     override suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) {
-        noteDao.publishPreview(noteId, result)
+        library.transaction { it.publishPreview(noteId, result) }
     }
 
     suspend fun restoreNote(note: NoteEntity) = restoreNoteAt(note.id, null, useOriginal = true)
     suspend fun restoreNote(note: NoteEntity, targetFolderId: Long?) = restoreNoteAt(note.id, targetFolderId, useOriginal = false)
 
-    private suspend fun restoreNoteAt(noteId: Long, requestedFolderId: Long?, useOriginal: Boolean) = database.withTransaction {
+    private suspend fun restoreNoteAt(noteId: Long, requestedFolderId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val current = requireNotNull(noteDao.getNoteById(noteId)) { "Note no longer exists" }
         require(current.deletedAt != null) { "Note is not in Trash" }
         val target = if (useOriginal) current.folderId?.takeIf { FolderHierarchy(noteDao.getAllFoldersSnapshot()).isActiveLocation(it) }
             else requestedFolderId
         requireActiveDestination(target)
-        noteDao.updateNote(current.copy(folderId = target, deletedAt = null, deletionBatchId = null))
+        tx.updateNote(current.copy(folderId = target, deletedAt = null, deletionBatchId = null))
     }
 
     suspend fun renameNote(note: NoteEntity, title: String) {
         val trimmedTitle = title.trim()
         if (trimmedTitle.isBlank()) return
-        database.withTransaction {
-            val current = noteDao.getNoteById(note.id)?.takeIf { it.deletedAt == null } ?: return@withTransaction
-            noteDao.updateNote(current.copy(title = trimmedTitle))
+        library.transaction { tx ->
+            val current = noteDao.getNoteById(note.id)?.takeIf { it.deletedAt == null } ?: return@transaction
+            tx.updateNote(current.copy(title = trimmedTitle))
         }
     }
 
@@ -465,11 +466,11 @@ class LibraryRepository(
     }
 
     suspend fun moveNote(note: NoteEntity, targetFolderId: Long?) {
-        database.withTransaction {
+        library.transaction { tx ->
             requireActiveDestination(targetFolderId)
             val current = requireNotNull(noteDao.getNoteById(note.id)) { "Note no longer exists" }
             require(current.deletedAt == null) { "Restore the note before moving it" }
-            noteDao.updateNote(current.copy(folderId = targetFolderId))
+            tx.updateNote(current.copy(folderId = targetFolderId))
         }
     }
 
@@ -479,19 +480,19 @@ class LibraryRepository(
         return true
     }
 
-    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = database.withTransaction {
+    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = library.transaction { tx ->
         if (targetFolderId != null && !FolderHierarchy(noteDao.getAllFoldersSnapshot()).isActiveLocation(targetFolderId)) {
             throw NoteBatchException(NoteBatchFailure.DESTINATION_UNAVAILABLE)
         }
         val current = activeBatchNotes(noteIds)
-        current.forEach { noteDao.updateNote(it.copy(folderId = targetFolderId)) }
+        current.forEach { tx.updateNote(it.copy(folderId = targetFolderId)) }
         current.size
     }
 
-    suspend fun trashNotes(noteIds: Set<Long>): Int = database.withTransaction {
+    suspend fun trashNotes(noteIds: Set<Long>): Int = library.transaction { tx ->
         val current = activeBatchNotes(noteIds)
         val timestamp = now()
-        current.forEach { noteDao.updateNote(it.copy(deletedAt = timestamp, deletionBatchId = null)) }
+        current.forEach { tx.updateNote(it.copy(deletedAt = timestamp, deletionBatchId = null)) }
         current.size
     }
 
@@ -540,9 +541,9 @@ class LibraryRepository(
     ): Long {
         val staged = stageNoteCopy(note.id, asOnDisk)
         try {
-            return database.withNoteDirAdoption(contentFileStore) { adoption ->
+            return database.withNoteDirAdoption(contentFileStore) { tx, adoption ->
                 requireActiveDestination(targetFolderId)
-                insertNoteCopy(note, staged, targetFolderId, title, adoption)
+                insertNoteCopy(tx, note, staged, targetFolderId, title, adoption)
             }
         } finally {
             closeStaged(listOf(staged))
@@ -568,6 +569,7 @@ class LibraryRepository(
 
     /** Inside a transaction: inserts a copy of [note] and puts [staged] in place as its files. */
     private suspend fun insertNoteCopy(
+        tx: LibraryTransaction,
         note: NoteEntity,
         staged: StagedNoteDir,
         targetFolderId: Long?,
@@ -590,10 +592,10 @@ class LibraryRepository(
             canvasHeight = note.canvasHeight,
             canvasPageHeight = note.canvasPageHeight ?: note.canvasHeight,
         )
-        val newId = noteDao.insertNote(draftNote)
+        val newId = tx.insertNote(draftNote)
         adoption.adopt(staged, newId)
         contentFileStore.previewFile(newId).takeIf { it.exists() }?.let { preview ->
-            noteDao.updateNote(draftNote.copy(id = newId, previewPath = preview.absolutePath))
+            tx.updateNote(draftNote.copy(id = newId, previewPath = preview.absolutePath))
         }
         return newId
     }

@@ -6,6 +6,12 @@ package com.lavacrafter.notes.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Room access to the note library. App code writes the `folders` and `notes` tables through
+ * [LibraryStore], which records every change; the one exception is the canvas size cache that
+ * [com.lavacrafter.notes.canvas.viewport.CanvasViewportController] keeps per note. The write methods
+ * here stay public for that and for test fixtures.
+ */
 @Dao
 interface NoteDao {
     @Query("SELECT * FROM notes WHERE folderId = :folderId AND deletedAt IS NULL ORDER BY createdAt DESC")
@@ -59,6 +65,9 @@ interface NoteDao {
 
     @Query("SELECT * FROM folders WHERE uuid = :uuid")
     suspend fun getFolderByUuid(uuid: String): FolderEntity?
+
+    @Query("SELECT * FROM folders WHERE id IN (:ids)")
+    suspend fun getFoldersByIds(ids: List<Long>): List<FolderEntity>
 
     @Query("SELECT uuid FROM folders WHERE id = :id")
     suspend fun getFolderUuid(id: Long): String?
