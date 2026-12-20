@@ -24,6 +24,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.app.*
+import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
@@ -97,8 +98,10 @@ class TaskNavigationDeviceTest {
                     val settings = remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                     val window = if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity)
                     androidx.compose.material3.Surface(if (compact) Modifier.width(390.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                        AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> },
-                            entryOwners = entryOwners)
+                        AppNavigationChrome(nav, window) {
+                            AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> },
+                                entryOwners = entryOwners)
+                        }
                     }
                 }
             }
@@ -116,9 +119,8 @@ class TaskNavigationDeviceTest {
         }
     }
     private fun enterTasks(): TasksViewModel {
-        // Compact mode opens the app's modal drawer first; other modes expose the rail.
-        if (compact) compose.onRoot().performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
-        compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
+        // The bottom bar in compact mode, the rail otherwise.
+        compose.onNodeWithTag(AutomationTags.appNavTasks).performClick()
         waitForDestination(AppKey.Tasks)
         lateinit var vm: TasksViewModel
         compose.runOnIdle { vm = tasks() }
@@ -162,6 +164,22 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("task-editor-title").assertTextContains("Unsaved $suffix")
         assertEquals("Unsaved $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
         capture("note-return")
+    }
+
+    @Test fun leavingTasksWithAnOpenEditorClosesItThroughItsLeavePath() {
+        val vm = enterTasks()
+        compose.onNodeWithTag("task-editor-title").performTextReplacement("Left for recent $suffix")
+        compose.onNodeWithTag(AutomationTags.appNavRecent).performClick()
+        // The editor closes and saves first; only then does recent show.
+        compose.waitUntil(15_000) { nav.currentTab == TopLevel.Recent }
+        assertEquals(null, vm.state.value.session.editor)
+        assertEquals("Left for recent $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
+        compose.onNodeWithTag(AutomationTags.appNavTasks).performClick()
+        waitForDestination(AppKey.Tasks)
+        compose.runOnIdle { assertSame(vm, tasks()) }
+        compose.onNodeWithTag("task-card-$taskId").assertExists()
+        compose.onAllNodesWithTag("task-editor-title").assertCountEquals(0)
+        capture("leave-with-editor")
     }
 
     @Test fun folderOpenUsesInitialSelectionAndBackReturnsToSameTaskDetail() {

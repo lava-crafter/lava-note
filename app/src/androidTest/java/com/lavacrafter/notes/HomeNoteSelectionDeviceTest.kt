@@ -48,7 +48,7 @@ class HomeNoteSelectionDeviceTest {
         withContext(Dispatchers.Main) { store.put("library", library); store.put("workspace", workspace) }
         try {
             compose.setContent { LavaNoteTheme(SettingsUiState(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT)) {
-                HomeRoute({ opened++ }, {}, LavaWindowClass.Compact, library, container.libraryPdfImportCoordinator,
+                HomeRoute({ opened++ }, LavaWindowClass.Compact, library, container.libraryPdfImportCoordinator,
                     container.noteContentRepository::stagePdfImportPreview,
                     workspace, {}, initialFolderId = source)
             } }

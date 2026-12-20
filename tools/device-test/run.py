@@ -167,7 +167,7 @@ ORIENTATION_ROTATIONS = {"portrait": "0", "landscape": "1"}
 LANDSCAPE_TEST_CLASSES = (
     "com.lavacrafter.notes.HomeComposeUiTest",
     "com.lavacrafter.notes.HomeSidebarComposeUiTest",
-    "com.lavacrafter.notes.AppSidebarComposeUiTest",
+    "com.lavacrafter.notes.FolderPaneComposeUiTest",
     "com.lavacrafter.notes.FolderDialogsComposeUiTest",
     "com.lavacrafter.notes.SettingsComposeUiTest",
     "com.lavacrafter.notes.canvas.ui.ColorSettingsPanelComposeUiTest",
@@ -176,7 +176,7 @@ LANDSCAPE_TEST_CLASSES = (
 HOME_TEST_CLASSES = (
     "com.lavacrafter.notes.HomeComposeUiTest",
     "com.lavacrafter.notes.HomeSidebarComposeUiTest",
-    "com.lavacrafter.notes.AppSidebarComposeUiTest",
+    "com.lavacrafter.notes.FolderPaneComposeUiTest",
     "com.lavacrafter.notes.FolderDialogsComposeUiTest",
 )
 PREPARE_TEST_CLASSES = (

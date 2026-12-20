@@ -93,6 +93,10 @@ class MainActivityWorkspaceRecoveryE2eTest {
     }
 
     private fun selectHomeScope(tag: String) {
+        // The app opens on the home destination once it has read the "default home" setting.
+        composeRule.waitUntil(timeoutMillis = 30_000L) {
+            composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isNotEmpty()
+        }
         if (composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
             composeRule.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {

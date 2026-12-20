@@ -36,13 +36,15 @@ import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-class AppSidebarComposeUiTest {
+/** The home library's folder pane, the same in the drawer, the floating pane and the permanent pane. */
+class FolderPaneComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
@@ -53,13 +55,10 @@ class AppSidebarComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-                    AppSidebar(
+                    Pane(
                         folders = emptyList(),
                         selectedFolderId = HOME_FOLDER_ID,
-                        isExpanded = true,
                         onFolderSelected = { selectedFolderId = it },
-                        onAddFolder = { _, _, _, _ -> },
-                        onSettingsClick = {},
                     )
                 }
             }
@@ -139,52 +138,30 @@ class AppSidebarComposeUiTest {
     }
 
     @Test
-    fun collapsedTreeStateSurvivesRailToggleWithinSession() {
-        var expanded by mutableStateOf(true)
-
+    fun libraryPlacesAreInThePaneAndSelectTheirScopes() {
+        var selectedFolderId: Long? = HOME_FOLDER_ID
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                Box(
-                    modifier = Modifier
-                        .width(if (expanded) 320.dp else 80.dp)
-                        .fillMaxHeight(),
-                ) {
-                    AppSidebar(
-                        folders = testFolders,
-                        selectedFolderId = null,
-                        isExpanded = expanded,
-                        onFolderSelected = {},
-                        onAddFolder = { _, _, _, _ -> },
-                        onSettingsClick = {},
-                    )
+                Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
+                    Pane(folders = testFolders, selectedFolderId = TRASH_FOLDER_ID, onFolderSelected = { selectedFolderId = it })
                 }
             }
         }
-
-        scrollFoldersUntilDisplayed {
-            composeRule.onNodeWithContentDescription("Collapse Root A").assertIsDisplayed()
-        }
-        composeRule.onNodeWithContentDescription("Collapse Root A").performClick()
-        composeRule.runOnIdle { expanded = false }
-
-        scrollFoldersToStart()
-        scrollFoldersUntilDisplayed {
-            composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).assertIsDisplayed()
-        }
-        composeRule.onAllNodesWithTag(AutomationTags.folderItem(2L)).assertCountEquals(0)
-
-        composeRule.runOnIdle { expanded = true }
-        scrollFoldersToStart()
-        scrollFoldersUntilDisplayed {
-            composeRule.onNodeWithContentDescription("Expand Root A").assertIsDisplayed()
-        }
-        composeRule.onAllNodesWithText("Child A").assertCountEquals(0)
+        composeRule.onNodeWithTag("home-scope-trash")
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true))
+        composeRule.onNodeWithTag(AutomationTags.homeAllNotes).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertNull(selectedFolderId) }
+        composeRule.onNodeWithTag("home-scope-trash").performClick()
+        composeRule.runOnIdle { assertEquals(TRASH_FOLDER_ID, selectedFolderId) }
+        // Recent, Tasks and Settings are top-level destinations, not places in the pane.
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_recent)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.settings_title)).assertCountEquals(0)
     }
 
     @Test
-    fun compactHeightScrollsFoldersAndKeepsSettingsReachable() {
-        var selectedFolderId: Long? = null
-        var settingsClicks = 0
+    fun compactHeightScrollsPlacesWithTheFolders() {
+        var selectedFolderId: Long? = HOME_FOLDER_ID
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -193,29 +170,23 @@ class AppSidebarComposeUiTest {
                         .width(320.dp)
                         .height(332.dp),
                 ) {
-                    AppSidebar(
+                    Pane(
                         folders = compactFolders,
                         selectedFolderId = null,
-                        isExpanded = true,
                         onFolderSelected = { selectedFolderId = it },
-                        onAddFolder = { _, _, _, _ -> },
-                        onSettingsClick = { settingsClicks++ },
                     )
                 }
             }
         }
 
-        val settings = composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.settings_title),
-        )
-        settings.assertIsDisplayed().assertHasClickAction()
+        val allNotes = composeRule.onNodeWithTag(AutomationTags.homeAllNotes)
+        allNotes.assertIsDisplayed().assertHasClickAction()
         assertTrue(
-            "Settings must retain a 48dp interaction target",
-            settings.getUnclippedBoundsInRoot().let { bounds ->
-                bounds.bottom - bounds.top >= 48.dp
-            },
+            "Places must retain a 48dp interaction target",
+            allNotes.getUnclippedBoundsInRoot().let { bounds -> bounds.bottom - bounds.top >= 48.dp },
         )
-        settings.performClick()
+        allNotes.performClick()
+        composeRule.runOnIdle { assertNull(selectedFolderId) }
 
         val folderScroll = composeRule.onNode(
             SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
@@ -229,11 +200,29 @@ class AppSidebarComposeUiTest {
             .performScrollTo()
             .assertIsDisplayed()
             .performClick()
+        composeRule.runOnIdle { assertEquals(109L, selectedFolderId) }
+        composeRule.onNodeWithTag("home-scope-trash").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(TRASH_FOLDER_ID, selectedFolderId) }
+    }
 
-        composeRule.runOnIdle {
-            assertEquals(109L, selectedFolderId)
-            assertEquals(1, settingsClicks)
-        }
+    /** The pane with its tree state held here, as HomeSidebar holds it. */
+    @androidx.compose.runtime.Composable
+    private fun Pane(
+        folders: List<FolderEntity>,
+        selectedFolderId: Long?,
+        onFolderSelected: (Long?) -> Unit,
+        onFolderLongClick: (FolderEntity) -> Unit = {},
+    ) {
+        var collapsed by androidx.compose.runtime.remember { mutableStateOf(emptySet<Long>()) }
+        FolderPane(
+            folders = folders,
+            selectedFolderId = selectedFolderId,
+            collapsedFolderIds = collapsed,
+            onCollapsedFolderIdsChange = { collapsed = it },
+            onFolderSelected = onFolderSelected,
+            onAddFolder = { _, _, _, _ -> },
+            onFolderLongClick = onFolderLongClick,
+        )
     }
 
     private fun setSidebarContent(
@@ -243,13 +232,10 @@ class AppSidebarComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-                    AppSidebar(
+                    Pane(
                         folders = testFolders,
                         selectedFolderId = null,
-                        isExpanded = true,
                         onFolderSelected = onFolderSelected,
-                        onAddFolder = { _, _, _, _ -> },
-                        onSettingsClick = {},
                         onFolderLongClick = onFolderLongClick,
                     )
                 }

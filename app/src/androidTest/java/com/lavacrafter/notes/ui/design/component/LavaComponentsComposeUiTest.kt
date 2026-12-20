@@ -308,4 +308,33 @@ class LavaComponentsComposeUiTest {
 
         composeRule.runOnIdle { assertEquals(2, clicks) }
     }
+
+    @Test
+    fun navigationItemIsASelectableTabWithItsLabelAndA48dpTarget() {
+        var selected by mutableStateOf(false)
+        var clicks = 0
+        composeRule.setContent {
+            LavaTheme(
+                colorScheme = lavaColorScheme(isDark = false, family = ColorFamily.ORANGE),
+                profile = lavaThemeProfile(UiShapeProfile.SQUARE),
+            ) {
+                LavaNavigationItem(
+                    selected = selected,
+                    onClick = { clicks++; selected = true },
+                    icon = Icons.Default.Check,
+                    label = "Tasks",
+                    modifier = Modifier.testTag("nav-item"),
+                )
+            }
+        }
+        val item = composeRule.onNodeWithTag("nav-item")
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab))
+            .assert(androidx.compose.ui.test.hasText("Tasks"))
+        val bounds = item.getUnclippedBoundsInRoot()
+        assertEquals(true, bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
+        item.performClick()
+        composeRule.onNodeWithTag("nav-item").assertIsSelected()
+        composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
 }

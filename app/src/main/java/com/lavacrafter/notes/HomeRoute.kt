@@ -97,20 +97,22 @@ import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 @Composable
 fun HomeRoute(
     onNavigateToCanvas: (Long) -> Unit,
-    onNavigateToSettings: () -> Unit,
     windowClass: LavaWindowClass,
     viewModel: LibraryViewModel,
     pdfImportCoordinator: LibraryPdfImportCoordinator,
     stagePdfImportPreview: suspend (android.net.Uri) -> com.lavacrafter.notes.data.PdfImportPreview?,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
-    onNavigateToTasks: () -> Unit = {},
     initialFolderId: Long? = null,
     onInitialFolderBack: (() -> Unit)? = null,
+    /** False on recent, which shows Recent only and has no folder pane. */
+    showFolderPane: Boolean = true,
+    rootTag: String? = AutomationTags.homeRoot,
+    /** Settings at the top end, for windows where the bottom bar has no room for it. */
+    onOpenSettings: (() -> Unit)? = null,
+    /** Where the empty Recent view sends the user: the home destination. */
+    onOpenHome: () -> Unit = {},
 ) {
-    LaunchedEffect(viewModel, initialFolderId) {
-        if (initialFolderId != null) viewModel.selectInitialFolder(initialFolderId)
-    }
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
@@ -310,18 +312,9 @@ fun HomeRoute(
         ),
     )
 
-    HomeSidebar(
-        folders = folders,
-        selectedFolderId = selectedFolderId,
-        windowClass = windowClass,
-        onFolderSelected = viewModel::selectFolder,
-        onAddFolder = viewModel::addFolder,
-        onFolderLongClick = { folderForOptions = it },
-        onSettingsClick = onNavigateToSettings,
-        onTasksClick = onNavigateToTasks,
-    ) { onToggleSidebar ->
+    val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
         Scaffold(
-            modifier = Modifier.automationTag(AutomationTags.homeRoot),
+            modifier = Modifier.automationTag(rootTag),
             topBar = {
                 Column {
                 LibraryTopBar(
@@ -337,6 +330,7 @@ fun HomeRoute(
                     showRecentlyOpenedSort = inRecent,
                     windowWidthClass = windowClass.width,
                     onToggleSidebar = onToggleSidebar,
+                    onOpenSettings = onOpenSettings,
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
                 )
                 if (selectingNotes) com.lavacrafter.notes.library.ui.HomeNoteSelectionBar(
@@ -427,12 +421,16 @@ fun HomeRoute(
                         modifier = Modifier.weight(1f).testTag("library-content"),
                         isSearchResult = searchQuery.isNotBlank(),
                         emptyActionLabel = stringResource(
-                            if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
+                            when {
+                                canCreateInCurrentLocation -> R.string.home_new_note
+                                inRecent -> R.string.app_nav_home
+                                else -> R.string.home_all_notes
+                            },
                         ),
-                        onEmptyAction = if (canCreateInCurrentLocation) {
-                            { showCreateNoteDialog = true }
-                        } else {
-                            { viewModel.selectFolder(null) }
+                        onEmptyAction = when {
+                            canCreateInCurrentLocation -> { { showCreateNoteDialog = true } }
+                            inRecent -> onOpenHome
+                            else -> { { viewModel.selectFolder(null) } }
                         },
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
@@ -476,6 +474,19 @@ fun HomeRoute(
                 }
             }
         }
+    }
+    if (showFolderPane) {
+        HomeSidebar(
+            folders = folders,
+            selectedFolderId = selectedFolderId,
+            windowClass = windowClass,
+            onFolderSelected = viewModel::selectFolder,
+            onAddFolder = viewModel::addFolder,
+            onFolderLongClick = { folderForOptions = it },
+            content = screen,
+        )
+    } else {
+        screen(null)
     }
 
     val batchErrorMessage = noteSelection.error?.let { stringResource(it.messageRes()) }

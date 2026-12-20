@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
@@ -39,6 +40,7 @@ import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -54,7 +56,26 @@ fun LavaNoteApp(
     val workspaceViewModel: WorkspaceViewModel = viewModel(factory = appContainer.viewModelFactory)
     val externalPdfSessionViewModel: ExternalPdfOpenSessionViewModel = viewModel()
     val pendingPlacementNoteIds by externalPdfSessionViewModel.pendingPlacementNoteIds.collectAsState()
-    val navigator = rememberAppNavigator()
+    // The start destination comes from the "default home" setting, read once per session. After
+    // process death it is restored with the navigation and nothing waits for the setting.
+    var startTopLevel by rememberSaveable { mutableStateOf<TopLevel?>(null) }
+    LaunchedEffect(Unit) {
+        if (startTopLevel == null) {
+            startTopLevel = try {
+                appContainer.appPreferences.homeLanding.first().startTopLevel()
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                TopLevel.Home
+            }
+        }
+    }
+    val start = startTopLevel
+    if (start == null) {
+        // Shortcuts and opened PDFs wait in their channels until the navigation exists.
+        LavaNoteTheme(settingsState) { Surface(Modifier.fillMaxSize()) {} }
+        return
+    }
+    val navigator = rememberAppNavigator(start)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var externalPdfImportInProgress by remember {
@@ -131,6 +152,7 @@ fun LavaNoteApp(
 
     LavaNoteTheme(settingsState) {
         Box(Modifier.fillMaxSize()) {
+            AppNavigationChrome(navigator, windowClass) {
             AppNavHost(
                 navigator = navigator,
                 windowClass = windowClass,
@@ -156,6 +178,11 @@ fun LavaNoteApp(
                     scope.launch { appContainer.publishPreview(noteId, previewResult) }
                 },
             )
+            }
+            // Messages at the bottom stay above the bottom navigation bar while it shows.
+            val bottomBarPadding = if (
+                appNavigationForm(windowClass) == AppNavigationForm.BAR && showsAppNavigation(navigator.current)
+            ) AppNavigationBarHeight else 0.dp
             if (externalPdfPreviewState != PdfImportPreviewUiState.Idle) {
                 PdfImportPreviewScreen(
                     state = externalPdfPreviewState,
@@ -185,7 +212,7 @@ fun LavaNoteApp(
             }
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomStart),
+                modifier = Modifier.align(Alignment.BottomStart).padding(bottom = bottomBarPadding),
             )
             val unsavedNotes by appContainer.noteContentRepository.notesWithUnsavedStrokes.collectAsState()
             val repairedNotes by appContainer.noteContentRepository.notesRepairedWithLosses.collectAsState()
@@ -193,7 +220,8 @@ fun LavaNoteApp(
                 value = repairedNotes.mapNotNull { appContainer.libraryRepository.noteTitle(it) }
             }
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(bottom = bottomBarPadding).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

@@ -46,7 +46,8 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
  onManage:()->Unit, onDismissError:()->Unit,
   time: TaskTime = TaskTime(), onDrop: (TaskDrop) -> Unit = {},
   onBatch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> },
-  onCreateBoard: (String) -> Unit = {}) {
+  onCreateBoard: (String) -> Unit = {},
+  onOpenSettings: (() -> Unit)? = null) {
  val snap=state.snapshot; val session=state.session
  val dragController = remember { TaskDragController() }
  var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }
@@ -82,7 +83,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
           { selected = emptyList() }, { batchIds = selectedIds })
   } else {
       TaskBrowserToolbar(state, onBack, onSelectBoard, { creatingBoard = true }, onView, onSort,
-          { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage)
+          { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage, onOpenSettings)
   }
   session.highlight?.takeIf { state.view.mode != TaskViewMode.TRASH }?.let { highlight ->
       InputChip(selected = true, onClick = { onHighlight(DateHighlight.None) }, enabled = !state.busy,

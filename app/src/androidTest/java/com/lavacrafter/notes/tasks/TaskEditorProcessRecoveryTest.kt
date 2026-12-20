@@ -56,16 +56,17 @@ class TaskEditorProcessRecoveryTest {
                 nav = rememberAppNavigator()
                 val provider = ViewModelProvider(compose.activity, container.viewModelFactory)
                 Box(Modifier.fillMaxSize().testTag("phase4-app")) {
-                    AppNavHost(nav, LavaWindowClass.Compact, provider[SettingsViewModel::class.java],
-                        provider[WorkspaceViewModel::class.java], container, emptySet(), { _, _ -> }, {}, { _, _ -> },
-                        entryOwners = entryOwners)
+                    AppNavigationChrome(nav, LavaWindowClass.Compact) {
+                        AppNavHost(nav, LavaWindowClass.Compact, provider[SettingsViewModel::class.java],
+                            provider[WorkspaceViewModel::class.java], container, emptySet(), { _, _ -> }, {}, { _, _ -> },
+                            entryOwners = entryOwners)
+                    }
                 }
             }
         }
         compose.runOnUiThread { compose.activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         compose.waitForIdle()
-        compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
-        compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
+        compose.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.appNavTasks).performClick()
         compose.waitUntil(15_000) { nav.current == AppKey.Tasks && AppKey.Tasks in entryOwners && !browser().state.value.loading }
     }
     private fun openNew() {
@@ -106,8 +107,7 @@ class TaskEditorProcessRecoveryTest {
         // Leaving the real tasks route must retain the draft too.
         compose.onNodeWithTag("task-back").performClick()
         compose.waitUntil(15_000) { nav.current != AppKey.Tasks }
-        compose.onNodeWithTag("phase4-app").performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
-        compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
+        compose.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.appNavTasks).performClick()
         compose.waitUntil(15_000) { nav.current == AppKey.Tasks && AppKey.Tasks in entryOwners && !browser().state.value.loading }
         openExisting(id)
         assertEquals(source, editor().state.value.session!!.value.description)

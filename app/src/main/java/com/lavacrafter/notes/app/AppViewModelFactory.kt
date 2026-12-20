@@ -51,6 +51,16 @@ class AppViewModelFactory(
             com.lavacrafter.notes.tasks.TasksViewModel(taskRepository, taskViewPreferences, extras.createSavedStateHandle(), taskTimeSignals) as T
         else create(modelClass)
 
+    /** Creates the [LibraryViewModel] of a library screen that starts at [root]. */
+    internal fun libraryFactory(root: com.lavacrafter.notes.library.LibraryRoot): ViewModelProvider.Factory =
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(LibraryViewModel::class.java)) { "Unknown ViewModel class: ${modelClass.name}" }
+                return LibraryViewModel(libraryRepository, appPreferences, root) as T
+            }
+        }
+
     fun taskEditorFactory(request: com.lavacrafter.notes.tasks.TaskEditorRequest): ViewModelProvider.Factory = TaskEditorFactory(request)
 
     private inner class TaskEditorFactory(

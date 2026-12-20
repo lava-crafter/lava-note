@@ -49,9 +49,8 @@ class HomeSidebarComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun expandedLayoutSeparatesRailFromFolderPane() {
+    fun expandedLayoutShowsAPermanentFolderPaneWithTheLibraryPlaces() {
         var selectedFolderId: Long? = 42L
-        var settingsClicks = 0
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -62,7 +61,6 @@ class HomeSidebarComposeUiTest {
                     onFolderSelected = { selectedFolderId = it },
                     onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
-                    onSettingsClick = { settingsClicks++ },
                 ) {
                     Text("Library content")
                 }
@@ -72,16 +70,16 @@ class HomeSidebarComposeUiTest {
         clickTaggedAction(AutomationTags.homeAllNotes)
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
         clickTaggedAction(AutomationTags.folderItem(7L))
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.settings_title)).assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("home-scope-trash").assertIsDisplayed()
+        // Settings, Tasks and Recent belong to the app's navigation, outside this screen.
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.settings_title)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_recent)).assertCountEquals(0)
 
-        composeRule.runOnIdle {
-            assertEquals(7L, selectedFolderId)
-            assertEquals(1, settingsClicks)
-        }
+        composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
     }
 
     @Test
-    fun railSelectsHomeFolderBeforeAllNotesAndRecent() {
+    fun paneShowsHomeFolderSelected() {
         var selectedFolderId: Long? = null
 
         composeRule.setContent {
@@ -93,7 +91,6 @@ class HomeSidebarComposeUiTest {
                     onFolderSelected = { selectedFolderId = it },
                     onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
-                    onSettingsClick = {},
                 ) {
                     Text("Library content")
                 }
@@ -108,7 +105,7 @@ class HomeSidebarComposeUiTest {
     }
 
     @Test
-    fun mediumLayoutTogglesFolderPaneWithoutRemovingRail() {
+    fun mediumLayoutTogglesAFloatingFolderPane() {
         var selectedFolderId: Long? = null
 
         composeRule.setContent {
@@ -126,9 +123,8 @@ class HomeSidebarComposeUiTest {
                     onFolderSelected = { selectedFolderId = it },
                         onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = {},
-                        onSettingsClick = {},
                     ) { onToggleFolderPane ->
-                        Button(onClick = onToggleFolderPane) {
+                        Button(onClick = { onToggleFolderPane?.invoke() }) {
                             Text("Toggle folders")
                         }
                     }
@@ -136,26 +132,18 @@ class HomeSidebarComposeUiTest {
             }
         }
 
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_recent)).assertIsDisplayed()
-        clickTaggedAction(AutomationTags.homeFolder)
-        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
         composeRule.onAllNodesWithText("Root").assertCountEquals(0)
-        val railBoundsBefore = composeRule
-            .onNodeWithText(composeRule.activity.getString(R.string.home_recent))
-            .getUnclippedBoundsInRoot()
+        composeRule.onAllNodesWithTag(AutomationTags.homeFolder).assertCountEquals(0)
 
         composeRule.onNodeWithText("Toggle folders").performClick()
+        clickTaggedAction(AutomationTags.homeFolder)
+        composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed()
         composeRule.onNodeWithTag("home-folder-pane-scrim").assertIsDisplayed()
         val paneBounds = composeRule.onNodeWithTag("home-folder-pane").getUnclippedBoundsInRoot()
         val hostBounds = composeRule.onNodeWithTag("medium-sidebar-host").getUnclippedBoundsInRoot()
         assertTrue("folder pane must stay within available content", paneBounds.right <= hostBounds.right)
-        val railBoundsAfter = composeRule
-            .onNodeWithText(composeRule.activity.getString(R.string.home_recent))
-            .getUnclippedBoundsInRoot()
-        assertEquals(railBoundsBefore.left.value, railBoundsAfter.left.value, 0.5f)
-        assertEquals(railBoundsBefore.right.value, railBoundsAfter.right.value, 0.5f)
         composeRule.onNodeWithContentDescription(
             composeRule.activity.getString(R.string.home_collapse_folder, "Root"),
         ).performClick()
@@ -169,9 +157,8 @@ class HomeSidebarComposeUiTest {
     }
 
     @Test
-    fun compactLayoutCombinesRailDestinationsAndFoldersInModalNavigation() {
+    fun compactLayoutPutsTheFolderPaneInADrawer() {
         var selectedFolderId: Long? = null
-        var settingsClicks = 0
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -182,9 +169,8 @@ class HomeSidebarComposeUiTest {
                     onFolderSelected = { selectedFolderId = it },
                     onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
-                    onSettingsClick = { settingsClicks++ },
                 ) { onOpenNavigation ->
-                    Button(onClick = onOpenNavigation) {
+                    Button(onClick = { onOpenNavigation?.invoke() }) {
                         Text("Open navigation")
                     }
                 }
@@ -199,10 +185,6 @@ class HomeSidebarComposeUiTest {
         scrollDrawerFoldersUntilDisplayed { composeRule.onNodeWithText("Root").assertIsDisplayed() }
         clickTaggedAction(AutomationTags.folderItem(7L))
         composeRule.runOnIdle { assertEquals(7L, selectedFolderId) }
-
-        composeRule.onNodeWithText("Open navigation").performClick()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.settings_title)).assertIsDisplayed().performClick()
-        composeRule.runOnIdle { assertEquals(1, settingsClicks) }
     }
 
     @Test
@@ -223,9 +205,8 @@ class HomeSidebarComposeUiTest {
                         onFolderSelected = {},
                         onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = { longPressedFolderId = it.id },
-                        onSettingsClick = {},
                     ) { onOpenNavigation ->
-                        Button(onClick = onOpenNavigation) {
+                        Button(onClick = { onOpenNavigation?.invoke() }) {
                             Text("Open navigation")
                         }
                     }

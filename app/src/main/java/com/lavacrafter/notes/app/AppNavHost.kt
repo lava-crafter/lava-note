@@ -33,6 +33,8 @@ import com.lavacrafter.notes.tasks.TasksViewModel
 import com.lavacrafter.notes.tasks.ui.TasksRoute
 import com.lavacrafter.notes.references.libraryTargetOpeners
 import com.lavacrafter.notes.HomeRoute
+import com.lavacrafter.notes.automation.AutomationTags
+import com.lavacrafter.notes.library.LibraryRoot
 import com.lavacrafter.notes.BackupViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.SettingsScreen
@@ -74,6 +76,25 @@ internal fun AppNavHost(
             navigator.openTasks(request)
         }
     }
+    val openWorkspace: (com.lavacrafter.notes.workspace.WorkspaceId) -> Unit = { workspaceId ->
+        workspaceViewModel.activateWorkspace(workspaceId)
+        navigator.open(AppKey.Workspace)
+    }
+    val openNote: (Long) -> Unit = { noteId ->
+        Log.d("LavaNote", "Opening workspace note: $noteId")
+        scope.launch {
+            when (workspaceViewModel.openStandaloneNote(noteId)) {
+                OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
+                OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
+            }
+        }
+    }
+    // Below 600dp the bottom bar has no room for settings; the top-level screens show it at their top end.
+    val openSettings: (() -> Unit)? = if (appNavigationForm(windowClass) == AppNavigationForm.BAR) {
+        { navigator.selectTab(TopLevel.Settings) }
+    } else {
+        null
+    }
     CompositionLocalProvider(com.lavacrafter.notes.tasks.shortcuts.LocalTaskShortcutEditors provides editors) {
     LavaNavDisplay(
         allKeys = navigator.allKeys,
@@ -82,53 +103,34 @@ internal fun AppNavHost(
         entryProvider = entryProvider {
         entry<AppKey.Recent>(metadata = topLevelRoot(TopLevel.Recent)) { key ->
             RegisterEntryOwner(entryOwners, key)
-            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory.libraryFactory(LibraryRoot.Recent))
             HomeRoute(
                 windowClass = windowClass,
                 viewModel = libraryViewModel,
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
                 workspaceViewModel = workspaceViewModel,
-                onNavigateToWorkspace = { workspaceId ->
-                    workspaceViewModel.activateWorkspace(workspaceId)
-                    navigator.open(AppKey.Workspace)
-                },
-                onNavigateToCanvas = { noteId ->
-                    scope.launch {
-                        when (workspaceViewModel.openStandaloneNote(noteId)) {
-                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
-                            OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
-                        }
-                    }
-                },
-                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
-                onNavigateToTasks = { navigator.selectTab(TopLevel.Tasks) },
+                onNavigateToWorkspace = openWorkspace,
+                onNavigateToCanvas = openNote,
+                showFolderPane = false,
+                rootTag = AutomationTags.recentRoot,
+                onOpenSettings = openSettings,
+                onOpenHome = { navigator.selectTab(TopLevel.Home) },
             )
         }
         entry<AppKey.Home>(metadata = topLevelRoot(TopLevel.Home)) { key ->
             RegisterEntryOwner(entryOwners, key)
-            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory.libraryFactory(LibraryRoot.Home))
+            ResetWhenReselected(navigator, TopLevel.Home) { libraryViewModel.returnToRoot() }
             HomeRoute(
                 windowClass = windowClass,
                 viewModel = libraryViewModel,
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
                 workspaceViewModel = workspaceViewModel,
-                onNavigateToWorkspace = { workspaceId ->
-                    workspaceViewModel.activateWorkspace(workspaceId)
-                    navigator.open(AppKey.Workspace)
-                },
-                onNavigateToCanvas = { noteId ->
-                    Log.d("LavaNote", "Opening workspace note: $noteId")
-                    scope.launch {
-                        when (workspaceViewModel.openStandaloneNote(noteId)) {
-                            OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
-                            OpenNoteResult.MaxDocuments, OpenNoteResult.Unavailable -> Unit
-                        }
-                    }
-                },
-                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
-                onNavigateToTasks = { navigator.selectTab(TopLevel.Tasks) },
+                onNavigateToWorkspace = openWorkspace,
+                onNavigateToCanvas = openNote,
+                onOpenSettings = openSettings,
             )
         }
         entry<AppKey.Tasks>(metadata = topLevelRoot(TopLevel.Tasks)) { key ->
@@ -138,13 +140,16 @@ internal fun AppNavHost(
             val openers = libraryTargetOpeners(appContainer.targetResolvers, appContainer.noteDao, workspaceViewModel,
                 showWorkspace = { navigator.open(AppKey.Workspace) },
                 showFolder = { id -> navigator.open(AppKey.TaskFolder(id)) })
+            val guard = remember { LeaveGuardSlot(navigator, TopLevel.Tasks) }
             TasksRoute(tasksViewModel, appContainer.viewModelFactory, windowClass,
                 onBack = navigator::back, onOpenTarget = { openers.open(it.identity) },
-                shortcutRequest = delivery?.request ?: 0L, shortcutTaskId = delivery?.taskId)
+                shortcutRequest = delivery?.request ?: 0L, shortcutTaskId = delivery?.taskId,
+                onOpenSettings = openSettings, onLeaveGuard = guard::set)
         }
         entry<AppKey.TaskFolder> { key ->
             RegisterEntryOwner(entryOwners, key)
-            val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory)
+            val libraryViewModel: LibraryViewModel =
+                viewModel(factory = appContainer.viewModelFactory.libraryFactory(LibraryRoot.Folder(key.folderId)))
             ResetWhenReopened(navigator, key) { libraryViewModel.selectFolder(key.folderId) }
             HomeRoute(
                 windowClass = windowClass, viewModel = libraryViewModel,
@@ -153,20 +158,8 @@ internal fun AppNavHost(
                 pdfImportCoordinator = appContainer.libraryPdfImportCoordinator,
                 stagePdfImportPreview = appContainer.noteContentRepository::stagePdfImportPreview,
                 workspaceViewModel = workspaceViewModel,
-                onNavigateToWorkspace = { workspaceId ->
-                    workspaceViewModel.activateWorkspace(workspaceId)
-                    navigator.open(AppKey.Workspace)
-                },
-                onNavigateToCanvas = { id -> scope.launch {
-                    when (workspaceViewModel.openStandaloneNote(id)) {
-                        OpenNoteResult.Opened, OpenNoteResult.Activated -> navigator.open(AppKey.Workspace)
-                        else -> Unit
-                    }
-                } },
-                onNavigateToSettings = { navigator.selectTab(TopLevel.Settings) },
-                onNavigateToTasks = {
-                    if (!navigator.popTo(AppKey.Tasks)) navigator.selectTab(TopLevel.Tasks)
-                },
+                onNavigateToWorkspace = openWorkspace,
+                onNavigateToCanvas = openNote,
             )
         }
         entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { key ->
@@ -212,6 +205,27 @@ private fun RegisterEntryOwner(entryOwners: MutableMap<AppKey, ViewModelStoreOwn
     if (entryOwners == null) return
     val owner = checkNotNull(LocalViewModelStoreOwner.current) { "No view model store owner for $key" }
     SideEffect { entryOwners[key] = owner }
+}
+
+/** Hands a screen's leave guard to the navigator and takes it back, only its own, when the screen leaves. */
+private class LeaveGuardSlot(private val navigator: AppNavigator, private val tab: TopLevel) {
+    private var registered: LeaveGuard? = null
+
+    fun set(guard: LeaveGuard?) {
+        registered?.let { navigator.clearLeaveGuard(tab, it) }
+        registered = guard
+        guard?.let { navigator.setLeaveGuard(tab, it) }
+    }
+}
+
+/** Runs [reset] once each time [tab] is selected again while shown, so its screen goes back to its start. */
+@Composable
+internal fun ResetWhenReselected(navigator: AppNavigator, tab: TopLevel, reset: () -> Unit) {
+    val reselected = navigator.isReselected(tab)
+    val currentReset by rememberUpdatedState(reset)
+    LaunchedEffect(navigator, tab, reselected) {
+        if (reselected && navigator.takeReselected(tab)) currentReset()
+    }
 }
 
 /**

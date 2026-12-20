@@ -27,7 +27,13 @@ import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
-    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0, shortcutTaskId: String? = null) {
+    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0, shortcutTaskId: String? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    /**
+     * Receives the check to run before another top-level destination is shown, and null once this
+     * screen leaves. The check closes an open editor first, as back does, then lets leaving go on.
+     */
+    onLeaveGuard: (((proceed: () -> Unit) -> Unit)?) -> Unit = {}) {
     val state by viewModel.state.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(shortcutRequest) {
@@ -47,6 +53,12 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
     fun switchEditor(action: () -> Unit) {
         if (editor?.state?.value?.busy == true) return
         if (editor != null) { afterClose = action; editor.requestLeave(EditorAction.Close) } else action()
+    }
+    val leave by rememberUpdatedState<(() -> Unit) -> Unit> { proceed -> switchEditor(proceed) }
+    val currentOnLeaveGuard by rememberUpdatedState(onLeaveGuard)
+    DisposableEffect(Unit) {
+        currentOnLeaveGuard { proceed -> leave(proceed) }
+        onDispose { currentOnLeaveGuard(null) }
     }
     val holder = rememberSaveableStateHolder()
     val owner = LocalLifecycleOwner.current
@@ -83,7 +95,8 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onDismissError = viewModel::dismissError,
                 time = viewModel.repository.time,
                 onDrop = viewModel::dropTask,
-                onBatch = viewModel::batchTasks, onCreateBoard = viewModel::createBoard
+                onBatch = viewModel::batchTasks, onCreateBoard = viewModel::createBoard,
+                onOpenSettings = onOpenSettings,
             )
         }
     }
