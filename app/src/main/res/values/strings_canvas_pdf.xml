@@ -113,6 +113,8 @@
     <string name="canvas_sidebar_notes">Notes</string>
     <string name="canvas_sidebar_pages">Pages</string>
     <string name="canvas_sidebar_branches">Branch</string>
+    <string name="canvas_sidebar_branch_row">Branch: %1$s</string>
+    <string name="canvas_sidebar_back_to_pages">Back to pages</string>
     <string name="canvas_branch_create_title">Create branch</string>
     <string name="canvas_branch_rename_title">Rename branch</string>
     <string name="canvas_branch_duplicate_title">Duplicate branch</string>

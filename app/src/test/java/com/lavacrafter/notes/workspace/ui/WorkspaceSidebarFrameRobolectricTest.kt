@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -25,6 +26,8 @@ import com.lavacrafter.notes.canvas.CanvasToolState
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarMode
+import com.lavacrafter.notes.canvas.ui.rememberCanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
@@ -139,6 +142,48 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.runOnIdle { assertTrue(state.visible) }
         toggle.assertIsSelected().performClick()
         composeRule.runOnIdle { assertFalse(state.visible) }
+    }
+
+    @Test
+    fun backInTheBranchListClosesTheWholeSidebar() {
+        val state = CanvasSidebarHostState()
+        setHost(state)
+        composeRule.runOnIdle {
+            state.open()
+            state.showingBranches = true
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.runOnIdle { assertFalse(state.visible) }
+        // Opened again, it shows the page list.
+        composeRule.runOnIdle {
+            state.open()
+            assertFalse(state.showingBranches)
+        }
+    }
+
+    @Test
+    fun pagesIsTheDefaultTabAndTheLastTabIsRememberedButTheSidebarStartsClosed() {
+        val restoration = StateRestorationTester(composeRule)
+        var state: CanvasSidebarHostState? = null
+        restoration.setContent { state = rememberCanvasSidebarHostState() }
+        composeRule.runOnIdle {
+            val first = requireNotNull(state)
+            assertEquals(CanvasSidebarMode.Pages, first.mode)
+            first.open()
+            first.mode = CanvasSidebarMode.Tasks
+            first.close(SidebarCloseReason.Toggle)
+            first.open()
+            assertEquals(CanvasSidebarMode.Tasks, first.mode)
+        }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        composeRule.runOnIdle {
+            val restored = requireNotNull(state)
+            assertEquals(CanvasSidebarMode.Tasks, restored.mode)
+            assertFalse(restored.visible)
+        }
     }
 
     private fun setHost(state: CanvasSidebarHostState, onOuterBack: () -> Unit = {}) {

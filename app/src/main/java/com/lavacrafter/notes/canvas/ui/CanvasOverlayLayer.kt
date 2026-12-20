@@ -302,6 +302,8 @@ internal fun BoxScope.CanvasOverlayLayer(
                 sidebarVisible = workspaceSidebarState.visible,
                 sidebarMode = workspaceSidebarState.mode,
                 onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
+                showingBranches = workspaceSidebarState.showingBranches,
+                onShowingBranchesChange = { workspaceSidebarState.showingBranches = it },
                 notesContent = notesContent,
                 tasksContent = tasksContent,
                 onPageSelected = onPageSelected,
@@ -611,6 +613,8 @@ internal fun CanvasSidebarLayer(
     sidebarVisible: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
+    showingBranches: Boolean,
+    onShowingBranchesChange: (Boolean) -> Unit,
     notesContent: (@Composable () -> Unit)?,
     tasksContent: (@Composable () -> Unit)?,
     onPageSelected: (Int) -> Unit,
@@ -629,6 +633,9 @@ internal fun CanvasSidebarLayer(
     CanvasSidebar(
         mode = sidebarMode,
         onModeChange = onSidebarModeChange,
+        activeBranchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
+        showingBranches = showingBranches,
+        onShowingBranchesChange = onShowingBranchesChange,
         notesContent = notesContent ?: {},
         tasksContent = tasksContent ?: {},
         pagesContent = {

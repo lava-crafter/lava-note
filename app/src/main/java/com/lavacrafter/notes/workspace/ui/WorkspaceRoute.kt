@@ -62,7 +62,7 @@ import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
-import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.rememberCanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
@@ -120,7 +120,7 @@ internal fun WorkspaceRoute(
     var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
-    val workspaceSidebarState = remember { CanvasSidebarHostState() }
+    val workspaceSidebarState = rememberCanvasSidebarHostState()
     var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
     val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
