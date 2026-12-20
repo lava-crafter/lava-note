@@ -10,3 +10,4 @@ How to build, test and contribute is in [`../CONTRIBUTING.md`](../CONTRIBUTING.m
 - [`ink-pdf-implementation.md`](./ink-pdf-implementation.md) — ink and PDF alignment and rendering contract.
 - [`palm-rejection.md`](./palm-rejection.md) — touch navigation and palm rejection.
 - [`math-implementation.md`](./math-implementation.md) — math module implementation.
+- [`sync-protocol.md`](./sync-protocol.md) — sync protocol and wire format of the `:sync` module ([schema](./sync-protocol.proto)).

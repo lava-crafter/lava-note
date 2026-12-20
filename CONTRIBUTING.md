@@ -40,13 +40,13 @@ Run the fast checks. They need no device:
 ./gradlew verifyFast verifyReleaseIsolation
 ```
 
-- `verifyFast` runs the debug unit tests, compiles the instrumentation tests
-  and builds the debug APK.
+- `verifyFast` runs the debug unit tests and the `:sync` module's tests,
+  compiles the instrumentation tests and builds the debug APK.
 - `verifyReleaseIsolation` builds the release and profile APKs and checks
   that no debug-only diagnostics, test tags or test-artifact code ended up in
   either. It works with signed and unsigned release builds.
 
-`./gradlew verifyStatic` runs lint. The project still carries existing lint
+`./gradlew verifyStatic` runs lint on `:app` and `:sync`. The project still carries existing lint
 debt, so compare against `main` and fix only what your change introduces.
 
 ### Device tests

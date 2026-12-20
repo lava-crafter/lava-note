@@ -13,7 +13,9 @@ the host; the plugin returns bounded sample batches through FD. It uses a separa
 document and does not replace the production math workspace. Release/Profile do not include
 the PoC entry or its API dependency.
 
-The project currently ships as one Android `:app` module. `MainActivity` hosts the
+The project currently ships as one Android `:app` module. A second module, `:sync`, is a
+plain Kotlin/JVM library with the sync protocol and engine ([sync-protocol.md](./sync-protocol.md));
+`:app` does not depend on it yet. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has five
 destinations:
 
@@ -320,6 +322,10 @@ dependencies still cross the proposed module boundaries. Creating
 fully platform-neutral would add cyclic or implementation dependencies rather
 than enforce architecture. Re-evaluate modules after these package seams remain
 stable through device regression and performance testing.
+
+`:sync` is not one of these splits: it has no Android or app dependency and only
+knows a byte stream, an object repository and a state store, which the app will
+implement.
 
 ## Dependency direction
 
