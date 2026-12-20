@@ -20,7 +20,7 @@ import com.lavacrafter.notes.references.ObjectKinds
         TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
         TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class,
         TaskReminderEntity::class],
-    version = 12,
+    version = AppDatabase.VERSION,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,6 +29,9 @@ abstract class AppDatabase : RoomDatabase() {
     internal abstract fun taskDao(): TaskDao
 
     companion object {
+        /** The schema version; tests derive "newer than this app" from it. */
+        internal const val VERSION = 12
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
         
