@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
@@ -96,6 +99,93 @@ class LavaComponentsRobolectricTest {
         composeRule.runOnIdle {
             assertEquals(themeColor, enabledColor)
             assertEquals(themeColor.copy(alpha = LavaInteraction.defaults.disabledContentAlpha), disabledColor)
+        }
+    }
+
+    @Test
+    fun lavaButtonClickInvokesCallback() {
+        var clicks = 0
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LavaButton(onClick = { clicks++ }) { Text("Save") }
+            }
+        }
+
+        composeRule.onNodeWithText("Save").assertIsEnabled().performClick()
+
+        composeRule.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test
+    fun disabledLavaButtonIgnoresClicksAndDimsItsContent() {
+        var clicks = 0
+        var themeColor = Color.Unspecified
+        var disabledColor = Color.Unspecified
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                themeColor = MaterialTheme.colorScheme.onSurface
+                LavaButton(onClick = { clicks++ }, enabled = false) {
+                    disabledColor = LocalContentColor.current
+                    Text("Save")
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Save").assertIsNotEnabled().performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(0, clicks)
+            assertEquals(themeColor.copy(alpha = LavaInteraction.defaults.disabledContentAlpha), disabledColor)
+        }
+    }
+
+    @Test
+    fun destructiveLavaButtonUsesErrorColours() {
+        var onError = Color.Unspecified
+        var error = Color.Unspecified
+        val contentColors = mutableMapOf<LavaButtonStyle, Color>()
+
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                onError = MaterialTheme.colorScheme.onError
+                error = MaterialTheme.colorScheme.error
+                Row {
+                    LavaButtonStyle.entries.forEach { style ->
+                        LavaButton(onClick = {}, style = style, destructive = true) {
+                            contentColors[style] = LocalContentColor.current
+                            Text(style.name)
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(onError, contentColors[LavaButtonStyle.Filled])
+            assertEquals(error, contentColors[LavaButtonStyle.Tonal])
+            assertEquals(error, contentColors[LavaButtonStyle.Outlined])
+            assertEquals(error, contentColors[LavaButtonStyle.Text])
+        }
+    }
+
+    @Test
+    fun everyLavaButtonStyleIsAButtonNamedByItsText() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Row {
+                    LavaButtonStyle.entries.forEach { style ->
+                        LavaButton(onClick = {}, style = style) { Text(style.name) }
+                    }
+                }
+            }
+        }
+
+        LavaButtonStyle.entries.forEach { style ->
+            composeRule.onNodeWithText(style.name)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .assertHasClickAction()
         }
     }
 
