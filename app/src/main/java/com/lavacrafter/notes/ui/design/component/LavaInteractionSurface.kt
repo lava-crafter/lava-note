@@ -72,6 +72,12 @@ internal fun LavaInteractiveSurface(
     visualInset: Dp = 0.dp,
     selectedContainerColor: Color? = null,
     selectedBorderColor: Color? = null,
+    /** A border drawn at rest; focus and selection borders take its place while they show. */
+    borderColor: Color? = null,
+    /** Container while disabled; null keeps [containerColor]. */
+    disabledContainerColor: Color? = null,
+    /** Content colour while disabled; null dims the enabled content colour. */
+    disabledContentColor: Color? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -91,7 +97,11 @@ internal fun LavaInteractiveSurface(
 
     val colorScheme = MaterialTheme.colorScheme
     val selectedColor = selectedContainerColor ?: colorScheme.primaryContainer
-    val baseColor = if (selected) selectedColor else containerColor
+    val baseColor = when {
+        !enabled && disabledContainerColor != null -> disabledContainerColor
+        selected -> selectedColor
+        else -> containerColor
+    }
     val targetColor = if (isHovered) {
         baseColor.withInteractionOverlay(colorScheme.onSurface, LavaInteraction.defaults.hoveredContainerAlpha)
     } else {
@@ -107,17 +117,17 @@ internal fun LavaInteractiveSurface(
         selected -> colorScheme.onPrimaryContainer
         else -> colorScheme.onSurface
     }
-    val resolvedContentColor = if (enabled) {
-        enabledContentColor
-    } else {
-        enabledContentColor.copy(alpha = enabledContentColor.alpha * LavaInteraction.defaults.disabledContentAlpha)
+    val resolvedContentColor = when {
+        enabled -> enabledContentColor
+        disabledContentColor != null -> disabledContentColor
+        else -> enabledContentColor.copy(alpha = enabledContentColor.alpha * LavaInteraction.defaults.disabledContentAlpha)
     }
-    val borderColor = when {
+    val resolvedBorderColor = when {
         isFocused -> colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
         selected -> selectedBorderColor ?: colorScheme.primary.copy(alpha = LavaInteraction.defaults.focusedBorderAlpha)
-        else -> Color.Transparent
+        else -> borderColor ?: Color.Transparent
     }
-    val borderWidth = if (borderColor != Color.Transparent) 1.dp else 0.dp
+    val borderWidth = if (resolvedBorderColor != Color.Transparent) 1.dp else 0.dp
 
     val interactionModifier = Modifier
         .onFocusChanged { isFocused = it.isFocused }
@@ -163,7 +173,7 @@ internal fun LavaInteractiveSurface(
                     .padding(visualInset)
                     .background(animatedColor, shape)
                     .lavaPressOverlay(pressFeedback, pressedOverlayColor, shape)
-                    .border(borderWidth, borderColor, shape),
+                    .border(borderWidth, resolvedBorderColor, shape),
             )
             Box(
                 modifier = Modifier
