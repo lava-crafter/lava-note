@@ -1,0 +1,573 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.sync.engine
+
+import com.lavacrafter.notes.sync.merge.TieBreak
+import com.lavacrafter.notes.sync.model.ContentHash
+import com.lavacrafter.notes.sync.model.ObjectKey
+import com.lavacrafter.notes.sync.model.ObjectRecord
+import com.lavacrafter.notes.sync.model.Ordering
+import com.lavacrafter.notes.sync.state.Ancestor
+import com.lavacrafter.notes.sync.state.PeerState
+import com.lavacrafter.notes.sync.state.SyncStateStore
+import com.lavacrafter.notes.sync.wire.Close
+import com.lavacrafter.notes.sync.wire.CloseBody
+import com.lavacrafter.notes.sync.wire.CloseCode
+import com.lavacrafter.notes.sync.wire.Data
+import com.lavacrafter.notes.sync.wire.DataBody
+import com.lavacrafter.notes.sync.wire.Done
+import com.lavacrafter.notes.sync.wire.DoneBody
+import com.lavacrafter.notes.sync.wire.FrameBody
+import com.lavacrafter.notes.sync.wire.FrameCodec
+import com.lavacrafter.notes.sync.wire.Hello
+import com.lavacrafter.notes.sync.wire.HelloBody
+import com.lavacrafter.notes.sync.wire.IndexRequest
+import com.lavacrafter.notes.sync.wire.IndexRequestBody
+import com.lavacrafter.notes.sync.wire.IndexUpdate
+import com.lavacrafter.notes.sync.wire.IndexUpdateBody
+import com.lavacrafter.notes.sync.wire.Request
+import com.lavacrafter.notes.sync.wire.RequestBody
+import com.lavacrafter.notes.sync.wire.SYNC_PROTOCOL_VERSION
+import com.lavacrafter.notes.sync.wire.SyncProtocolException
+import com.lavacrafter.notes.sync.wire.WireFrame
+import java.io.ByteArrayOutputStream
+import java.util.TreeSet
+
+/** Limits of one session. The defaults keep every frame well under [FrameCodec.MAX_FRAME_BYTES]. */
+data class SyncConfig(
+    val maxRequestsInFlight: Int = 8,
+    /**
+     * Requests stop while the objects already requested add up to this many bytes, so that replies
+     * held in memory stay bounded; one object of any size up to [maxObjectBytes] is always let through.
+     */
+    val maxBytesInFlight: Long = 16L shl 20,
+    val chunkBytes: Int = 1 shl 20,
+    /** Objects larger than this are not fetched; they stay out of sync and are reported as deferred. */
+    val maxObjectBytes: Long = 64L shl 20,
+    val maxRecordsPerUpdate: Int = 256,
+    val maxUpdateBytes: Int = 1 shl 20,
+) {
+    init {
+        require(maxRequestsInFlight > 0)
+        require(maxBytesInFlight > 0)
+        require(chunkBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
+        require(maxRecordsPerUpdate > 0)
+        require(maxUpdateBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
+    }
+}
+
+/** Counts of what one session did. */
+data class SyncStats(
+    var recordsSent: Int = 0,
+    var recordsReceived: Int = 0,
+    var resetsSent: Int = 0,
+    var resetsReceived: Int = 0,
+    var objectsFetched: Int = 0,
+    var objectsServed: Int = 0,
+    var merges: Int = 0,
+)
+
+/**
+ * One sync session with one peer over one ordered, reliable byte stream, as a state machine: feed
+ * it every frame the peer sends, send every frame it returns, in order. It does no I/O and is not
+ * thread-safe; [StreamSyncRunner] drives it over a real stream.
+ *
+ * The session announces this replica's index, takes the peer's, fetches newer versions by hash and
+ * writes them through the [ObjectRepository]. Concurrent versions are merged by the side whose
+ * device ID is smaller; the other side receives the result as an ordinary newer version. Both sides
+ * then record the agreed content as the common ancestor for the next merge. The session ends when
+ * both sides have nothing left to do and say so with matching [Done] frames.
+ *
+ * The session, its [SyncIndex] and its [SyncStateStore] are used from one thread at a time. A local
+ * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
+ * the index followed by [localChanged]); recording it from another thread could lose it.
+ *
+ * Writing an object and recording it in the index are two steps, for the app and for the session. If
+ * the process dies between them, the index no longer describes the repository, and the object can stay
+ * out of sync until it changes again. After the process starts, bring the index up to date (for
+ * example with [SyncIndex.scan]) before the first session.
+ */
+class SyncSession(
+    private val deviceId: String,
+    private val state: SyncStateStore,
+    private val index: SyncIndex,
+    private val repository: ObjectRepository,
+    private val config: SyncConfig = SyncConfig(),
+    /** The device the transport says is at the other end, if it knows; any other peer is refused. */
+    private val expectedPeer: String? = null,
+) {
+    enum class Status { NEW, HANDSHAKE, RUNNING, FINISHED, FAILED }
+
+    var status: Status = Status.NEW
+        private set
+
+    /** Why the session failed, when [status] is [Status.FAILED]. */
+    var failure: String? = null
+        private set
+
+    var peerDeviceId: String? = null
+        private set
+
+    val stats = SyncStats()
+
+    /** Objects left out of sync in this session: deferred by the repository or too large. */
+    val deferredKeys: Set<ObjectKey> get() = deferred
+
+    /**
+     * This side has something the peer has not confirmed: local changes after the last index entry
+     * the peer acknowledged, or, once finished, requests or keys still open. Run another session.
+     */
+    val hasUnsentChanges: Boolean
+        get() {
+            val confirmed = confirmedSequence ?: return (sentSequence ?: -1) < state.localSequence
+            return confirmed < state.localSequence || inFlight.isNotEmpty() || waitingForSlot.isNotEmpty() || dirty.isNotEmpty()
+        }
+
+    /** Requests waiting for their reply, and the bytes they will bring. */
+    internal val requestsInFlight: Int get() = inFlight.size
+    internal val bytesInFlight: Long get() = inFlight.values.sumOf { it.remote.size }
+
+    private enum class Purpose { APPLY, MERGE }
+
+    private class Pending(
+        val requestId: Long,
+        val key: ObjectKey,
+        val remote: ObjectRecord,
+        val local: ObjectRecord?,
+        val purpose: Purpose,
+    ) {
+        val buffer = ByteArrayOutputStream()
+        var totalSize = -1L
+    }
+
+    private lateinit var peer: Hello
+    private var out = ArrayList<WireFrame>()
+
+    /** Local index entries up to this sequence have been checked against the peer's. */
+    private var localSeen = 0L
+
+    /** Local index entries up to this sequence have been sent; null until the peer asked. */
+    private var sentSequence: Long? = null
+    private var resetPending = false
+
+    private val dirty = TreeSet<ObjectKey>()
+    private val waitingForSlot = TreeSet<ObjectKey>()
+    private val inFlight = HashMap<Long, Pending>()
+    private val requestedKeys = HashMap<ObjectKey, Long>()
+    private var nextRequestId = 1L
+
+    /** The repository's content moved on without a local index entry yet; wait for one. */
+    private val staleKeys = HashSet<ObjectKey>()
+
+    /** The peer no longer had the requested content; wait for its next entry for the key. */
+    private val unavailableKeys = HashSet<ObjectKey>()
+    private val deferred = HashSet<ObjectKey>()
+
+    private var lastSentDone: Done? = null
+    private var lastReceivedDone: Done? = null
+    private val sentDones = HashSet<Done>()
+
+    /** When finished: the newest local sequence the peer confirmed with its mirrored [Done]. */
+    private var confirmedSequence: Long? = null
+
+    val isActive: Boolean get() = status == Status.HANDSHAKE || status == Status.RUNNING
+
+    /** Starts the session; returns the frames to send. */
+    fun start(): List<WireFrame> {
+        check(status == Status.NEW) { "session already started" }
+        status = Status.HANDSHAKE
+        emit(HelloBody(Hello(SYNC_PROTOCOL_VERSION, deviceId, state.instanceId, state.indexId)))
+        return drain()
+    }
+
+    /** Handles one frame from the peer; returns the frames to send. */
+    fun receive(frame: WireFrame): List<WireFrame> {
+        if (!isActive) return emptyList()
+        try {
+            handle(frame.body)
+            if (status == Status.RUNNING) pump()
+        } catch (e: SyncProtocolException) {
+            fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
+        }
+        return drain()
+    }
+
+    /**
+     * Records a local change in the [SyncIndex] ([SyncIndex.recordLocalHash]) and, while the session
+     * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
+     */
+    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
+        index.recordLocalHash(key, hash, size)
+        return localChanged()
+    }
+
+    /** Picks up local changes recorded in the [SyncIndex] since the last call; returns the frames to send. */
+    fun localChanged(): List<WireFrame> {
+        if (status == Status.RUNNING) pump()
+        return drain()
+    }
+
+    /** The stream broke or ended before the session finished. */
+    fun streamClosed(reason: String) {
+        if (isActive) {
+            status = Status.FAILED
+            failure = reason
+        }
+    }
+
+    private fun drain(): List<WireFrame> = out.also { out = ArrayList() }
+
+    private fun emit(body: FrameBody) {
+        out += WireFrame(body)
+    }
+
+    private fun fail(code: CloseCode, reason: String) {
+        emit(CloseBody(Close(code, reason)))
+        status = Status.FAILED
+        failure = reason
+    }
+
+    private fun handle(body: FrameBody) {
+        if (status == Status.HANDSHAKE) {
+            when (body) {
+                is HelloBody -> onHello(body.hello)
+                is CloseBody -> onClose(body.close)
+                else -> throw SyncProtocolException("expected Hello, got ${body::class.simpleName}")
+            }
+            return
+        }
+        when (body) {
+            is HelloBody -> throw SyncProtocolException("second Hello")
+            is IndexRequestBody -> onIndexRequest(body.indexRequest)
+            is IndexUpdateBody -> onIndexUpdate(body.indexUpdate)
+            is RequestBody -> onRequest(body.request)
+            is DataBody -> onData(body.data)
+            is DoneBody -> onDone(body.done)
+            is CloseBody -> onClose(body.close)
+        }
+    }
+
+    /**
+     * A [Done] that mirrors one this side sent means both sides were idle with the same view of
+     * each other's index: the peer ends the session when it sees that pair, and so does this side,
+     * even if a local change came in since (it goes in the next session). Each side reaches this
+     * point after reading the other's mirrored [Done], so neither waits for a frame that never comes.
+     */
+    private fun onDone(done: Done) {
+        lastReceivedDone = done
+        if (Done(done.peerSequence, done.localSequence) in sentDones) {
+            status = Status.FINISHED
+            confirmedSequence = done.peerSequence
+        }
+    }
+
+    private fun onClose(close: Close) {
+        status = Status.FAILED
+        failure = "peer closed the session: ${close.code} ${close.reason}".trim()
+    }
+
+    private fun onHello(hello: Hello) {
+        if (hello.protocolVersion != SYNC_PROTOCOL_VERSION) {
+            fail(CloseCode.UNSUPPORTED_VERSION, "protocol version ${hello.protocolVersion}, this side speaks $SYNC_PROTOCOL_VERSION")
+            return
+        }
+        if (hello.deviceId.isEmpty() || hello.deviceId == deviceId || (expectedPeer != null && hello.deviceId != expectedPeer)) {
+            fail(CloseCode.WRONG_PEER, "unexpected peer device '${hello.deviceId}'")
+            return
+        }
+        peer = hello
+        peerDeviceId = hello.deviceId
+        val known = state.peer(hello.deviceId)
+        val fresh = PeerState(hello.instanceId, hello.indexId, 0)
+        when {
+            // A new instance means the peer's data may have gone back in time: what we agreed on
+            // before is no longer a common ancestor.
+            known == null || known.instanceId != hello.instanceId -> state.resetPeer(hello.deviceId, fresh, keepAncestors = false)
+            known.indexId != hello.indexId -> state.resetPeer(hello.deviceId, fresh, keepAncestors = true)
+        }
+        emit(IndexRequestBody(IndexRequest(hello.indexId, state.peer(hello.deviceId)!!.sequence)))
+        status = Status.RUNNING
+        localSeen = state.localSequence
+        state.peerRecords(hello.deviceId).mapTo(dirty) { it.key }
+    }
+
+    private fun onIndexRequest(request: IndexRequest) {
+        if (sentSequence != null) throw SyncProtocolException("second IndexRequest")
+        if (request.indexId == state.indexId && request.afterSequence in 0..state.localSequence) {
+            sentSequence = request.afterSequence
+        } else {
+            sentSequence = 0
+            resetPending = true
+        }
+    }
+
+    private fun onIndexUpdate(update: IndexUpdate) {
+        if (update.indexId != peer.indexId) throw SyncProtocolException("index update for index ${update.indexId}, peer announced ${peer.indexId}")
+        if (update.reset) {
+            state.resetPeer(peer.deviceId, PeerState(peer.instanceId, peer.indexId, 0), keepAncestors = true)
+            stats.resetsReceived++
+        }
+        var sequence = state.peer(peer.deviceId)!!.sequence
+        val records = update.records.map { it.toModel() }
+        for (record in records) {
+            if (record.sequence <= sequence) throw SyncProtocolException("index entries out of order at ${record.key}")
+            sequence = record.sequence
+        }
+        state.putPeerRecords(peer.deviceId, records)
+        stats.recordsReceived += records.size
+        for (record in records) {
+            dirty += record.key
+            unavailableKeys -= record.key
+        }
+    }
+
+    private fun onRequest(request: Request) {
+        if (request.type.isEmpty() || request.hash.size != ContentHash.SIZE_BYTES) throw SyncProtocolException("invalid request")
+        val content = repository.read(ObjectKey(request.type, request.id), ContentHash.fromBytes(request.hash))
+        if (content == null) {
+            emit(DataBody(Data(requestId = request.requestId, unavailable = true)))
+            return
+        }
+        stats.objectsServed++
+        val total = content.size.toLong()
+        var offset = 0
+        do {
+            val end = minOf(content.size, offset + config.chunkBytes)
+            emit(DataBody(Data(request.requestId, false, total, offset.toLong(), content.copyOfRange(offset, end))))
+            offset = end
+        } while (offset < content.size)
+    }
+
+    private fun onData(data: Data) {
+        val pending = inFlight[data.requestId] ?: throw SyncProtocolException("data for unknown request ${data.requestId}")
+        if (data.unavailable) {
+            finishRequest(pending)
+            // Wait for the peer's next entry for the key, unless it already came while the
+            // request was on its way.
+            val current = state.peerRecord(peer.deviceId, pending.key)
+            if (current != null && current.sameVersionAs(pending.remote)) unavailableKeys += pending.key else dirty += pending.key
+            return
+        }
+        if (pending.totalSize < 0) {
+            if (data.totalSize != pending.remote.size || data.totalSize > config.maxObjectBytes) {
+                throw SyncProtocolException("reply for ${pending.key} has ${data.totalSize} bytes, index says ${pending.remote.size}")
+            }
+            pending.totalSize = data.totalSize
+        }
+        val received = pending.buffer.size().toLong()
+        if (data.totalSize != pending.totalSize || data.offset != received || received + data.chunk.size > pending.totalSize) {
+            throw SyncProtocolException("reply for ${pending.key} out of order")
+        }
+        pending.buffer.write(data.chunk)
+        if (pending.buffer.size().toLong() == pending.totalSize) {
+            finishRequest(pending)
+            onContent(pending, pending.buffer.toByteArray())
+        }
+    }
+
+    private fun finishRequest(pending: Pending) {
+        inFlight.remove(pending.requestId)
+        requestedKeys.remove(pending.key)
+        // Room for another request: the waiting keys try again.
+        dirty += waitingForSlot
+        waitingForSlot.clear()
+    }
+
+    private fun onContent(pending: Pending, content: ByteArray) {
+        if (!pending.remote.hash!!.matches(content)) throw SyncProtocolException("content of ${pending.key} does not match its hash")
+        stats.objectsFetched++
+        val remote = state.peerRecord(peer.deviceId, pending.key)
+        val local = state.localRecord(pending.key)
+        val unchanged = remote != null && remote.sameVersionAs(pending.remote) &&
+            (local == pending.local || (local != null && pending.local != null && local.sameVersionAs(pending.local)))
+        if (!unchanged) {
+            dirty += pending.key
+            return
+        }
+        when (pending.purpose) {
+            Purpose.APPLY -> applyRemote(pending.key, local, remote!!, content)
+            Purpose.MERGE -> mergeRemote(pending.key, local!!, remote!!, content)
+        }
+    }
+
+    /** Settles every key that needs it, then sends index entries and, when idle, [Done]. */
+    private fun pump() {
+        while (status == Status.RUNNING) {
+            val changes = state.localRecordsAfter(localSeen)
+            if (changes.isNotEmpty()) {
+                for (record in changes) {
+                    dirty += record.key
+                    staleKeys -= record.key
+                }
+                localSeen = state.localSequence
+            }
+            val key = dirty.pollFirst() ?: break
+            evaluate(key)
+        }
+        if (status != Status.RUNNING) return
+        sendIndexUpdates()
+        maybeDone()
+    }
+
+    private fun evaluate(key: ObjectKey) {
+        if (key in requestedKeys || key in deferred || key in staleKeys || key in unavailableKeys) return
+        val remote = state.peerRecord(peer.deviceId, key) ?: return
+        val local = state.localRecord(key)
+        val ordering = local?.version?.compare(remote.version) ?: Ordering.BEFORE
+        when (ordering) {
+            Ordering.EQUAL -> if (local!!.hash == remote.hash) recordAncestor(key, local)
+            Ordering.AFTER -> Unit
+            Ordering.BEFORE -> when {
+                local?.hash == remote.hash -> adopt(remote)
+                remote.deleted -> applyRemote(key, local, remote, null)
+                else -> requestContent(key, remote, local, Purpose.APPLY)
+            }
+            Ordering.CONCURRENT -> when {
+                local!!.hash == remote.hash -> {
+                    val winner = if (preferFirst(local, remote)) local else remote
+                    index.put(key, local.version.merge(remote.version), local.hash, local.size, winner.modifiedAtMillis, winner.modifiedBy)
+                }
+                TieBreak.compareDeviceIds(deviceId, peer.deviceId) > 0 -> Unit // the peer merges
+                remote.deleted -> mergeRemote(key, local, remote, null)
+                else -> requestContent(key, remote, local, Purpose.MERGE)
+            }
+        }
+    }
+
+    private fun requestContent(key: ObjectKey, remote: ObjectRecord, local: ObjectRecord?, purpose: Purpose) {
+        if (remote.size > config.maxObjectBytes) {
+            deferred += key
+            return
+        }
+        if (inFlight.isNotEmpty() && (inFlight.size >= config.maxRequestsInFlight || bytesInFlight + remote.size > config.maxBytesInFlight)) {
+            waitingForSlot += key
+            return
+        }
+        val id = nextRequestId++
+        inFlight[id] = Pending(id, key, remote, local, purpose)
+        requestedKeys[key] = id
+        emit(RequestBody(Request(id, key.type, key.id, remote.hash!!.toByteArray())))
+    }
+
+    private fun applyRemote(key: ObjectKey, local: ObjectRecord?, remote: ObjectRecord, content: ByteArray?) {
+        when (repository.write(key, local?.hash, content)) {
+            WriteResult.WRITTEN -> adopt(remote)
+            // The repository may already hold the peer's content: written in an earlier session that
+            // ended before its index entry. Then only the entry is missing.
+            WriteResult.STALE -> if (content != null && repository.read(key, remote.hash!!) != null) adopt(remote) else staleKeys += key
+            WriteResult.DEFERRED -> deferred += key
+        }
+    }
+
+    private fun adopt(remote: ObjectRecord) {
+        index.put(remote.key, remote.version, remote.hash, remote.size, remote.modifiedAtMillis, remote.modifiedBy)
+    }
+
+    private fun mergeRemote(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord, remoteContent: ByteArray?) {
+        val localContent = if (local.deleted) null else repository.read(key, local.hash!!)
+        if (!local.deleted && localContent == null) {
+            staleKeys += key
+            return
+        }
+        val ancestor = state.ancestor(peer.deviceId, key)
+        val outcome = repository.merge(
+            MergeRequest(
+                key = key,
+                ancestorKnown = ancestor != null,
+                ancestor = ancestor?.content,
+                local = MergeSide(localContent, local.modifiedAtMillis, local.modifiedBy),
+                remote = MergeSide(remoteContent, remote.modifiedAtMillis, remote.modifiedBy),
+                preferLocal = preferFirst(local, remote),
+            ),
+        )
+        val merged = when (outcome) {
+            MergeOutcome.Deferred -> {
+                deferred += key
+                return
+            }
+            is MergeOutcome.Merged -> outcome.content
+        }
+        val hash = merged?.let(ContentHash::of)
+        val result = if (hash == local.hash) WriteResult.WRITTEN else repository.write(key, local.hash, merged)
+        when (result) {
+            WriteResult.WRITTEN -> {
+                stats.merges++
+                val version = local.version.merge(remote.version).increment(state.instanceId)
+                index.put(key, version, hash, merged?.size?.toLong() ?: 0L, index.now(), deviceId)
+            }
+            WriteResult.STALE -> staleKeys += key
+            WriteResult.DEFERRED -> deferred += key
+        }
+    }
+
+    /** Both sides hold [local]: it becomes the common ancestor for the next merge with this peer. */
+    private fun recordAncestor(key: ObjectKey, local: ObjectRecord) {
+        val known = state.ancestor(peer.deviceId, key)
+        if (known != null && known.hash == local.hash) return
+        if (local.deleted) {
+            state.putAncestor(peer.deviceId, key, Ancestor(null, null))
+            return
+        }
+        val content = repository.read(key, local.hash!!) ?: return
+        state.putAncestor(peer.deviceId, key, Ancestor(local.hash, content))
+    }
+
+    private fun sendIndexUpdates() {
+        val from = sentSequence ?: return
+        val records = state.localRecordsAfter(from)
+        if (records.isEmpty() && !resetPending) return
+        var start = 0
+        do {
+            var end = start
+            var bytes = 0
+            while (end < records.size && end - start < config.maxRecordsPerUpdate) {
+                val r = records[end]
+                val estimate = 64 + 3 * (r.key.type.length + r.key.id.length + r.modifiedBy.length) + 20 * r.version.entries.size
+                if (end > start && bytes + estimate > config.maxUpdateBytes) break
+                bytes += estimate
+                end++
+            }
+            val batch = records.subList(start, end)
+            emit(IndexUpdateBody(IndexUpdate(state.indexId, resetPending, batch.map { it.toWire() })))
+            if (resetPending) stats.resetsSent++
+            resetPending = false
+            stats.recordsSent += batch.size
+            start = end
+        } while (start < records.size)
+        sentSequence = state.localSequence
+    }
+
+    private fun maybeDone() {
+        val idle = sentSequence == state.localSequence && !resetPending && inFlight.isEmpty() &&
+            waitingForSlot.isEmpty() && dirty.isEmpty()
+        if (!idle) return
+        val done = Done(state.localSequence, state.peer(peer.deviceId)!!.sequence)
+        if (done != lastSentDone) {
+            emit(DoneBody(done))
+            lastSentDone = done
+            sentDones += done
+        }
+        if (lastReceivedDone == Done(done.peerSequence, done.localSequence)) {
+            status = Status.FINISHED
+            confirmedSequence = done.localSequence
+        }
+    }
+
+    /**
+     * "Newer wins" between two versions, the same on both replicas: the later modification wins,
+     * then the greater device ID, then the greater hash (a deletion counts as the smallest).
+     */
+    private fun preferFirst(first: ObjectRecord, second: ObjectRecord): Boolean {
+        if (first.modifiedAtMillis != second.modifiedAtMillis || first.modifiedBy != second.modifiedBy) {
+            return TieBreak.firstWins(first.modifiedAtMillis, first.modifiedBy, second.modifiedAtMillis, second.modifiedBy)
+        }
+        val a = first.hash
+        val b = second.hash
+        return when {
+            a == null -> b == null
+            b == null -> true
+            else -> a >= b
+        }
+    }
+}

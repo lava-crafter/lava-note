@@ -18,6 +18,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "lava_note"
 include(":app")
+// Platform-neutral sync protocol and engine (Kotlin/JVM, no Android dependency).
+include(":sync")
 // The math plugin contract (com.lavacrafter.plugins:api/math) is built from source in a checkout of
 // lava_plugin_api next to this one. Without it (e.g. GitHub's dependency submission, which checks out
 // only this repository) the build still configures and resolves everything else; only compiling

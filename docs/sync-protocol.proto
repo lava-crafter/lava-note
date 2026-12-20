@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Lava Note sync wire format, protocol version 1. The rules are in sync-protocol.md.
+// The Kotlin classes in sync/src/main/kotlin/com/lavacrafter/notes/sync/wire/WireMessages.kt
+// encode exactly this schema; WireSchemaTest checks that the two agree.
+
+syntax = "proto3";
+
+package lavanote.sync.v1;
+
+// One message on the stream, preceded by its length as an unsigned varint.
+message Frame {
+  oneof body {
+    Hello hello = 1;
+    IndexRequest index_request = 2;
+    IndexUpdate index_update = 3;
+    Request request = 4;
+    Data data = 5;
+    Done done = 6;
+    Close close = 7;
+  }
+}
+
+// The first frame each side sends.
+message Hello {
+  int32 protocol_version = 1;
+  string device_id = 2;
+  // Random, regenerated when this device's data may have gone back in time.
+  fixed64 instance_id = 3;
+  // Identifies the sequence numbering of the sender's index.
+  fixed64 index_id = 4;
+}
+
+// What the sender holds of the receiver's index.
+message IndexRequest {
+  fixed64 index_id = 1;
+  int64 after_sequence = 2;
+}
+
+// Index entries in increasing sequence order. reset = true starts a whole-index resend.
+message IndexUpdate {
+  fixed64 index_id = 1;
+  bool reset = 2;
+  repeated Record records = 3;
+}
+
+// One entry of a version vector.
+message Counter {
+  fixed64 instance = 1;
+  int64 value = 2;
+}
+
+// One object version in the sender's index. An empty hash marks a deleted object.
+message Record {
+  string type = 1;
+  string id = 2;
+  repeated Counter version = 3;
+  bytes hash = 4;
+  int64 size = 5;
+  int64 sequence = 6;
+  int64 modified_at_millis = 7;
+  string modified_by = 8;
+}
+
+// Asks for the content of one object version, named by its SHA-256.
+message Request {
+  int64 request_id = 1;
+  string type = 2;
+  string id = 3;
+  bytes hash = 4;
+}
+
+// One chunk of the reply to a Request.
+message Data {
+  int64 request_id = 1;
+  bool unavailable = 2;
+  int64 total_size = 3;
+  int64 offset = 4;
+  bytes chunk = 5;
+}
+
+// The sender has nothing left to do.
+message Done {
+  int64 local_sequence = 1;
+  int64 peer_sequence = 2;
+}
+
+enum CloseCode {
+  UNSPECIFIED = 0;
+  UNSUPPORTED_VERSION = 1;
+  PROTOCOL_ERROR = 2;
+  WRONG_PEER = 3;
+}
+
+// Ends the session because of an error.
+message Close {
+  CloseCode code = 1;
+  string reason = 2;
+}
