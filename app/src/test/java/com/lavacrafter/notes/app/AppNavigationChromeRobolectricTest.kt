@@ -32,6 +32,7 @@ import com.lavacrafter.notes.ui.design.lavaColorScheme
 import com.lavacrafter.notes.ui.design.lavaThemeProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,6 +48,7 @@ class AppNavigationChromeRobolectricTest {
     val compose = createComposeRule()
 
     private lateinit var navigator: AppNavigator
+    private var contentInstance: Any? = null
     private val width = androidx.compose.runtime.mutableStateOf(LavaWindowWidthClass.COMPACT)
 
     private fun show(initial: LavaWindowWidthClass) {
@@ -55,6 +57,7 @@ class AppNavigationChromeRobolectricTest {
             LavaTheme(lavaColorScheme(false, ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                 navigator = remember { AppNavigator(TopLevel.Home) }
                 AppNavigationChrome(navigator, LavaWindowClass(width.value)) {
+                    contentInstance = remember { Any() }
                     Box(Modifier.fillMaxSize().testTag("content"))
                 }
             }
@@ -122,6 +125,20 @@ class AppNavigationChromeRobolectricTest {
         compose.waitForIdle()
         assertEquals(true, exists(AutomationTags.appNavBar))
         assertEquals(listOf(AppKey.Home, AppKey.Workspace, AppKey.TaskFolder(1)), navigator.displayed)
+    }
+
+    /** The activity handles rotation itself, so a content that is thrown away loses even its saved state. */
+    @Test
+    fun switchingFormsKeepsTheContentAndItsState() {
+        show(LavaWindowWidthClass.COMPACT)
+        val first = contentInstance
+        listOf(LavaWindowWidthClass.EXPANDED, LavaWindowWidthClass.COMPACT).forEach { next ->
+            compose.runOnIdle { width.value = next }
+            compose.runOnIdle { assertSame(first, contentInstance) }
+        }
+        compose.runOnIdle { navigator.open(AppKey.Workspace) }
+        compose.runOnIdle { width.value = LavaWindowWidthClass.EXPANDED }
+        compose.runOnIdle { assertSame(first, contentInstance) }
     }
 
     @Test

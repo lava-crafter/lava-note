@@ -80,29 +80,24 @@ internal fun AppNavigationChrome(
 ) {
     val visible = showsAppNavigation(navigator.current)
     val selected = navigator.currentTab
-    when (appNavigationForm(windowClass)) {
-        AppNavigationForm.BAR -> Column(Modifier.fillMaxSize()) {
-            val insets = WindowInsets.systemBars.only(WindowInsetsSides.Bottom)
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .then(if (visible) Modifier.consumeWindowInsets(insets) else Modifier),
-            ) { content() }
-            if (visible) AppNavigationBar(selected, navigator::selectTab)
+    val form = appNavigationForm(windowClass)
+    val rail = visible && form == AppNavigationForm.RAIL
+    val bar = visible && form == AppNavigationForm.BAR
+    // The content keeps one place in the composition for both forms. The activity handles rotation
+    // itself, so a content composed anew would lose even the state it saves.
+    Row(Modifier.fillMaxSize()) {
+        if (rail) {
+            AppNavigationRail(selected, navigator::selectTab)
+            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         }
-        AppNavigationForm.RAIL -> Row(Modifier.fillMaxSize()) {
-            val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)
-            if (visible) {
-                AppNavigationRail(selected, navigator::selectTab)
-                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            val consumed = when {
+                rail -> WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Start)
+                bar -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom)
+                else -> WindowInsets(0, 0, 0, 0)
             }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .then(if (visible) Modifier.consumeWindowInsets(insets) else Modifier),
-            ) { content() }
+            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(consumed)) { content() }
+            if (bar) AppNavigationBar(selected, navigator::selectTab)
         }
     }
 }
