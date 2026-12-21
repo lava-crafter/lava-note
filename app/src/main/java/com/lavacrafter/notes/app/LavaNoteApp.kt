@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -29,10 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -207,15 +207,26 @@ fun LavaNoteApp(
                 value = repairedNotes.mapNotNull { appContainer.libraryRepository.noteTitle(it) }
             }
             val navigationBars = WindowInsets.navigationBars
+            val statusBars = WindowInsets.statusBars
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .offset {
-                        // Rise above an open sheet, keeping the same gap as from the window's edge.
-                        val sheetTop = noticeClearance.sheetTopInWindow?.invoke() ?: return@offset IntOffset.Zero
-                        val gap = 16.dp.toPx()
-                        val lift = noticeLift(rootBottomInWindow - navigationBars.getBottom(this) - gap, sheetTop, gap)
-                        IntOffset(0, -lift.roundToInt())
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) {
+                            // Rise above an open sheet, keeping the same gap as from the window's edge.
+                            val gap = 16.dp.toPx()
+                            val lift = noticeClearance.sheetTopInWindow?.invoke()?.let { sheetTop ->
+                                noticeLift(
+                                    noticeTop = rootBottomInWindow - placeable.height + gap,
+                                    noticeBottom = rootBottomInWindow - navigationBars.getBottom(this@layout) - gap,
+                                    sheetTop = sheetTop,
+                                    gap = gap,
+                                    minTop = statusBars.getTop(this@layout).toFloat(),
+                                )
+                            } ?: 0f
+                            placeable.place(0, -lift.roundToInt())
+                        }
                     }
                     .navigationBarsPadding()
                     .padding(16.dp),

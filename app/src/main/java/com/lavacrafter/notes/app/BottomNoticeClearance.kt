@@ -21,8 +21,10 @@ internal class BottomNoticeClearance {
 internal val LocalBottomNoticeClearance = staticCompositionLocalOf<BottomNoticeClearance?> { null }
 
 /**
- * How far the notices must rise so that their bottom, at [noticeBottom] in the window, stays [gap]
- * above a sheet whose top edge is at [sheetTop]; 0 when the sheet is lower than that.
+ * How far the notices, from [noticeTop] to [noticeBottom] in the window, must rise so that they stay
+ * [gap] above a sheet whose top edge is at [sheetTop]; 0 when the sheet is lower than that. They
+ * rise no higher than [minTop]: over a sheet at full height they cover its top rather than leave the
+ * window with their buttons.
  */
-internal fun noticeLift(noticeBottom: Float, sheetTop: Float, gap: Float): Float =
-    (noticeBottom - (sheetTop - gap)).coerceAtLeast(0f)
+internal fun noticeLift(noticeTop: Float, noticeBottom: Float, sheetTop: Float, gap: Float, minTop: Float): Float =
+    (noticeBottom - (sheetTop - gap)).coerceAtMost(noticeTop - minTop).coerceAtLeast(0f)
