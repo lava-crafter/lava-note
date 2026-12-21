@@ -34,7 +34,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,14 +61,13 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
+import com.lavacrafter.notes.library.LibraryPdfImportViewModel
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
@@ -167,7 +165,12 @@ fun HomeRoute(
     var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
     val inRecent = selectedFolderId == RECENT_FOLDER_ID
     val sort = if (inRecent) recentSort else librarySort
-    var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val pdfImports: LibraryPdfImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+        key = "pdf-import-home",
+        factory = LibraryPdfImportViewModel.factory(pdfImportCoordinator),
+    )
+    val pdfImportState by pdfImports.state.collectAsState()
+    val importingNoteIds = pdfImportState.importingNoteIds
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
@@ -213,55 +216,23 @@ fun HomeRoute(
         factory = PdfImportPreviewViewModel.factory(stagePdfImportPreview),
     )
     val pdfImportPreviewState by pdfImportPreview.state.collectAsState()
-    var pdfImportsRunning by remember { mutableIntStateOf(0) }
-    var pdfBatchImported by rememberSaveable { mutableIntStateOf(0) }
-    var pdfBatchFailed by rememberSaveable { mutableIntStateOf(0) }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) pdfImportPreview.open(uris)
     }
     fun importChosenPdfPages() {
         val choice = pdfImportPreview.take() ?: return
-        pdfImportsRunning += 1
-        scope.launch {
-            try {
-                val summary = pdfImportCoordinator.importPreviewedPdf(
-                    targetFolderId = selectedFolderId?.takeIf { it >= 0L },
-                    preview = choice.preview,
-                    sourcePageIndexes = choice.sourcePageIndexes,
-                    onNoteCreated = { noteId ->
-                        withContext(Dispatchers.Main.immediate) {
-                            importingNoteIds = importingNoteIds + noteId
-                        }
-                    },
-                    onNoteFinished = { noteId ->
-                        withContext(Dispatchers.Main.immediate) {
-                            importingNoteIds = importingNoteIds - noteId
-                        }
-                    },
-                )
-                pdfBatchImported += summary.importedCount
-                pdfBatchFailed += summary.failedCount
-            } finally {
-                pdfImportsRunning -= 1
-            }
-        }
+        pdfImports.import(selectedFolderId?.takeIf { it >= 0L }, choice)
     }
     // A file that could not be read counts as failed when the user moves past it.
     fun countUnreadablePdf() {
-        if (pdfImportPreviewState is PdfImportPreviewUiState.Failed) pdfBatchFailed += 1
+        if (pdfImportPreviewState is PdfImportPreviewUiState.Failed) pdfImports.countUnreadable()
     }
-    LaunchedEffect(pdfImportPreviewState, pdfImportsRunning) {
-        if (pdfImportPreviewState == PdfImportPreviewUiState.Idle && pdfImportsRunning == 0 &&
-            pdfBatchImported + pdfBatchFailed > 0
-        ) {
-            val imported = pdfBatchImported
-            val failed = pdfBatchFailed
-            pdfBatchImported = 0
-            pdfBatchFailed = 0
-            snackbarHostState.showSnackbar(
-                String.format(Locale.getDefault(), importSummaryTemplate, imported, failed)
-            )
-        }
+    LaunchedEffect(pdfImportPreviewState, pdfImportState.running) {
+        if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) return@LaunchedEffect
+        val outcome = pdfImports.takeOutcome() ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            String.format(Locale.getDefault(), importSummaryTemplate, outcome.imported, outcome.failed)
+        )
     }
 
     @Composable
