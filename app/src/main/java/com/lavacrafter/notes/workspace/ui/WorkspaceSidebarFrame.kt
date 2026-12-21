@@ -279,6 +279,8 @@ private fun BoxScope.SidebarCard(
                 orientation = Orientation.Horizontal,
                 enabled = state.visible,
                 onDragStopped = { velocity ->
+                    // Closed while it was dragged: the exit is running, and springing back would cancel it.
+                    if (!state.visible) return@draggable
                     val towardStartVelocity = towardStart * velocity
                     if (progress.value < 1f - WorkspaceSidebarDefaults.SWIPE_CLOSE_FRACTION ||
                         towardStartVelocity > swipeCloseVelocityPx
@@ -319,14 +321,19 @@ private fun BoxScope.SidebarSheet(
     }
 
     fun settle(target: SidebarSheetHeight?) {
-        when {
-            target == null -> state.close(SidebarCloseReason.Swipe)
-            target != state.sheetHeight -> state.sheetHeight = target
-            else -> scope.launch {
-                val share = if (target == SidebarSheetHeight.Full) 1f else halfShare
-                progress.animateTo(share, motion.fastCalmSpatial())
-            }
+        // Closed while it was dragged: the exit is running, and springing back would cancel it.
+        if (!state.visible) return
+        if (target == null) {
+            state.close(SidebarCloseReason.Swipe)
+            return
         }
+        fun shareAt(height: SidebarSheetHeight) = if (height == SidebarSheetHeight.Full) 1f else halfShare
+        val share = shareAt(target)
+        // The frame moves the sheet when its open place changes. Above a keyboard both heights can
+        // be the same place, so changing the height alone would leave it where it was let go.
+        val openPlaceChanges = share != shareAt(state.sheetHeight)
+        state.sheetHeight = target
+        if (!openPlaceChanges) scope.launch { progress.animateTo(share, motion.fastCalmSpatial()) }
     }
 
     // The app's storage notices rise above the sheet instead of covering its lower part. The top

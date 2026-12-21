@@ -283,10 +283,58 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.runOnIdle { assertNull(clearance.sheetTopInWindow) }
     }
 
+    @Test
+    fun aSheetWithNoRoomForTwoHeightsReturnsToItsRestingPlace() {
+        val state = CanvasSidebarHostState()
+        // As above a keyboard: half height is limited to full height.
+        setHost(state, width = { 390.dp }, height = 130.dp)
+        composeRule.runOnIdle { state.open() }
+        composeRule.runOnIdle { state.sheetHeight = SidebarSheetHeight.Full }
+        val handle = composeRule.onNodeWithTag(AutomationTags.canvasSidebarHandle)
+        val before = handle.getBoundsInRoot().top.value
+
+        handle.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, viewConfiguration.touchSlop + 1f))
+            repeat(4) { moveBy(Offset(0f, 2.dp.toPx()), delayMillis = 100) }
+        }
+        assertTrue(handle.getBoundsInRoot().top.value > before + 5f)
+        handle.performTouchInput {
+            advanceEventTime(200)
+            up()
+        }
+
+        composeRule.runOnIdle { assertTrue(state.visible) }
+        assertEquals(before, handle.getBoundsInRoot().top.value, 1f)
+    }
+
+    @Test
+    fun closingTheCardDuringASwipeRemovesIt() = closingDuringADragRemovesTheSidebar(1000.dp, sidebar, Offset(-60f, 0f))
+
+    @Test
+    fun closingTheSheetDuringADragRemovesIt() =
+        closingDuringADragRemovesTheSidebar(390.dp, AutomationTags.canvasSidebarHandle, Offset(0f, 40f))
+
+    private fun closingDuringADragRemovesTheSidebar(width: Dp, dragged: String, distance: Offset) {
+        val state = CanvasSidebarHostState()
+        setHost(state, width = { width })
+        composeRule.runOnIdle { state.open() }
+        composeRule.onNodeWithTag(dragged).performTouchInput {
+            down(center)
+            repeat(4) { moveBy(distance * density / 4f) }
+        }
+
+        composeRule.runOnIdle { state.close(SidebarCloseReason.Toggle) }
+
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag(sidebar).assertCountEquals(0)
+    }
+
     private fun setHost(
         state: CanvasSidebarHostState,
         onOuterBack: () -> Unit = {},
         width: () -> Dp = { 1000.dp },
+        height: Dp = 800.dp,
         clearance: BottomNoticeClearance? = null,
     ) {
         composeRule.setContent {
@@ -298,7 +346,7 @@ class WorkspaceSidebarFrameRobolectricTest {
                         sidebarContent = { Box(Modifier.fillMaxSize().testTag("sidebar-content")) },
                         chromeContent = null,
                         sidebarState = state,
-                        modifier = Modifier.requiredSize(width(), 800.dp).testTag("sidebar-host"),
+                        modifier = Modifier.requiredSize(width(), height).testTag("sidebar-host"),
                         content = { Box(Modifier.fillMaxSize()) },
                     )
                 }
