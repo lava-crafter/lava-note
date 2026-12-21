@@ -83,15 +83,18 @@ data class SyncStats(
  * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
  * the index followed by [localChanged]); recording it from another thread could lose it.
  *
- * Each call that returns frames ([start], [receive], [recordLocalChange], [localChanged]) is one
- * [SyncStateStore.transaction]: what the frames tell the peer (sequences, versions) is stored before
- * the call returns them. Do not call these inside an outer transaction, or the frames could reach
- * the peer before the state they describe is stored.
+ * Each call that returns frames ([start], [receive], [recordLocalChange], [localChanged]) stores
+ * its state changes in [SyncStateStore.transaction]s that all commit before it returns the frames,
+ * so what the frames tell the peer (sequences, versions) is stored first. Handling the peer's frame
+ * is one transaction, and settling each object (writing it and recording it in the index) is one
+ * more. Do not call these inside an outer transaction, or the frames could reach the peer before
+ * the state they describe is stored.
  *
  * Writing an object and recording it in the index are two steps, for the app and for the session. If
- * the process dies between them, the index no longer describes the repository, and the object can stay
- * out of sync until it changes again. After the process starts, bring the index up to date (for
- * example with [SyncIndex.scan]) before the first session.
+ * the process dies between them, or the call throws (an error of the repository or the state store),
+ * the index no longer describes the one object being written, and it can stay out of sync until it
+ * changes again. Bring the index up to date (for example with [SyncIndex.scan]) after the process
+ * starts and after a call threw, before the next session.
  */
 class SyncSession(
     private val deviceId: String,
@@ -189,30 +192,28 @@ class SyncSession(
     /** Handles one frame from the peer; returns the frames to send. */
     fun receive(frame: WireFrame): List<WireFrame> {
         if (!isActive) return emptyList()
-        return state.transaction {
-            try {
-                handle(frame.body)
-                if (status == Status.RUNNING) pump()
-            } catch (e: SyncProtocolException) {
-                fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
-            }
-            drain()
+        try {
+            state.transaction { handle(frame.body) }
+            if (status == Status.RUNNING) pump()
+        } catch (e: SyncProtocolException) {
+            fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
         }
+        return drain()
     }
 
     /**
      * Records a local change in the [SyncIndex] ([SyncIndex.recordLocalHash]) and, while the session
      * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
      */
-    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> = state.transaction {
-        index.recordLocalHash(key, hash, size)
-        localChanged()
+    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
+        state.transaction { index.recordLocalHash(key, hash, size) }
+        return localChanged()
     }
 
     /** Picks up local changes recorded in the [SyncIndex] since the last call; returns the frames to send. */
-    fun localChanged(): List<WireFrame> = state.transaction {
+    fun localChanged(): List<WireFrame> {
         if (status == Status.RUNNING) pump()
-        drain()
+        return drain()
     }
 
     /** The stream broke or ended before the session finished. */
@@ -410,7 +411,8 @@ class SyncSession(
                 localSeen = state.localSequence
             }
             val key = dirty.pollFirst() ?: break
-            evaluate(key)
+            // One transaction per object: an error leaves at most this one written without its entry.
+            state.transaction { evaluate(key) }
         }
         if (status != Status.RUNNING) return
         sendIndexUpdates()

@@ -10,6 +10,8 @@ import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
 import com.lavacrafter.notes.sync.state.SyncStateStore
 import com.lavacrafter.notes.sync.wire.FrameCodec
 import com.lavacrafter.notes.sync.wire.WireFrame
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.util.TreeMap
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
@@ -37,11 +39,16 @@ class FakeRepository : ObjectRepository {
     /** The next write happens and then throws, as if the process died right after it. */
     var crashAfterNextWrite = false
 
+    /** After this many more writes, writes fail without writing, as on a full disk; negative: never. */
+    var failWritesAfter = -1
+
     override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = objects[key]?.takeIf(hash::matches)?.copyOf()
 
     override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
         if (key in busy) return WriteResult.DEFERRED
         if (objects[key]?.let(ContentHash::of) != expected) return WriteResult.STALE
+        if (failWritesAfter == 0) throw UncheckedIOException(IOException("cannot write $key"))
+        if (failWritesAfter > 0) failWritesAfter--
         if (content == null) objects.remove(key) else objects[key] = content.copyOf()
         if (crashAfterNextWrite) {
             crashAfterNextWrite = false
