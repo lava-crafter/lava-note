@@ -83,6 +83,11 @@ data class SyncStats(
  * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
  * the index followed by [localChanged]); recording it from another thread could lose it.
  *
+ * Each call that returns frames ([start], [receive], [recordLocalChange], [localChanged]) is one
+ * [SyncStateStore.transaction]: what the frames tell the peer (sequences, versions) is stored before
+ * the call returns them. Do not call these inside an outer transaction, or the frames could reach
+ * the peer before the state they describe is stored.
+ *
  * Writing an object and recording it in the index are two steps, for the app and for the session. If
  * the process dies between them, the index no longer describes the repository, and the object can stay
  * out of sync until it changes again. After the process starts, bring the index up to date (for
@@ -174,38 +179,40 @@ class SyncSession(
     val isActive: Boolean get() = status == Status.HANDSHAKE || status == Status.RUNNING
 
     /** Starts the session; returns the frames to send. */
-    fun start(): List<WireFrame> {
+    fun start(): List<WireFrame> = state.transaction {
         check(status == Status.NEW) { "session already started" }
         status = Status.HANDSHAKE
         emit(HelloBody(Hello(SYNC_PROTOCOL_VERSION, deviceId, state.instanceId, state.indexId)))
-        return drain()
+        drain()
     }
 
     /** Handles one frame from the peer; returns the frames to send. */
     fun receive(frame: WireFrame): List<WireFrame> {
         if (!isActive) return emptyList()
-        try {
-            handle(frame.body)
-            if (status == Status.RUNNING) pump()
-        } catch (e: SyncProtocolException) {
-            fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
+        return state.transaction {
+            try {
+                handle(frame.body)
+                if (status == Status.RUNNING) pump()
+            } catch (e: SyncProtocolException) {
+                fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
+            }
+            drain()
         }
-        return drain()
     }
 
     /**
      * Records a local change in the [SyncIndex] ([SyncIndex.recordLocalHash]) and, while the session
      * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
      */
-    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
+    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> = state.transaction {
         index.recordLocalHash(key, hash, size)
-        return localChanged()
+        localChanged()
     }
 
     /** Picks up local changes recorded in the [SyncIndex] since the last call; returns the frames to send. */
-    fun localChanged(): List<WireFrame> {
+    fun localChanged(): List<WireFrame> = state.transaction {
         if (status == Status.RUNNING) pump()
-        return drain()
+        drain()
     }
 
     /** The stream broke or ended before the session finished. */

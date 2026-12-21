@@ -382,23 +382,3 @@ class SyncSessionTest {
         assertFalse(session.isActive)
     }
 }
-
-/** Both replicas hold the same objects and the same version of every object. */
-fun assertConverged(vararg devices: Device) {
-    val first = devices.first()
-    for (other in devices.drop(1)) {
-        assertEquals("objects of ${first.id} and ${other.id}", first.repository.objects.keys, other.repository.objects.keys)
-        for ((key, content) in first.repository.objects) {
-            assertTrue("content of $key", content.contentEquals(other.repository.objects.getValue(key)))
-        }
-        val keys = first.state.localRecordsAfter(0).map { it.key }.toSet() + other.state.localRecordsAfter(0).map { it.key }
-        for (key in keys) {
-            val x = first.state.localRecord(key)
-            val y = other.state.localRecord(key)
-            assertNotNull("${first.id} has an entry for $key", x)
-            assertNotNull("${other.id} has an entry for $key", y)
-            assertTrue("same version of $key: $x vs $y", x!!.sameVersionAs(y!!))
-            assertEquals("index matches repository for $key", first.repository.objects[key]?.let(ContentHash::of), x.hash)
-        }
-    }
-}

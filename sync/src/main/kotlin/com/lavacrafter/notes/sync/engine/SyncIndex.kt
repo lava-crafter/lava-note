@@ -39,9 +39,9 @@ class SyncIndex(
     /**
      * Brings the index up to date with everything the repository holds: [current] maps every
      * existing object to its hash and size. Objects the index knows but [current] lacks are
-     * recorded as deleted.
+     * recorded as deleted. One [SyncStateStore.transaction].
      */
-    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>) {
+    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>): Unit = state.transaction {
         for ((key, value) in current.entries.sortedBy { it.key }) recordLocalHash(key, value.first, value.second)
         val known = state.localRecordsAfter(0).filter { !it.deleted && it.key !in current }
         for (record in known) recordLocalHash(record.key, null, 0)

@@ -7,10 +7,14 @@ import com.lavacrafter.notes.sync.merge.mergeSet
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
+import com.lavacrafter.notes.sync.state.SyncStateStore
 import com.lavacrafter.notes.sync.wire.FrameCodec
 import com.lavacrafter.notes.sync.wire.WireFrame
 import java.util.TreeMap
 import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 
 /** Object type whose content is a set of lines, merged as a set; an edit beats a deletion. */
 const val SET_TYPE = "set"
@@ -30,12 +34,19 @@ class FakeRepository : ObjectRepository {
     val busy = HashSet<ObjectKey>()
     var merges = 0
 
+    /** The next write happens and then throws, as if the process died right after it. */
+    var crashAfterNextWrite = false
+
     override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = objects[key]?.takeIf(hash::matches)?.copyOf()
 
     override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
         if (key in busy) return WriteResult.DEFERRED
         if (objects[key]?.let(ContentHash::of) != expected) return WriteResult.STALE
         if (content == null) objects.remove(key) else objects[key] = content.copyOf()
+        if (crashAfterNextWrite) {
+            crashAfterNextWrite = false
+            throw SimulatedCrash("crashed after writing $key")
+        }
         return WriteResult.WRITTEN
     }
 
@@ -57,10 +68,16 @@ class FakeRepository : ObjectRepository {
     }
 }
 
+/** Thrown by [FakeRepository.crashAfterNextWrite]. */
+class SimulatedCrash(message: String) : RuntimeException(message)
+
 /** One replica: a repository, its sync state and its index. */
-class Device(val id: String, instanceId: Long, indexId: Long, private val clock: () -> Long) {
+class Device(val id: String, initialState: SyncStateStore, private val clock: () -> Long) {
+    constructor(id: String, instanceId: Long, indexId: Long, clock: () -> Long) :
+        this(id, InMemorySyncStateStore(instanceId, indexId), clock)
+
     val repository = FakeRepository()
-    var state = InMemorySyncStateStore(instanceId, indexId)
+    var state: SyncStateStore = initialState
         private set
     var index = SyncIndex(state, id, clock)
         private set
@@ -76,11 +93,19 @@ class Device(val id: String, instanceId: Long, indexId: Long, private val clock:
         put(key, change(lines(key))?.let(::encodeSet))
     }
 
-    /** Replaces the sync state, as after a restore or reinstall, and rescans the repository. */
-    fun replaceState(newState: InMemorySyncStateStore, rescan: Boolean = true) {
+    /**
+     * Replaces the sync state, as after a restore or reinstall, or the same state reopened after a
+     * restart, and rescans the repository.
+     */
+    fun replaceState(newState: SyncStateStore, rescan: Boolean = true) {
         state = newState
         index = SyncIndex(state, id, clock)
-        if (rescan) index.scan(repository.objects.mapValues { (_, v) -> ContentHash.of(v) to v.size.toLong() })
+        if (rescan) scan()
+    }
+
+    /** Brings the index up to date with the repository, as after a restart. */
+    fun scan() {
+        index.scan(repository.objects.mapValues { (_, v) -> ContentHash.of(v) to v.size.toLong() })
     }
 
     /** Rebuilds the index under a new index ID, keeping versions; what it knew of peers is lost. */
@@ -188,4 +213,24 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
 /** A clock that moves forward by one millisecond per reading. */
 class TestClock(var now: Long = 1_000_000) : () -> Long {
     override fun invoke(): Long = now++
+}
+
+/** Both replicas hold the same objects and the same version of every object. */
+fun assertConverged(vararg devices: Device) {
+    val first = devices.first()
+    for (other in devices.drop(1)) {
+        assertEquals("objects of ${first.id} and ${other.id}", first.repository.objects.keys, other.repository.objects.keys)
+        for ((key, content) in first.repository.objects) {
+            assertTrue("content of $key", content.contentEquals(other.repository.objects.getValue(key)))
+        }
+        val keys = first.state.localRecordsAfter(0).map { it.key }.toSet() + other.state.localRecordsAfter(0).map { it.key }
+        for (key in keys) {
+            val x = first.state.localRecord(key)
+            val y = other.state.localRecord(key)
+            assertNotNull("${first.id} has an entry for $key", x)
+            assertNotNull("${other.id} has an entry for $key", y)
+            assertTrue("same version of $key: $x vs $y", x!!.sameVersionAs(y!!))
+            assertEquals("index matches repository for $key", first.repository.objects[key]?.let(ContentHash::of), x.hash)
+        }
+    }
 }

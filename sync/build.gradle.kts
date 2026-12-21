@@ -9,6 +9,8 @@ plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
     id("com.android.lint")
+    // The state store contract and the two-replica harness, shared with :app's store tests.
+    `java-test-fixtures`
 }
 
 java {
@@ -26,6 +28,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
+    testFixturesImplementation("junit:junit:4.13.2")
 }
 
 // The wire-format document carries the .proto schema; a test checks it against the message classes.
