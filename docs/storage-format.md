@@ -281,12 +281,15 @@ An ancestor file is named by the SHA-256 of its content and never changed; peers
 ancestor share the file. A file is written and synced before a row refers to it, and deleted after the
 last row referring to it is gone. Opening the state deletes files no row refers to (left by a crash) and
 half-written `*.tmp-*` files. A file that is missing or does not match its name counts as no ancestor:
-the next merge of that object is a two-way merge.
+the next merge of that object is a two-way merge. A file that does not match is deleted when read, so
+the next time both sides agree on that content it is written again; a session only checks that the
+file is there, it does not read it, until a merge needs the content.
 
 The whole directory may be deleted at any time: the next open starts over with a new instance ID and
 index ID, and the next session with each peer compares everything again. The same happens when the
-database is missing, cannot be opened, has another version (there are no migrations), or was written
-on a device with another ANDROID_ID (the data directory was copied).
+database is missing, is damaged, has another version or schema (there are no migrations), or was
+written on a device with another ANDROID_ID (the data directory was copied). Any other error opening
+it (a full disk, an I/O error) is reported and the state is kept.
 
 ## Page content payload
 

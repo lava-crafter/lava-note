@@ -3,7 +3,13 @@
 
 package com.lavacrafter.notes.data.sync
 
+import android.database.sqlite.SQLiteCantOpenDatabaseException
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteDiskIOException
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import com.lavacrafter.notes.sync.engine.Device
 import com.lavacrafter.notes.sync.engine.Link
 import com.lavacrafter.notes.sync.engine.OPAQUE_TYPE
@@ -204,6 +210,56 @@ class PersistentSyncStateStoreTest {
         // Storing the same content again repairs the file.
         store.putAncestor("p", key, ancestor("shared".toByteArray()))
         assertEquals("shared", String(store.ancestor("p", key)!!.content!!))
+    }
+
+    @Test
+    fun aDamagedAncestorIsFoundWhenReadAndStoredAgain() {
+        val store = open()
+        populate(store)
+        val shared = "shared".toByteArray()
+        val file = ancestorFile(store, shared)
+        file.writeText("SHARED")
+
+        // The check the session makes for every agreed key does not read the content.
+        assertTrue(store.hasAncestor("p", key, ContentHash.of(shared)))
+        assertNull(store.ancestor("p", key))
+        assertFalse("a file that does not match is deleted when read", file.exists())
+        assertFalse(store.hasAncestor("p", key, ContentHash.of(shared)))
+        store.putAncestor("p", key, ancestor(shared))
+        assertEquals("shared", String(store.ancestor("p", key)!!.content!!))
+    }
+
+    @Test
+    fun aRolledBackResetKeepsTheIdentityAndSequence() {
+        val store = open()
+        populate(store)
+        val before = Triple(store.instanceId, store.indexId, store.localSequence)
+
+        assertThrows(IllegalStateException::class.java) {
+            store.transaction {
+                store.reset()
+                store.putLocalRecord(record(other, 1))
+                throw IllegalStateException("failed after the reset")
+            }
+        }
+
+        assertEquals(before, Triple(store.instanceId, store.indexId, store.localSequence))
+        assertEquals(before, store.reopen().let { Triple(it.instanceId, it.indexId, it.localSequence) })
+    }
+
+    @Test
+    fun onlyDamageOrAnUnknownSchemaDropsTheState() {
+        assertTrue(PersistentSyncStateStore.isDamaged(SQLiteDatabaseCorruptException("file is not a database")))
+        assertTrue(PersistentSyncStateStore.isDamaged(IllegalStateException("Room cannot verify the data integrity")))
+        for (e in listOf(
+            SQLiteFullException("database or disk is full"),
+            SQLiteDiskIOException("disk I/O error"),
+            SQLiteDatabaseLockedException("database is locked"),
+            SQLiteCantOpenDatabaseException("unable to open database file"),
+            SQLiteException("other"),
+        )) {
+            assertFalse("$e", PersistentSyncStateStore.isDamaged(e))
+        }
     }
 
     @Test

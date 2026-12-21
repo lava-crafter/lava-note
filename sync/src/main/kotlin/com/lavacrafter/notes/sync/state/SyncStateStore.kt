@@ -73,6 +73,14 @@ interface SyncStateStore {
     /** The common ancestor of [key] with the peer: the content both last agreed on, if known. */
     fun ancestor(deviceId: String, key: ObjectKey): Ancestor?
 
+    /**
+     * Whether [ancestor] would return an ancestor with [hash] (null: a deletion). The session asks
+     * this for every key both sides agree on, so a durable implementation should answer without
+     * reading the content; it may then answer true for content that [ancestor] later finds damaged.
+     */
+    fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?): Boolean =
+        ancestor(deviceId, key)?.let { it.hash == hash } ?: false
+
     fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor)
 
     /**

@@ -6,6 +6,7 @@ package com.lavacrafter.notes.data.sync
 import android.annotation.SuppressLint
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
@@ -137,6 +138,13 @@ class PersistentSyncStateStore private constructor(
         Ancestor(hash, content)
     }
 
+    /** Compares with the stored hash and checks that the file is there, without reading the content. */
+    override fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?): Boolean = synchronized(lock) {
+        val row = dao.ancestor(deviceId, key.type, key.id) ?: return false
+        if (row.hash?.let(ContentHash::fromBytes) != hash) return false
+        hash == null || files.file(hash).isFile
+    }
+
     override fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor) = transaction {
         dao.peer(deviceId) ?: error("unknown peer $deviceId")
         val old = dao.ancestor(deviceId, key.type, key.id)?.hash?.let(ContentHash::fromBytes)
@@ -157,9 +165,13 @@ class PersistentSyncStateStore private constructor(
     override fun <T> transaction(block: () -> T): T = synchronized(lock) {
         if (depth > 0) return block()
         depth = 1
+        // The committed row: what a rollback leaves in the database. Restored from here, not read
+        // back, so that a database error after the rollback cannot leave values that were never stored.
+        val committed = meta
         val result = try {
             database.runInTransaction(Callable { block() })
         } catch (e: Throwable) {
+            meta = committed
             try {
                 afterRollback()
             } catch (cleanup: Throwable) {
@@ -242,12 +254,14 @@ class PersistentSyncStateStore private constructor(
         }
     }
 
+    /** Rolled back already: a failure here only leaves files behind, which the next open removes. */
     private fun afterRollback() {
         released.clear()
-        deleteUnreferenced(written)
-        written.clear()
-        // What the rolled-back transaction wrote to the cached row is gone with it.
-        meta = dao.meta() ?: error("sync state lost its identity row")
+        try {
+            deleteUnreferenced(written)
+        } finally {
+            written.clear()
+        }
     }
 
     private fun deleteUnreferenced(hashes: Collection<ContentHash>) {
@@ -290,7 +304,10 @@ class PersistentSyncStateStore private constructor(
             val database = try {
                 openDatabase(context, databaseFile, allowMainThreadQueries)
             } catch (e: RuntimeException) {
-                // Damaged, or a schema this version does not know: the state may be dropped.
+                // Only a damaged file or a schema this version does not know drops the state. Any
+                // other error (a full disk, an I/O error, a lock) says nothing about the file, and
+                // starting over would make every peer compare everything again: it is thrown.
+                if (!isDamaged(e)) throw e
                 Log.w(TAG, "sync state cannot be opened, starting over: $e")
                 SQLiteDatabase.deleteDatabase(databaseFile)
                 openDatabase(context, databaseFile, allowMainThreadQueries)
@@ -307,6 +324,15 @@ class PersistentSyncStateStore private constructor(
                 throw e
             }
         }
+
+        /**
+         * A damaged file (SQLite reports a file that is not a database as corrupt too) or a schema
+         * Room cannot use: an identity hash that does not match, or a version without a migration
+         * that the destructive fallback does not cover.
+         */
+        @VisibleForTesting
+        internal fun isDamaged(e: Throwable): Boolean =
+            e is SQLiteDatabaseCorruptException || e is IllegalStateException
 
         private fun openDatabase(context: Context, file: File, allowMainThreadQueries: Boolean): SyncStateDatabase {
             val database = Room.databaseBuilder(context.applicationContext, SyncStateDatabase::class.java, file.absolutePath)

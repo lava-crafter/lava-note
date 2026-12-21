@@ -510,8 +510,7 @@ class SyncSession(
 
     /** Both sides hold [local]: it becomes the common ancestor for the next merge with this peer. */
     private fun recordAncestor(key: ObjectKey, local: ObjectRecord) {
-        val known = state.ancestor(peer.deviceId, key)
-        if (known != null && known.hash == local.hash) return
+        if (state.hasAncestor(peer.deviceId, key, local.hash)) return
         if (local.deleted) {
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
             return

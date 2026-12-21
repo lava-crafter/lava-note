@@ -16,7 +16,8 @@ import java.util.UUID
  * once written. The database refers to them by hash. A file is written and made durable before a
  * reference to it is committed, and deleted only after the last reference is gone, so a crash can
  * leave files nobody refers to ([deleteAllExcept] removes them) but never a reference without its
- * file. A file that is missing or does not match its name reads as no content.
+ * file. A file that is missing or does not match its name reads as no content; one that does not
+ * match is deleted when read, so that the next [write] of that content stores it again.
  */
 internal class AncestorFiles(val directory: File) {
 
@@ -26,8 +27,9 @@ internal class AncestorFiles(val directory: File) {
     fun write(hash: ContentHash, content: ByteArray) {
         require(hash.matches(content)) { "ancestor content does not match its hash" }
         val target = file(hash)
-        // Already there, from another peer or an earlier write; a damaged copy is written again.
-        if (target.length() == content.size.toLong() && read(hash) != null) return
+        // Already there, from another peer or an earlier write. Not read back: a damaged copy is
+        // found and deleted when it is read, and written again the next time.
+        if (target.isFile && target.length() == content.size.toLong()) return
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("cannot create ${directory.path}")
         val temporary = File(directory, "${hash.toHex()}$TEMPORARY_MARKER${UUID.randomUUID()}")
         try {
@@ -52,7 +54,8 @@ internal class AncestorFiles(val directory: File) {
             return null
         }
         if (!hash.matches(content)) {
-            Log.w(TAG, "ancestor ${hash.toHex()} does not match its hash (${content.size} bytes)")
+            Log.w(TAG, "ancestor ${hash.toHex()} does not match its hash (${content.size} bytes), deleting it")
+            file.delete()
             return null
         }
         return content

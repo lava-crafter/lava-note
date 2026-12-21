@@ -9,6 +9,7 @@ import com.lavacrafter.notes.sync.model.ObjectRecord
 import com.lavacrafter.notes.sync.model.VersionVector
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -152,6 +153,13 @@ abstract class SyncStateStoreContract {
         assertNotNull(deleted)
         assertNull(deleted!!.hash)
         assertNull(deleted.content)
+
+        assertTrue(store.hasAncestor("p", key, ContentHash.of(content)))
+        assertFalse(store.hasAncestor("p", key, null))
+        assertFalse(store.hasAncestor("p", key, ContentHash.of(byteArrayOf(1))))
+        assertTrue(store.hasAncestor("p", other, null))
+        assertFalse(store.hasAncestor("q", key, ContentHash.of(content)))
+        assertFalse(store.hasAncestor("p", ObjectKey("t", "none"), null))
     }
 
     @Test
