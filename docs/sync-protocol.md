@@ -5,7 +5,8 @@ send each other over one byte stream, and how each side decides what to fetch, w
 The message schema is [`sync-protocol.proto`](./sync-protocol.proto).
 
 `:sync` is plain Kotlin/JVM with no Android dependency, so that a non-Android build can reuse it
-or implement this document in another language. The app does not use it yet. Until a release
+or implement this document in another language. The app implements its state store but does
+not sync yet. Until a release
 syncs with it, the wire format can still change without a version bump; after that, changes
 follow the compatibility rules below.
 
@@ -32,6 +33,20 @@ follow the compatibility rules below.
 | Version vector | list of (instance, counter) | For each instance, how many of its changes the version includes. Counters are positive; a missing instance counts as 0. On the wire, entries are sorted by instance ID. |
 
 Device IDs are ordered by their UTF-8 bytes compared as unsigned values.
+
+What an implementation must keep about identities in its state store:
+
+- The state must never go back in time once a peer may have seen it. Store every change durably
+  (surviving a power loss, not only a crash) before sending a frame that reports it: a counter or a
+  sequence number the peer saw and this side then forgot would be used again for something else, and
+  the two sides would agree on a version while holding different content, without any error.
+- Wherever the state may come back older than what a peer saw (a backup restored, the app
+  reinstalled, the state database lost, damaged or of another version, the data copied to another
+  device), start over: a new instance ID, a new index ID, and no index, peer state or ancestors.
+  Keeping sync state out of backups makes a restore look like the first case.
+- Never clear the index while keeping the instance ID: versions counted again from 1 repeat versions
+  peers already hold. A rebuilt index that keeps the instance ID keeps every version vector and only
+  numbers the records again, under a new index ID.
 
 ## Index
 
