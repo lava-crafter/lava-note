@@ -14,24 +14,43 @@ document and does not replace the production math workspace. Release/Profile do 
 the PoC entry or its API dependency.
 
 The project currently ships as one Android `:app` module. `MainActivity` hosts the
-Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has five
-destinations:
+Compose application; canvas sessions create the AndroidX Ink backend when needed.
+
+Navigation has four top-level destinations, recent, home, tasks and settings, and two destinations
+opened on top of them:
 
 ```text
-home or task folder -> settings
-home -> tasks -> task folder (a library folder opened from a task, also from the workspace)
-home, tasks or task folder -> workspace -> canvas or math page per pane
+recent | home | tasks | settings          top level, each with its own back stack
+tasks or workspace -> task folder         a library folder opened from a task
+recent, home, tasks or task folder -> workspace -> canvas or math page per pane
 ```
 
-They are the `AppKey` keys on one Navigation 3 back stack (`NavBackStack<AppKey>`), shown by
-`AppNavHost` through `LavaNavDisplay`, which sets the transitions: the workspace switches in and
-out without animation, and the back gesture uses the back transition. Every navigation goes through
-`AppNavigator`. A destination appears on the stack at most once: opening one that is already on it
-moves it to the top with its state, so a task shortcut reuses the Tasks screen instead of opening a
-second one. A task folder moved up this way goes back to the folder it was opened for. Each entry
-has its own saved state and ViewModel store, and the back stack is saved with the keys' serializer,
-so it survives process death. The workspace is one destination; its tabs and panes are
-`WorkspaceViewModel` state.
+At 600dp and wider `AppNavigationChrome` shows a navigation rail at the start, with recent, home
+and tasks at the top and settings at the bottom. Narrower windows show a bottom bar with the three,
+and the top-level screens put settings at their top end. Neither shows in the workspace. The chrome
+sits outside the screens, so it stays still while they switch. The app opens on recent when the
+default home setting is Recent Notes and on home otherwise; that destination is the start
+destination.
+
+The destinations are `AppKey` keys. Each top-level destination (`TopLevel`) has its own Navigation 3
+back stack (`NavBackStack<AppKey>`) starting at its root, which never leaves it. Every navigation
+goes through `AppNavigator`. Selecting a top-level destination shows its stack as it was left;
+selecting the one already shown goes back to its root and its screen back to its start. The display
+shows the start destination's stack followed by the current destination's: back from the root of
+another destination goes to the start destination, and back at the start destination's root leaves
+the app. A screen can register a leave guard for its destination: Tasks closes an open editor,
+saving it or keeping the draft, before another destination is selected. A shortcut, widget, tile
+or reminder opens Tasks at its root without the guard.
+
+A destination appears at most once across all stacks: opening one that is already on a stack moves
+it to the top of the current stack with its state. A task folder moved this way goes back to the
+folder it was opened for. `AppNavHost` shows the stacks through `LavaNavDisplay`, which decorates
+the keys of all stacks together and shows only the displayed ones. Each entry keeps its saved state
+and ViewModel store while its key is on any stack, also when its destination is not shown or its
+key moves to another stack. The stacks and the top-level state are saved with their serializers, so
+they survive process death. Switching top-level destinations fades, the workspace switches in and
+out without animation, and the back gesture uses the back transition. The workspace is one
+destination; its tabs and panes are `WorkspaceViewModel` state.
 
 Dependencies are assembled manually. There is no Hilt or Koin container.
 `AppContainer` owns application-scoped dependencies and `AppViewModelFactory`
