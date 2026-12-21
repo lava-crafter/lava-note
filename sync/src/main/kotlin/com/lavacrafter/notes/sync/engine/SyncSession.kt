@@ -83,10 +83,18 @@ data class SyncStats(
  * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
  * the index followed by [localChanged]); recording it from another thread could lose it.
  *
+ * Each call that returns frames ([start], [receive], [recordLocalChange], [localChanged]) stores
+ * its state changes in [SyncStateStore.transaction]s that all commit before it returns the frames,
+ * so what the frames tell the peer (sequences, versions) is stored first. Handling the peer's frame
+ * is one transaction, and settling each object (writing it and recording it in the index) is one
+ * more. Do not call these inside an outer transaction, or the frames could reach the peer before
+ * the state they describe is stored.
+ *
  * Writing an object and recording it in the index are two steps, for the app and for the session. If
- * the process dies between them, the index no longer describes the repository, and the object can stay
- * out of sync until it changes again. After the process starts, bring the index up to date (for
- * example with [SyncIndex.scan]) before the first session.
+ * the process dies between them, or the call throws (an error of the repository or the state store),
+ * the index no longer describes the one object being written, and it can stay out of sync until it
+ * changes again. Bring the index up to date (for example with [SyncIndex.scan]) after the process
+ * starts and after a call threw, before the next session.
  */
 class SyncSession(
     private val deviceId: String,
@@ -174,18 +182,18 @@ class SyncSession(
     val isActive: Boolean get() = status == Status.HANDSHAKE || status == Status.RUNNING
 
     /** Starts the session; returns the frames to send. */
-    fun start(): List<WireFrame> {
+    fun start(): List<WireFrame> = state.transaction {
         check(status == Status.NEW) { "session already started" }
         status = Status.HANDSHAKE
         emit(HelloBody(Hello(SYNC_PROTOCOL_VERSION, deviceId, state.instanceId, state.indexId)))
-        return drain()
+        drain()
     }
 
     /** Handles one frame from the peer; returns the frames to send. */
     fun receive(frame: WireFrame): List<WireFrame> {
         if (!isActive) return emptyList()
         try {
-            handle(frame.body)
+            state.transaction { handle(frame.body) }
             if (status == Status.RUNNING) pump()
         } catch (e: SyncProtocolException) {
             fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
@@ -198,7 +206,7 @@ class SyncSession(
      * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
      */
     fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
-        index.recordLocalHash(key, hash, size)
+        state.transaction { index.recordLocalHash(key, hash, size) }
         return localChanged()
     }
 
@@ -403,7 +411,8 @@ class SyncSession(
                 localSeen = state.localSequence
             }
             val key = dirty.pollFirst() ?: break
-            evaluate(key)
+            // One transaction per object: an error leaves at most this one written without its entry.
+            state.transaction { evaluate(key) }
         }
         if (status != Status.RUNNING) return
         sendIndexUpdates()
@@ -503,8 +512,7 @@ class SyncSession(
 
     /** Both sides hold [local]: it becomes the common ancestor for the next merge with this peer. */
     private fun recordAncestor(key: ObjectKey, local: ObjectRecord) {
-        val known = state.ancestor(peer.deviceId, key)
-        if (known != null && known.hash == local.hash) return
+        if (state.hasAncestor(peer.deviceId, key, local.hash)) return
         if (local.deleted) {
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
             return

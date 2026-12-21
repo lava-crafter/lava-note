@@ -90,6 +90,10 @@ them. Build the older version's debug APKs first (for example in a separate
 `-PupgradeFromAppApk=<app-debug.apk> -PupgradeFromTestApk=<app-debug-androidTest.apk>`,
 either absolute or relative to the directory you run Gradle from.
 
+For changes to the sync state store (`data/sync/`), `-Psuite=sync-state-restart` stops the
+app in the middle of a transaction and checks in a new process that only what was committed is
+there.
+
 For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
 database to the current schema and checks it again in a new process.
 

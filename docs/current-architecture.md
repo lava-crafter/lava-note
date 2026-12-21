@@ -15,7 +15,8 @@ the PoC entry or its API dependency.
 
 The project currently ships as one Android `:app` module. A second module, `:sync`, is a
 plain Kotlin/JVM library with the sync protocol and engine ([sync-protocol.md](./sync-protocol.md));
-`:app` does not depend on it yet. `MainActivity` hosts the
+`:app` depends on it and implements its state store (`data/sync/`, stored as described in
+[storage-format.md](./storage-format.md#sync-state)), but does not sync yet. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed. Root navigation has five
 destinations:
 
@@ -324,8 +325,9 @@ than enforce architecture. Re-evaluate modules after these package seams remain
 stable through device regression and performance testing.
 
 `:sync` is not one of these splits: it has no Android or app dependency and only
-knows a byte stream, an object repository and a state store, which the app will
-implement.
+knows a byte stream, an object repository and a state store. The app implements the
+state store (`PersistentSyncStateStore`); the byte stream and the repositories are still
+to come.
 
 ## Dependency direction
 

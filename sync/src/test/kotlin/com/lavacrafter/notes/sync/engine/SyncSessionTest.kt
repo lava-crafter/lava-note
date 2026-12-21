@@ -16,11 +16,13 @@ import com.lavacrafter.notes.sync.wire.Hello
 import com.lavacrafter.notes.sync.wire.HelloBody
 import com.lavacrafter.notes.sync.wire.IndexUpdateBody
 import com.lavacrafter.notes.sync.wire.WireFrame
+import java.io.UncheckedIOException
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,6 +96,27 @@ class SyncSessionTest {
         assertConverged(a, b)
         assertNull(b.lines(key("gone")))
         assertEquals(setOf("y", "edited"), a.lines(key("kept")))
+    }
+
+    @Test
+    fun anErrorWhileSettlingKeepsTheEntriesOfObjectsAlreadyWritten() {
+        val keys = (1..5).map { key("$it") }
+        for (k in keys) a.editLines(k) { setOf("v") }
+        sync()
+        for (k in keys) a.put(k, null)
+        // b applies all five deletions while handling one IndexUpdate; the third write fails.
+        b.repository.failWritesAfter = 2
+
+        assertThrows(UncheckedIOException::class.java) { Link(a, b, random).runToEnd() }
+
+        assertEquals(3, b.repository.objects.size)
+        for (k in keys) {
+            assertEquals("index matches repository for $k", b.repository.objects[k]?.let(ContentHash::of), b.state.localRecord(k)!!.hash)
+        }
+        b.repository.failWritesAfter = -1
+        sync()
+        assertConverged(a, b)
+        assertTrue(b.repository.objects.isEmpty())
     }
 
     @Test
@@ -380,25 +403,5 @@ class SyncSessionTest {
 
         assertEquals(CloseCode.PROTOCOL_ERROR, (reply.single().body as CloseBody).close.code)
         assertFalse(session.isActive)
-    }
-}
-
-/** Both replicas hold the same objects and the same version of every object. */
-fun assertConverged(vararg devices: Device) {
-    val first = devices.first()
-    for (other in devices.drop(1)) {
-        assertEquals("objects of ${first.id} and ${other.id}", first.repository.objects.keys, other.repository.objects.keys)
-        for ((key, content) in first.repository.objects) {
-            assertTrue("content of $key", content.contentEquals(other.repository.objects.getValue(key)))
-        }
-        val keys = first.state.localRecordsAfter(0).map { it.key }.toSet() + other.state.localRecordsAfter(0).map { it.key }
-        for (key in keys) {
-            val x = first.state.localRecord(key)
-            val y = other.state.localRecord(key)
-            assertNotNull("${first.id} has an entry for $key", x)
-            assertNotNull("${other.id} has an entry for $key", y)
-            assertTrue("same version of $key: $x vs $y", x!!.sameVersionAs(y!!))
-            assertEquals("index matches repository for $key", first.repository.objects[key]?.let(ContentHash::of), x.hash)
-        }
     }
 }

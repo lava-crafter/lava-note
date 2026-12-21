@@ -10,7 +10,8 @@ import java.util.TreeMap
 
 /**
  * A [SyncStateStore] in memory. Ancestor content is stored once per hash and shared between peers;
- * content no ancestor refers to any more is dropped.
+ * content no ancestor refers to any more is dropped. A [transaction] that throws restores a copy
+ * of the state taken when it began, so each one costs time in proportion to the state's size.
  */
 class InMemorySyncStateStore(
     override val instanceId: Long,
@@ -25,10 +26,17 @@ class InMemorySyncStateStore(
     private class PeerData(var state: PeerState) {
         val records = HashMap<ObjectKey, ObjectRecord>()
         val ancestors = HashMap<ObjectKey, ContentHash?>()
+
+        fun copy() = PeerData(state).also {
+            it.records.putAll(records)
+            it.ancestors.putAll(ancestors)
+        }
     }
 
     override var localSequence: Long = 0
         private set
+
+    private var transactionDepth = 0
 
     override fun localRecord(key: ObjectKey): ObjectRecord? = local[key]
 
@@ -62,8 +70,8 @@ class InMemorySyncStateStore(
         for (record in records) {
             require(record.sequence > sequence) { "peer records must come in increasing sequence order" }
             sequence = record.sequence
-            data.records[record.key] = record
         }
+        for (record in records) data.records[record.key] = record
         data.state = data.state.copy(sequence = sequence)
     }
 
@@ -79,6 +87,38 @@ class InMemorySyncStateStore(
         if (ancestor.hash != null) contents.getOrPut(ancestor.hash) { ancestor.content!!.copyOf() }
         data.ancestors[key] = ancestor.hash
         dropUnreferencedContent()
+    }
+
+    override fun forgetPeer(deviceId: String) {
+        peers.remove(deviceId)
+        dropUnreferencedContent()
+    }
+
+    override fun <T> transaction(block: () -> T): T {
+        if (transactionDepth > 0) return block()
+        // Records and contents are never changed in place, so shallow copies are enough.
+        val savedLocal = HashMap(local)
+        val savedBySequence = TreeMap(localBySequence)
+        val savedPeers = peers.mapValuesTo(HashMap()) { it.value.copy() }
+        val savedContents = HashMap(contents)
+        val savedSequence = localSequence
+        transactionDepth = 1
+        try {
+            return block()
+        } catch (e: Throwable) {
+            local.clear()
+            local.putAll(savedLocal)
+            localBySequence.clear()
+            localBySequence.putAll(savedBySequence)
+            peers.clear()
+            peers.putAll(savedPeers)
+            contents.clear()
+            contents.putAll(savedContents)
+            localSequence = savedSequence
+            throw e
+        } finally {
+            transactionDepth = 0
+        }
     }
 
     /** Number of distinct ancestor contents held; for tests. */

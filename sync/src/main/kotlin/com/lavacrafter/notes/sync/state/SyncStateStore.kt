@@ -22,14 +22,26 @@ data class PeerState(
  * progress, its index as last announced, and the common ancestor of every object shared with it.
  *
  * Every method is one atomic step: a crash between two calls must leave a state the engine can
- * resume from. Implementations need not be thread-safe: the session and the
- * [com.lavacrafter.notes.sync.engine.SyncIndex] use the store from one thread at a time.
+ * resume from. [transaction] joins several steps into one. Implementations need not be
+ * thread-safe: the session and the [com.lavacrafter.notes.sync.engine.SyncIndex] use the store from
+ * one thread at a time.
+ *
+ * The state must never go back in time once a peer may have seen it. A durable implementation
+ * therefore makes every step durable before it returns (the session sends a frame only after the
+ * step that produced it), and wherever the state could come back older than what a peer saw (a
+ * restored backup, a lost or rebuilt database, data copied to another device) it starts over
+ * with a new [instanceId] and [indexId] and nothing else. Clearing the local entries while keeping
+ * the [instanceId] is never allowed: versions counted again from 1 would repeat versions that peers
+ * already hold, for different content.
  */
 interface SyncStateStore {
     /** Random, regenerated whenever the local data may have gone back in time (restore, reinstall). */
     val instanceId: Long
 
-    /** Identifies the numbering of [localSequence]; changes whenever the index is rebuilt. */
+    /**
+     * Identifies the numbering of [localSequence]; changes whenever the index is rebuilt. A rebuild
+     * that keeps [instanceId] must keep every entry's version and only renumber the entries.
+     */
     val indexId: Long
 
     /** The sequence of the newest local index entry, 0 when the index is empty. */
@@ -61,7 +73,29 @@ interface SyncStateStore {
     /** The common ancestor of [key] with the peer: the content both last agreed on, if known. */
     fun ancestor(deviceId: String, key: ObjectKey): Ancestor?
 
+    /**
+     * Whether [ancestor] would return an ancestor with [hash] (null: a deletion). The session asks
+     * this for every key both sides agree on, so a durable implementation should answer without
+     * reading the content; it may then answer true for content that [ancestor] later finds damaged.
+     */
+    fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?): Boolean =
+        ancestor(deviceId, key)?.let { it.hash == hash } ?: false
+
     fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor)
+
+    /**
+     * Forgets the peer: its state, its entries and the common ancestors shared with it, for a
+     * device that was removed. The next session with it starts from nothing.
+     */
+    fun forgetPeer(deviceId: String)
+
+    /**
+     * Runs [block] as one atomic step: when it returns, everything it wrote is stored (durably, in
+     * a durable implementation); when it throws, nothing it wrote is kept. A call inside another
+     * joins the outer one, and its writes are kept or dropped with the outer block; an exception the
+     * outer block catches does not undo them.
+     */
+    fun <T> transaction(block: () -> T): T
 }
 
 /** A common ancestor: [content] is null for a deleted object, and then [hash] is null too. */

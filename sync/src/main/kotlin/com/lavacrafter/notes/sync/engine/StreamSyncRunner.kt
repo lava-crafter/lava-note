@@ -32,7 +32,8 @@ data class SyncResult(
  * over). One thread reads frames, one writes them, and the session itself runs on the thread that
  * calls [run], so the repository and state store are only ever touched from there. Writing on its
  * own thread means both sides can send large replies at the same time without deadlocking on full
- * stream buffers.
+ * stream buffers. Every session step stores its state changes before it hands over the frames it
+ * produced (see [SyncSession]), so a frame reaches the writer only after the state it reports.
  *
  * While [run] runs, report local changes through [notifyLocalChange], which records them on the
  * session's thread; record them in the [SyncIndex] directly only when no session is running.

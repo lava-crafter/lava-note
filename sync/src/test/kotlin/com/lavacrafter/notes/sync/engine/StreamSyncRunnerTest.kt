@@ -5,6 +5,14 @@ package com.lavacrafter.notes.sync.engine
 
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
+import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
+import com.lavacrafter.notes.sync.state.SyncStateStore
+import com.lavacrafter.notes.sync.wire.DoneBody
+import com.lavacrafter.notes.sync.wire.FrameCodec
+import com.lavacrafter.notes.sync.wire.IndexUpdateBody
+import com.lavacrafter.notes.sync.wire.SyncProtocolException
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PipedInputStream
@@ -22,20 +30,98 @@ import org.junit.Test
 /** The session over real byte streams, on real threads. */
 class StreamSyncRunnerTest {
     private val clock = TestClock()
-    private val a = Device("device-a", 0xA1, 0xA2, clock)
+    private val committing = CommitTrackingStore(InMemorySyncStateStore(0xA1, 0xA2))
+    private val a = Device("device-a", committing, clock)
     private val b = Device("device-b", 0xB1, 0xB2, clock)
+
+    /**
+     * Tracks what is committed: the local and peer sequences as of the end of the last outermost
+     * transaction. Each commit takes a little while, so a frame sent before its commit would be seen.
+     */
+    private class CommitTrackingStore(private val inner: InMemorySyncStateStore) : SyncStateStore by inner {
+        private var depth = 0
+        @Volatile var committedLocalSequence = 0L
+            private set
+        @Volatile var committedPeerSequences: Map<String, Long> = emptyMap()
+            private set
+        @Volatile var commits = 0
+            private set
+
+        override fun <T> transaction(block: () -> T): T {
+            if (depth > 0) return block()
+            depth = 1
+            try {
+                val result = inner.transaction(block)
+                Thread.sleep(2)
+                committedLocalSequence = inner.localSequence
+                committedPeerSequences = listOf("device-b").mapNotNull { id -> inner.peer(id)?.let { id to it.sequence } }.toMap()
+                commits++
+                return result
+            } finally {
+                depth = 0
+            }
+        }
+    }
+
+    /** Checks every frame as the writer hands it to the stream, against what was committed then. */
+    private class CheckingOutput(private val target: OutputStream, private val store: CommitTrackingStore) : OutputStream() {
+        private val pending = ByteArrayOutputStream()
+        val violations = ArrayList<String>()
+        var frames = 0
+
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            pending.write(b, off, len)
+            check()
+            target.write(b, off, len)
+        }
+
+        override fun flush() = target.flush()
+
+        override fun close() = target.close()
+
+        private fun check() {
+            while (true) {
+                val bytes = pending.toByteArray()
+                val input = ByteArrayInputStream(bytes)
+                val frame = try {
+                    FrameCodec.read(input) ?: return
+                } catch (_: SyncProtocolException) {
+                    return // cut off: the rest comes with the next write
+                }
+                pending.reset()
+                pending.write(bytes, bytes.size - input.available(), input.available())
+                frames++
+                val committedLocal = store.committedLocalSequence
+                when (val body = frame.body) {
+                    is IndexUpdateBody -> body.indexUpdate.records.maxOfOrNull { it.sequence }?.let {
+                        if (it > committedLocal) violations += "entry $it sent with $committedLocal committed"
+                    }
+                    is DoneBody -> {
+                        val done = body.done
+                        val peer = store.committedPeerSequences["device-b"] ?: 0
+                        if (done.localSequence > committedLocal || done.peerSequence > peer) {
+                            violations += "$done sent with local $committedLocal, peer $peer committed"
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
 
     private class Pipe {
         val input = PipedInputStream(64 * 1024)
         val output = PipedOutputStream(input)
     }
 
-    private fun runBoth(config: SyncConfig = SyncConfig()): Pair<SyncResult, SyncResult> {
+    private fun runBoth(config: SyncConfig = SyncConfig(), wrapOutputA: (OutputStream) -> OutputStream = { it }): Pair<SyncResult, SyncResult> {
         val aToB = Pipe()
         val bToA = Pipe()
         val pool = Executors.newFixedThreadPool(2)
         try {
-            val ra = pool.submit(Callable { StreamSyncRunner(a.session(config), bToA.input, aToB.output, 10_000).run() })
+            val ra = pool.submit(Callable { StreamSyncRunner(a.session(config), bToA.input, wrapOutputA(aToB.output), 10_000).run() })
             val rb = pool.submit(Callable { StreamSyncRunner(b.session(config), aToB.input, bToA.output, 10_000).run() })
             return ra.get(30, TimeUnit.SECONDS) to rb.get(30, TimeUnit.SECONDS)
         } finally {
@@ -59,6 +145,26 @@ class StreamSyncRunnerTest {
         assertTrue("b: ${rb.failure}", rb.finished)
         assertConverged(a, b)
         assertEquals(setOf("a", "b"), a.lines(ObjectKey(SET_TYPE, "shared")))
+    }
+
+    @Test
+    fun everyFrameLeavesOnlyAfterTheStateItReportsIsCommitted() {
+        repeat(30) { i ->
+            a.put(ObjectKey(OPAQUE_TYPE, "a$i"), "from a $i".toByteArray())
+            b.put(ObjectKey(OPAQUE_TYPE, "b$i"), "from b $i".toByteArray())
+        }
+        a.editLines(ObjectKey(SET_TYPE, "shared")) { setOf("a") }
+        b.editLines(ObjectKey(SET_TYPE, "shared")) { setOf("b") }
+        var output: CheckingOutput? = null
+
+        val (ra, rb) = runBoth(SyncConfig(maxRecordsPerUpdate = 4)) { stream -> CheckingOutput(stream, committing).also { output = it } }
+
+        assertTrue("a: ${ra.failure}", ra.finished)
+        assertTrue("b: ${rb.failure}", rb.finished)
+        assertConverged(a, b)
+        assertTrue("frames were checked", output!!.frames > 10)
+        assertTrue("every session step is a transaction", committing.commits > 10)
+        assertEquals(emptyList<String>(), output!!.violations)
     }
 
     @Test

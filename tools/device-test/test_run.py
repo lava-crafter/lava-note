@@ -810,6 +810,25 @@ class DeviceEnvironmentTest(unittest.TestCase):
         self.assertEqual({argument: "true"}, instrument.call_args_list[1].args[5])
         command.assert_called_once_with("adb", "serial", "shell", "am", "force-stop", run.APP_PACKAGE, check=False)
 
+    def test_sync_state_restart_runs_its_halves_in_two_processes_and_only_there(self):
+        prepare, assert_class, argument = run.COLD_START_SUITES["sync-state-restart"]
+        test_class = "com.lavacrafter.notes.data.sync.SyncStateRestartDeviceTest"
+        self.assertEqual(f"{test_class}#prepare", prepare)
+        self.assertEqual(f"{test_class}#assertAfterRestart", assert_class)
+        self.assertEqual("syncStateRestartAssert", argument)
+        # Its prepare half leaves a transaction open, so neither a run of every class nor the data
+        # package suite, which holds the class, may run it.
+        self.assertIn(test_class, run.PREPARE_TEST_CLASSES)
+        data_args = run.instrumentation_args("run", "data")
+        self.assertEqual("com.lavacrafter.notes.data", data_args[data_args.index("package") + 1])
+        self.assertIn(test_class, data_args[data_args.index("notClass") + 1].split(","))
+        with patch.object(run, "run_instrumentation", return_value=True) as instrument, \
+                patch.object(run, "command") as command:
+            self.assertTrue(run.run_cold_start_suite("adb", "serial", "run", Path("/artifacts"), prepare, assert_class, argument))
+        self.assertEqual([prepare, assert_class], [call.args[3] for call in instrument.call_args_list])
+        self.assertEqual({argument: "true"}, instrument.call_args_list[1].args[5])
+        command.assert_called_once_with("adb", "serial", "shell", "am", "force-stop", run.APP_PACKAGE, check=False)
+
     def test_phase3_upgrade_suite_upgrades_then_verifies_in_a_new_process(self):
         prepare, assert_class, argument = run.COLD_START_SUITES["task-phase3-upgrade"]
         test_class = "com.lavacrafter.notes.tasks.TaskPhase3UpgradeDeviceTest"
