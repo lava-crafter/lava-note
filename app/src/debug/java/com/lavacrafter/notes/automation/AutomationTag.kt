@@ -68,6 +68,7 @@ internal object AutomationTags {
     const val canvasActionMore = "canvas-action-more"
     const val canvasActionToggleSidebar = "canvas-action-toggle-sidebar"
     const val canvasSidebar = "canvas-sidebar"
+    const val canvasSidebarHandle = "canvas-sidebar-handle"
     const val canvasSidebarShowBranches = "canvas-sidebar-action-show-branches"
     const val canvasSidebarBackToPages = "canvas-sidebar-action-back-to-pages"
     const val canvasActionApplyPageDefaults = "canvas-action-apply-page-defaults"

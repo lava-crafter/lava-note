@@ -115,6 +115,7 @@
     <string name="canvas_sidebar_branches">分支</string>
     <string name="canvas_sidebar_branch_row">分支：%1$s</string>
     <string name="canvas_sidebar_back_to_pages">返回页面</string>
+    <string name="canvas_sidebar_resize_handle">调整侧栏高度</string>
     <string name="canvas_branch_create_title">创建分支</string>
     <string name="canvas_branch_rename_title">重命名分支</string>
     <string name="canvas_branch_duplicate_title">复制分支</string>

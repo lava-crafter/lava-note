@@ -97,7 +97,7 @@ internal fun WorkspaceChromeHost(
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val sidebarPlacement = sidebarCardPlacement(
+        val sidebarPlacement = sidebarPlacement(
             availableWidth = maxWidth,
             availableHeight = maxHeight,
             regions = regions,

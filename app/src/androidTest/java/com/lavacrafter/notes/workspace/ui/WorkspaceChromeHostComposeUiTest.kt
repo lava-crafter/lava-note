@@ -50,6 +50,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.data.ThemeMode
@@ -286,6 +287,10 @@ class WorkspaceChromeHostComposeUiTest {
         assertEquals(host.bottom.value, toolbar.bottom / density, 0.5f)
     }
 
+    /**
+     * The host fills the window, so a phone in portrait gets the bottom sheet and a tablet the card.
+     * Edges are compared with a pixel of slack: the default band is 40.8 dp, not a whole number of pixels.
+     */
     @Test
     fun topToolbarReservesRegionWhileSidebarOverlaysCanvas() {
         val sidebarState = CanvasSidebarHostState()
@@ -303,7 +308,8 @@ class WorkspaceChromeHostComposeUiTest {
                         toolbarContent = {
                             Box(
                                 Modifier
-                                    .requiredSize(800.dp, toolbarThickness)
+                                    .fillMaxWidth()
+                                    .height(toolbarThickness)
                                     .testTag("toolbar-region"),
                             )
                         },
@@ -315,7 +321,7 @@ class WorkspaceChromeHostComposeUiTest {
                         Box(Modifier.fillMaxSize().testTag("tabs-region"))
                     },
                     onToolbarRegionBoundsChanged = { reportedToolbarRegion = it },
-                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    modifier = Modifier.fillMaxSize().testTag("chrome-host"),
                     content = {
                         Box(Modifier.fillMaxSize().testTag("canvas-region"))
                     },
@@ -323,12 +329,14 @@ class WorkspaceChromeHostComposeUiTest {
             }
         }
 
+        val host = composeRule.onNodeWithTag("chrome-host").getUnclippedBoundsInRoot()
         val tabs = composeRule.onNodeWithTag("tabs-region").getUnclippedBoundsInRoot()
         val toolbar = composeRule.onNodeWithTag("toolbar-region").getUnclippedBoundsInRoot()
         val closedCanvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
-
-        assertTrue(toolbar.top >= tabs.bottom)
         val density = composeRule.activity.resources.displayMetrics.density
+        val pixel = 1f / density
+
+        assertTrue(toolbar.top.value >= tabs.bottom.value - pixel)
         assertEquals(toolbarThickness.value, (toolbar.bottom - toolbar.top).value, 0.5f)
         assertEquals(tabs.bottom.value + toolbarThickness.value, closedCanvas.top.value, 1f)
         assertEquals(toolbar.top.value, requireNotNull(reportedToolbarRegion).top / density, 0.5f)
@@ -336,7 +344,7 @@ class WorkspaceChromeHostComposeUiTest {
         composeRule.runOnIdle { sidebarState.open() }
         composeRule.waitForIdle()
 
-        val sidebar = composeRule.onNodeWithTag("sidebar-region").getUnclippedBoundsInRoot()
+        val sidebar = composeRule.onNodeWithTag(AutomationTags.canvasSidebar).getUnclippedBoundsInRoot()
         val openCanvas = composeRule.onNodeWithTag("canvas-region").getUnclippedBoundsInRoot()
         assertEquals(closedCanvas.left.value, openCanvas.left.value, 1f)
         assertEquals(
@@ -344,10 +352,20 @@ class WorkspaceChromeHostComposeUiTest {
             (openCanvas.right - openCanvas.left).value,
             1f,
         )
-        assertTrue(sidebar.top >= toolbar.bottom)
-        assertTrue(openCanvas.top >= toolbar.bottom)
-        assertTrue(sidebar.left < openCanvas.right)
-        assertTrue(sidebar.right > openCanvas.left)
+        assertTrue(openCanvas.top.value >= toolbar.bottom.value - pixel)
+        assertTrue(sidebar.top.value >= toolbar.bottom.value - pixel)
+        if ((host.right - host.left).value >= 600f) {
+            // The card, 8 dp below the toolbar and from the start edge.
+            assertEquals(toolbar.bottom.value + 8f, sidebar.top.value, 1f)
+            assertEquals(host.left.value + 8f, sidebar.left.value, 1f)
+            assertEquals(320f, (sidebar.right - sidebar.left).value, 1f)
+        } else {
+            // The sheet, along the bottom edge, half the page tall.
+            assertEquals(host.bottom.value, sidebar.bottom.value, 1f)
+            assertEquals((host.right - host.left).value, (sidebar.right - sidebar.left).value, 1f)
+            assertEquals((host.bottom - closedCanvas.top).value / 2f, (sidebar.bottom - sidebar.top).value, 1f)
+            composeRule.onNodeWithTag(AutomationTags.canvasSidebarHandle).assertIsDisplayed()
+        }
     }
 
     @Test
@@ -416,7 +434,7 @@ class WorkspaceChromeHostComposeUiTest {
                     },
                     chromeContent = null,
                     sidebarState = sidebarState,
-                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    modifier = Modifier.fillMaxSize(),
                     content = {
                         Box(Modifier.fillMaxSize().testTag("canvas-region").clickable { contentTaps += 1 })
                     },
@@ -429,7 +447,8 @@ class WorkspaceChromeHostComposeUiTest {
         composeRule.onRoot().performTouchInput {
             val target = Offset(
                 x = canvas.right.value * density - 8f,
-                y = (canvas.top.value + canvas.bottom.value) * density * 0.5f,
+                // Above a phone's half-height sheet, beside a tablet's card.
+                y = (canvas.top.value + (canvas.bottom - canvas.top).value * 0.25f) * density,
             )
             down(target)
             up()
@@ -465,7 +484,7 @@ class WorkspaceChromeHostComposeUiTest {
                     },
                     chromeContent = null,
                     sidebarState = sidebarState,
-                    modifier = Modifier.requiredSize(800.dp, 600.dp),
+                    modifier = Modifier.fillMaxSize(),
                     content = { Box(Modifier.fillMaxSize()) },
                 )
             }

@@ -66,6 +66,9 @@ internal enum class SidebarCloseReason {
     OtherPanel,
 }
 
+/** The heights a bottom sheet sidebar rests at. */
+internal enum class SidebarSheetHeight { Half, Full }
+
 internal typealias CanvasSidebarContent = @Composable BoxScope.() -> Unit
 
 /**
@@ -84,6 +87,9 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     /** The branch list, opened from the Pages tab in place of the page list. */
     var showingBranches by mutableStateOf(false)
 
+    /** Only for the bottom sheet: it opens at half height. */
+    var sheetHeight by mutableStateOf(SidebarSheetHeight.Half)
+
     /** Set with a close that hides the sidebar at once: the frame removes it in the same frame. */
     var closedWithoutAnimation by mutableStateOf(false)
         private set
@@ -92,6 +98,7 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
         if (visible) return
         closedWithoutAnimation = false
         showingBranches = false
+        sheetHeight = SidebarSheetHeight.Half
         visible = true
     }
 

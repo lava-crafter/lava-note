@@ -16,7 +16,10 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.requiredSize
+import com.lavacrafter.notes.canvas.ui.SidebarSheetHeight
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -26,6 +29,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.app.LocalBottomNoticeClearance
+import com.lavacrafter.notes.app.BottomNoticeClearance
+import androidx.compose.runtime.CompositionLocalProvider
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.canvas.CanvasToolState
 import com.lavacrafter.notes.canvas.CanvasUiState
@@ -215,18 +221,87 @@ class WorkspaceSidebarFrameRobolectricTest {
         assertEquals(before, composeRule.onNodeWithTag(sidebar).getBoundsInRoot())
     }
 
-    private fun setHost(state: CanvasSidebarHostState, onOuterBack: () -> Unit = {}) {
+    @Test
+    fun belowSixHundredDpTheSidebarIsAHalfHeightSheetAndFromSixHundredACard() {
+        val state = CanvasSidebarHostState()
+        val width = mutableStateOf(599.dp)
+        setHost(state, width = { width.value })
+        composeRule.runOnIdle { state.open() }
+        val host = composeRule.onNodeWithTag("sidebar-host").getBoundsInRoot()
+        val sheet = composeRule.onNodeWithTag(sidebar).getBoundsInRoot()
+        assertEquals(host.bottom.value, sheet.bottom.value, 1f)
+        assertEquals((host.right - host.left).value, (sheet.right - sheet.left).value, 1f)
+        // No toolbar: the page is the whole 800 dp.
+        assertEquals(400f, (sheet.bottom - sheet.top).value, 1f)
+        composeRule.onNodeWithTag(AutomationTags.canvasSidebarHandle).assertExists()
+
+        composeRule.runOnIdle { width.value = 600.dp }
+        val card = composeRule.onNodeWithTag(sidebar).getBoundsInRoot()
+        assertEquals(320f, (card.right - card.left).value, 1f)
+        composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarHandle).assertCountEquals(0)
+    }
+
+    @Test
+    fun theSheetHandleDragsToFullHeightAndDownToClose() {
+        val state = CanvasSidebarHostState()
+        setHost(state, width = { 390.dp })
+        composeRule.runOnIdle { state.open() }
+        val handle = composeRule.onNodeWithTag(AutomationTags.canvasSidebarHandle)
+
+        handle.performTouchInput { swipe(center, Offset(centerX, centerY - 300.dp.toPx()), durationMillis = 1_000) }
+        composeRule.runOnIdle { assertEquals(SidebarSheetHeight.Full, state.sheetHeight) }
+        val host = composeRule.onNodeWithTag("sidebar-host").getBoundsInRoot()
+        val full = composeRule.onNodeWithTag(sidebar).getBoundsInRoot()
+        // Below the floating sidebar button: 12 dp in, 48 dp tall, 8 dp gap.
+        assertEquals(host.top.value + 68f, full.top.value, 1f)
+
+        handle.performTouchInput { swipe(center, Offset(centerX, centerY + 600.dp.toPx()), durationMillis = 1_000) }
+        composeRule.runOnIdle { assertFalse(state.visible) }
+    }
+
+    @Test
+    fun anOpenSheetKeepsTheAppNoticesAboveItsTopEdge() {
+        val state = CanvasSidebarHostState()
+        val clearance = BottomNoticeClearance()
+        val width = mutableStateOf(390.dp)
+        setHost(state, width = { width.value }, clearance = clearance)
+        composeRule.runOnIdle { assertNull(clearance.sheetTopInWindow) }
+
+        composeRule.runOnIdle { state.open() }
+        composeRule.waitForIdle()
+        val top = composeRule.onNodeWithTag(sidebar).fetchSemanticsNode().boundsInWindow.top
+        composeRule.runOnIdle { assertEquals(top, requireNotNull(clearance.sheetTopInWindow).invoke(), 1f) }
+
+        // A card at the side leaves the notices where they are.
+        composeRule.runOnIdle { width.value = 600.dp }
+        composeRule.runOnIdle { assertNull(clearance.sheetTopInWindow) }
+        composeRule.runOnIdle { width.value = 390.dp }
+        composeRule.runOnIdle { assertTrue(clearance.sheetTopInWindow != null) }
+
+        composeRule.runOnIdle { state.close(SidebarCloseReason.Toggle) }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertNull(clearance.sheetTopInWindow) }
+    }
+
+    private fun setHost(
+        state: CanvasSidebarHostState,
+        onOuterBack: () -> Unit = {},
+        width: () -> Dp = { 1000.dp },
+        clearance: BottomNoticeClearance? = null,
+    ) {
         composeRule.setContent {
             // Stands for the workspace's own back handling, registered before the sidebar's.
             BackHandler { onOuterBack() }
             LavaNoteTheme(SettingsUiState()) {
-                WorkspaceChromeHost(
-                    sidebarContent = { Box(Modifier.fillMaxSize().testTag("sidebar-content")) },
-                    chromeContent = null,
-                    sidebarState = state,
-                    modifier = Modifier.fillMaxSize(),
-                    content = { Box(Modifier.fillMaxSize()) },
-                )
+                CompositionLocalProvider(LocalBottomNoticeClearance provides clearance) {
+                    WorkspaceChromeHost(
+                        sidebarContent = { Box(Modifier.fillMaxSize().testTag("sidebar-content")) },
+                        chromeContent = null,
+                        sidebarState = state,
+                        modifier = Modifier.requiredSize(width(), 800.dp).testTag("sidebar-host"),
+                        content = { Box(Modifier.fillMaxSize()) },
+                    )
+                }
             }
         }
     }
