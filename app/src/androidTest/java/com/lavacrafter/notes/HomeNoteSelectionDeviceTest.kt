@@ -42,7 +42,8 @@ class HomeNoteSelectionDeviceTest {
         val destination = container.noteDao.insertFolder(FolderEntity(name = destinationName, iconName = "star", iconColor = "#E91E63"))
         val ids = listOf("First", "Second").map { name -> container.noteDao.insertNote(NoteEntity(title = "$name $suffix", folderId = source)) }
         val store = ViewModelStore()
-        val library = container.viewModelFactory.create(LibraryViewModel::class.java)
+        val library = container.viewModelFactory.libraryFactory(com.lavacrafter.notes.library.LibraryRoot.Folder(source))
+            .create(LibraryViewModel::class.java)
         val workspace = container.viewModelFactory.create(WorkspaceViewModel::class.java)
         var opened = 0
         withContext(Dispatchers.Main) { store.put("library", library); store.put("workspace", workspace) }
