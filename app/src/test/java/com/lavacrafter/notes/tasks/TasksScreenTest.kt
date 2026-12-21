@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.getBoundsInRoot
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.tasks.ui.TasksScreen
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -51,6 +52,25 @@ class TasksScreenTest {
       {},
       {}
   )
+ }
+ @Test fun theScreenStaysClearOfTheStatusBarAndTheCutout() {
+  lateinit var view: android.view.View
+  compose.setContent {
+   view = androidx.compose.ui.platform.LocalView.current
+   TasksScreen(state(),LavaWindowClass.Compact,{},{},{},{},{},{},{_,_->},{},{},{},{},{})
+  }
+  val before = compose.onNodeWithTag("task-toolbar").getBoundsInRoot()
+  compose.runOnUiThread {
+   androidx.core.view.ViewCompat.dispatchApplyWindowInsets(view.rootView, androidx.core.view.WindowInsetsCompat.Builder()
+    .setInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars(), androidx.core.graphics.Insets.of(0, 40, 0, 0))
+    .setInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout(), androidx.core.graphics.Insets.of(0, 0, 30, 0)).build())
+  }
+  compose.waitForIdle()
+  val after = compose.onNodeWithTag("task-toolbar").getBoundsInRoot()
+  with(compose.density) {
+   assertEquals(before.top + 40.toDp(), after.top)
+   assertEquals(before.right - 30.toDp(), after.right)
+  }
  }
  @Test fun dimmedCardRemainsClickableAndColumnsRender() {
   var edits=0; show(highlighted=true,edit={edits++})
