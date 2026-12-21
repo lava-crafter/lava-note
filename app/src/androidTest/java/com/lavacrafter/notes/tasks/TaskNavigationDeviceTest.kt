@@ -288,6 +288,7 @@ class TaskNavigationDeviceTest {
         createBoard("Phase9 source $suffix")
         compose.waitUntil(15000) { vm.state.value.session.boardId == integrationBoards.first() }
         compose.onNodeWithTag("task-new").performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("task-editor-title").performTextInput("Phase9 new $suffix")
         compose.onNodeWithTag("task-editor-description").performScrollTo().performTextInput("# Integrated $suffix")
         compose.onNodeWithTag("task-editor-date").performScrollTo().performTextInput("20261030")
