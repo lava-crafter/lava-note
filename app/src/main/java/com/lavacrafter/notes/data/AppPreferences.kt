@@ -236,6 +236,7 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val UI_SHAPE_PROFILE = stringPreferencesKey("ui_shape_profile")
         val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
         val HOME_LANDING = stringPreferencesKey("home_landing")
+        val SHOW_ALL_NOTES = booleanPreferencesKey("show_all_notes")
         private val RECENT_OPENED_NOTES = stringPreferencesKey("recent_opened_notes")
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
@@ -323,6 +324,10 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
 
     val homeLanding: Flow<HomeLanding> = preferencesStore.data
         .map { preferences -> HomeLanding.fromStored(preferences[HOME_LANDING]) }
+
+    /** Whether the folder pane lists All Notes; off unless the user turns it on. */
+    val showAllNotes: Flow<Boolean> = preferencesStore.data
+        .map { preferences -> preferences[SHOW_ALL_NOTES] ?: false }
 
     val mathDecimalPlaces: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[MATH_DECIMAL_PLACES] ?: DEFAULT_MATH_DECIMAL_PLACES)
@@ -470,6 +475,12 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     suspend fun setHomeLanding(landing: HomeLanding) {
         preferencesStore.edit { preferences ->
             preferences[HOME_LANDING] = landing.name
+        }
+    }
+
+    suspend fun setShowAllNotes(show: Boolean) {
+        preferencesStore.edit { preferences ->
+            preferences[SHOW_ALL_NOTES] = show
         }
     }
 

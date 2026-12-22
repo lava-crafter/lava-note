@@ -37,7 +37,6 @@ class AppContainer(context: Context) {
         java.io.File(applicationContext.noBackupFilesDir, "tasks/drafts"),
         upgradeIdentity = { noteDao.upgradeLegacyIdentity(it) },
     )
-    val targetChoiceSources = com.lavacrafter.notes.references.libraryTargetChoices(noteDao)
     val targetPresentations = com.lavacrafter.notes.references.TargetPresentations(listOf(
         presentation(com.lavacrafter.notes.references.ObjectKinds.NOTE, com.lavacrafter.notes.R.string.reference_kind_note),
         presentation(com.lavacrafter.notes.references.ObjectKinds.FOLDER, com.lavacrafter.notes.R.string.reference_kind_folder),
@@ -102,6 +101,9 @@ class AppContainer(context: Context) {
         ),
         displayNameForUri = { uri -> com.lavacrafter.notes.data.queryDisplayName(applicationContext, uri) },
     )
+    val targetChoiceSources = com.lavacrafter.notes.references.libraryTargetChoices(
+        noteDao, libraryPdfImportCoordinator.importingNoteIds,
+    )
     val externalPdfOpenCoordinator = ExternalPdfOpenCoordinator(
         libraryRepository = libraryRepository,
         pdfImportCoordinator = libraryPdfImportCoordinator,
@@ -119,6 +121,7 @@ class AppContainer(context: Context) {
         taskDraftStore = taskDraftStore,
         targetResolvers = targetResolvers,
         targetChoiceSources = targetChoiceSources,
+        importingNoteIds = libraryPdfImportCoordinator.importingNoteIds,
         targetPresentations = targetPresentations,
         // Outlives the screen that unloaded the note; a cancelled run leaves its marker for the next unload.
         onDocumentUnloaded = { noteId, saved ->

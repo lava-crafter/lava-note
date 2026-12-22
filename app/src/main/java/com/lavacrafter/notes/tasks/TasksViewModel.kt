@@ -115,6 +115,9 @@ class TasksViewModel(
     }
     fun createBoard(name: String) = execute {
         val id = createBoard(name, TaskScopes.tags(snapshot().roles.statusGroupId))
+        // Writing the preferences renders again, possibly before observe() reports the new board;
+        // render() falls back to another board when the selected one is not in the snapshot.
+        snapshot = snapshot()
         session = TaskBrowserSession(boardId = id)
         preferences.selectBoard(id)
         preferences.setView(id, TaskViewPreference())

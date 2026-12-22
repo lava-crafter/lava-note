@@ -11,13 +11,18 @@ internal inline fun Modifier.automationTag(tag: String?): Modifier = this
 
 @Suppress("UNUSED_PARAMETER", "NOTHING_TO_INLINE")
 internal object AutomationTags {
+    inline val appNavRail: String? get() = null
+    inline val appNavBar: String? get() = null
+    inline val appNavRecent: String? get() = null
+    inline val appNavHome: String? get() = null
+    inline val appNavTasks: String? get() = null
+    inline val appNavSettings: String? get() = null
+    inline val recentRoot: String? get() = null
     inline val homeRoot: String? get() = null
     inline val homeFolder: String? get() = null
     inline val homeAllNotes: String? get() = null
-    inline val homeRecent: String? get() = null
     inline val homeToggleSidebar: String? get() = null
     inline val homeNewNote: String? get() = null
-    inline val homeSettings: String? get() = null
     inline val homeNewFolder: String? get() = null
     inline val homeFolderList: String? get() = null
     inline val settingsRoot: String? get() = null

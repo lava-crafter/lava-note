@@ -37,7 +37,7 @@ class MainActivityRecentNotesE2eTest {
         openAndReturn(two)
         openAndReturn(ten)
 
-        selectHomeScope(AutomationTags.homeRecent)
+        showRecent()
         composeRule.waitUntil(timeoutMillis = 10_000L) { displayedNoteOrder(one, two, ten) == listOf(ten, two, one) }
 
         openSortMenu()
@@ -45,7 +45,7 @@ class MainActivityRecentNotesE2eTest {
         composeRule.onNodeWithTag("lava-menu-item:sort-name").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) { displayedNoteOrder(one, two, ten) == listOf(one, two, ten) }
 
-        // Folders keep their own choice: Home is still sorted by name, and Recent remembers Name.
+        // Folders keep their own choice: home is still sorted by name, and recent remembers Name.
         selectHomeScope(AutomationTags.homeFolder)
         composeRule.waitUntil(timeoutMillis = 5_000L) { displayedNoteOrder(one, two, ten) == listOf(one, two, ten) }
         fixture.writeStateSnapshot(TestRun.runId, testId, "recent-notes-e2e")
@@ -83,7 +83,21 @@ class MainActivityRecentNotesE2eTest {
         }
     }
 
+    /** Recent is a top-level destination of its own. */
+    private fun showRecent() {
+        composeRule.onNodeWithTag(AutomationTags.appNavRecent).performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag(AutomationTags.recentRoot).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    /** Selects a place in the home destination's folder pane, showing home first if needed. */
     private fun selectHomeScope(tag: String) {
+        if (composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isEmpty()) {
+            composeRule.onNodeWithTag(AutomationTags.appNavHome).performClick()
+            waitForHome()
+        }
         if (composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
             composeRule.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
             composeRule.waitUntil(timeoutMillis = 5_000L) {

@@ -4,6 +4,7 @@
 package com.lavacrafter.notes
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,16 +13,17 @@ import androidx.activity.compose.BackHandler
 import com.lavacrafter.notes.ui.toolbar.FloatingToolbarSettingsScreen
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
-private enum class SettingsPage { Main, ToolbarCustomization }
+internal enum class SettingsPage { Main, ToolbarCustomization }
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
     onNavigateBack: () -> Unit,
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     windowClass: LavaWindowClass = LavaWindowClass.Compact,
+    page: MutableState<SettingsPage> = rememberSaveable { mutableStateOf(SettingsPage.Main) },
 ) {
-    var currentPage by rememberSaveable { mutableStateOf(SettingsPage.Main) }
+    var currentPage by page
     BackHandler(enabled = currentPage != SettingsPage.Main) { currentPage = SettingsPage.Main }
     when (currentPage) {
         SettingsPage.ToolbarCustomization -> {

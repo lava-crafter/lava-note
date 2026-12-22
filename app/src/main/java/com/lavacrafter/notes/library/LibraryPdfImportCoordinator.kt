@@ -16,6 +16,10 @@ import com.lavacrafter.notes.data.PdfImportResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 /** Narrow persistence boundary used by the library PDF-import flow. */
@@ -114,11 +118,14 @@ class LibraryPdfImportCoordinator(
     private val displayNameForUri: (Uri) -> String?,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private val _importingNoteIds = MutableStateFlow(emptySet<Long>())
+
+    /** Notes created but not filled yet, whoever imports them. Lists leave them out: a failed import removes them. */
+    val importingNoteIds: StateFlow<Set<Long>> = _importingNoteIds.asStateFlow()
+
     suspend fun importPdfs(
         targetFolderId: Long?,
         uris: List<Uri>,
-        onNoteCreated: suspend (Long) -> Unit = {},
-        onNoteFinished: suspend (Long) -> Unit = {},
     ): LibraryPdfImportSummary =
         withContext(ioDispatcher) {
             val summary = SummaryBuilder()
@@ -128,8 +135,6 @@ class LibraryPdfImportCoordinator(
                     uri = uri,
                     title = { defaultPdfNoteTitle(displayNameForUri(uri)) },
                     summary = summary,
-                    onNoteCreated = onNoteCreated,
-                    onNoteFinished = onNoteFinished,
                 ) { noteId, branchId -> gateway.importPdf(noteId, branchId, uri) }
             }
             summary.build()
@@ -143,8 +148,6 @@ class LibraryPdfImportCoordinator(
         targetFolderId: Long?,
         preview: PdfImportPreview,
         sourcePageIndexes: List<Int>,
-        onNoteCreated: suspend (Long) -> Unit = {},
-        onNoteFinished: suspend (Long) -> Unit = {},
     ): LibraryPdfImportSummary =
         withContext(ioDispatcher) {
             preview.use {
@@ -154,8 +157,6 @@ class LibraryPdfImportCoordinator(
                     uri = preview.sourceUri,
                     title = { defaultPdfNoteTitle(preview.displayName) },
                     summary = summary,
-                    onNoteCreated = onNoteCreated,
-                    onNoteFinished = onNoteFinished,
                 ) { noteId, branchId -> gateway.importPdfPages(noteId, branchId, preview, sourcePageIndexes) }
                 summary.build()
             }
@@ -173,14 +174,13 @@ class LibraryPdfImportCoordinator(
         uri: Uri,
         title: () -> String,
         summary: SummaryBuilder,
-        onNoteCreated: suspend (Long) -> Unit,
-        onNoteFinished: suspend (Long) -> Unit,
         import: suspend (noteId: Long, branchId: String) -> LibraryPdfImportResult?,
     ) {
         var noteId: Long? = null
         try {
             noteId = store.createNote(title(), targetFolderId)
-            onNoteCreated(noteId)
+            val createdId = noteId
+            _importingNoteIds.update { it + createdId }
             val branchId = requireNotNull(gateway.activeBranchId(noteId)) {
                 "New note $noteId has no active branch."
             }
@@ -223,7 +223,7 @@ class LibraryPdfImportCoordinator(
             summary.failures += LibraryPdfImportFailure(uri, failure)
         } finally {
             val finishedNoteId = noteId
-            if (finishedNoteId != null) onNoteFinished(finishedNoteId)
+            if (finishedNoteId != null) _importingNoteIds.update { it - finishedNoteId }
         }
     }
 }

@@ -78,6 +78,8 @@ internal fun LavaInteractiveSurface(
     disabledContainerColor: Color? = null,
     /** Content colour while disabled; null dims the enabled content colour. */
     disabledContentColor: Color? = null,
+    /** The role of a clickable surface. */
+    role: Role = Role.Button,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -142,7 +144,7 @@ internal fun LavaInteractiveSurface(
                         interactionSource = interactionSource,
                         indication = null,
                         enabled = enabled,
-                        role = Role.Button,
+                        role = role,
                         onClick = onClick,
                     )
             }
@@ -160,7 +162,7 @@ internal fun LavaInteractiveSurface(
                     this.selected = selected
                 }
                 if (onClick != null) {
-                    this.role = Role.Button
+                    this.role = role
                 }
             }
             // After the input and semantics modifiers, so only the drawing shrinks.

@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.app.AppSettingsButton
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.LibraryContentMode
@@ -90,10 +91,13 @@ fun LibraryTopBar(
     sort: LibrarySort,
     onSortChange: (LibrarySort) -> Unit,
     windowWidthClass: LavaWindowWidthClass,
-    onToggleSidebar: () -> Unit = {},
+    /** Opens the folder pane; null where there is none, as on recent and with a permanent pane. */
+    onToggleSidebar: (() -> Unit)? = {},
     onSearch: (String) -> Unit = {},
     onSelectNotes: (() -> Unit)? = null,
     showRecentlyOpenedSort: Boolean = false,
+    /** Opens settings from the top end, where the bottom navigation bar has no room for it. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val searchLabel = stringResource(R.string.home_search_library)
     val sortLabel = stringResource(R.string.home_sort_library)
@@ -107,7 +111,7 @@ fun LibraryTopBar(
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("library-top-bar")) {
         val presentation = resolveLibraryToolbarPresentation(maxWidth)
         val isCompact = presentation == LibraryToolbarPresentation.COMPACT
-        val showNavigationIcon = windowWidthClass != LavaWindowWidthClass.EXPANDED
+        val toggleSidebar = onToggleSidebar.takeIf { windowWidthClass != LavaWindowWidthClass.EXPANDED }
         var showSort by remember { mutableStateOf(false) }
         var showCompactActions by remember { mutableStateOf(false) }
         LaunchedEffect(isCompact) {
@@ -169,6 +173,7 @@ fun LibraryTopBar(
 
         AppBarWithSearch(
             state = searchBarState,
+            shape = MaterialTheme.shapes.extraLarge,
             inputField = {
                 LibrarySearchInput(
                     queryState = queryState,
@@ -176,21 +181,20 @@ fun LibraryTopBar(
                     searchPlaceholder = searchPlaceholder,
                     inputTag = "library-search-input",
                     isCompact = isCompact,
-                    showNavigationIcon = showNavigationIcon,
                     searchLabel = searchLabel,
                     onCompactActionsClick = { showCompactActions = true },
                     compactActionsExpanded = showCompactActions,
                     compactActionsSections = compactSections,
                     onCompactActionsDismiss = { showCompactActions = false },
-                    onToggleSidebar = onToggleSidebar,
+                    onToggleSidebar = toggleSidebar,
                     onSearch = onSearch,
                 )
             },
-            navigationIcon = if (!isCompact && showNavigationIcon) {
+            navigationIcon = if (!isCompact && toggleSidebar != null) {
                 {
                     LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
                         LavaIconButton(
-                            onClick = onToggleSidebar,
+                            onClick = toggleSidebar,
                             contentDescription = stringResource(R.string.home_toggle_sidebar),
                             modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
                         ) {
@@ -219,15 +223,17 @@ fun LibraryTopBar(
                         onSortDismiss = { showSort = false },
                         sortActions = sortActions,
                     )
+                    onOpenSettings?.let { AppSettingsButton(onClick = it) }
                 }
             } else {
-                null
+                onOpenSettings?.let { open -> { AppSettingsButton(onClick = open) } }
             },
         )
 
         if (!isCompact) {
             ExpandedDockedSearchBarWithGap(
                 state = searchBarState,
+                shape = MaterialTheme.shapes.extraLarge,
                 inputField = {
                     LibrarySearchInput(
                         queryState = queryState,
@@ -235,10 +241,9 @@ fun LibraryTopBar(
                         searchPlaceholder = searchPlaceholder,
                         inputTag = "library-search-expanded-input",
                         isCompact = false,
-                        showNavigationIcon = showNavigationIcon,
                         searchLabel = searchLabel,
                         onCompactActionsClick = { showCompactActions = true },
-                        onToggleSidebar = onToggleSidebar,
+                        onToggleSidebar = toggleSidebar,
                         onSearch = onSearch,
                     )
                 },
@@ -267,13 +272,12 @@ private fun LibrarySearchInput(
     searchPlaceholder: String,
     inputTag: String,
     isCompact: Boolean,
-    showNavigationIcon: Boolean,
     searchLabel: String,
     onCompactActionsClick: () -> Unit,
     compactActionsExpanded: Boolean = false,
     compactActionsSections: List<LavaMenuSection> = emptyList(),
     onCompactActionsDismiss: () -> Unit = {},
-    onToggleSidebar: () -> Unit,
+    onToggleSidebar: (() -> Unit)?,
     onSearch: (String) -> Unit,
 ) {
     SearchBarDefaults.InputField(
@@ -288,7 +292,7 @@ private fun LibrarySearchInput(
             )
         },
         leadingIcon = {
-            if (isCompact && showNavigationIcon) {
+            if (isCompact && onToggleSidebar != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
                         LavaIconButton(
@@ -320,6 +324,7 @@ private fun LibrarySearchInput(
         } else {
             null
         },
+        shape = MaterialTheme.shapes.extraLarge,
         modifier = Modifier.testTag(inputTag),
     )
 }

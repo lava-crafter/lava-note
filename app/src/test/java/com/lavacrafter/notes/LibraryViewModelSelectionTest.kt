@@ -17,6 +17,7 @@ import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryRepository
+import com.lavacrafter.notes.library.LibraryRoot
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
@@ -72,13 +73,13 @@ class LibraryViewModelSelectionTest {
         val viewModel = createViewModel()
 
         awaitNavigation(viewModel, LibraryBackNavigation.Exit)
-        viewModel.selectFolder(RECENT_FOLDER_ID)
+        viewModel.selectFolder(TRASH_FOLDER_ID)
         awaitNavigation(viewModel, LibraryBackNavigation.Select(HOME_FOLDER_ID))
 
-        preferences.setHomeLanding(HomeLanding.RECENT_NOTES)
+        preferences.setHomeLanding(HomeLanding.ALL_NOTES)
         settleMain()
 
-        assertEquals(RECENT_FOLDER_ID, viewModel.selectedFolderId.value)
+        assertEquals(TRASH_FOLDER_ID, viewModel.selectedFolderId.value)
         assertEquals(
             LibraryBackNavigation.Select(HOME_FOLDER_ID),
             viewModel.homeBackNavigation.value,
@@ -91,14 +92,33 @@ class LibraryViewModelSelectionTest {
         val viewModel = createViewModel()
 
         awaitNavigation(viewModel, LibraryBackNavigation.Exit)
-        viewModel.selectFolder(RECENT_FOLDER_ID)
+        viewModel.selectFolder(TRASH_FOLDER_ID)
         awaitNavigation(viewModel, LibraryBackNavigation.Select(null))
 
         preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
         settleMain()
 
-        assertEquals(RECENT_FOLDER_ID, viewModel.selectedFolderId.value)
+        assertEquals(TRASH_FOLDER_ID, viewModel.selectedFolderId.value)
         assertEquals(LibraryBackNavigation.Select(null), viewModel.homeBackNavigation.value)
+    }
+
+    @Test
+    fun allNotesIsListedByItsSettingOrAsTheStartPage() = runBlocking {
+        suspend fun awaitListed(viewModel: LibraryViewModel, expected: Boolean) = coroutineScope {
+            val job = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.showAllNotes.collect {} }
+            awaitNavigation(viewModel, LibraryBackNavigation.Exit)
+            awaitMain { viewModel.showAllNotes.value == expected }
+            job.cancel()
+        }
+        preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
+        val home = createViewModel()
+        awaitListed(home, false)
+        preferences.setShowAllNotes(true)
+        awaitListed(home, true)
+
+        preferences.setShowAllNotes(false)
+        preferences.setHomeLanding(HomeLanding.ALL_NOTES)
+        awaitListed(createViewModel(), true)
     }
 
     @Test
@@ -198,7 +218,7 @@ class LibraryViewModelSelectionTest {
             ),
         )
         assertEquals(
-            RECENT_FOLDER_ID,
+            HOME_FOLDER_ID,
             selectionAfterInitialLanding(
                 currentSelection = HOME_FOLDER_ID,
                 hasExplicitSelection = false,
@@ -213,6 +233,50 @@ class LibraryViewModelSelectionTest {
                 landing = HomeLanding.RECENT_NOTES,
             ),
         )
+    }
+
+    @Test
+    fun recentShowsRecentOnlyAndLeavesBackToTheNavigation() = runBlocking {
+        preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
+        val viewModel = createViewModel(LibraryRoot.Recent)
+        settleMain()
+        assertEquals(RECENT_FOLDER_ID, viewModel.selectedFolderId.value)
+        assertEquals(LibraryBackNavigation.Exit, viewModel.homeBackNavigation.value)
+        viewModel.returnToRoot()
+        assertEquals(RECENT_FOLDER_ID, viewModel.selectedFolderId.value)
+    }
+
+    @Test
+    fun homeWithTheRecentNotesSettingStartsAtHomeFolder() = runBlocking {
+        preferences.setHomeLanding(HomeLanding.RECENT_NOTES)
+        val viewModel = createViewModel()
+        awaitNavigation(viewModel, LibraryBackNavigation.Exit)
+        assertEquals(HOME_FOLDER_ID, viewModel.selectedFolderId.value)
+    }
+
+    @Test
+    fun homeReturnsToItsRootWhenSelectedAgain() = runBlocking {
+        preferences.setHomeLanding(HomeLanding.ALL_NOTES)
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val viewModel = createViewModel()
+        awaitNavigation(viewModel, LibraryBackNavigation.Exit)
+        viewModel.selectFolder(folderId)
+        viewModel.returnToRoot()
+        assertEquals(null, viewModel.selectedFolderId.value)
+    }
+
+    @Test
+    fun aTaskFolderStartsAtItsFolderAndReturnsThere() = runBlocking {
+        preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Root"))
+        val childId = database.noteDao().insertFolder(FolderEntity(name = "Child", parentId = folderId))
+        val viewModel = createViewModel(LibraryRoot.Folder(folderId))
+        settleMain()
+        // The setting does not move it away from the folder it was opened for.
+        assertEquals(folderId, viewModel.selectedFolderId.value)
+        viewModel.selectFolder(childId)
+        viewModel.returnToRoot()
+        assertEquals(folderId, viewModel.selectedFolderId.value)
     }
 
     @Test
@@ -255,7 +319,8 @@ class LibraryViewModelSelectionTest {
         assertEquals(NoteBatchEvent.Failed(NoteBatchFailure.NOTE_UNAVAILABLE), withTimeout(5_000L) { viewModel.noteBatchEvents.first() })
     }
 
-    private fun createViewModel(): LibraryViewModel = LibraryViewModel(
+    private fun createViewModel(root: LibraryRoot = LibraryRoot.Home): LibraryViewModel = LibraryViewModel(
+        root = root,
         repository = LibraryRepository(
             noteDao = database.noteDao(),
             contentFileStore = NoteContentFileStore(context, notesRoot),

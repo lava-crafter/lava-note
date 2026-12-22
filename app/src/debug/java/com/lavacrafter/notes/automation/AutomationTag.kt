@@ -10,13 +10,18 @@ import androidx.compose.ui.platform.testTag
 internal fun Modifier.automationTag(tag: String?): Modifier = if (tag == null) this else testTag(tag)
 
 internal object AutomationTags {
+    const val appNavRail = "app-nav-rail"
+    const val appNavBar = "app-nav-bar"
+    const val appNavRecent = "app-nav-recent"
+    const val appNavHome = "app-nav-home"
+    const val appNavTasks = "app-nav-tasks"
+    const val appNavSettings = "app-nav-settings"
+    const val recentRoot = "recent-root"
     const val homeRoot = "home-root"
     const val homeFolder = "home-scope-folder"
     const val homeAllNotes = "home-scope-all-notes"
-    const val homeRecent = "home-scope-recent"
     const val homeToggleSidebar = "home-action-toggle-sidebar"
     const val homeNewNote = "home-action-new-note"
-    const val homeSettings = "home-action-settings"
     const val homeNewFolder = "home-action-new-folder"
     const val homeFolderList = "home-folder-list"
     const val settingsRoot = "settings-root"
