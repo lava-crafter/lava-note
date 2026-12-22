@@ -344,6 +344,45 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarHandle).assertCountEquals(0)
     }
 
+    /** At rest the half sheet has 358 dp for its content, just below the limit; its spring goes past it. */
+    @Test
+    fun theHeaderKeepsItsRowsWhileTheSheetSpringsOpen() {
+        val state = CanvasSidebarHostState()
+        val compactSeen = mutableListOf<Boolean>()
+        val heights = mutableListOf<Float>()
+        setHost(state, width = { 360.dp }, height = 780.dp) {
+            CanvasSidebar(
+                mode = CanvasSidebarMode.Pages,
+                onModeChange = {},
+                notesContent = {},
+                pagesContent = {},
+                branchesContent = {},
+                showingBranches = false,
+                onShowingBranchesChange = {},
+                header = { compact -> androidx.compose.runtime.SideEffect { compactSeen += compact } },
+            )
+        }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            state.open()
+            Snapshot.sendApplyNotifications()
+        }
+        repeat(90) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.onAllNodesWithTag(sidebar).fetchSemanticsNodes().firstOrNull()?.let { heights += it.size.height.toFloat() }
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertTrue("the spring does not pass the limit: ${heights.max()}", heights.max() > 392f)
+        assertEquals(setOf(true), compactSeen.toSet())
+
+        // At full height there is room for every row.
+        composeRule.runOnIdle { state.sheetHeight = SidebarSheetHeight.Full }
+        composeRule.waitForIdle()
+        assertEquals(false, compactSeen.last())
+    }
+
     @Test
     fun turningTheSheetIntoACardAndBackKeepsWhatIsTypedInIt() {
         val state = CanvasSidebarHostState()

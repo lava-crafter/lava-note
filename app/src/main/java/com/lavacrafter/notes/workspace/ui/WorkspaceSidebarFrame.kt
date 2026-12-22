@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggleDefaults
+import com.lavacrafter.notes.canvas.ui.LocalSidebarRestingHeight
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.SidebarSheetHeight
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
@@ -244,6 +246,8 @@ internal fun BoxScope.WorkspaceSidebarFrame(
             sidebarSheetLook(state, sheetPlacement, fullHeight, progress, hiddenForDrag)
         }
     }
+    val restingHeight = sheet?.let { (_, fullHeight) -> fullHeight * openTarget - WorkspaceSidebarDefaults.sheetHandleHeight }
+        ?: Dp.Unspecified
     // Rotating a phone turns the sheet into a card and back. Both are this one tree, so the content
     // keeps what the user is doing in it: a search, a scroll position, an open dialog. It must not be
     // movable content instead: closing the sidebar then crashed Compose ("Missed recording an endGroup").
@@ -257,7 +261,9 @@ internal fun BoxScope.WorkspaceSidebarFrame(
         ) {
             Column(Modifier.fillMaxSize()) {
                 look.handle?.invoke()
-                Box(look.content, content = content)
+                CompositionLocalProvider(LocalSidebarRestingHeight provides restingHeight) {
+                    Box(look.content, content = content)
+                }
             }
         }
     }

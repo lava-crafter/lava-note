@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
@@ -35,7 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.takeOrElse
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -147,6 +150,12 @@ private val COMPACT_HEADER_BELOW_HEIGHT = 360.dp
  */
 private val COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT = 420.dp
 
+/**
+ * The height the sidebar comes to rest at, where that differs from the one it is laid out at while it
+ * moves. The header goes by it, or it would change its rows and back when the sheet springs open.
+ */
+internal val LocalSidebarRestingHeight = compositionLocalOf { Dp.Unspecified }
+
 /** From the card's edges to its sidebar button, which lies exactly over the one floating on the page. */
 private val TOGGLE_INSET = 4.dp
 
@@ -169,7 +178,7 @@ internal fun CanvasSidebar(
 ) {
     val motion = LocalLavaMotion.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val compactHeader = maxHeight < if (toggle != null) COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT else COMPACT_HEADER_BELOW_HEIGHT
+        val compactHeader = LocalSidebarRestingHeight.current.takeOrElse { maxHeight } < if (toggle != null) COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT else COMPACT_HEADER_BELOW_HEIGHT
         Column(modifier = Modifier.fillMaxSize()) {
             Row {
                 if (toggle != null) Box(Modifier.padding(start = TOGGLE_INSET, top = TOGGLE_INSET), content = toggle)
