@@ -72,6 +72,13 @@
             </intent-filter>
         </receiver>
 
+        <!-- Lava Connect binds this when a peer opens a sync channel. In the main process, which owns the sync state. -->
+        <service android:name="com.lavacrafter.notes.connect.SyncReceiverService"
+            android:exported="true" android:permission="${applicationId}.permission.SYNC">
+            <intent-filter><action android:name="com.lavacrafter.sync.RECEIVER" /></intent-filter>
+        </service>
+        <service android:name="com.lavacrafter.notes.connect.SyncKeepAliveService" android:exported="false" />
+
         <activity
             android:name="com.lavacrafter.notes.MainActivity"
             android:exported="true"
