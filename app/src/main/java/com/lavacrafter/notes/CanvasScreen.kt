@@ -1354,7 +1354,8 @@ internal fun CanvasScreen(
     )
 
     // One thing floats over the page at a time: opening the sidebar closes the tool panel and the
-    // menus over the page, and opening a tool panel or the more menu closes the sidebar.
+    // menus over the page, and opening a tool panel, the more menu, the PDF import or a math page
+    // closes the sidebar.
     fun setSidebarVisible(visible: Boolean) {
         val sidebar = workspaceSidebarState ?: return
         if (visible) {
@@ -2458,6 +2459,8 @@ internal fun CanvasScreen(
         )
 
         fun openMathWorkspaceFromCanvas(editingEmbedId: Long? = null) {
+            // The math page hides the sidebar; left open, it would spring in again on return.
+            workspaceSidebarState?.close(SidebarCloseReason.OtherPanel)
             val targetEmbedWidget = editingEmbedId
                 ?.let { widgetId -> currentMathPageWidgets.firstOrNull { it.id == widgetId && it.isEmbedWidget() } }
             onNavigateToMathPage(
@@ -3686,6 +3689,7 @@ internal fun CanvasScreen(
                      unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
                      showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                 ),
+                onPdfImportOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
             )
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },

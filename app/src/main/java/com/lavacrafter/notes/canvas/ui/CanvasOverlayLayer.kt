@@ -720,6 +720,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                 },
                 contentDescription = description,
                 containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
+                contentColor = ToolbarColors.content,
                 minimumSize = buttonSize,
                 // Neutral like the toolbar's selected tool.
                 selectedContainerColor = ToolbarColors.selectedContainer,

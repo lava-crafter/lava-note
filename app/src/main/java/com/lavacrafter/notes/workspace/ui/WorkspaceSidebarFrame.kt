@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentWithReceiverOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -233,13 +234,18 @@ internal fun BoxScope.WorkspaceSidebarFrame(
     // the sidebar over the stroke for one more frame.
     if (!shown && (!present || state.closedWithoutAnimation)) return
 
+    // Rotating a phone turns the sheet into a card and back. Moved between them, the content keeps
+    // what the user is doing in it: a search, a scroll position, an open dialog.
+    val latestContent = rememberUpdatedState(content)
+    val movableContent = remember { movableContentWithReceiverOf<BoxScope> { latestContent.value(this) } }
+
     // Hidden under a dragged note, but still composed: the drag gesture lives in the sidebar.
     val hiddenForDrag = state.keepComposed && !state.visible
     when (placement) {
-        is SidebarCardPlacement -> SidebarCard(state, placement, progress, hiddenForDrag, content)
+        is SidebarCardPlacement -> SidebarCard(state, placement, progress, hiddenForDrag, movableContent)
         is SidebarSheetPlacement -> {
             val (sheetPlacement, fullHeight) = requireNotNull(sheet)
-            SidebarSheet(state, sheetPlacement, fullHeight, progress, hiddenForDrag, content)
+            SidebarSheet(state, sheetPlacement, fullHeight, progress, hiddenForDrag, movableContent)
         }
     }
 }

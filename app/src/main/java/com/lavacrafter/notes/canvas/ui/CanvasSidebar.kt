@@ -183,6 +183,7 @@ internal fun CanvasSidebar(
             optionModifier = { Modifier.automationTag("canvas-sidebar-action-show-${it.name.lowercase()}") },
             // Neutral like the toolbar's selected tool.
             selectedContainerColor = ToolbarColors.selectedContainer,
+            selectedContentColor = ToolbarColors.content,
             selectedBorderColor = Color.Transparent,
         )
 

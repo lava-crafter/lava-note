@@ -426,6 +426,8 @@ internal fun rememberCanvasToolbarActions(
 
 internal fun rememberCanvasImportExportActions(
     uiState: CanvasImportExportUiState,
+    /** The import dialog opens; the page chooser that follows it is drawn below the sidebar. */
+    onPdfImportOpened: () -> Unit,
 ): CanvasImportExportActions {
     fun blockIfNeeded(): Boolean {
         if (!uiState.documentMutationBlocked) {
@@ -442,6 +444,7 @@ internal fun rememberCanvasImportExportActions(
             uiState.pdfImport.anchorPageIndex = uiState.currentPageIndex
             uiState.pdfImport.anchorPageCount = uiState.pageCount
             uiState.pdfImport.showDialog = true
+            onPdfImportOpened()
         },
         onChoosePdfImport = {
             if (blockIfNeeded()) return@CanvasImportExportActions

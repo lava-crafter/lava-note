@@ -43,6 +43,23 @@ import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarRouteBindings
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.model.ToolType
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import com.lavacrafter.notes.R
+import com.lavacrafter.notes.canvas.ui.CanvasSidebar
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.ui.toolbar.ToolbarColors
+import com.lavacrafter.notes.data.ColorFamily
+import com.lavacrafter.notes.data.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -242,6 +259,57 @@ class WorkspaceSidebarFrameRobolectricTest {
     }
 
     @Test
+    fun turningTheSheetIntoACardAndBackKeepsWhatIsTypedInIt() {
+        val state = CanvasSidebarHostState()
+        val width = mutableStateOf(390.dp)
+        setHost(state, width = { width.value }, sidebarContent = {
+            // Plain remember: kept only while the content itself stays in the composition.
+            var search by remember { mutableStateOf("") }
+            BasicTextField(search, { search = it }, Modifier.testTag("sidebar-search"))
+        })
+        composeRule.runOnIdle { state.open() }
+        composeRule.onNodeWithTag("sidebar-search").performTextInput("physics")
+
+        composeRule.runOnIdle { width.value = 1000.dp }
+        composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarHandle).assertCountEquals(0)
+        composeRule.onNodeWithTag("sidebar-search").assertTextEquals("physics")
+
+        composeRule.runOnIdle { width.value = 390.dp }
+        composeRule.onNodeWithTag(AutomationTags.canvasSidebarHandle).assertExists()
+        composeRule.onNodeWithTag("sidebar-search").assertTextEquals("physics")
+    }
+
+    @Test
+    fun theSelectedTabIsReadableInEveryTheme() {
+        val settings = mutableStateOf(SettingsUiState())
+        var expected = Color.Unspecified
+        composeRule.setContent {
+            LavaNoteTheme(settings.value) {
+                expected = ToolbarColors.content
+                CanvasSidebar(
+                    mode = CanvasSidebarMode.Notes,
+                    onModeChange = {},
+                    notesContent = {},
+                    pagesContent = {},
+                    branchesContent = {},
+                    activeBranchName = null,
+                    showingBranches = false,
+                    onShowingBranchesChange = {},
+                )
+            }
+        }
+        val label = composeRule.activity.getString(R.string.canvas_sidebar_notes)
+        for (family in ColorFamily.entries) for (mode in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) {
+            composeRule.runOnIdle { settings.value = SettingsUiState(colorFamily = family, themeMode = mode) }
+            composeRule.waitForIdle()
+            val layouts = mutableListOf<TextLayoutResult>()
+            composeRule.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertEquals("$family $mode", expected, layouts.single().layoutInput.style.color)
+        }
+    }
+
+    @Test
     fun theSheetHandleDragsToFullHeightAndDownToClose() {
         val state = CanvasSidebarHostState()
         setHost(state, width = { 390.dp })
@@ -336,6 +404,7 @@ class WorkspaceSidebarFrameRobolectricTest {
         width: () -> Dp = { 1000.dp },
         height: Dp = 800.dp,
         clearance: BottomNoticeClearance? = null,
+        sidebarContent: CanvasSidebarContent = { Box(Modifier.fillMaxSize().testTag("sidebar-content")) },
     ) {
         composeRule.setContent {
             // Stands for the workspace's own back handling, registered before the sidebar's.
@@ -343,7 +412,7 @@ class WorkspaceSidebarFrameRobolectricTest {
             LavaNoteTheme(SettingsUiState()) {
                 CompositionLocalProvider(LocalBottomNoticeClearance provides clearance) {
                     WorkspaceChromeHost(
-                        sidebarContent = { Box(Modifier.fillMaxSize().testTag("sidebar-content")) },
+                        sidebarContent = sidebarContent,
                         chromeContent = null,
                         sidebarState = state,
                         modifier = Modifier.requiredSize(width(), height).testTag("sidebar-host"),

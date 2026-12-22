@@ -51,6 +51,11 @@ fun <T> LavaSegmentedSelector(
     optionModifier: (T) -> Modifier = { Modifier },
     /** Behind the selected option; null keeps the theme's `primaryContainer`. */
     selectedContainerColor: Color? = null,
+    /**
+     * Label and icon of the selected option; null keeps the theme's `onPrimaryContainer`. Set it with
+     * [selectedContainerColor]: that color is made for `primaryContainer` and may not show on another.
+     */
+    selectedContentColor: Color? = null,
     /** Border of the selected option; null keeps the theme's `primary` border. */
     selectedBorderColor: Color? = null,
 ) {
@@ -73,6 +78,7 @@ fun <T> LavaSegmentedSelector(
                 selectionSemantics = true,
                 onClick = { onSelectionChange(option.value) },
                 shape = MaterialTheme.shapes.extraSmall,
+                contentColor = if (option.value == selected) selectedContentColor else null,
                 selectedContainerColor = selectedContainerColor,
                 selectedBorderColor = selectedBorderColor,
                 minHeight = 48.dp,
