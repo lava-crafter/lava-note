@@ -3,7 +3,6 @@
 
 package com.lavacrafter.notes.library.ui
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.decodeNotePreview
 import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.folderIconOption
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
@@ -308,7 +308,7 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
         try {
             val bitmap = previewPath?.let { path ->
                 withContext(Dispatchers.IO) {
-                    BitmapFactory.decodeFile(path)?.also(allocatedBitmap::set)
+                    decodeNotePreview(path)?.also(allocatedBitmap::set)
                 }
             }
             currentCoroutineContext().ensureActive()
@@ -336,7 +336,8 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
             androidx.compose.foundation.Image(
                 bitmap = renderedPreview.asImageBitmap(),
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                // The whole page, whatever its proportions.
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

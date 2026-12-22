@@ -22,6 +22,7 @@ import java.io.IOException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlin.math.roundToInt
 
 internal data class NotePreviewContent(
     val strokes: List<Stroke>,
@@ -113,20 +114,21 @@ internal class NotePreviewGenerator(
         generationContext.ensureActive()
         if (superseded()) return NotePreviewRender.Superseded
 
+        val frame = resolvePreviewPageFrame(firstPage.widthPx, firstPage.heightPx)
         val bitmap = try {
-            Bitmap.createBitmap(PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
+            Bitmap.createBitmap(frame.widthPx, frame.heightPx, Bitmap.Config.ARGB_8888)
         } catch (error: Throwable) {
             return NotePreviewRender.Failed(error)
         }
         try {
             return com.lavacrafter.notes.ink.withBitmapCanvas(bitmap) { canvas ->
-                val frame = resolvePreviewPageFrame(firstPage.widthPx, firstPage.heightPx)
+                // The page may end inside the last pixel row or column: no edge stays see-through.
+                canvas.drawColor(android.graphics.Color.WHITE)
                 val drawingData = DrawingData().apply { strokes.addAll(content.strokes) }
                 val handlesByPath = linkedMapOf<String, com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle>()
                 val pdfStatus = try {
                     canvas.save()
                     try {
-                        canvas.translate(frame.offsetX, frame.offsetY)
                         canvas.scale(frame.scale, frame.scale)
                         canvas.clipRect(0f, 0f, firstPage.widthPx, firstPage.heightPx)
                         (pagePainter ?: NotePdfPagePainter(applicationContext, retainInkCacheBetweenPages = false)).drawPdfAndInkPage(
@@ -240,20 +242,27 @@ internal class NotePreviewGenerator(
 
     private companion object {
         const val TAG = "NotePreviewGenerator"
-        const val PREVIEW_SIZE = 512
     }
 }
 
-internal data class PreviewPageFrame(val scale: Float, val offsetX: Float, val offsetY: Float)
+/** The size of a preview and the scale its page is drawn at. */
+internal data class PreviewPageFrame(val widthPx: Int, val heightPx: Int, val scale: Float)
 
+/** The preview has the page's proportions, without margins; only an extreme strip is cut at its end. */
 internal fun resolvePreviewPageFrame(pageWidth: Float, pageHeight: Float): PreviewPageFrame {
     require(pageWidth > 0f)
     require(pageHeight > 0f)
-    val previewSize = 512f
-    val scale = minOf(previewSize / pageWidth, previewSize / pageHeight)
+    // Of a page longer than this many times its width, or the other way round, the start is shown.
+    val shownWidth = minOf(pageWidth, pageHeight * PREVIEW_MAX_ASPECT)
+    val shownHeight = minOf(pageHeight, pageWidth * PREVIEW_MAX_ASPECT)
+    val scale = PREVIEW_LONG_EDGE_PX / maxOf(shownWidth, shownHeight)
     return PreviewPageFrame(
+        widthPx = (shownWidth * scale).roundToInt().coerceIn(1, PREVIEW_LONG_EDGE_PX),
+        heightPx = (shownHeight * scale).roundToInt().coerceIn(1, PREVIEW_LONG_EDGE_PX),
         scale = scale,
-        offsetX = (previewSize - pageWidth * scale) * 0.5f,
-        offsetY = (previewSize - pageHeight * scale) * 0.5f,
     )
 }
+
+/** Sharp in a grid cell on a phone with 3.75 pixels per dp, and when one preview is shown larger. */
+internal const val PREVIEW_LONG_EDGE_PX = 1024
+private const val PREVIEW_MAX_ASPECT = 8f

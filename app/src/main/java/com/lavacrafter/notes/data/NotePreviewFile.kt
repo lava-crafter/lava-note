@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.data
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+
+/**
+ * Older versions drew every preview into a square of this size, the page centred between
+ * transparent margins. Today's previews are [PREVIEW_LONG_EDGE_PX] long, so the size tells them apart.
+ */
+internal const val LEGACY_PREVIEW_SIZE_PX = 512
+
+/** Reads a preview; one of an older version is returned without its margins. Null when it cannot be read. */
+internal fun decodeNotePreview(path: String): Bitmap? {
+    val bitmap = BitmapFactory.decodeFile(path) ?: return null
+    if (bitmap.width != LEGACY_PREVIEW_SIZE_PX || bitmap.height != LEGACY_PREVIEW_SIZE_PX) return bitmap
+    return withoutLegacyMargins(bitmap)
+}
+
+/** The margins are on two opposite sides, so the middle row and column show where the page starts and ends. */
+private fun withoutLegacyMargins(bitmap: Bitmap): Bitmap {
+    val size = LEGACY_PREVIEW_SIZE_PX
+    val line = IntArray(size)
+    bitmap.getPixels(line, 0, size, 0, size / 2, size, 1)
+    val columns = opaqueRange(line) ?: return bitmap
+    bitmap.getPixels(line, 0, 1, size / 2, 0, 1, size)
+    val rows = opaqueRange(line) ?: return bitmap
+    if (columns.first == 0 && columns.last == size - 1 && rows.first == 0 && rows.last == size - 1) return bitmap
+    val page = Bitmap.createBitmap(
+        bitmap,
+        columns.first,
+        rows.first,
+        columns.last - columns.first + 1,
+        rows.last - rows.first + 1,
+    )
+    if (page !== bitmap) bitmap.recycle()
+    return page
+}
+
+/** Half-transparent pixels where the page's edge fell inside a pixel are left out. */
+private fun opaqueRange(line: IntArray): IntRange? {
+    val first = line.indexOfFirst { Color.alpha(it) == 255 }
+    return if (first < 0) null else first..line.indexOfLast { Color.alpha(it) == 255 }
+}

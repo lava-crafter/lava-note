@@ -189,11 +189,35 @@ class NotePreviewGeneratorTest {
         )
 
         assertTrue(result is NotePreviewGenerationResult.Generated)
-        val frame = resolvePreviewPageFrame(pageWidth = 200f, pageHeight = 100f)
-        assertEquals(2.56f, frame.scale, 0.01f)
-        assertEquals(0f, frame.offsetX, 0.01f)
-        assertEquals(128f, frame.offsetY, 0.01f)
+        val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeFile(fileStore.previewFile(103L).path))
+        assertEquals(1024 to 512, bitmap.width to bitmap.height)
         assertEquals(0, painter.lastPageSpec?.index)
+    }
+
+    @Test
+    fun previewsHaveThePagesProportions() {
+        fun size(width: Float, height: Float) =
+            resolvePreviewPageFrame(width, height).let { it.widthPx to it.heightPx }
+        assertEquals(724 to 1024, size(794f, 1123f))
+        assertEquals(1024 to 724, size(1123f, 794f))
+        assertEquals(1024 to 1024, size(300f, 300f))
+        // A strip keeps a readable width and shows its start.
+        assertEquals(128 to 1024, size(100f, 100_000f))
+        assertEquals(1024 to 128, size(100_000f, 100f))
+        assertEquals(1.28f, resolvePreviewPageFrame(100f, 100_000f).scale, 0.001f)
+    }
+
+    /** The painter of this test draws nothing, so every pixel is what the generator laid down. */
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun previewsHaveNoTransparentEdge() {
+        generate(140L, NotePreviewContent(listOf(testStroke(0, 1L)), listOf(standardPage(width = 333f, height = 777f))))
+        val bitmap = requireNotNull(android.graphics.BitmapFactory.decodeFile(fileStore.previewFile(140L).path))
+        val right = bitmap.width - 1
+        val bottom = bitmap.height - 1
+        for ((x, y) in listOf(0 to 0, right to 0, 0 to bottom, right to bottom)) {
+            assertEquals("pixel $x,$y", 255, Color.alpha(bitmap.getPixel(x, y)))
+        }
     }
 
     @Test
