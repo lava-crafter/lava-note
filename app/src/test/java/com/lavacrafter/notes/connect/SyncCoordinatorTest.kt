@@ -60,10 +60,14 @@ class SyncCoordinatorTest {
 
         override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = repository.read(key, hash).also { if (it != null) synchronized(fetched) { fetched += key } }
         override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
-            if ((content?.size ?: 0) >= noMemoryFrom) throw OutOfMemoryError("test")
+            if ((content?.size ?: 0) >= noMemoryFrom) {
+                ranOut++
+                throw OutOfMemoryError("test")
+            }
             return repository.write(key, expected, content)
         }
         var noMemoryFrom = Int.MAX_VALUE
+        @Volatile var ranOut = 0
 
         override fun inventory(): Map<ObjectKey, Pair<ContentHash, Long>> = synchronized(repository) {
             inventories++
@@ -378,6 +382,108 @@ class SyncCoordinatorTest {
         assertEquals(6 shl 20, received.repository.objects[large]?.size)
     }
 
+    @Test fun anObjectThatNeverFitsCostsOneSessionNowAndThen() {
+        val large = ObjectKey(OPAQUE_TYPE, "large")
+        val c = App("c", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(3 shl 19) })
+        val received = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 }
+        val d = App("d", newer = received)
+        c.knows(device("d"))
+        d.knows(device("c"))
+        c.coordinator.setVisible(true)
+        settle()
+        repeat(4) { advance(600_000) }
+        assertEquals("8, 4 and 2 MiB", 3, received.ranOut)
+        repeat(2) { round ->
+            advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
+            c.put("change $round")
+            repeat(3) { advance(10_000) }
+            assertEquals(4 + round, received.ranOut)
+            assertEquals(setOf("change $round"), d.lines)
+        }
+    }
+
+    /** a is left while a session of b has the slot, which [end] ends 15 s later. */
+    private fun leftDuringASession(a: App, end: (SocketSyncStream) -> Unit = { it.close() }, change: () -> Unit) {
+        val (here, there) = SocketSyncStream.pair()
+        assertTrue(a.coordinator.offer("b", there))
+        a.control.runAll()
+        change()
+        a.control.runAll()
+        a.coordinator.setVisible(false)
+        a.control.advance(15_000)
+        end(here)
+        settle()
+    }
+
+    @Test fun aSessionThatBreaksAfterTheAppWasLeftIsRetried() {
+        val (a, b) = pair()
+        a.coordinator.setVisible(true)
+        settle()
+        leftDuringASession(a) { a.put("one") }
+        advance(6_000)
+        assertEquals(setOf("one"), b.lines)
+    }
+
+    @Test fun aDeviceThatOnlyWaitedForItsFirstSessionGetsItAfterLeaving() {
+        val (a, _) = pair()
+        val c = App("c")
+        c.knows(device("a"))
+        a.reachable = false
+        a.put("one")
+        a.knows(device("c"))
+        val (here, there) = SocketSyncStream.pair()
+        assertTrue(a.coordinator.offer("b", there))
+        a.control.runAll()
+        a.coordinator.setVisible(true)
+        a.connect()
+        a.control.runAll()
+        a.coordinator.setVisible(false)
+        a.control.advance(15_000)
+        assertNull(c.lines)
+        here.close()
+        settle()
+        assertEquals(setOf("one"), c.lines)
+    }
+
+    @Test fun nothingIsOpenedLongAfterLeaving() {
+        val (a, b) = pair()
+        val c = App("c")
+        c.knows(device("a"))
+        a.knows(device("c"))
+        a.coordinator.setVisible(true)
+        settle()
+        a.knows(device("c", ready = false))
+        a.put("one")
+        a.coordinator.setVisible(false)
+        settle()
+        advance(3_600_000)
+        a.knows(device("c"))
+        val opened = a.opened
+        b.put("one", "from b")
+        b.coordinator.setVisible(true)
+        settle()
+        advance(60_000)
+        assertEquals(setOf("one", "from b"), a.lines)
+        assertEquals(opened, a.opened)
+    }
+
+    @Test fun workThatGoesOnAfterLeavingDoesNotKeepSyncing() {
+        val (a, _) = pair()
+        val c = App("c")
+        c.knows(device("a"))
+        a.knows(device("c"))
+        a.coordinator.setVisible(true)
+        settle()
+        a.coordinator.setVisible(false)
+        val opened = a.opened
+        repeat(120) {
+            a.put("step $it")
+            advance(1_000)
+        }
+        assertTrue("${a.opened - opened} sessions", a.opened - opened <= 4)
+        assertFalse(a.held || a.alive)
+    }
+
     /** A phone and a tablet that both change one object, of which the newer version wins. */
     private inner class Conflict {
         private val key = ObjectKey(OPAQUE_TYPE, "shared")
@@ -410,7 +516,7 @@ class SyncCoordinatorTest {
 
         fun part() {
             phone.coordinator.setVisible(false)
-            advance(30_000)
+            advance(SyncCoordinator.LEAVING_MILLIS)
         }
 
         val contents get() = listOf(phoneType, tabletType).map { synchronized(it.repository) { it.repository.objects[key]?.decodeToString() } }

@@ -25,7 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Runs the sync sessions of the app, one at a time.
  *
- * The app opens sessions only while it is on screen and for a moment after, to send the last changes;
+ * The app opens sessions only while it is on screen and for a minute after, to send the last changes;
  * a session another device opens is served at any time. So two devices sync whenever the app is open on either of them.
  *
  * - The control thread owns everything here that is not marked otherwise, and all of [transport].
@@ -54,7 +54,10 @@ internal class SyncCoordinator(
     private val scheduler = SyncScheduler()
     private var visible = false
 
-    /** After leaving the screen, sessions due before this time are still opened. */
+    /**
+     * After leaving the screen, sessions due before this time are still opened. Set only when the app is
+     * left and never extended, whatever happens until then, so that nothing keeps the app syncing by itself.
+     */
     private var openUntil = Long.MIN_VALUE
 
     /** Null while the transport is not connected. */
@@ -75,8 +78,9 @@ internal class SyncCoordinator(
     private class Running(val deviceId: String, val runner: StreamSyncRunner)
 
     /**
-     * Session thread only. Smaller for a while after a session ran out of memory, so that one object
-     * cannot stop them all; not for good, since the memory may have been needed elsewhere.
+     * Session thread only. Smaller after a session ran out of memory, so that one object cannot stop them
+     * all. The memory may have been needed elsewhere, so it grows again one step at a time: an object
+     * that never fits then costs one failed session per step and not one per halving.
      */
     private var objectLimit = maxObjectBytes
     private var objectLimitUntil = 0L
@@ -136,10 +140,7 @@ internal class SyncCoordinator(
             taken?.deviceId
         }
         onControl {
-            val now = control.now()
-            scheduler.changed(now, except = informed)
-            // Saved by a screen that closes.
-            if (!visible && now < openUntil) scheduler.hurry(now)
+            scheduler.changed(control.now(), except = informed)
             update()
         }
     }
@@ -204,13 +205,12 @@ internal class SyncCoordinator(
 
     /** Opens the next session if one is due, or sets the timer for it. */
     private fun update() {
-        transport.setWanted(visible || slot.isBusy)
+        val due = scheduler.next()?.takeIf { visible || maxOf(it.at, control.now()) < openUntil }
+        transport.setWanted(visible || slot.isBusy || due != null)
         timer?.cancel()
         timer = null
         val local = localDeviceId
-        if (local == null || slot.isBusy) return
-        val due = scheduler.next() ?: return
-        if (!visible && maxOf(due.at, control.now()) >= openUntil) return
+        if (local == null || slot.isBusy || due == null) return
         val delay = due.at - control.now()
         if (delay > 0) timer = control.schedule(delay) { update() } else open(due.deviceId, local)
     }
@@ -322,9 +322,6 @@ internal class SyncCoordinator(
         slot.release(claim)
         if (!slot.isBusy) keepAlive.stop()
         val now = control.now()
-        // What could not be sent while this session had the slot gets its time now.
-        val unsent = outcome is Outcome.Finished && outcome.hasUnsentChanges
-        if (!visible && (claim.isOutgoing || unsent || scheduler.isHurried)) openUntil = now + LEAVING_MILLIS
         when (outcome) {
             // A cancelled session was replaced, or its device may not sync any more.
             Outcome.Failed -> if (!claim.isCancelled) scheduler.failed(claim.deviceId, now)
@@ -409,7 +406,10 @@ internal class SyncCoordinator(
         val startedAt = control.now()
         val state = state()
         val index = SyncIndex(state, localDeviceId, clock)
-        if (startedAt >= objectLimitUntil) objectLimit = maxObjectBytes
+        if (objectLimit < maxObjectBytes && startedAt >= objectLimitUntil) {
+            objectLimit = minOf(objectLimit * 2, maxObjectBytes)
+            objectLimitUntil = startedAt + OBJECT_LIMIT_MILLIS
+        }
         val config = SyncConfig().let { it.copy(maxObjectBytes = objectLimit, maxBytesInFlight = minOf(it.maxBytesInFlight, objectLimit)) }
         val session = SyncSession(localDeviceId, state, index, types, config, claim.deviceId)
         val runner = StreamSyncRunner(session, checkNotNull(claim.stream()))
@@ -459,8 +459,8 @@ internal class SyncCoordinator(
     companion object {
         const val WAIT_FOR_TRANSPORT_MILLIS = 10_000L
 
-        /** Less than the transport stays connected when no longer wanted. */
-        const val LEAVING_MILLIS = 10_000L
+        /** About as long as Android lets an app that was left start a service. */
+        const val LEAVING_MILLIS = 60_000L
         const val MIN_OBJECT_LIMIT_BYTES = 1L shl 20
         const val OBJECT_LIMIT_MILLIS = 30 * 60_000L
 

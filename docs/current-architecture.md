@@ -361,7 +361,7 @@ which both declare; the two apps must be signed with the same key.
   incompatible, dead or hanging only shows as a `TransportState`.
 - `SyncReceiverService` takes the streams other devices open. Lava Connect can start the app this way.
 - `SyncCoordinator` runs one session at a time. The app opens sessions only while it is on screen,
-  and for some seconds after so that the last changes go out:
+  and for a minute after so that the last changes go out:
   when a device becomes ready, a few seconds after local changes, and after a growing delay when one
   failed (`SyncScheduler`). When two devices open a stream to each other at once, the one opened by
   the smaller device ID stays (`SyncSlot`).
