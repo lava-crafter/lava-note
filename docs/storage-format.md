@@ -267,6 +267,7 @@ Like the active branch file, it is not part of a backup, a device-to-device tran
 no_backup/sync/
   state.db (+ -wal, -shm or -journal)   SQLite (Room), its own database, version 1
   ancestors/<sha256 hex>                 common ancestor contents, one file per content
+  page-hashes/<note UUID>.bin            hashes of a note's pages, a cache
 ```
 
 `state.db` has one `meta` row (instance ID, index ID, newest local sequence, a SHA-256 of the
@@ -284,6 +285,12 @@ half-written `*.tmp-*` files. A file that is missing or does not match its name 
 the next merge of that object is a two-way merge. A file that does not match is deleted when read, so
 the next time both sides agree on that content it is written again; a session only checks that the
 file is there, it does not read it, until a merge needs the content.
+
+A `page-hashes` file is a gzip-compressed protobuf like the note snapshots. For each branch and page it
+has the page's fingerprint (what the page depends on, see
+[sync-objects.md](./sync-objects.md#finding-changes)) and the SHA-256 and size of the object the page
+encodes to. A file that is missing, damaged or made by other encoding rules only means that the note's
+pages are read again. Nothing in the app writes these files yet.
 
 The whole directory may be deleted at any time: the next open starts over with a new instance ID and
 index ID, and the next session with each peer compares everything again. The same happens when the

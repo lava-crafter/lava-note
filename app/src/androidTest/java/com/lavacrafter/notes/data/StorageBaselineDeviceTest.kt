@@ -34,6 +34,7 @@ import org.junit.runner.RunWith
  *  - [reproduceIssue129] replays the reported sequence and logs what happens.
  *  - [measureBaseline] times each page/import operation and counts what it writes.
  *  - [measureStrokeBatches] times stroke batches and page loads on a note with 10 000 strokes.
+ *  - [measureNoteObjectScan] times listing a note's sync objects.
  *
  * These are measurements, not pass/fail checks. Results are `STORAGE_BASELINE {json}` lines in
  * logcat; tools/device-test/run_storage_baseline.sh collects them. Debug/profile packages only.
@@ -786,6 +787,63 @@ class StorageBaselineDeviceTest {
             }
         } finally {
             work.deleteRecursively()
+        }
+    }
+
+    /**
+     * Listing a note's sync objects: every page read, then nothing changed (in a new process, which
+     * compares fingerprints, and in the same one), then one page changed. The large note has ink on
+     * every tenth page, the others were never written to.
+     */
+    @Test
+    fun measureNoteObjectScan() = runBlocking {
+        for ((pageCount, inkEvery) in listOf(40 to 1, 1000 to 10)) {
+            val noteId = newNote()
+            repeat(pageCount - 1) { repository.addStandardPage(noteId, branch, null) }
+            val pages = repository.loadPageContents(noteId, branch)
+            val inked = pages.filterIndexed { index, _ -> index % inkEvery == 0 }
+            inked.forEachIndexed { index, page -> draw(noteId, page, firstId = 1 + index * 1000, count = 100) }
+            val ids = pages.map { it.pageId }
+            val uuid = java.util.UUID.randomUUID().toString()
+            // A page is only cached once its files are two seconds old.
+            suspend fun settle() = delay(2_500)
+            fun newProcess() = NoteContentRepository(context, StrokeManager())
+            suspend fun scan(from: NoteContentRepository) {
+                val scan = from.scanNoteObjects(noteId, uuid)
+                check(scan.problems.isEmpty()) { "scan left out ${scan.problems}" }
+            }
+            var scanning = repository
+            settle()
+            try {
+                measure(
+                    "scan-objects-first", noteId, pageCount, emptySet(), ids, pages.first(), repeats = 3,
+                    prepare = {
+                        repository.retainNoteObjectCaches(emptySet())
+                        scanning = newProcess()
+                    },
+                ) { scan(scanning) }
+                // The strokes drawn meanwhile are on the first page; this scan caches it.
+                settle()
+                scan(newProcess())
+                measure(
+                    "scan-objects-unchanged", noteId, pageCount, emptySet(), ids, pages.first(), repeats = 3,
+                    probeStroke = false, prepare = { scanning = newProcess() },
+                ) { scan(scanning) }
+                measure("scan-objects-same-process", noteId, pageCount, emptySet(), ids, pages.first(), repeats = 3, probeStroke = false) {
+                    scan(scanning)
+                }
+                measure(
+                    "scan-objects-one-page", noteId, pageCount, emptySet(), ids, pages.first(), repeats = 3,
+                    probeStroke = false,
+                    prepare = { round ->
+                        draw(noteId, inked[1], firstId = 800_001 + round, count = 1)
+                        settle()
+                        scanning = newProcess()
+                    },
+                ) { scan(scanning) }
+            } finally {
+                repository.retainNoteObjectCaches(emptySet())
+            }
         }
     }
 
