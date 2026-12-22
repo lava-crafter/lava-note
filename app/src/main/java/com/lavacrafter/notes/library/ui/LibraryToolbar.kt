@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.Icons
@@ -33,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SearchBarState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
@@ -171,6 +174,26 @@ fun LibraryTopBar(
             ),
         )
 
+        if (isCompact) {
+            CompactLibrarySearchBar(
+                queryState = queryState,
+                searchPlaceholder = searchPlaceholder,
+                searchLabel = searchLabel,
+                onSearch = onSearch,
+                onToggleSidebar = toggleSidebar,
+                onOpenSettings = onOpenSettings,
+                trailingIcon = {
+                    LibraryCompactActionsButton(
+                        expanded = showCompactActions,
+                        sections = compactSections,
+                        onDismissRequest = { showCompactActions = false },
+                        onClick = { showCompactActions = true },
+                    )
+                },
+            )
+            return@BoxWithConstraints
+        }
+
         AppBarWithSearch(
             state = searchBarState,
             shape = MaterialTheme.shapes.extraLarge,
@@ -180,17 +203,11 @@ fun LibraryTopBar(
                     searchBarState = searchBarState,
                     searchPlaceholder = searchPlaceholder,
                     inputTag = "library-search-input",
-                    isCompact = isCompact,
                     searchLabel = searchLabel,
-                    onCompactActionsClick = { showCompactActions = true },
-                    compactActionsExpanded = showCompactActions,
-                    compactActionsSections = compactSections,
-                    onCompactActionsDismiss = { showCompactActions = false },
-                    onToggleSidebar = toggleSidebar,
                     onSearch = onSearch,
                 )
             },
-            navigationIcon = if (!isCompact && toggleSidebar != null) {
+            navigationIcon = if (toggleSidebar != null) {
                 {
                     LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
                         LavaIconButton(
@@ -205,63 +222,130 @@ fun LibraryTopBar(
             } else {
                 null
             },
-            actions = if (!isCompact) {
-                {
-                    onSelectNotes?.let { select ->
-                        androidx.compose.material3.IconButton(onClick = select, modifier = Modifier.testTag("home-select-notes")) {
-                            Icon(androidx.compose.material.icons.Icons.Default.Checklist, stringResource(R.string.home_select_notes))
-                        }
+            actions = {
+                onSelectNotes?.let { select ->
+                    androidx.compose.material3.IconButton(onClick = select, modifier = Modifier.testTag("home-select-notes")) {
+                        Icon(androidx.compose.material.icons.Icons.Default.Checklist, stringResource(R.string.home_select_notes))
                     }
-                    LibraryActionButtons(
-                        mode = mode,
-                        onModeChange = onModeChange,
-                        sortLabel = sortLabel,
-                        gridLabel = gridLabel,
-                        detailsLabel = detailsLabel,
-                        onSortClick = { showSort = true },
-                        sortExpanded = showSort,
-                        onSortDismiss = { showSort = false },
-                        sortActions = sortActions,
-                    )
-                    onOpenSettings?.let { AppSettingsButton(onClick = it) }
                 }
-            } else {
-                onOpenSettings?.let { open -> { AppSettingsButton(onClick = open) } }
+                LibraryActionButtons(
+                    mode = mode,
+                    onModeChange = onModeChange,
+                    sortLabel = sortLabel,
+                    gridLabel = gridLabel,
+                    detailsLabel = detailsLabel,
+                    onSortClick = { showSort = true },
+                    sortExpanded = showSort,
+                    onSortDismiss = { showSort = false },
+                    sortActions = sortActions,
+                )
+                onOpenSettings?.let { AppSettingsButton(onClick = it) }
             },
         )
 
-        if (!isCompact) {
-            ExpandedDockedSearchBarWithGap(
-                state = searchBarState,
-                shape = MaterialTheme.shapes.extraLarge,
-                inputField = {
-                    LibrarySearchInput(
-                        queryState = queryState,
-                        searchBarState = searchBarState,
-                        searchPlaceholder = searchPlaceholder,
-                        inputTag = "library-search-expanded-input",
-                        isCompact = false,
-                        searchLabel = searchLabel,
-                        onCompactActionsClick = { showCompactActions = true },
-                        onToggleSidebar = toggleSidebar,
-                        onSearch = onSearch,
-                    )
-                },
-                modifier = Modifier.testTag("library-expanded-search-bar"),
-                content = {
-                    Text(
-                        text = searchPlaceholder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp)
-                            .testTag("library-search-expanded-content"),
-                    )
-                },
-            )
-        }
-
+        ExpandedDockedSearchBarWithGap(
+            state = searchBarState,
+            shape = MaterialTheme.shapes.extraLarge,
+            inputField = {
+                LibrarySearchInput(
+                    queryState = queryState,
+                    searchBarState = searchBarState,
+                    searchPlaceholder = searchPlaceholder,
+                    inputTag = "library-search-expanded-input",
+                    searchLabel = searchLabel,
+                    onSearch = onSearch,
+                )
+            },
+            modifier = Modifier.testTag("library-expanded-search-bar"),
+            content = {
+                Text(
+                    text = searchPlaceholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .testTag("library-search-expanded-content"),
+                )
+            },
+        )
     }
+}
+
+/**
+ * The narrow window's search field. It is typed in where it is, with the results below it, so it is
+ * not Material's AppBarWithSearch: that one keeps the keyboard away while it is collapsed, and leaves
+ * typing to an expanded search bar that would cover the results.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactLibrarySearchBar(
+    queryState: TextFieldState,
+    searchPlaceholder: String,
+    searchLabel: String,
+    onSearch: (String) -> Unit,
+    onToggleSidebar: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
+    trailingIcon: @Composable () -> Unit,
+) {
+    val colors = SearchBarDefaults.appBarWithSearchColors()
+    val focusManager = LocalFocusManager.current
+    Surface(color = colors.appBarContainerColor) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(SearchBarDefaults.windowInsets)
+                .padding(
+                    start = if (onOpenSettings != null) 8.dp else 12.dp,
+                    end = if (onOpenSettings != null) 4.dp else 12.dp,
+                    top = 4.dp,
+                    bottom = 4.dp,
+                ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = colors.searchBarColors.containerColor,
+            ) {
+                SearchBarDefaults.InputField(
+                    state = queryState,
+                    onSearch = {
+                        onSearch(it)
+                        focusManager.clearFocus()
+                    },
+                    expanded = false,
+                    onExpandedChange = {},
+                    placeholder = { SearchPlaceholder(searchPlaceholder) },
+                    leadingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            onToggleSidebar?.let { toggle ->
+                                LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
+                                    LavaIconButton(
+                                        onClick = toggle,
+                                        contentDescription = stringResource(R.string.home_toggle_sidebar),
+                                        modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
+                                    ) {
+                                        Icon(Icons.Default.Menu, contentDescription = null)
+                                    }
+                                }
+                            }
+                            Icon(Icons.Default.Search, contentDescription = searchLabel)
+                        }
+                    },
+                    trailingIcon = trailingIcon,
+                    shape = MaterialTheme.shapes.extraLarge,
+                    modifier = Modifier.fillMaxWidth().testTag("library-search-input"),
+                )
+            }
+            onOpenSettings?.let { AppSettingsButton(onClick = it) }
+        }
+    }
+}
+
+@Composable
+private fun SearchPlaceholder(text: String) {
+    Text(text = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -271,59 +355,15 @@ private fun LibrarySearchInput(
     searchBarState: SearchBarState,
     searchPlaceholder: String,
     inputTag: String,
-    isCompact: Boolean,
     searchLabel: String,
-    onCompactActionsClick: () -> Unit,
-    compactActionsExpanded: Boolean = false,
-    compactActionsSections: List<LavaMenuSection> = emptyList(),
-    onCompactActionsDismiss: () -> Unit = {},
-    onToggleSidebar: (() -> Unit)?,
     onSearch: (String) -> Unit,
 ) {
     SearchBarDefaults.InputField(
         textFieldState = queryState,
         searchBarState = searchBarState,
         onSearch = onSearch,
-        placeholder = {
-            Text(
-                text = searchPlaceholder,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        leadingIcon = {
-            if (isCompact && onToggleSidebar != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
-                        LavaIconButton(
-                            onClick = onToggleSidebar,
-                            contentDescription = stringResource(R.string.home_toggle_sidebar),
-                            modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
-                        ) {
-                            Icon(Icons.Default.Menu, contentDescription = null)
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = searchLabel,
-                    )
-                }
-            } else {
-                Icon(Icons.Default.Search, contentDescription = searchLabel)
-            }
-        },
-        trailingIcon = if (isCompact) {
-            {
-                LibraryCompactActionsButton(
-                    expanded = compactActionsExpanded,
-                    sections = compactActionsSections,
-                    onDismissRequest = onCompactActionsDismiss,
-                    onClick = onCompactActionsClick,
-                )
-            }
-        } else {
-            null
-        },
+        placeholder = { SearchPlaceholder(searchPlaceholder) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = searchLabel) },
         shape = MaterialTheme.shapes.extraLarge,
         modifier = Modifier.testTag(inputTag),
     )

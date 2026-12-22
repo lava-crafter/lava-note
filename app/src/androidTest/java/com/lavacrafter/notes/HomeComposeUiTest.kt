@@ -41,6 +41,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -790,6 +792,35 @@ class HomeComposeUiTest {
         composeRule.runOnIdle {
             assertEquals(2, modeChanges)
             assertEquals(2, sortChanges)
+        }
+    }
+
+    @Test
+    fun tappingTheCompactSearchOpensTheKeyboard() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.requiredWidth(360.dp).height(120.dp)) {
+                    LibraryTopBar(
+                        queryState = rememberTextFieldState(),
+                        searchBarState = rememberSearchBarWithGapState(),
+                        searchPlaceholder = "Search notes",
+                        onQueryChange = {},
+                        mode = LibraryContentMode.GRID,
+                        onModeChange = {},
+                        sort = LibrarySort.NAME,
+                        onSortChange = {},
+                        windowWidthClass = LavaWindowWidthClass.COMPACT,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("library-search-input").performClick()
+        composeRule.waitUntil(5_000L) {
+            composeRule.runOnUiThread {
+                ViewCompat.getRootWindowInsets(composeRule.activity.window.decorView)
+                    ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
         }
     }
 
