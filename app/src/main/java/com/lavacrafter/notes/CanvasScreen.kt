@@ -2717,6 +2717,35 @@ internal fun CanvasScreen(
             canvasLongPressDetector.onTouchEvent(event)
         }
 
+        fun enterReading() {
+            if (imageCropSession.draft != null) selectionUiController.clearSelectionUi()
+            readingPageIndex = currentPageIndex
+            pendingReadingFit = true
+            setReadingMode(true)
+            readingControlsVisible = false
+        }
+        // Shared by the toolbar and the sidebar.
+        val importExportActions = rememberCanvasImportExportActions(
+            uiState = CanvasImportExportUiState.from(
+                currentPageIndex = currentPageIndex,
+                pageCount = pageCount,
+                pageLayoutProvider = { pageLayout },
+                pdfImport = pdfImport,
+                imageImport = imageImport,
+                pdfExport = pdfExport,
+                pdfImportLauncher = { mimeTypes -> pdfImportLauncher.launch(mimeTypes) },
+                importPdfPages = importExportLaunchActions.onPdfPagesChosen,
+                imageImportLauncher = { mimeTypes -> imageImportLauncher.launch(mimeTypes) },
+                pdfExportController = pdfExportController,
+                setPendingPdfExportOptions = { pendingPdfExportOptions = it },
+                launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
+                documentMutationBlocked = documentMutationBlocked,
+                documentMutationBlockedMessage = documentMutationBlockedMessage,
+                unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
+                showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
+            ),
+            onPdfImportOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
+        )
     com.lavacrafter.notes.performance.MeasurementTrace.end()
     CanvasRouteSlots(
         modifier = Modifier
@@ -3659,37 +3688,10 @@ internal fun CanvasScreen(
                 onRedo = historyActions::performRedo,
                 onAddPage = { addNextPage() },
                 onToolPanelOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
-                onEnterReading = {
-                    if (imageCropSession.draft != null) selectionUiController.clearSelectionUi()
-                    readingPageIndex = currentPageIndex
-                    pendingReadingFit = true
-                    setReadingMode(true)
-                    readingControlsVisible = false
-                },
+                onEnterReading = ::enterReading,
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
                 showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
-            )
-            val importExportActions = rememberCanvasImportExportActions(
-                uiState = CanvasImportExportUiState.from(
-                    currentPageIndex = currentPageIndex,
-                    pageCount = pageCount,
-                    pageLayoutProvider = { pageLayout },
-                    pdfImport = pdfImport,
-                    imageImport = imageImport,
-                    pdfExport = pdfExport,
-                    pdfImportLauncher = { mimeTypes -> pdfImportLauncher.launch(mimeTypes) },
-                    importPdfPages = importExportLaunchActions.onPdfPagesChosen,
-                    imageImportLauncher = { mimeTypes -> imageImportLauncher.launch(mimeTypes) },
-                    pdfExportController = pdfExportController,
-                    setPendingPdfExportOptions = { pendingPdfExportOptions = it },
-                     launchPdfExport = { exportFileName -> pdfExportLauncher.launch(exportFileName) },
-                     documentMutationBlocked = documentMutationBlocked,
-                     documentMutationBlockedMessage = documentMutationBlockedMessage,
-                     unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
-                     showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
-                ),
-                onPdfImportOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
             )
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
