@@ -12,8 +12,6 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -38,15 +36,19 @@ data class SyncResult(
  * While [run] runs, report local changes through [notifyLocalChange], which records them on the
  * session's thread; record them in the [SyncIndex] directly only when no session is running.
  *
- * [run] closes both streams before it returns. An exception from the repository or the state
- * store ends [run] with that exception.
+ * [run] always closes the stream before it returns, also when it throws: an exception from the
+ * repository or the state store ends it with that exception. When the session itself came to an end
+ * (it finished, or either side sent `Close`), the runner first ends its output and reads to the end
+ * of the peer's. Closing a socket with unread bytes in it resets the connection, and the peer could
+ * then lose the last frames, `Done` among them. In every other case it aborts the stream.
  */
 class StreamSyncRunner(
     private val session: SyncSession,
-    private val input: InputStream,
-    private val output: OutputStream,
+    private val stream: SyncStream,
     /** Fails the session when the peer sends nothing for this long. */
     private val idleTimeoutMillis: Long = 60_000,
+    /** How long a session that ended waits for its last frames to leave and for the peer's end of the stream. */
+    private val closeTimeoutMillis: Long = 5_000,
 ) {
     private sealed interface Event {
         class Frame(val frame: WireFrame) : Event
@@ -61,6 +63,9 @@ class StreamSyncRunner(
 
     private val acceptLock = Any()
     private var accepting = true
+
+    /** Set once the session is over: frames that still arrive are read and dropped. */
+    @Volatile private var winding = false
 
     /**
      * Records that the app changed [key] to content with [hash] and [size] (null hash: deleted), on
@@ -78,6 +83,8 @@ class StreamSyncRunner(
         val writer = Thread({ writeLoop() }, "sync-writer").apply { isDaemon = true }
         reader.start()
         writer.start()
+        // Whether the session ended by itself, on a stream that still works.
+        var ended = false
         try {
             send(session.start())
             // Only frames from the peer count as a sign of life; local changes do not.
@@ -97,21 +104,18 @@ class StreamSyncRunner(
                     )
                     is Event.OutputFailed -> session.streamClosed("writing failed: ${event.error.message}")
                 }
+                ended = !session.isActive && (event is Event.Frame || event is Event.LocalChange)
             }
         } catch (e: SyncProtocolException) {
             // Only encoding throws this here: a frame this side built is too large to send.
             session.streamClosed("cannot send: ${e.message}")
         } finally {
-            synchronized(acceptLock) { accepting = false }
-            if (session.isActive) session.streamClosed("the session stopped")
-            // Local changes reported but not yet handled still go into the index, for the next session.
-            for (event in generateSequence { events.poll() }) {
-                if (event is Event.LocalChange) session.recordLocalChange(event.key, event.hash, event.size)
+            winding = true
+            try {
+                recordLeftoverChanges()
+            } finally {
+                endStream(reader, writer, gracefully = ended)
             }
-            outgoing.put(endOfOutput)
-            writer.join(idleTimeoutMillis)
-            closeQuietly(output)
-            closeQuietly(input)
         }
         return SyncResult(
             finished = session.status == SyncSession.Status.FINISHED,
@@ -122,33 +126,83 @@ class StreamSyncRunner(
         )
     }
 
+    /** Local changes reported but not yet handled still go into the index, for the next session. */
+    private fun recordLeftoverChanges() {
+        synchronized(acceptLock) { accepting = false }
+        if (session.isActive) session.streamClosed("the session stopped")
+        for (event in generateSequence { events.poll() }) {
+            if (event is Event.LocalChange) session.recordLocalChange(event.key, event.hash, event.size)
+        }
+    }
+
+    /** Closes the stream once neither thread uses it any more. */
+    private fun endStream(reader: Thread, writer: Thread, gracefully: Boolean) {
+        try {
+            if (gracefully) {
+                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeTimeoutMillis)
+                outgoing.put(endOfOutput)
+                if (writer.endsBy(deadline)) {
+                    try {
+                        stream.finishOutput()
+                    } catch (_: IOException) {
+                        // The peer is gone; the reader finds out too.
+                    }
+                    reader.endsBy(deadline)
+                }
+            }
+        } finally {
+            stream.abort()
+            // The writer may be waiting for a frame rather than for the stream.
+            writer.interrupt()
+            try {
+                val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeTimeoutMillis)
+                writer.endsBy(deadline)
+                reader.endsBy(deadline)
+            } finally {
+                closeQuietly(stream)
+            }
+        }
+    }
+
+    private fun Thread.endsBy(deadline: Long): Boolean {
+        // join(0) would wait forever.
+        join(TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1))
+        return !isAlive
+    }
+
     private fun send(frames: List<WireFrame>) {
         for (frame in frames) outgoing.put(FrameCodec.encode(frame))
     }
 
     private fun readLoop() {
-        val stream = BufferedInputStream(input)
+        val input = BufferedInputStream(stream.input)
         try {
-            while (true) {
-                val frame = FrameCodec.read(stream) ?: break
+            while (!winding) {
+                val frame = FrameCodec.read(input) ?: break
                 events.put(Event.Frame(frame))
             }
             events.put(Event.InputEnded(null))
         } catch (e: IOException) {
             events.put(Event.InputEnded(e))
         }
+        // Up to the end of the stream, whatever it is: unread bytes would reset the peer (see the class).
+        try {
+            val rest = ByteArray(8 * 1024)
+            do { val count = input.read(rest) } while (count >= 0)
+        } catch (_: IOException) {
+        }
     }
 
     private fun writeLoop() {
-        val stream = BufferedOutputStream(output)
+        val output = BufferedOutputStream(stream.output)
         try {
             while (true) {
                 val next = outgoing.take()
                 if (next === endOfOutput) break
-                stream.write(next as ByteArray)
-                if (outgoing.isEmpty()) stream.flush()
+                output.write(next as ByteArray)
+                if (outgoing.isEmpty()) output.flush()
             }
-            stream.flush()
+            output.flush()
         } catch (e: IOException) {
             events.put(Event.OutputFailed(e))
         } catch (_: InterruptedException) {
