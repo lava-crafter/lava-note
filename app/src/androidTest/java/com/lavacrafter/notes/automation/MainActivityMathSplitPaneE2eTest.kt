@@ -98,11 +98,11 @@ class MainActivityMathSplitPaneE2eTest {
         val topBounds = canvasWidgetScreenBounds(embed.id, pane = 0)
         val before = crop(screenBitmap(), topBounds)
 
-        // The new pane takes focus, and the workspace's single toolbar (drawn at the top, not inside
-        // a pane) now belongs to it: its menu opens the bottom pane's math page, where A is edited
+        // The new pane takes focus, and the workspace's single toolbar and sidebar (not drawn inside
+        // a pane) now belong to it: the note menu opens the bottom pane's math page, where A is edited
         // with a real tap and typing.
         compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == newPane }
-        assertEquals(1, compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithTag(AutomationTags.canvasActionToggleSidebar).fetchSemanticsNodes().size)
         screenshot("2-bottom-focused.png")
         openMathWorkspaceFromCanvasMenu()
         compose.waitUntil(30_000) { mathPageShows(a) }

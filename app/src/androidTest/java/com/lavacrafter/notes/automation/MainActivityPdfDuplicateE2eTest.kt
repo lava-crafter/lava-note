@@ -6,7 +6,6 @@ package com.lavacrafter.notes.automation
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -97,7 +96,7 @@ class MainActivityPdfDuplicateE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
+            composeRule.canvasControlsShown()
         }
         // The crash happened while the demand for the shared raster was built, and a draw proves the
         // raster was requested and produced. Wait for that evidence, not for a fixed time.
@@ -105,7 +104,7 @@ class MainActivityPdfDuplicateE2eTest {
             DebugTestDiagnostics.pdfVisibleHighCompletionHistory(noteId).isNotEmpty() &&
                 DebugTestDiagnostics.pdfRenderSnapshots(noteId).isNotEmpty()
         }
-        assertTrue(composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.canvasControlsShown())
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "pdf-duplicate", "opened", mapOf("noteId" to noteId))
     }
 

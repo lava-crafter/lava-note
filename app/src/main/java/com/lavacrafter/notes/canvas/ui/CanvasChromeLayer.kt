@@ -60,11 +60,9 @@ internal data class CanvasToolbarUiState(
     val sidebarVisible: Boolean,
     val onSidebarVisibleChange: (Boolean) -> Unit,
     val sidebarToggleEligible: Boolean,
-    val onMoreMenuOpened: () -> Unit = {},
     val twoFingerScrollOnlyEnabled: Boolean = false,
     val onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
     val activeStylusStroke: Boolean = false,
-    val onMoreBoundsChanged: (Rect?) -> Unit = {},
     val onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
     val historyEditingEnabled: Boolean = true,
     val canUndo: Boolean = true,
@@ -86,11 +84,9 @@ internal data class CanvasToolbarUiState(
             sidebarVisible: Boolean,
             onSidebarVisibleChange: (Boolean) -> Unit,
             sidebarToggleEligible: Boolean,
-            onMoreMenuOpened: () -> Unit = {},
             twoFingerScrollOnlyEnabled: Boolean = false,
             onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
             activeStylusStroke: Boolean = false,
-            onMoreBoundsChanged: (Rect?) -> Unit = {},
             onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
         ): CanvasToolbarUiState {
             return CanvasToolbarUiState(
@@ -118,11 +114,9 @@ internal data class CanvasToolbarUiState(
                 sidebarVisible = sidebarVisible,
                 onSidebarVisibleChange = onSidebarVisibleChange,
                 sidebarToggleEligible = sidebarToggleEligible,
-                onMoreMenuOpened = onMoreMenuOpened,
                 twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
                 onTwoFingerScrollOnlyChange = onTwoFingerScrollOnlyChange,
                 activeStylusStroke = activeStylusStroke,
-                onMoreBoundsChanged = onMoreBoundsChanged,
                 onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
             )
         }
@@ -161,7 +155,6 @@ internal data class CanvasHostedChromeContent(
         ).dockedRegionThickness,
     val toolbarContent: @Composable BoxScope.() -> Unit,
     val overlayContent: @Composable BoxScope.() -> Unit,
-    val menuContent: @Composable BoxScope.() -> Unit = {},
 )
 
 @Composable
@@ -174,13 +167,6 @@ internal fun BoxScope.CanvasChromeLayer(
         controller = controller,
         toolbarUiState = toolbarUiState,
     )
-    if (toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.TOP &&
-        toolbarUiState.toolbarConfig.dockEdge != ToolbarDockEdge.BOTTOM) {
-        CanvasMoreMenuChrome(
-            controller = controller,
-            toolbarUiState = toolbarUiState,
-        )
-    }
     CanvasDialogsChrome(
         controller = controller,
         dialogsUiState = dialogsUiState,
@@ -194,8 +180,8 @@ internal fun BoxScope.CanvasToolbarChrome(
 ) {
     val isHorizontalDocked = toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP ||
         toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.BOTTOM
-    // Docked, the sidebar toggle and the more button sit at the ends of the dock band as buttons of
-    // their own, as thick as the band, with a small gap to the toolbar.
+    // Docked, the sidebar toggle sits at the start of the dock band as a button of its own, as thick
+    // as the band, with a small gap to the toolbar.
     val dockButtonSize = resolveToolbarMetrics(toolbarUiState.toolbarConfig).dockedRegionThickness
     val dockButtonInset = dockButtonSize + 4.dp
     CanvasToolbarLayer(
@@ -245,7 +231,6 @@ internal fun BoxScope.CanvasToolbarChrome(
         twoFingerScrollOnlyEnabled = toolbarUiState.twoFingerScrollOnlyEnabled,
         onTwoFingerScrollOnlyChange = toolbarUiState.onTwoFingerScrollOnlyChange,
         horizontalDockLeadingInset = if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) dockButtonInset else 0.dp,
-        horizontalDockTrailingInset = if (isHorizontalDocked) dockButtonInset else 0.dp,
     )
     if (isHorizontalDocked && toolbarUiState.sidebarToggleEligible) {
         CanvasSidebarToggle(
@@ -264,54 +249,6 @@ internal fun BoxScope.CanvasToolbarChrome(
             buttonSize = dockButtonSize,
         )
     }
-    if (isHorizontalDocked) {
-        CanvasMoreMenuLayer(
-            interactionKey = toolbarUiState.interactionKey,
-            sidebarVisible = toolbarUiState.sidebarVisible,
-            onMenuOpened = toolbarUiState.onMoreMenuOpened,
-            activeStylusStroke = toolbarUiState.activeStylusStroke,
-            onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
-            pdfImportInFlight = toolbarUiState.pdfImportInFlight,
-            onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
-            imageImportInFlight = toolbarUiState.imageImportInFlight,
-            onImportImage = controller.importExportActions.onImportImage,
-            pdfExportInFlight = toolbarUiState.pdfExportInFlight,
-            onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
-            onEnterReading = controller.toolbarActions.onEnterReading,
-            onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
-            modifier = Modifier.align(
-                if (toolbarUiState.toolbarConfig.dockEdge == ToolbarDockEdge.TOP) {
-                    Alignment.TopEnd
-                } else {
-                    Alignment.BottomEnd
-                },
-            ),
-            embedded = true,
-            buttonSize = dockButtonSize,
-        )
-    }
-}
-
-@Composable
-internal fun BoxScope.CanvasMoreMenuChrome(
-    controller: CanvasController,
-    toolbarUiState: CanvasToolbarUiState,
-) {
-    CanvasMoreMenuLayer(
-        interactionKey = toolbarUiState.interactionKey,
-        sidebarVisible = toolbarUiState.sidebarVisible,
-        onMenuOpened = toolbarUiState.onMoreMenuOpened,
-        activeStylusStroke = toolbarUiState.activeStylusStroke,
-        onBoundsChanged = toolbarUiState.onMoreBoundsChanged,
-        pdfImportInFlight = toolbarUiState.pdfImportInFlight,
-        onOpenPdfImport = controller.importExportActions.onOpenPdfImport,
-        imageImportInFlight = toolbarUiState.imageImportInFlight,
-        onImportImage = controller.importExportActions.onImportImage,
-        pdfExportInFlight = toolbarUiState.pdfExportInFlight,
-        onOpenPdfExport = controller.importExportActions.onOpenPdfExport,
-        onEnterReading = controller.toolbarActions.onEnterReading,
-        onNavigateToMathPage = controller.mathActions.onNavigateToMathPage,
-    )
 }
 
 @Composable

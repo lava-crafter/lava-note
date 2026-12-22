@@ -8,7 +8,9 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -147,6 +150,26 @@ class MainActivitySidebarE2eTest {
                 composeRule.onAllNodes(hasTestTag("note-browser-$section:$otherId") and isSelected()).fetchSemanticsNodes().isNotEmpty()
             }
         }
+    }
+
+    @Test
+    fun renamingFromTheSidebarShowsTheNewNameAndSavesIt() {
+        val noteId = seed("SIDEBAR-RENAME-01") { fixture.seedNote(TestRun.runId, it, "Sidebar old name") }
+        openNote(noteId)
+        composeRule.openNoteMenu()
+        composeRule.onNodeWithTag("lava-menu-item:rename").performClick()
+        val field = hasSetTextAction() and hasText("Sidebar old name")
+        composeRule.waitUntil(5_000L) { composeRule.onAllNodes(field).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNode(field).performTextReplacement("Sidebar new name")
+        composeRule.onNodeWithText(text(R.string.home_rename)).performClick()
+
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodes(hasTestTag(AutomationTags.canvasSidebarNoteTitle) and hasText("Sidebar new name"))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue("the sidebar stays open", sidebarShown())
+        val saved = kotlinx.coroutines.runBlocking { fixture.database.noteDao().getNoteById(noteId) }
+        assertEquals("Sidebar new name", saved?.title)
     }
 
     private fun seed(testId: String, note: (String) -> Long): Long {

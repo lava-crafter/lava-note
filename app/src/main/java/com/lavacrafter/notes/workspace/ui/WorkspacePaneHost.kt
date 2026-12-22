@@ -55,6 +55,8 @@ import com.lavacrafter.notes.workspace.WorkspaceTabAvailability
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarNote
+import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
@@ -206,6 +208,15 @@ internal fun WorkspacePaneHost(
                             )
                         },
                         onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
+                        sidebarNote = remember(notes, folders, noteId) {
+                            notes.firstOrNull { it.id == noteId }?.let { note ->
+                                CanvasSidebarNote(
+                                    title = note.title,
+                                    folderColor = folders.firstOrNull { it.id == note.folderId }?.let { folderIconColor(it.iconColor) },
+                                )
+                            }
+                        },
+                        onRenameNote = { title -> workspaceViewModel.rename(noteId, title) },
                         onCopyNote = { title -> workspaceViewModel.copyNoteAs(noteId, title) },
                         handleSystemBack = false,
                         notesSidebarContent = if (viewState.destination is PaneDestination.Canvas) {

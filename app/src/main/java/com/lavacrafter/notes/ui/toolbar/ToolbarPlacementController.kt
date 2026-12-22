@@ -93,7 +93,7 @@ class ToolbarPlacementController(
     ): ToolbarPixelPosition {
         val position = positionFor(
             config = config,
-            viewport = viewport.copy(width = layout.availableWidthPx),
+            viewport = viewport,
             toolbar = toolbar,
         )
         // The toolbar is initially measured at zero width. Anchor that first frame to the
@@ -101,7 +101,8 @@ class ToolbarPlacementController(
         // reserved control region before onSizeChanged triggers a reposition.
         if (toolbar.width <= 0f) return position.copy(x = layout.leadingInsetPx)
         return clampHorizontalDockPosition(
-            position = position.copy(x = position.x + layout.leadingInsetPx),
+            // Centred on the whole band, and moved only as far as the reserved ends need.
+            position = position,
             viewport = viewport,
             toolbar = toolbar,
             layout = layout,

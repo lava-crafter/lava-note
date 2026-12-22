@@ -137,6 +137,10 @@ interface NoteDao {
     @Query("SELECT * FROM notes WHERE id IN (:ids)")
     suspend fun getNotesByIds(ids: List<Long>): List<NoteEntity>
 
+    /** Only these columns: the note may be renamed or moved while its canvas is open. */
+    @Query("UPDATE notes SET canvasWidth = :width, canvasHeight = :height, canvasPageHeight = :pageHeight WHERE id = :noteId")
+    suspend fun updateCanvasSize(noteId: Long, width: Float, height: Float, pageHeight: Float): Int
+
     @Query("UPDATE notes SET previewPath = :previewPath, previewRevision = previewRevision + 1 WHERE id = :noteId")
     suspend fun publishGeneratedPreview(noteId: Long, previewPath: String): Int
 

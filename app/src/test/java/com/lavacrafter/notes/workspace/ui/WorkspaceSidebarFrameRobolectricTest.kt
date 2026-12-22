@@ -37,6 +37,7 @@ import com.lavacrafter.notes.canvas.CanvasToolState
 import com.lavacrafter.notes.canvas.CanvasUiState
 import com.lavacrafter.notes.canvas.tools.CanvasBrushState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarMode
 import com.lavacrafter.notes.canvas.ui.rememberCanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
@@ -58,6 +59,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.canvas.ui.CanvasSidebar
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.ThemeMode
 import org.junit.Assert.assertEquals
@@ -172,6 +174,90 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.runOnIdle { assertFalse(state.visible) }
     }
 
+    /** The card lies over the floating button and has its own in the same place; only one of them is ever there to press. */
+    @Test
+    fun theCardShowsTheFloatingButtonInTheSamePlaceAndOnlyOneIsExposed() {
+        val state = CanvasSidebarHostState()
+        val width = mutableStateOf(1000.dp)
+        val dock = mutableStateOf(ToolbarDockEdge.NONE)
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = {
+                        CanvasSidebar(
+                            mode = CanvasSidebarMode.Pages,
+                            onModeChange = {},
+                            notesContent = {},
+                            pagesContent = {},
+                            branchesContent = {},
+                            showingBranches = false,
+                            onShowingBranchesChange = {},
+                            toggle = if (state.holdsToggle) {
+                                {
+                                    CanvasSidebarToggle(
+                                        sidebarVisible = state.visible,
+                                        onSidebarVisibleChange = { state.close(SidebarCloseReason.Toggle) },
+                                        embedded = true,
+                                        inUse = state.visible,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    },
+                    chromeContent = CanvasHostedChromeContent(
+                        dockEdge = dock.value,
+                        toolbarContent = {},
+                        overlayContent = {
+                            CanvasSidebarToggle(
+                                sidebarVisible = state.visible,
+                                onSidebarVisibleChange = { if (it) state.open() else state.close(SidebarCloseReason.Toggle) },
+                                inUse = !(state.visible && state.holdsToggle),
+                            )
+                        },
+                    ),
+                    sidebarState = state,
+                    modifier = Modifier.requiredSize(width.value, 800.dp),
+                )
+            }
+        }
+        val toggle = AutomationTags.canvasActionToggleSidebar
+        for (edge in listOf(ToolbarDockEdge.NONE, ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT)) {
+            composeRule.runOnIdle { dock.value = edge }
+            val floating = composeRule.onNodeWithTag(toggle).assertIsNotSelected().getBoundsInRoot()
+            composeRule.onNodeWithTag(toggle).performClick()
+            composeRule.waitForIdle()
+            composeRule.runOnIdle { assertTrue(state.visible && state.holdsToggle) }
+            val inCard = composeRule.onNodeWithTag(toggle).assertIsSelected().getBoundsInRoot()
+            assertEquals("$edge", floating.left.value, inCard.left.value, 0.5f)
+            assertEquals("$edge", floating.top.value, inCard.top.value, 0.5f)
+            assertEquals("$edge", floating.right.value, inCard.right.value, 0.5f)
+
+            // Sliding out, the card still has its button, but the floating one takes over at once.
+            composeRule.mainClock.autoAdvance = false
+            composeRule.onNodeWithTag(toggle).performClick()
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.onAllNodesWithTag(sidebar).assertCountEquals(1)
+            composeRule.onAllNodesWithTag(toggle).assertCountEquals(1)
+            composeRule.mainClock.autoAdvance = true
+            composeRule.waitForIdle()
+            composeRule.runOnIdle { assertFalse(state.visible) }
+            composeRule.onNodeWithTag(toggle).assertIsNotSelected()
+        }
+
+        // The sheet leaves the floating button in view and has none.
+        composeRule.runOnIdle {
+            dock.value = ToolbarDockEdge.NONE
+            width.value = 390.dp
+        }
+        composeRule.onNodeWithTag(toggle).performClick()
+        composeRule.runOnIdle { assertTrue(state.visible && !state.holdsToggle) }
+        composeRule.onNodeWithTag(toggle).assertIsSelected().performClick()
+        composeRule.runOnIdle { assertFalse(state.visible) }
+    }
+
     @Test
     fun backInTheBranchListClosesTheWholeSidebar() {
         val state = CanvasSidebarHostState()
@@ -258,6 +344,45 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarHandle).assertCountEquals(0)
     }
 
+    /** At rest the half sheet has 358 dp for its content, just below the limit; its spring goes past it. */
+    @Test
+    fun theHeaderKeepsItsRowsWhileTheSheetSpringsOpen() {
+        val state = CanvasSidebarHostState()
+        val compactSeen = mutableListOf<Boolean>()
+        val heights = mutableListOf<Float>()
+        setHost(state, width = { 360.dp }, height = 780.dp) {
+            CanvasSidebar(
+                mode = CanvasSidebarMode.Pages,
+                onModeChange = {},
+                notesContent = {},
+                pagesContent = {},
+                branchesContent = {},
+                showingBranches = false,
+                onShowingBranchesChange = {},
+                header = { compact -> androidx.compose.runtime.SideEffect { compactSeen += compact } },
+            )
+        }
+        composeRule.mainClock.autoAdvance = false
+        composeRule.runOnUiThread {
+            state.open()
+            Snapshot.sendApplyNotifications()
+        }
+        repeat(90) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.onAllNodesWithTag(sidebar).fetchSemanticsNodes().firstOrNull()?.let { heights += it.size.height.toFloat() }
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertTrue("the spring does not pass the limit: ${heights.max()}", heights.max() > 392f)
+        assertEquals(setOf(true), compactSeen.toSet())
+
+        // At full height there is room for every row.
+        composeRule.runOnIdle { state.sheetHeight = SidebarSheetHeight.Full }
+        composeRule.waitForIdle()
+        assertEquals(false, compactSeen.last())
+    }
+
     @Test
     fun turningTheSheetIntoACardAndBackKeepsWhatIsTypedInIt() {
         val state = CanvasSidebarHostState()
@@ -292,7 +417,6 @@ class WorkspaceSidebarFrameRobolectricTest {
                     notesContent = {},
                     pagesContent = {},
                     branchesContent = {},
-                    activeBranchName = null,
                     showingBranches = false,
                     onShowingBranchesChange = {},
                 )

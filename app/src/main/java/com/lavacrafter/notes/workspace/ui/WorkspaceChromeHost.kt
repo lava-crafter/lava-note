@@ -103,6 +103,8 @@ internal fun WorkspaceChromeHost(
             regions = regions,
             dockEdge = dockEdge,
         )
+        val toggleInSidebar = sidebarContent != null && (sidebarPlacement as? SidebarCardPlacement)?.coversToggle == true
+        SideEffect { sidebarState?.holdsToggle = toggleInSidebar }
         val sidebarVisible = sidebarState?.visible == true
         LaunchedEffect(
             chromeContent != null,
@@ -186,12 +188,6 @@ internal fun WorkspaceChromeHost(
                     content = chromeContent.toolbarContent,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = workspaceTabsHeight),
-                content = chromeContent.menuContent,
-            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()

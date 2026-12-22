@@ -4,7 +4,6 @@
 package com.lavacrafter.notes.automation
 
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -71,7 +70,7 @@ class MainActivityUnreadablePageE2eTest {
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty()
+            composeRule.canvasControlsShown()
         }
         // Repaired from the page store's own files: the page loads, so no placeholder ever appears.
         composeRule.waitUntil(timeoutMillis = 30_000L) {
@@ -79,7 +78,7 @@ class MainActivityUnreadablePageE2eTest {
         }
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText(placeholder).fetchSemanticsNodes().isEmpty())
-        assertTrue(composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.canvasControlsShown())
         DebugTestDiagnostics.record(
             fixture.context, TestRun.runId, testId, "unreadable-page", "opened",
             mapOf("noteId" to noteId),

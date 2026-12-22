@@ -277,10 +277,9 @@ class MathE2eDriver(
             compose.onAllNodesWithText(label(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
     }
 
-    /** The canvas menu, which belongs to the focused pane (the workspace draws one toolbar for it). */
+    /** The note menu in the sidebar, which belongs to the focused pane. */
     fun openMathWorkspaceFromCanvasMenu() {
-        tapSemantics(compose.onAllNodesWithTag(AutomationTags.canvasActionMore).fetchSemanticsNodes().single())
-        waitText(R.string.canvas_menu_math_workspace)
+        compose.openNoteMenu()
         clickText(R.string.canvas_menu_math_workspace)
         waitText(R.string.math_toolbar_point)
     }

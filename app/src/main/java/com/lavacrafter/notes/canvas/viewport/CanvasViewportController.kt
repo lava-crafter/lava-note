@@ -177,13 +177,7 @@ internal class CanvasViewportController(
         persistChanges("updateCanvasSize noteId=$noteId") {
             val note = noteDao.getNoteById(noteId) ?: return@persistChanges
             if (note.canvasHeight != totalHeight || note.canvasPageHeight != defaultPageHeight || note.canvasWidth != currentWidth) {
-                noteDao.updateNote(
-                    note.copy(
-                        canvasWidth = currentWidth,
-                        canvasHeight = totalHeight,
-                        canvasPageHeight = defaultPageHeight
-                    )
-                )
+                noteDao.updateCanvasSize(noteId, currentWidth, totalHeight, defaultPageHeight)
             }
             historyRedrawScheduler.requestRedraw("viewport-fling-finished")
         }

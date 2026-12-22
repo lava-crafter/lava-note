@@ -12,7 +12,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -57,17 +59,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.boundsInRoot
@@ -101,7 +99,6 @@ import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NotePageDefaults
-import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageSizeData
@@ -257,6 +254,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     tasksContent: (@Composable () -> Unit)? = null,
+    sidebarNote: CanvasSidebarNote? = null,
+    noteActions: CanvasNoteActions = CanvasNoteActions(),
     readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
@@ -290,15 +289,20 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteContentFileStore = state.noteContentFileStore
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     Box(Modifier.fillMaxSize().onSizeChanged { viewportSize = it })
-    val currentPageId = pageLayout?.let {
-        currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())?.pageId
+    val currentPage = pageLayout?.let {
+        currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())
     }
     // The workspace hosts the sidebar: each pane registers its content and the focused pane's is shown.
     if (workspaceSidebarState != null) {
         val sidebarContent: CanvasSidebarContent = {
             CanvasSidebarLayer(
                 state = state,
-                currentPageId = currentPageId,
+                currentPage = currentPage,
+                note = sidebarNote,
+                noteActions = noteActions,
+                onCloseSidebar = { workspaceSidebarState.close(SidebarCloseReason.OtherPanel) },
+                holdsToggle = workspaceSidebarState.holdsToggle,
+                onToggleClose = { workspaceSidebarState.close(SidebarCloseReason.Toggle) },
                 sidebarVisible = workspaceSidebarState.visible,
                 sidebarMode = workspaceSidebarState.mode,
                 onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
@@ -609,7 +613,12 @@ internal fun rememberHostedSidebarContent(content: CanvasSidebarContent): Canvas
 @Composable
 internal fun CanvasSidebarLayer(
     state: CanvasOverlayUiState,
-    currentPageId: Long?,
+    currentPage: PageSpec?,
+    note: CanvasSidebarNote?,
+    noteActions: CanvasNoteActions,
+    onCloseSidebar: () -> Unit,
+    holdsToggle: Boolean,
+    onToggleClose: () -> Unit,
     sidebarVisible: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
@@ -630,10 +639,45 @@ internal fun CanvasSidebarLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
+    val pageNumber = currentPage?.let { it.index + 1 }
+    val branchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName
+    val showBranches = {
+        onSidebarModeChange(CanvasSidebarMode.Pages)
+        onShowingBranchesChange(true)
+    }
     CanvasSidebar(
         mode = sidebarMode,
         onModeChange = onSidebarModeChange,
-        activeBranchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
+        header = { compact ->
+            if (note != null) {
+                CanvasSidebarHeader(
+                    note = note,
+                    currentPageNumber = pageNumber,
+                    pageCount = state.pageCount,
+                    branchName = branchName,
+                    onShowBranches = showBranches,
+                    actions = noteActions,
+                    onCloseSidebar = onCloseSidebar,
+                    compact = compact,
+                    besideToggle = holdsToggle,
+                )
+            }
+        },
+        pageRow = { if (note != null) CanvasSidebarPageRow(pageNumber, state.pageCount, branchName, showBranches) },
+        toggle = if (holdsToggle) {
+            {
+                CanvasSidebarToggle(
+                    sidebarVisible = sidebarVisible,
+                    onSidebarVisibleChange = { onToggleClose() },
+                    embedded = true,
+                    inCard = true,
+                    // Closing, the card still slides out with its button while the floating one is back.
+                    inUse = sidebarVisible,
+                )
+            }
+        } else {
+            null
+        },
         showingBranches = showingBranches,
         onShowingBranchesChange = onShowingBranchesChange,
         notesContent = notesContent ?: {},
@@ -642,7 +686,7 @@ internal fun CanvasSidebarLayer(
             if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
                 PageThumbnailList(
                     pageLayout = state.pageLayout,
-                    currentPageId = currentPageId,
+                    currentPageId = currentPage?.pageId,
                     drawingData = state.drawingData,
                     canvasConfig = state.canvasConfig,
                     noteId = state.noteId,
@@ -685,7 +729,12 @@ internal object CanvasSidebarToggleDefaults {
     val size = 48.dp
 }
 
-/** Opens and closes the sidebar; it stays in place, selected, while the sidebar is open. */
+/**
+ * Opens and closes the sidebar; it stays in place, selected, while the sidebar is open. Not [inUse],
+ * the button of the sidebar's card lies over it, or it slides out with that card: it is not there for
+ * accessibility and focus, and one that floats is not drawn, or it would show around the card's corner.
+ * [inCard], it has no selected background, which the card's corner would cut.
+ */
 @Composable
 internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
@@ -695,6 +744,8 @@ internal fun BoxScope.CanvasSidebarToggle(
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
     buttonSize: androidx.compose.ui.unit.Dp = CanvasSidebarToggleDefaults.size,
+    inUse: Boolean = true,
+    inCard: Boolean = false,
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
     val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
@@ -710,7 +761,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                     .align(Alignment.TopStart)
                     .padding(top = CanvasSidebarToggleDefaults.inset, start = CanvasSidebarToggleDefaults.inset)
             },
-        ),
+        ).then(if (inUse) Modifier else Modifier.alpha(if (inCard) 1f else 0f).focusProperties { canFocus = false }.clearAndSetSemantics {}),
     ) {
         LavaTooltip(text = description) {
             LavaSelectableIconButton(
@@ -723,7 +774,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                 contentColor = ToolbarColors.content,
                 minimumSize = buttonSize,
                 // Neutral like the toolbar's selected tool.
-                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedContainerColor = if (inCard) ComposeColor.Transparent else ToolbarColors.selectedContainer,
                 selectedBorderColor = ComposeColor.Transparent,
                 modifier = Modifier
                     // Docked, the button sits on the band, without a background or an edge of its own.
