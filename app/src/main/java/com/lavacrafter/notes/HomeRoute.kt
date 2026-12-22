@@ -113,6 +113,7 @@ fun HomeRoute(
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
+    val contentLoaded by viewModel.contentLoaded.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
     val trashFolders by viewModel.trashFolders.collectAsState()
@@ -390,6 +391,7 @@ fun HomeRoute(
                         mode = contentMode,
                         entries = entries,
                         modifier = Modifier.weight(1f).testTag("library-content"),
+                        loading = !contentLoaded,
                         isSearchResult = searchQuery.isNotBlank(),
                         emptyActionLabel = stringResource(
                             when {

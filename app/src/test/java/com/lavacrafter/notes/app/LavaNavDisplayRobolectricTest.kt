@@ -5,14 +5,20 @@ package com.lavacrafter.notes.app
 
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.entryProvider
 import com.lavacrafter.notes.SettingsUiState
 import org.junit.Assert.assertEquals
@@ -22,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -145,6 +152,53 @@ class LavaNavDisplayRobolectricTest {
             assertTrue("edges: $edges", edges.size > 2 * SWITCH_FRAMES)
             edges.forEach { assertEquals("edges: $edges", 0f, it) }
         }
+    }
+
+    /** Both screens and the frames between them are one colour, so the window behind never shows. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun switchingTopLevelDestinationsNeverShowsTheWindowBehind() {
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                navigator = remember { AppNavigator(TopLevel.Home) }
+                Box(Modifier.fillMaxSize().background(Color.Red).testTag("window")) {
+                    LavaNavDisplay(
+                        allKeys = navigator.allKeys,
+                        shownKeys = navigator.displayed,
+                        onBack = navigator::back,
+                        entryProvider = { key: AppKey ->
+                            NavEntry(key, metadata = topLevelRoot(key)) {
+                                Box(Modifier.fillMaxSize().background(Color.White).testTag(tag(it)))
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        fun assertCovered(from: AppKey, change: () -> Unit) {
+            composeRule.mainClock.autoAdvance = false
+            composeRule.runOnUiThread {
+                change()
+                Snapshot.sendApplyNotifications()
+            }
+            var frames = 0
+            while (shown(from) > 0 && frames < 120) {
+                composeRule.mainClock.advanceTimeByFrame()
+                val image = composeRule.onNodeWithTag("window").captureToImage()
+                val pixel = image.toPixelMap()[image.width / 2, image.height / 2]
+                assertEquals("frame $frames from $from", Color.White, pixel)
+                frames++
+            }
+            assertTrue("frames: $frames", frames > 2 * SWITCH_FRAMES)
+            composeRule.mainClock.autoAdvance = true
+            composeRule.waitForIdle()
+        }
+        assertCovered(AppKey.Home) { navigator.selectTab(TopLevel.Tasks) }
+        assertCovered(AppKey.Tasks) { navigator.selectTab(TopLevel.Settings) }
+        assertCovered(AppKey.Settings) { navigator.back() }
+        assertCovered(AppKey.Home) { navigator.selectTab(TopLevel.Recent) }
+        assertCovered(AppKey.Recent) { navigator.selectTab(TopLevel.Home) }
     }
 
     @Test

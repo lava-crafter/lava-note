@@ -48,8 +48,8 @@ folder it was opened for. `AppNavHost` shows the stacks through `LavaNavDisplay`
 the keys of all stacks together and shows only the displayed ones. Each entry keeps its saved state
 and ViewModel store while its key is on any stack, also when its destination is not shown or its
 key moves to another stack. The stacks and the top-level state are saved with their serializers, so
-they survive process death. Switching top-level destinations fades, the workspace switches in and
-out without animation, and the back gesture uses the back transition. The workspace is one
+they survive process death. Switching top-level destinations fades one screen over the other,
+which stays opaque below it; the workspace switches in and out without animation, and the back gesture uses the back transition. The workspace is one
 destination; its tabs and panes are `WorkspaceViewModel` state.
 
 Dependencies are assembled manually. There is no Hilt or Koin container.

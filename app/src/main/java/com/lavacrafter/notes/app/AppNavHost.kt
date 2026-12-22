@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -248,6 +249,12 @@ private object NoTransitionKey : NavMetadataKey<Boolean>
 /** Metadata for a destination that never animates: the workspace. */
 internal val WithoutTransition: Map<String, Any> = metadata { put(NoTransitionKey, true) }
 
+/**
+ * How long the outgoing top-level screen stays opaque under the incoming one: past the end of the
+ * default effects spring, which settles in under 200 ms.
+ */
+private const val TopLevelFadeHoldMillis = 300
+
 /** Marks the root entry of a top-level destination; the value names the destination. */
 private object TopLevelRootKey : NavMetadataKey<Any>
 
@@ -291,10 +298,19 @@ internal fun <T : Any> LavaNavDisplay(
     val motion = LocalLavaMotion.current
     val still = EnterTransition.None togetherWith ExitTransition.None
     val fade = fadeIn(motion.defaultEffects()) togetherWith fadeOut(motion.fastEffects())
+    // Between top-level destinations only the upper screen fades and the lower one stays opaque.
+    // With both half transparent the window shows through, which is a flash on every switch.
+    // NavDisplay puts the incoming screen on top, except on a pop, where it goes below.
+    val fadeOver = fadeIn(motion.defaultEffects()) togetherWith fadeOut(snap(delayMillis = TopLevelFadeHoldMillis))
+    val fadeAway = EnterTransition.None togetherWith fadeOut(motion.defaultEffects())
     fun AnimatedContentTransitionScope<out Scene<T>>.animated() = initialState.animates() && targetState.animates()
     fun AnimatedContentTransitionScope<out Scene<T>>.switchesTopLevel() = initialState.topLevel() != targetState.topLevel()
     val pop: AnimatedContentTransitionScope<Scene<T>>.() -> ContentTransform = {
-        if (animated()) fade else still
+        when {
+            !animated() -> still
+            switchesTopLevel() -> fadeAway
+            else -> fade
+        }
     }
     NavDisplay(
         entries = entries,
@@ -302,7 +318,7 @@ internal fun <T : Any> LavaNavDisplay(
         transitionSpec = {
             when {
                 !animated() -> still
-                switchesTopLevel() -> fade
+                switchesTopLevel() -> fadeOver
                 else -> fadeIn(motion.defaultEffects()) + slideInHorizontally(
                     animationSpec = motion.defaultSpatial(),
                     initialOffsetX = { it / 12 },

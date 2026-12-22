@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -51,7 +52,15 @@ class LibraryViewModel internal constructor(
     constructor(repository: LibraryRepository, appPreferences: AppPreferences) :
         this(repository, appPreferences, LibraryRoot.Home)
 
+    private val foldersLoaded = MutableStateFlow(false)
+    private val notesLoaded = MutableStateFlow(false)
+
+    /** False until the first folders and notes are read; until then an empty list does not mean an empty library. */
+    val contentLoaded: StateFlow<Boolean> = combine(foldersLoaded, notesLoaded) { folders, notes -> folders && notes }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val folders: StateFlow<List<FolderEntity>> = repository.folders
+        .onEach { foldersLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _selectedFolderId = MutableStateFlow<Long?>(
@@ -109,6 +118,7 @@ class LibraryViewModel internal constructor(
             if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
             else repository.notesForSelection(selected)
         }
+        .onEach { notesLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
