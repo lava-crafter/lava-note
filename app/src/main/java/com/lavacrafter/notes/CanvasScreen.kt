@@ -131,7 +131,6 @@ import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
-import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
 import com.lavacrafter.notes.canvas.ui.CanvasOverlayLayer
 import com.lavacrafter.notes.canvas.ui.UnreadablePagePlaceholders
@@ -195,9 +194,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
 import com.lavacrafter.notes.performance.PageDemandProbe
-import com.lavacrafter.notes.canvas.logCanvasDebug
-import com.lavacrafter.notes.canvas.ui.CanvasSurfaceContentState
-import com.lavacrafter.notes.canvas.resolveDisplayRefreshRate
 
 // Exact values are labels and caches, not interaction: compute them once edits settle.
 private const val CANVAS_MATH_EXACT_GEOMETRY_DEBOUNCE_MS = 300L
@@ -648,7 +644,6 @@ internal fun CanvasScreen(
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
     var canvasLayerBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
-    var canvasMoreBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
     var sidebarToggleBoundsInRoot by remember(noteId) { mutableStateOf<Rect?>(null) }
 
     fun toCanvasLocalBounds(boundsInRoot: Rect?): Rect? {
@@ -664,7 +659,6 @@ internal fun CanvasScreen(
             )
         }
     }
-    val canvasMoreBounds = toCanvasLocalBounds(canvasMoreBoundsInRoot)
     val sidebarToggleBounds = toCanvasLocalBounds(sidebarToggleBoundsInRoot)
 
     LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
@@ -1357,8 +1351,7 @@ internal fun CanvasScreen(
     )
 
     // One thing floats over the page at a time: opening the sidebar closes the tool panel and the
-    // menus over the page, and opening a tool panel, the more menu, the PDF import or a math page
-    // closes the sidebar.
+    // menus over the page, and opening a tool panel, the PDF import or a math page closes the sidebar.
     fun setSidebarVisible(visible: Boolean) {
         val sidebar = workspaceSidebarState ?: return
         if (visible) {
@@ -2096,7 +2089,7 @@ internal fun CanvasScreen(
             }
         }
         if (ProfileCanvasAutomationBridge.enabled) {
-            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds, canvasMoreBounds)
+            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds)
             profileChromeBoundsInWindow.set {
                 val surface = profileSurfaceBoundsInWindow()
                 if (surface == null) emptyList() else chromeInCanvas.map { bounds ->
@@ -2792,7 +2785,6 @@ internal fun CanvasScreen(
                 minimumReachableViewportScale = minCanvasScale,
                 historyZoomGestureActive = historyZoomPresentationActive,
                 toolbarBoundsPx = toolbarBoundsPx,
-                canvasMoreBoundsPx = canvasMoreBounds,
                 sidebarToggleBoundsPx = sidebarToggleBounds,
             )
             CanvasSurfaceLayer(
@@ -3703,7 +3695,6 @@ internal fun CanvasScreen(
                 onRedo = historyActions::performRedo,
                 onAddPage = { addNextPage() },
                 onToolPanelOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
-                onEnterReading = ::enterReading,
                 documentMutationBlocked = documentMutationBlocked,
                 documentMutationBlockedMessage = documentMutationBlockedMessage,
                 showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
@@ -3753,7 +3744,6 @@ internal fun CanvasScreen(
                 sidebarVisible = effectiveSidebarVisible,
                 onSidebarVisibleChange = ::setSidebarVisible,
                 sidebarToggleEligible = workspaceSidebarState != null,
-                onMoreMenuOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
                 twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
                 onTwoFingerScrollOnlyChange = { enabled ->
                     if (enabled != twoFingerScrollOnlyEnabled) {
@@ -3776,7 +3766,6 @@ internal fun CanvasScreen(
                     }
                 },
                 activeStylusStroke = inputRouteState.activeStylusStroke,
-                onMoreBoundsChanged = { canvasMoreBoundsInRoot = it },
                 onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             ).copy(
                 historyEditingEnabled = imageCropDraft == null,
@@ -3803,11 +3792,6 @@ internal fun CanvasScreen(
                     }
                 }
             }
-            val menuChrome: @Composable BoxScope.() -> Unit = {
-                if (!readingMode && !isHorizontalToolbarDocked) {
-                    CanvasMoreMenuChrome(canvasController, toolbarUiState)
-                }
-            }
             val overlayChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) {
                     if (workspaceSidebarState != null && !isHorizontalToolbarDocked) {
@@ -3826,7 +3810,6 @@ internal fun CanvasScreen(
                 }
             }
             if (hostWorkspaceChrome) {
-                val latestMenuChrome by rememberUpdatedState(menuChrome)
                 val latestOverlayChrome by rememberUpdatedState(overlayChrome)
                 val latestCanvasController by rememberUpdatedState(canvasController)
                 val latestWorkspaceChromeContent by rememberUpdatedState(onWorkspaceChromeContent)
@@ -3852,7 +3835,6 @@ internal fun CanvasScreen(
                                 }
                             }
                         },
-                        menuContent = { latestMenuChrome() },
                         overlayContent = { latestOverlayChrome() },
                     )
                 }
@@ -3865,7 +3847,6 @@ internal fun CanvasScreen(
             } else {
                 if (showWorkspaceChrome) {
                     toolbarChrome()
-                    menuChrome()
                     overlayChrome()
                 }
             }

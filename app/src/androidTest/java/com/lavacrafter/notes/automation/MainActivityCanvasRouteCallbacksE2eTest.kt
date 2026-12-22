@@ -12,10 +12,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -65,10 +63,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
 
         pullUntilAPageIsAdded(fixture, noteId)
 
-        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
-        }
+        composeRule.openNoteMenu()
         composeRule.onNodeWithTag("lava-menu-item:reading-mode").performClick()
         val expected = "$ADDED_PAGE_COUNT / $ADDED_PAGE_COUNT"
         // The reading surface states the page position; the page indicator is hidden with the controls.
@@ -95,10 +90,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
         pullUntilAPageIsAdded(fixture, noteId)
         val newPageId = fixture.pageIds(noteId).last()
 
-        composeRule.onNodeWithContentDescription(moreOptionsLabel()).performClick()
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("lava-menu-item:math-workspace").fetchSemanticsNodes().isNotEmpty()
-        }
+        composeRule.openNoteMenu()
         composeRule.onNodeWithTag("lava-menu-item:math-workspace").performClick()
         val embed = text(R.string.math_toolbar_embed)
         composeRule.waitUntil(timeoutMillis = 30_000L) {
@@ -137,7 +129,7 @@ class MainActivityCanvasRouteCallbacksE2eTest {
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             composeRule.onAllNodesWithTag("canvas-surface").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithContentDescription(moreOptionsLabel()).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.canvasControlsShown() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty()
         }
         return noteId

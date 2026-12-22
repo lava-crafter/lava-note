@@ -252,6 +252,22 @@ class ToolbarPlacementControllerTest {
         assertTrue(position.x + toolbar.width <= dockViewport.width - layout.trailingInsetPx)
     }
 
+    /** Only the sidebar button is reserved: the toolbar keeps to the middle, and makes way only when it is wide. */
+    @Test
+    fun aDockedToolbarIsCentredOnTheWholeBandUntilItReachesTheSidebarButton() {
+        val layout = resolveHorizontalDockLayout(viewportWidthPx = 320f, leadingInsetPx = 48f, trailingInsetPx = 0f)
+        fun left(width: Float) = controller.positionForHorizontalDock(
+            config = ToolbarLayoutConfig(dockEdge = ToolbarDockEdge.TOP),
+            viewport = viewport.copy(width = 320f),
+            toolbar = ToolbarPixelSize(width = width, height = 48f),
+            layout = layout,
+        ).x
+
+        assertEquals(60f, left(200f), 0f)
+        assertEquals(48f, left(260f), 0f)
+        assertEquals(48f, left(272f), 0f)
+    }
+
     @Test
     fun unmeasuredHorizontalDockPositionStartsAtLeadingReservedEdge() {
         val layout = resolveHorizontalDockLayout(

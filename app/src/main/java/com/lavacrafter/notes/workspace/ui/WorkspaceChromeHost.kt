@@ -189,12 +189,6 @@ internal fun WorkspaceChromeHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = workspaceTabsHeight),
-                content = chromeContent.menuContent,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
                     .padding(
                         start = regions.leftChromeWidth,
                         top = regions.topChromeHeight,

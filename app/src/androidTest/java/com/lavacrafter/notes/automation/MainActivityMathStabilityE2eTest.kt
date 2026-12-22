@@ -143,8 +143,7 @@ class MainActivityMathStabilityE2eTest {
         val report = JSONObject()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             device.wait(Until.findObject(By.text("Math stability")), 20_000)!!.click()
-            device.wait(Until.findObject(By.desc(context.getString(R.string.canvas_more_options))), 30_000)!!.click()
-            device.wait(Until.findObject(By.text(context.getString(R.string.canvas_menu_math_workspace))), 10_000)!!.click()
+            device.openMathWorkspaceFromNoteMenu(context)
             device.wait(Until.hasObject(By.text(context.getString(R.string.math_toolbar_point))), 20_000)
             var overlay: MathOverlayView? = null
             val deadline = SystemClock.uptimeMillis() + 20_000
