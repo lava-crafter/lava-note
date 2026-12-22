@@ -120,6 +120,12 @@ internal class AppNavigator(
     /** Top-level destinations selected again while shown, whose screens have not gone back to their start yet. */
     private var reselectedTabs by mutableStateOf(emptySet<TopLevel>())
 
+    /**
+     * Runs after the workspace leaves the stacks without having been closed itself, as when its
+     * destination goes back to its root. Nothing leads back to its notes then, so they must close.
+     */
+    var onWorkspaceDropped: () -> Unit = {}
+
     private val leaveGuards = mutableMapOf<TopLevel, LeaveGuard>()
 
     val start: TopLevel get() = topLevel.value.start
@@ -149,7 +155,7 @@ internal class AppNavigator(
      */
     fun selectTab(tab: TopLevel) {
         if (tab == currentTab) {
-            Snapshot.withMutableSnapshot {
+            droppingWorkspace {
                 popToRoot(tab)
                 reselectedTabs = reselectedTabs + tab
             }
@@ -237,7 +243,7 @@ internal class AppNavigator(
         val stack = stacks.getValue(currentTab)
         val index = stack.lastIndexOf(key)
         if (index < 0) return false
-        Snapshot.withMutableSnapshot {
+        droppingWorkspace {
             while (stack.lastIndex > index) stack.removeAt(stack.lastIndex)
             forgetLeftDestinations()
         }
@@ -254,12 +260,19 @@ internal class AppNavigator(
      * the Tasks screen reads the request itself. Destinations above its root leave its stack.
      */
     fun openTasks(request: TaskOpenRequest) {
-        Snapshot.withMutableSnapshot {
+        droppingWorkspace {
             val number = shortcutState.value.lastRequest + 1
             shortcutState.value = TaskShortcutState(number, TaskShortcutDelivery(number, request.taskId))
             popToRoot(TopLevel.Tasks)
             switchTo(TopLevel.Tasks)
         }
+    }
+
+    /** Makes [change] in one snapshot, then reports the workspace if that took it off the stacks. */
+    private fun droppingWorkspace(change: () -> Unit) {
+        val had = AppKey.Workspace in allKeys
+        Snapshot.withMutableSnapshot(change)
+        if (had && AppKey.Workspace !in allKeys) onWorkspaceDropped()
     }
 
     private fun popToRoot(tab: TopLevel) {

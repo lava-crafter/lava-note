@@ -309,6 +309,37 @@ class AppNavigatorTest {
         assertEquals(AppKey.Tasks, nav.current)
     }
 
+    /** Without it the notes stay open with no screen that leads to them. */
+    @Test
+    fun aWorkspaceTakenOffTheStacksIsReported() {
+        val nav = AppNavigator()
+        var dropped = 0
+        nav.onWorkspaceDropped = { dropped++ }
+        // A shortcut while a note opened from a task shows.
+        nav.selectTab(TopLevel.Tasks)
+        nav.open(AppKey.Workspace)
+        nav.openTasks(TaskOpenRequest())
+        assertEquals(1, dropped)
+        // The destination selected again with the workspace under a task folder.
+        nav.open(AppKey.Workspace)
+        nav.open(AppKey.TaskFolder(1))
+        nav.selectTab(TopLevel.Tasks)
+        assertEquals(2, dropped)
+    }
+
+    @Test
+    fun aWorkspaceThatStaysOrClosesItselfIsNotReported() {
+        val nav = AppNavigator()
+        var dropped = 0
+        nav.onWorkspaceDropped = { dropped++ }
+        nav.open(AppKey.Workspace)
+        nav.openTasks(TaskOpenRequest())
+        // Moved to another stack, then left once its last note is closed.
+        nav.open(AppKey.Workspace)
+        nav.returnFromWorkspace()
+        assertEquals(0, dropped)
+    }
+
     @Test
     fun theDeliveryStaysWhileTasksIsAway() {
         val nav = AppNavigator()

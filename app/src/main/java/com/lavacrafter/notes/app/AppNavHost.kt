@@ -15,6 +15,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -38,6 +39,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.library.LibraryRoot
 import com.lavacrafter.notes.BackupViewModel
 import com.lavacrafter.notes.LibraryViewModel
+import com.lavacrafter.notes.SettingsPage
 import com.lavacrafter.notes.SettingsScreen
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.workspace.OpenNoteResult
@@ -70,6 +72,7 @@ internal fun AppNavHost(
 ) {
     val backupViewModel: BackupViewModel = viewModel(factory = appContainer.viewModelFactory)
     val scope = rememberCoroutineScope()
+    SideEffect { navigator.onWorkspaceDropped = workspaceViewModel::closeAllWorkspacesAfterViewportFlush }
     val editors = remember { com.lavacrafter.notes.tasks.shortcuts.TaskShortcutEditors() }
     LaunchedEffect(taskShortcutRequests) {
         taskShortcutRequests.collect { request ->
@@ -165,7 +168,10 @@ internal fun AppNavHost(
         }
         entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { key ->
             RegisterEntryOwner(entryOwners, key)
+            val page = rememberSaveable { mutableStateOf(SettingsPage.Main) }
+            ResetWhenReselected(navigator, TopLevel.Settings) { page.value = SettingsPage.Main }
             SettingsScreen(
+                page = page,
                 onNavigateBack = navigator::back,
                 viewModel = settingsViewModel,
                 backupViewModel = backupViewModel,

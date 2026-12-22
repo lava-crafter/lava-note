@@ -115,6 +115,71 @@ class HomeNoteSelectionDeviceTest {
         }
     }
 
+    /** The file picker answers at once; the folder shown changes while pages are chosen. */
+    @Test fun aPdfGoesToTheFolderItWasPickedInAndIsHiddenWhileImporting() = runBlocking {
+        val container = AppContainer(compose.activity.applicationContext)
+        val suffix = System.nanoTime()
+        val folder = container.noteDao.insertFolder(FolderEntity(name = "Import target $suffix"))
+        val pagesMayFinish = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val coordinator = com.lavacrafter.notes.library.LibraryPdfImportCoordinator(
+            store = container.libraryRepository,
+            gateway = object : com.lavacrafter.notes.library.LibraryPdfImportGateway {
+                override suspend fun activeBranchId(noteId: Long) = "main"
+                override suspend fun importPdf(noteId: Long, branchId: String, sourceUri: android.net.Uri) = error("not used")
+                override suspend fun importPdfPages(noteId: Long, branchId: String, preview: PdfImportPreview, sourcePageIndexes: List<Int>):
+                    com.lavacrafter.notes.library.LibraryPdfImportResult {
+                    pagesMayFinish.await()
+                    return com.lavacrafter.notes.library.LibraryPdfImportResult(NotePreviewGenerationResult.Empty)
+                }
+            },
+            displayNameForUri = { null },
+        )
+        val title = "Import $suffix"
+        val picked = android.net.Uri.parse("content://documents/$suffix.pdf")
+        val registry = object : androidx.activity.result.ActivityResultRegistry() {
+            override fun <I, O> onLaunch(requestCode: Int, contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+                input: I, options: androidx.core.app.ActivityOptionsCompat?) { dispatchResult(requestCode, listOf(picked)) }
+        }
+        val registryOwner = object : androidx.activity.result.ActivityResultRegistryOwner { override val activityResultRegistry = registry }
+        val store = ViewModelStore()
+        val library = container.viewModelFactory.libraryFactory(com.lavacrafter.notes.library.LibraryRoot.Folder(folder)).create(LibraryViewModel::class.java)
+        val workspace = container.viewModelFactory.create(WorkspaceViewModel::class.java)
+        withContext(Dispatchers.Main) { store.put("library", library); store.put("workspace", workspace) }
+        suspend fun imported() = container.noteDao.getAllNotesSnapshot().singleOrNull { it.title == title }
+        try {
+            compose.setContent { LavaNoteTheme(SettingsUiState()) {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides registryOwner) {
+                    HomeRoute({}, LavaWindowClass.Compact, library, coordinator, { uri ->
+                        val file = java.io.File.createTempFile("pick", ".pdf", compose.activity.cacheDir)
+                        PdfImportPreview(StagedAsset(file, "sha"), listOf(PdfSourcePageSize(600f, 800f)), uri, "$title.pdf")
+                    }, workspace, {})
+                }
+            } }
+            compose.onNodeWithTag("library-create-fab").performClick()
+            compose.onNodeWithTag("library-create-action:import-pdf").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG).fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnUiThread { library.selectFolder(com.lavacrafter.notes.library.HOME_FOLDER_ID) }
+            compose.waitForIdle()
+            compose.onNodeWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG).performClick()
+            compose.waitUntil(10_000) { runBlocking { imported() } != null }
+            assertEquals(folder, imported()!!.folderId)
+
+            // Another library screen would not know this import; only the coordinator does.
+            val id = imported()!!.id
+            compose.runOnUiThread { library.selectFolder(folder) }
+            compose.waitUntil(10_000) { library.notes.value.any { it.id == id } }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:$id").assertDoesNotExist()
+            pagesMayFinish.complete(Unit)
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("library-entry:note:$id").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            pagesMayFinish.complete(Unit)
+            withContext(Dispatchers.Main) { store.clear() }
+            imported()?.let { container.noteDao.deleteNotesByIds(listOf(it.id)) }
+            container.noteDao.deleteFoldersByIds(listOf(folder))
+        }
+    }
+
     @Test fun selectionCheckboxWorksInGridCompactDetailsAndWideDetails() {
         val width = androidx.compose.runtime.mutableStateOf(360)
         val mode = androidx.compose.runtime.mutableStateOf(LibraryContentMode.GRID)

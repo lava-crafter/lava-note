@@ -172,7 +172,7 @@ fun HomeRoute(
         factory = LibraryPdfImportViewModel.factory(pdfImportCoordinator),
     )
     val pdfImportState by pdfImports.state.collectAsState()
-    val importingNoteIds = pdfImportState.importingNoteIds
+    val importingNoteIds by pdfImportCoordinator.importingNoteIds.collectAsState()
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
@@ -218,12 +218,14 @@ fun HomeRoute(
         factory = PdfImportPreviewViewModel.factory(stagePdfImportPreview),
     )
     val pdfImportPreviewState by pdfImportPreview.state.collectAsState()
+    // The folder shown when the picker opened. The navigation stays usable while pages are chosen.
+    var pdfTargetFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) pdfImportPreview.open(uris)
+        if (uris.isNotEmpty()) pdfImportPreview.open(uris, pdfTargetFolderId)
     }
     fun importChosenPdfPages() {
         val choice = pdfImportPreview.take() ?: return
-        pdfImports.import(selectedFolderId?.takeIf { it >= 0L }, choice)
+        pdfImports.import(choice)
     }
     // A file that could not be read counts as failed when the user moves past it.
     fun countUnreadablePdf() {
@@ -433,7 +435,10 @@ fun HomeRoute(
                                 id = "import-pdf",
                                 label = stringResource(R.string.home_import_pdf),
                                 icon = Icons.Default.PictureAsPdf,
-                                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                onClick = {
+                                    pdfTargetFolderId = selectedFolderId?.takeIf { it >= 0L }
+                                    pdfPicker.launch(arrayOf("application/pdf"))
+                                },
                                 modifier = Modifier.testTag("library-create-action:import-pdf"),
                             ),
                         ),

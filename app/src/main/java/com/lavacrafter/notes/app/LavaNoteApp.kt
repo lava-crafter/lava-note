@@ -226,7 +226,7 @@ fun LavaNoteApp(
             }
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomStart).padding(bottom = bottomBarPadding),
+                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(bottom = bottomBarPadding),
             )
             val unsavedNotes by appContainer.noteContentRepository.notesWithUnsavedStrokes.collectAsState()
             val repairedNotes by appContainer.noteContentRepository.notesRepairedWithLosses.collectAsState()

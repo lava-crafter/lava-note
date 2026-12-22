@@ -37,6 +37,7 @@ class AppViewModelFactory(
     private val taskDraftStore: TaskDraftStore,
     private val targetResolvers: TargetResolvers,
     private val targetChoiceSources: List<TargetChoiceSource>,
+    private val importingNoteIds: kotlinx.coroutines.flow.Flow<Set<Long>>,
     val targetPresentations: TargetPresentations,
     private val onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
 ) : ViewModelProvider.Factory {
@@ -93,7 +94,7 @@ class AppViewModelFactory(
         modelClass.isAssignableFrom(LibraryViewModel::class.java) ->
             LibraryViewModel(libraryRepository, appPreferences) as T
         modelClass.isAssignableFrom(WorkspaceLibraryViewModel::class.java) ->
-            WorkspaceLibraryViewModel(libraryRepository) as T
+            WorkspaceLibraryViewModel(libraryRepository, importingNoteIds) as T
         modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
             SettingsViewModel(appPreferences) as T
         modelClass.isAssignableFrom(BackupViewModel::class.java) ->

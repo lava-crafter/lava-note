@@ -32,13 +32,14 @@ import org.robolectric.annotation.Config
 class LibraryPdfImportViewModelTest {
     private val root = Files.createTempDirectory("pdf-import-vm").toFile()
     private val owner = ViewModelStore()
+    private val createdIn = CopyOnWriteArrayList<Long?>()
     private val discarded = CopyOnWriteArrayList<Long>()
     private val pagesMayFinish = CompletableDeferred<Boolean>()
 
     private val coordinator = LibraryPdfImportCoordinator(
         store = object : LibraryPdfImportStore {
             private var nextId = 1L
-            override suspend fun createNote(title: String, folderId: Long?) = nextId++
+            override suspend fun createNote(title: String, folderId: Long?) = nextId++.also { createdIn += folderId }
             override suspend fun discardCreatedNote(noteId: Long) { discarded += noteId }
             override suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) = Unit
         },
@@ -55,10 +56,10 @@ class LibraryPdfImportViewModelTest {
     private fun viewModel() =
         ViewModelProvider(owner, LibraryPdfImportViewModel.factory(coordinator))[LibraryPdfImportViewModel::class.java]
 
-    private fun choice(): PdfImportPageChoice {
+    private fun choice(folderId: Long? = null): PdfImportPageChoice {
         val file = File(root, "${root.list().orEmpty().size}.tmp").apply { writeText("pdf") }
         val uri = Uri.parse("content://documents/a.pdf")
-        return PdfImportPageChoice(PdfImportPreview(StagedAsset(file, "sha"), listOf(PdfSourcePageSize(600f, 800f)), uri, "a.pdf"), listOf(0))
+        return PdfImportPageChoice(PdfImportPreview(StagedAsset(file, "sha"), listOf(PdfSourcePageSize(600f, 800f)), uri, "a.pdf"), listOf(0), folderId)
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
@@ -71,9 +72,10 @@ class LibraryPdfImportViewModelTest {
 
     @Test
     fun anImportOutlivesItsScreenAndReportsOnceWhenTheScreenIsBack() {
-        viewModel().import(7L, choice())
+        viewModel().import(choice(folderId = 7L))
         idle()
-        assertEquals(setOf(1L), viewModel().state.value.importingNoteIds)
+        assertEquals(setOf(1L), coordinator.importingNoteIds.value)
+        assertEquals(listOf<Long?>(7L), createdIn)
         assertNull("still running", viewModel().takeOutcome())
 
         // Nothing observes the view model while another destination shows.
@@ -81,7 +83,7 @@ class LibraryPdfImportViewModelTest {
         idle()
 
         val back = viewModel()
-        assertEquals(emptySet<Long>(), back.state.value.importingNoteIds)
+        assertEquals(emptySet<Long>(), coordinator.importingNoteIds.value)
         assertEquals(LibraryPdfImportViewModel.Outcome(imported = 1, failed = 0), back.takeOutcome())
         assertNull(back.takeOutcome())
         assertEquals(emptyList<Long>(), discarded)
@@ -91,7 +93,7 @@ class LibraryPdfImportViewModelTest {
     fun failedImportsAndUnreadableFilesAreCountedTogether() {
         val viewModel = viewModel()
         viewModel.countUnreadable()
-        viewModel.import(null, choice())
+        viewModel.import(choice())
         pagesMayFinish.complete(false)
         idle()
 
@@ -102,13 +104,14 @@ class LibraryPdfImportViewModelTest {
     @Test
     fun removingTheScreensEntryCancelsTheImportAndDropsItsNote() {
         val chosen = choice()
-        viewModel().import(null, chosen)
+        viewModel().import(chosen)
         idle()
 
         owner.clear()
         idle()
 
         assertEquals(listOf(1L), discarded)
+        assertEquals(emptySet<Long>(), coordinator.importingNoteIds.value)
         assertFalse(chosen.preview.file.exists())
     }
 }

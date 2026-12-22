@@ -19,10 +19,9 @@ import kotlinx.coroutines.launch
  * and the outcome waits here until the screen is back. Removing the screen's entry cancels them.
  */
 internal class LibraryPdfImportViewModel(private val coordinator: LibraryPdfImportCoordinator) : ViewModel() {
-    /** [importingNoteIds] are created but not filled yet; the counts add up until [takeOutcome]. */
+    /** The counts add up until [takeOutcome]. */
     data class State(
         val running: Int = 0,
-        val importingNoteIds: Set<Long> = emptySet(),
         val imported: Int = 0,
         val failed: Int = 0,
     )
@@ -32,17 +31,15 @@ internal class LibraryPdfImportViewModel(private val coordinator: LibraryPdfImpo
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** Imports the chosen pages as one new note in [targetFolderId], and closes the choice's preview. */
-    fun import(targetFolderId: Long?, choice: PdfImportPageChoice) {
+    /** Imports the chosen pages as one new note in the choice's folder, and closes the choice's preview. */
+    fun import(choice: PdfImportPageChoice) {
         _state.update { it.copy(running = it.running + 1) }
         viewModelScope.launch {
             try {
                 val summary = coordinator.importPreviewedPdf(
-                    targetFolderId = targetFolderId,
+                    targetFolderId = choice.targetFolderId,
                     preview = choice.preview,
                     sourcePageIndexes = choice.sourcePageIndexes,
-                    onNoteCreated = { id -> _state.update { it.copy(importingNoteIds = it.importingNoteIds + id) } },
-                    onNoteFinished = { id -> _state.update { it.copy(importingNoteIds = it.importingNoteIds - id) } },
                 )
                 _state.update { it.copy(imported = it.imported + summary.importedCount, failed = it.failed + summary.failedCount) }
             } finally {
