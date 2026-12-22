@@ -67,8 +67,9 @@ class HomeSidebarComposeUiTest {
             }
         }
 
-        clickTaggedAction(AutomationTags.homeAllNotes)
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
+        // All Notes is listed only when its setting is on.
+        composeRule.onAllNodesWithTag(AutomationTags.homeAllNotes).assertCountEquals(0)
+        composeRule.onNodeWithTag(AutomationTags.homeNewFolder).assertIsDisplayed()
         clickTaggedAction(AutomationTags.folderItem(7L))
         composeRule.onNodeWithTag("home-scope-trash").assertIsDisplayed()
         // Settings, Tasks and Recent belong to the app's navigation, outside this screen.
@@ -138,7 +139,7 @@ class HomeSidebarComposeUiTest {
         composeRule.onNodeWithText("Toggle folders").performClick()
         clickTaggedAction(AutomationTags.homeFolder)
         composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folders)).assertIsDisplayed()
+        composeRule.onNodeWithTag(AutomationTags.homeNewFolder).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed()
         composeRule.onNodeWithTag("home-folder-pane-scrim").assertIsDisplayed()
         val paneBounds = composeRule.onNodeWithTag("home-folder-pane").getUnclippedBoundsInRoot()

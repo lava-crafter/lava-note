@@ -103,6 +103,25 @@ class LibraryViewModelSelectionTest {
     }
 
     @Test
+    fun allNotesIsListedByItsSettingOrAsTheStartPage() = runBlocking {
+        suspend fun awaitListed(viewModel: LibraryViewModel, expected: Boolean) = coroutineScope {
+            val job = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.showAllNotes.collect {} }
+            awaitNavigation(viewModel, LibraryBackNavigation.Exit)
+            awaitMain { viewModel.showAllNotes.value == expected }
+            job.cancel()
+        }
+        preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
+        val home = createViewModel()
+        awaitListed(home, false)
+        preferences.setShowAllNotes(true)
+        awaitListed(home, true)
+
+        preferences.setShowAllNotes(false)
+        preferences.setHomeLanding(HomeLanding.ALL_NOTES)
+        awaitListed(createViewModel(), true)
+    }
+
+    @Test
     fun rootFolderBackReturnsToAllNotesInsteadOfSessionLanding() = runBlocking {
         preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
         val rootFolderId = database.noteDao().insertFolder(FolderEntity(name = "Root"))

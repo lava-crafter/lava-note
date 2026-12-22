@@ -146,6 +146,8 @@
     <string name="settings_default_home_folder">Home Folder</string>
     <string name="settings_default_home_all_notes">All Notes</string>
     <string name="settings_default_home_recent_notes">Recent Notes</string>
+    <string name="settings_show_all_notes">Show All Notes</string>
+    <string name="settings_show_all_notes_description">List All Notes in the folder pane. It is always listed when it is the start page</string>
     <string name="settings_interface_shape">Interface shape</string>
     <string name="settings_interface_shape_description">Choose the presentation shape profile for controls and surfaces</string>
     <string name="settings_shape_expressive">Expressive</string>

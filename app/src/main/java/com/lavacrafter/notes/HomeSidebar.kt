@@ -55,6 +55,7 @@ fun HomeSidebar(
     onFolderSelected: (Long?) -> Unit,
     onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
+    showAllNotes: Boolean = false,
     content: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
 ) {
     var collapsedFolderIds by remember { mutableStateOf(emptySet<Long>()) }
@@ -72,6 +73,7 @@ fun HomeSidebar(
         onFolderSelected = onSelected,
         onAddFolder = onAddFolder,
         onFolderLongClick = onLongClick,
+        showAllNotes = showAllNotes,
     )
 
     when (windowClass.navigation) {

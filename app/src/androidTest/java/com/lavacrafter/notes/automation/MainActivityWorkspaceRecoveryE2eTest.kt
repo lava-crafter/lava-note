@@ -31,8 +31,8 @@ class MainActivityWorkspaceRecoveryE2eTest {
         val fixture = DeviceTestFixture()
         val testId = "WORKSPACE-RECOVERY-E2E-01"
         val workspaceId = "test-workspace-recovery-workspace"
-        // The recovery fixture is pinned, so its catalog card belongs to All Notes.
-        selectHomeScope(AutomationTags.homeAllNotes)
+        // The recovery fixture is pinned, so its catalog card belongs to Home Folder.
+        selectHomeScope(AutomationTags.homeFolder)
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             composeRule.onAllNodesWithTag("workspace-card:$workspaceId").fetchSemanticsNodes().isNotEmpty()
         }

@@ -73,6 +73,10 @@ class LibraryViewModel internal constructor(
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
     private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
+    /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
+    val showAllNotes: StateFlow<Boolean> = combine(appPreferences.showAllNotes, _sessionLanding) { show, landing ->
+        show || landing == HomeLanding.ALL_NOTES
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     private val _folderRootScope = MutableStateFlow(FolderRootScope.HOME_FOLDER)
     private val _trashFolderId = MutableStateFlow<Long?>(null)
     val trashFolderId: StateFlow<Long?> = _trashFolderId.asStateFlow()

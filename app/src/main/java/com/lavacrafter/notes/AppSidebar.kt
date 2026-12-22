@@ -83,17 +83,41 @@ import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
-/** The places of the home library above the folder tree: Home Folder and All Notes. */
+/**
+ * The places of the home library above the folder tree: Home Folder, with the button for a new
+ * top-level folder, and All Notes when [showAllNotes] is set.
+ */
 @Composable
-private fun LibraryPlacesTop(selectedFolderId: Long?, onFolderSelected: (Long?) -> Unit) {
-    LibraryPlaceItem(
-        label = stringResource(R.string.home_folder),
-        icon = Icons.Default.Home,
-        selected = selectedFolderId == HOME_FOLDER_ID,
-        onClick = { onFolderSelected(HOME_FOLDER_ID) },
-        modifier = Modifier.automationTag(AutomationTags.homeFolder),
-    )
-    LibraryPlaceItem(
+private fun LibraryPlacesTop(
+    selectedFolderId: Long?,
+    showAllNotes: Boolean,
+    onFolderSelected: (Long?) -> Unit,
+    onAddFolder: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 8.dp)) {
+        LibraryPlaceItem(
+            label = stringResource(R.string.home_folder),
+            icon = Icons.Default.Home,
+            selected = selectedFolderId == HOME_FOLDER_ID,
+            onClick = { onFolderSelected(HOME_FOLDER_ID) },
+            modifier = Modifier.weight(1f).automationTag(AutomationTags.homeFolder),
+        )
+        LavaTooltip(text = stringResource(R.string.home_add_folder)) {
+            LavaIconButton(
+                onClick = onAddFolder,
+                contentDescription = stringResource(R.string.home_add_folder),
+                modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+    // Also while it is what the library shows, so the pane always marks the current place.
+    if (showAllNotes || selectedFolderId == null) LibraryPlaceItem(
         label = stringResource(R.string.home_all_notes),
         icon = Icons.AutoMirrored.Filled.Note,
         selected = selectedFolderId == null,
@@ -131,36 +155,6 @@ private fun LibraryPlaceItem(
             .padding(horizontal = 8.dp)
             .heightIn(min = 48.dp),
     )
-}
-
-@Composable
-private fun FolderSectionHeader(onAddFolder: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.home_folders),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        LavaTooltip(text = stringResource(R.string.home_add_folder)) {
-            LavaIconButton(
-                onClick = onAddFolder,
-                contentDescription = stringResource(R.string.home_add_folder),
-                modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
-            ) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
 }
 
 private val CompactSidebarHeight = 480.dp
@@ -338,8 +332,8 @@ private val FolderTreeGuideVerticalInset = 8.dp
 private val FolderTreeGuideStrokeWidth = 1.dp
 
 /**
- * The home library's second level: Home Folder and All Notes, the folder tree, and Trash. The
- * same pane goes in the drawer, the floating pane and the permanent pane. In a short window
+ * The home library's second level: Home Folder (and All Notes if it is turned on), the folder
+ * tree, and Trash. The same pane goes in the drawer, the floating pane and the permanent pane. In a short window
  * everything scrolls together, so the tree keeps some room.
  */
 @Composable
@@ -352,6 +346,7 @@ internal fun FolderPane(
     onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     modifier: Modifier = Modifier,
+    showAllNotes: Boolean = false,
 ) {
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var addFolderParentId by remember { mutableStateOf<Long?>(null) }
@@ -374,9 +369,8 @@ internal fun FolderPane(
         val isCompactHeight = maxHeight < CompactSidebarHeight
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isCompactHeight) {
-                LibraryPlacesTop(selectedFolderId, onFolderSelected)
-                Spacer(modifier = Modifier.height(16.dp))
-                FolderSectionHeader(onAddFolder = openRootAddFolderDialog)
+                LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, openRootAddFolderDialog)
+                Spacer(modifier = Modifier.height(8.dp))
             }
             val folderTree = remember(folders, collapsedFolderIds) {
                 buildSidebarFolderTree(folders, collapsedFolderIds)
@@ -388,8 +382,9 @@ internal fun FolderPane(
                     .automationTag(AutomationTags.homeFolderList),
             ) {
                 if (isCompactHeight) {
-                    item(key = "places") { Column { LibraryPlacesTop(selectedFolderId, onFolderSelected) } }
-                    item(key = "folder-header") { FolderSectionHeader(onAddFolder = openRootAddFolderDialog) }
+                    item(key = "places") {
+                        Column { LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, openRootAddFolderDialog) }
+                    }
                 }
                 items(folderTree, key = { it.folder.id }) { node ->
                     FolderTreeRow(

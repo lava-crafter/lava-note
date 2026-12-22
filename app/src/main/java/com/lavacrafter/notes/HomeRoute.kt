@@ -114,6 +114,7 @@ fun HomeRoute(
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
     val contentLoaded by viewModel.contentLoaded.collectAsState()
+    val showAllNotes by viewModel.showAllNotes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
     val trashFolders by viewModel.trashFolders.collectAsState()
@@ -397,13 +398,13 @@ fun HomeRoute(
                             when {
                                 canCreateInCurrentLocation -> R.string.home_new_note
                                 inRecent -> R.string.app_nav_home
-                                else -> R.string.home_all_notes
+                                else -> R.string.home_folder
                             },
                         ),
                         onEmptyAction = when {
                             canCreateInCurrentLocation -> { { showCreateNoteDialog = true } }
                             inRecent -> onOpenHome
-                            else -> { { viewModel.selectFolder(null) } }
+                            else -> { { viewModel.selectFolder(HOME_FOLDER_ID) } }
                         },
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
@@ -456,6 +457,7 @@ fun HomeRoute(
             onFolderSelected = viewModel::selectFolder,
             onAddFolder = viewModel::addFolder,
             onFolderLongClick = { folderForOptions = it },
+            showAllNotes = showAllNotes,
             content = screen,
         )
     } else {

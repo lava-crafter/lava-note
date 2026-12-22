@@ -143,7 +143,7 @@ class FolderPaneComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-                    Pane(folders = testFolders, selectedFolderId = TRASH_FOLDER_ID, onFolderSelected = { selectedFolderId = it })
+                    Pane(folders = testFolders, selectedFolderId = TRASH_FOLDER_ID, onFolderSelected = { selectedFolderId = it }, showAllNotes = true)
                 }
             }
         }
@@ -212,6 +212,7 @@ class FolderPaneComposeUiTest {
         selectedFolderId: Long?,
         onFolderSelected: (Long?) -> Unit,
         onFolderLongClick: (FolderEntity) -> Unit = {},
+        showAllNotes: Boolean = false,
     ) {
         var collapsed by androidx.compose.runtime.remember { mutableStateOf(emptySet<Long>()) }
         FolderPane(
@@ -222,6 +223,7 @@ class FolderPaneComposeUiTest {
             onFolderSelected = onFolderSelected,
             onAddFolder = { _, _, _, _ -> },
             onFolderLongClick = onFolderLongClick,
+            showAllNotes = showAllNotes,
         )
     }
 
