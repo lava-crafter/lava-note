@@ -55,6 +55,9 @@ interface SyncStateStore {
     /** Stores [record] as the local entry of its key. Its sequence must be [localSequence] + 1. */
     fun putLocalRecord(record: ObjectRecord)
 
+    /** The device IDs of every peer this store remembers something about. */
+    fun peerIds(): Set<String>
+
     fun peer(deviceId: String): PeerState?
 
     fun peerRecord(deviceId: String, key: ObjectKey): ObjectRecord?

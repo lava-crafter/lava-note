@@ -101,6 +101,8 @@ class PersistentSyncStateStore private constructor(
         meta = meta.copy(localSequence = record.sequence)
     }
 
+    override fun peerIds(): Set<String> = synchronized(lock) { dao.peerIds().toSet() }
+
     override fun peer(deviceId: String): PeerState? = synchronized(lock) {
         dao.peer(deviceId)?.let { PeerState(it.instanceId, it.indexId, it.sequence) }
     }

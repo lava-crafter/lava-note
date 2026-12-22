@@ -50,6 +50,8 @@ class InMemorySyncStateStore(
         localSequence = record.sequence
     }
 
+    override fun peerIds(): Set<String> = peers.keys.toSet()
+
     override fun peer(deviceId: String): PeerState? = peers[deviceId]?.state
 
     override fun peerRecord(deviceId: String, key: ObjectKey): ObjectRecord? = peers[deviceId]?.records?.get(key)

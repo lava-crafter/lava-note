@@ -50,6 +50,7 @@ abstract class SyncStateStoreContract {
         assertTrue(store.localRecordsAfter(0).isEmpty())
         assertNull(store.localRecord(key))
         assertNull(store.peer("p"))
+        assertEquals(emptySet<String>(), store.peerIds())
         assertTrue(store.peerRecords("p").isEmpty())
         assertNull(store.ancestor("p", key))
     }
@@ -189,8 +190,11 @@ abstract class SyncStateStoreContract {
         store.putAncestor("p", other, ancestor("shared"))
         store.putAncestor("q", other, ancestor("shared"))
 
+        assertEquals(setOf("p", "q"), store.peerIds())
+
         store.forgetPeer("p")
 
+        assertEquals(setOf("q"), store.peerIds())
         assertNull(store.peer("p"))
         assertTrue(store.peerRecords("p").isEmpty())
         assertNull(store.ancestor("p", key))

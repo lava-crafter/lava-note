@@ -131,6 +131,9 @@ internal interface SyncStateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putLocalRecord(record: LocalRecordEntity)
 
+    @Query("SELECT deviceId FROM peers")
+    fun peerIds(): List<String>
+
     @Query("SELECT * FROM peers WHERE deviceId = :deviceId")
     fun peer(deviceId: String): PeerEntity?
 

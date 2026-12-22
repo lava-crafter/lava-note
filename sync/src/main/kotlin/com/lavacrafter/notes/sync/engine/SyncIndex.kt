@@ -37,13 +37,16 @@ class SyncIndex(
     }
 
     /**
-     * Brings the index up to date with everything the repository holds: [current] maps every
-     * existing object to its hash and size. Objects the index knows but [current] lacks are
-     * recorded as deleted. One [SyncStateStore.transaction].
+     * Brings the index up to date with the part of the repository that [covers] accepts: [current]
+     * maps every object existing there to its hash and size. Objects of that part which the index
+     * knows but [current] lacks are recorded as deleted, and the peers then delete them too: leave
+     * out of [covers] whatever was not looked at or could not be read. Entries outside it stay as
+     * they are. One [SyncStateStore.transaction].
      */
-    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>): Unit = state.transaction {
+    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>, covers: (ObjectKey) -> Boolean): Unit = state.transaction {
+        current.keys.firstOrNull { !covers(it) }?.let { throw IllegalArgumentException("$it is outside the scan") }
         for ((key, value) in current.entries.sortedBy { it.key }) recordLocalHash(key, value.first, value.second)
-        val known = state.localRecordsAfter(0).filter { !it.deleted && it.key !in current }
+        val known = state.localRecordsAfter(0).filter { !it.deleted && it.key !in current && covers(it.key) }
         for (record in known) recordLocalHash(record.key, null, 0)
     }
 
