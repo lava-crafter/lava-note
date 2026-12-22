@@ -51,9 +51,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w1200dp-h800dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE) // Real text widths.
 class CanvasSidebarHeaderRobolectricTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
@@ -66,6 +68,8 @@ class CanvasSidebarHeaderRobolectricTest {
     private var direction by mutableStateOf(LayoutDirection.Ltr)
     private var actions by mutableStateOf(recordingActions())
     private var withToggle by mutableStateOf(false)
+    private var pageCount by mutableStateOf(24)
+    private var branchName by mutableStateOf("Main")
     private val sidebar = CanvasSidebarHostState()
 
     @Test
@@ -85,8 +89,37 @@ class CanvasSidebarHeaderRobolectricTest {
         composeRule.onAllNodesWithText("3 / 24").assertCountEquals(0)
     }
 
+    /** The name, the tabs, the page and branch, then the pages: the branch belongs to the page list. */
     @Test
-    fun theBranchOpensTheBranchListFromEveryTab() {
+    fun theBranchIsBetweenTheTabsAndThePagesAndOnlyThere() {
+        setSidebar()
+        fun top(tag: String) = composeRule.onNodeWithTag(tag).getBoundsInRoot().top
+        val order = listOf(
+            top(AutomationTags.canvasSidebarNoteTitle),
+            top("canvas-sidebar-action-show-pages"),
+            top(AutomationTags.canvasSidebarShowBranches),
+            composeRule.onNodeWithText("pages-content").getBoundsInRoot().top,
+        )
+        assertEquals(order.sorted().distinct(), order)
+
+        composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).performClick()
+        composeRule.onNodeWithText("branches-content").assertIsDisplayed()
+        composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarShowBranches).assertCountEquals(0)
+
+        for (tab in listOf(CanvasSidebarMode.Notes, CanvasSidebarMode.Tasks)) {
+            composeRule.runOnIdle {
+                sidebar.mode = tab
+                sidebar.showingBranches = false
+            }
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarShowBranches).assertCountEquals(0)
+        }
+    }
+
+    /** One row holds everything there, on every tab. */
+    @Test
+    fun theBranchInTheCompactHeaderOpensTheBranchListFromEveryTab() {
+        size = phoneSideways
         setSidebar()
         for (tab in CanvasSidebarMode.entries) {
             composeRule.runOnIdle {
@@ -198,6 +231,31 @@ class CanvasSidebarHeaderRobolectricTest {
         }
     }
 
+    /** The menu is the only way to insert, export and rename, so the page and the branch give way to it. */
+    @Test
+    fun theOneRowHeaderKeepsItsMenuAndTheNameWhateverTheBranchIsCalled() {
+        pageNumber = 120
+        pageCount = 240
+        size = phoneSidewaysWithToggle
+        withToggle = true
+        setSidebar()
+        for (branch in listOf("Main", "Worked solutions, second attempt")) for (scale in listOf(1f, 1.8f)) {
+            composeRule.runOnIdle {
+                branchName = branch
+                fontScale = scale
+            }
+            composeRule.waitForIdle()
+            val case = "$branch font $scale"
+            val host = composeRule.onNodeWithTag("host").getBoundsInRoot()
+            val more = composeRule.onNodeWithTag(AutomationTags.canvasActionMore).getBoundsInRoot()
+            val title = composeRule.onNodeWithTag(AutomationTags.canvasSidebarNoteTitle).getBoundsInRoot()
+            assertTrue("$case more is ${more.right - more.left}", more.right - more.left >= 47.5.dp)
+            assertTrue("$case more leaves the sidebar", more.right <= host.right)
+            assertTrue("$case the name has ${title.right - title.left}", title.right - title.left >= 60.dp)
+            composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).assertIsDisplayed()
+        }
+    }
+
     private fun openMenu() {
         composeRule.onNodeWithTag(AutomationTags.canvasActionMore).performClick()
         composeRule.waitForIdle()
@@ -235,8 +293,8 @@ class CanvasSidebarHeaderRobolectricTest {
                                 CanvasSidebarHeader(
                                     note = note,
                                     currentPageNumber = pageNumber,
-                                    pageCount = 24,
-                                    branchName = "Main",
+                                    pageCount = pageCount,
+                                    branchName = branchName,
                                     onShowBranches = {
                                         sidebar.mode = CanvasSidebarMode.Pages
                                         sidebar.showingBranches = true
@@ -247,6 +305,7 @@ class CanvasSidebarHeaderRobolectricTest {
                                     besideToggle = withToggle,
                                 )
                             },
+                            pageRow = { CanvasSidebarPageRow(pageNumber, pageCount, branchName, onShowBranches = { sidebar.showingBranches = true }) },
                             toggle = if (withToggle) {
                                 { CanvasSidebarToggle(sidebarVisible = true, onSidebarVisibleChange = {}, embedded = true) }
                             } else {

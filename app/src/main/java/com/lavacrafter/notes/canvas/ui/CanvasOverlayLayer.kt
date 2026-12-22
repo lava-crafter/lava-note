@@ -639,6 +639,12 @@ internal fun CanvasSidebarLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
+    val pageNumber = currentPage?.let { it.index + 1 }
+    val branchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName
+    val showBranches = {
+        onSidebarModeChange(CanvasSidebarMode.Pages)
+        onShowingBranchesChange(true)
+    }
     CanvasSidebar(
         mode = sidebarMode,
         onModeChange = onSidebarModeChange,
@@ -646,13 +652,10 @@ internal fun CanvasSidebarLayer(
             if (note != null) {
                 CanvasSidebarHeader(
                     note = note,
-                    currentPageNumber = currentPage?.let { it.index + 1 },
+                    currentPageNumber = pageNumber,
                     pageCount = state.pageCount,
-                    branchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
-                    onShowBranches = {
-                        onSidebarModeChange(CanvasSidebarMode.Pages)
-                        onShowingBranchesChange(true)
-                    },
+                    branchName = branchName,
+                    onShowBranches = showBranches,
                     actions = noteActions,
                     onCloseSidebar = onCloseSidebar,
                     compact = compact,
@@ -660,6 +663,7 @@ internal fun CanvasSidebarLayer(
                 )
             }
         },
+        pageRow = { if (note != null) CanvasSidebarPageRow(pageNumber, state.pageCount, branchName, showBranches) },
         toggle = if (holdsToggle) {
             {
                 CanvasSidebarToggle(

@@ -82,7 +82,7 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     var keepComposed by mutableStateOf(false)
     var mode by mutableStateOf(initialMode)
 
-    /** The branch list, opened from the header in place of the page list. */
+    /** The branch list, opened from the row above the page list, in its place. */
     var showingBranches by mutableStateOf(false)
 
     /** Only for the bottom sheet: it opens at half height. */
@@ -138,12 +138,12 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
 internal fun rememberCanvasSidebarHostState(): CanvasSidebarHostState =
     rememberSaveable(saver = CanvasSidebarHostState.Saver) { CanvasSidebarHostState() }
 
-/** Two header rows and the tabs would leave a lower sidebar less than half its height for the list. */
+/** The header, the tabs and the page row would leave a lower sidebar less than half its height for the list. */
 private val COMPACT_HEADER_BELOW_HEIGHT = 360.dp
 
 /**
  * The same limit for a card that holds the sidebar button. It starts 60dp higher, which a phone held
- * sideways should gain for the list, not for a second header row.
+ * sideways should gain for the list, not for the page row.
  */
 private val COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT = 420.dp
 
@@ -162,6 +162,8 @@ internal fun CanvasSidebar(
     tasksContent: @Composable () -> Unit = {},
     /** Above the tabs; asked to be compact where the sidebar is low. */
     header: @Composable (compact: Boolean) -> Unit = {},
+    /** Above the page list, unless the header is compact and shows the same. */
+    pageRow: @Composable () -> Unit = {},
     /** The sidebar button at the start of the header, in a card that covers the floating one. */
     toggle: (@Composable BoxScope.() -> Unit)? = null,
 ) {
@@ -221,6 +223,7 @@ internal fun CanvasSidebar(
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (shownMode) {
                         CanvasSidebarMode.Pages -> PagesTab(
+                            pageRow = { if (!compactHeader) pageRow() },
                             pagesContent = pagesContent,
                             branchesContent = branchesContent,
                             showingBranches = showingBranches,
@@ -238,6 +241,7 @@ internal fun CanvasSidebar(
 /** The page list, or the note's branches in its place with a way back. */
 @Composable
 private fun PagesTab(
+    pageRow: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
     showingBranches: Boolean,
@@ -265,6 +269,7 @@ private fun PagesTab(
             }
             Box(Modifier.fillMaxSize()) { branchesContent() }
         } else {
+            pageRow()
             Box(Modifier.fillMaxSize()) { pagesContent() }
         }
     }

@@ -34,12 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.NoteNameDialog
 import com.lavacrafter.notes.R
@@ -69,8 +71,8 @@ internal data class CanvasNoteActions(
 )
 
 /**
- * The note's name and actions, the page on screen and the branch. [compact] puts them in one row, for
- * a sidebar too low for two, such as the card on a phone held sideways.
+ * The note's name and actions, above the tabs. [compact] adds what [CanvasSidebarPageRow] shows, for a
+ * sidebar too low for that row, such as the card on a phone held sideways.
  */
 @Composable
 internal fun CanvasSidebarHeader(
@@ -109,16 +111,12 @@ internal fun CanvasSidebarHeader(
                 modifier = Modifier.weight(1f).automationTag(AutomationTags.canvasSidebarNoteTitle),
             )
             if (compact) {
-                PagePosition(currentPageNumber, pageCount)
-                BranchButton(branchName, onShowBranches, Modifier.widthIn(max = 112.dp))
+                Row(Modifier.leavingWidth(MIN_NAME_WIDTH + MENU_BUTTON_WIDTH), verticalAlignment = Alignment.CenterVertically) {
+                    PagePosition(currentPageNumber, pageCount, Modifier.weight(1f, fill = false).hiddenWhenCut())
+                    BranchButton(branchName, onShowBranches, Modifier.widthIn(max = 112.dp))
+                }
             }
             NoteMenu(actions, onRename = { renaming = true }, onCloseSidebar = onCloseSidebar)
-        }
-        if (!compact) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PagePosition(currentPageNumber, pageCount)
-                BranchButton(branchName, onShowBranches, Modifier.weight(1f, fill = false))
-            }
         }
     }
     if (renaming) {
@@ -135,8 +133,45 @@ internal fun CanvasSidebarHeader(
     }
 }
 
+/** What the one-row header keeps for the note's name, however long the branch's is. */
+private val MIN_NAME_WIDTH = 72.dp
+
+private val MENU_BUTTON_WIDTH = 48.dp
+
+/** Takes at most what is left beside [reserved], for the parts of a row that come after this one. */
+private fun Modifier.leavingWidth(reserved: Dp) = layout { measurable, constraints ->
+    val maxWidth = (constraints.maxWidth - reserved.roundToPx()).coerceAtLeast(0)
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = maxWidth))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+}
+
+/** Half a page number would read as another one. */
+private fun Modifier.hiddenWhenCut() = layout { measurable, constraints ->
+    if (measurable.maxIntrinsicWidth(constraints.maxHeight) > constraints.maxWidth) {
+        layout(0, 0) {}
+    } else {
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+    }
+}
+
+/** The page on screen and the branch, above the page list they belong to. */
 @Composable
-private fun PagePosition(currentPageNumber: Int?, pageCount: Int) {
+internal fun CanvasSidebarPageRow(
+    /** One-based; null while the note has no pages to count. */
+    currentPageNumber: Int?,
+    pageCount: Int,
+    branchName: String?,
+    onShowBranches: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        PagePosition(currentPageNumber, pageCount)
+        BranchButton(branchName, onShowBranches, Modifier.weight(1f, fill = false))
+    }
+}
+
+@Composable
+private fun PagePosition(currentPageNumber: Int?, pageCount: Int, modifier: Modifier = Modifier) {
     if (currentPageNumber == null) return
     val description = stringResource(R.string.canvas_sidebar_page_position, currentPageNumber, pageCount)
     Text(
@@ -145,7 +180,7 @@ private fun PagePosition(currentPageNumber: Int?, pageCount: Int) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         softWrap = false,
-        modifier = Modifier.semantics { contentDescription = description },
+        modifier = modifier.semantics { contentDescription = description },
     )
 }
 
