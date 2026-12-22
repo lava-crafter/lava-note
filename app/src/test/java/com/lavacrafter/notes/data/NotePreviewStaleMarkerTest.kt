@@ -114,6 +114,30 @@ class NotePreviewStaleMarkerTest {
     }
 
     @Test
+    fun onlyAnImageChangeOnTheFirstPageMarksThePreviewStale() = runBlocking {
+        val branch = DEFAULT_NOTE_BRANCH_ID
+        repository.addStandardPage(noteId, branch)
+        val (first, second) = repository.loadPageContents(noteId, branch).sortedBy { it.pageIndex }
+        repository.refreshPreview(noteId, branch)
+        fun image(page: PageContentData, x: Float) = ImageObjectData(id = page.pageId, pageIndex = page.pageIndex,
+            pageId = page.pageId, sourcePath = "images/a.png", xOnPage = x, yOnPage = 0f, width = 10f, height = 10f)
+        val pages = setOf(first.pageId, second.pageId)
+
+        repository.saveImageObjectsForPages(noteId, branch, pages, listOf(image(second, 0f)))
+        assertFalse("the second page is not in the preview", repository.isPreviewStale(noteId))
+
+        repository.saveImageObjectsForPages(noteId, branch, pages, listOf(image(first, 0f), image(second, 0f)))
+        assertTrue(repository.isPreviewStale(noteId))
+        assertTrue(repository.refreshPreview(noteId, branch) is NotePreviewGenerationResult.Generated)
+        assertFalse(repository.isPreviewStale(noteId))
+
+        repository.saveImageObjectsForPages(noteId, branch, pages, listOf(image(first, 0f), image(second, 0f)))
+        assertFalse("nothing changed", repository.isPreviewStale(noteId))
+        repository.saveImageObjectsForPages(noteId, branch, pages, listOf(image(second, 0f)))
+        assertTrue("the image was removed", repository.isPreviewStale(noteId))
+    }
+
+    @Test
     fun deletingTheNoteRemovesTheMarker() = runBlocking {
         repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID)
         saveMathContent()

@@ -204,6 +204,10 @@ background always comes from the note's page defaults.
 `NotePreviewGenerator` owns preview bounds, bitmap rendering, and `preview.png`
 writing. `NoteContentRepository` only decides when a document mutation should
 request a new preview.
+A preview shows the first page with its images, in the page's proportions, 1024
+pixels on its longer side. Older versions drew a 512 × 512 square with transparent
+margins and no images: such a file is read without its margins and drawn again
+when its note is opened.
 
 `NoteDocumentLoader` owns branch load/reconciliation, current page-index
 resolution, pending-operation reporting, and runtime stroke-ID advancement.

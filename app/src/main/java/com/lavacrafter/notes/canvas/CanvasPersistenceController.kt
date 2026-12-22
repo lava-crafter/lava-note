@@ -80,6 +80,20 @@ internal class CanvasPersistenceController(
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job = enqueue(label, onChangeNotSaved, block)
 
+    /**
+     * As [persistChanges], for a change that can mark the preview stale without a stroke to compact.
+     * The preview is drawn outside the queue: the saves behind this one do not wait for it.
+     */
+    fun persistChangesShownInPreview(branchId: String, label: String, block: suspend () -> Unit): Job =
+        persistChanges(label) {
+            block()
+            persistenceScope.launch {
+                if (currentBranchId() == branchId && contentRepository.isPreviewStale(noteId)) {
+                    refreshPreviewWork(branchId, label)
+                }
+            }
+        }
+
     private fun enqueue(label: String, onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit): Job {
         return persistenceQueue.enqueue {
             try {

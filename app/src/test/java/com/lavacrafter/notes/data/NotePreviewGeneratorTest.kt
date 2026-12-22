@@ -195,6 +195,21 @@ class NotePreviewGeneratorTest {
     }
 
     @Test
+    fun anImageAloneOnTheFirstPageCreatesAPreviewThatDrawsIt() {
+        fun image(page: PageContentData) = ImageObjectData(id = 1L, pageIndex = page.pageIndex, pageId = page.pageId,
+            sourcePath = "images/a.png", xOnPage = 5f, yOnPage = 5f, width = 20f, height = 20f)
+        val first = standardPage(pageId = 1L)
+        val second = standardPage(pageId = 2L, pageIndex = 1)
+
+        val shown = generate(150L, NotePreviewContent(emptyList(), listOf(first, second), imageObjects = listOf(image(first))))
+        assertTrue(shown is NotePreviewGenerationResult.Generated)
+        assertEquals(listOf(image(first)), painter.lastImages)
+
+        val elsewhere = generate(151L, NotePreviewContent(emptyList(), listOf(first, second), imageObjects = listOf(image(second))))
+        assertEquals(NotePreviewGenerationResult.Empty, elsewhere)
+    }
+
+    @Test
     fun previewsHaveThePagesProportions() {
         fun size(width: Float, height: Float) =
             resolvePreviewPageFrame(width, height).let { it.widthPx to it.heightPx }
@@ -342,16 +357,19 @@ class NotePreviewGeneratorTest {
             mathRenderConfig: MathRenderConfig,
             outputScale: Float,
             preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
+            imageObjects: List<ImageObjectData>,
         ): PdfBackgroundRenderStatus {
             callCount += 1
             lastPageSpec = pageSpec
             lastPageRect = pageLayout.pageRect(pageSpec)
             lastMathWidgets = mathWidgets
             lastRenderConfig = mathRenderConfig
+            lastImages = imageObjects
             return status
         }
 
         var lastMathWidgets: List<MathWidget> = emptyList()
+        var lastImages: List<ImageObjectData> = emptyList()
         var lastRenderConfig: MathRenderConfig? = null
     }
 }

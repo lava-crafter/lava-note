@@ -28,6 +28,7 @@ internal data class NotePreviewContent(
     val strokes: List<Stroke>,
     val pageContents: List<PageContentData>,
     val mathWidgets: List<MathWidget> = emptyList(),
+    val imageObjects: List<ImageObjectData> = emptyList(),
 )
 
 /** Builds a preview's native ink from data read earlier; runs without the note lock. */
@@ -145,6 +146,7 @@ internal class NotePreviewGenerator(
                             mathRenderConfig = renderConfigProvider(),
                             outputScale = frame.scale,
                             preparedFunctions = preparedFunctions,
+                            imageObjects = content.imageObjects,
                         )
                     } finally {
                         canvas.restore()
@@ -209,6 +211,8 @@ internal class NotePreviewGenerator(
             if (stroke.pageId > 0L) stroke.pageId == firstPage.pageId else stroke.pageIndex == firstPage.index
         } || content.mathWidgets.any { widget ->
             widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(firstPage.pageId, firstPage.index)
+        } || content.imageObjects.any { image ->
+            if (image.pageId > 0L) image.pageId == firstPage.pageId else image.pageIndex == firstPage.index
         }
     }
 

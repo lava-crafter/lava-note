@@ -10,7 +10,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -53,6 +55,14 @@ class NotePreviewFileTest {
         assertEquals(512, requireNotNull(decodeNotePreview(preview(512, 512, RectF()))).width)
         assertNull(decodeNotePreview(File(folder.root, "missing.png").path))
         assertNull(decodeNotePreview(folder.newFile().apply { writeText("not a picture") }.path))
+    }
+
+    @Test
+    fun onlyAnOlderPreviewCountsAsLegacy() {
+        assertTrue(isLegacyNotePreview(File(preview(512, 512, RectF(75f, 0f, 437f, 512f)))))
+        assertFalse(isLegacyNotePreview(File(preview(724, 1024, RectF(0f, 0f, 724f, 1024f)))))
+        assertFalse(isLegacyNotePreview(File(folder.root, "missing.png")))
+        assertFalse(isLegacyNotePreview(folder.newFile().apply { writeText("not a picture") }))
     }
 
     private fun preview(width: Int, height: Int, page: RectF): String {

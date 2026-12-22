@@ -575,6 +575,39 @@ class CanvasPersistenceControllerTest {
         assertEquals(listOf<NotePreviewGenerationResult>(generated), published)
     }
 
+    /** Images save without a stroke to compact, so their save has to ask for the preview, and only when it is stale. */
+    @Test
+    fun aSavedChangeThatMakesThePreviewStaleRedrawsItBehindTheQueue() = runBlocking<Unit> {
+        var stale = false
+        var refreshes = 0
+        val drawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = stale
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                refreshes++
+                drawing.complete(Unit)
+                release.await()
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        val controller = controller(repository, FakePersistenceCallbackDispatcher())
+
+        controller.persistChangesShownInPreview("main", "image on page 2") {}.join()
+        controller.persistChangesShownInPreview("other", "image in another branch") { stale = true }.join()
+        controller.persistChangesShownInPreview("main", "image on page 1") {}.join()
+        kotlinx.coroutines.withTimeout(5_000) { drawing.await() }
+        // The preview is still being drawn, and the next save goes through.
+        kotlinx.coroutines.withTimeout(5_000) { controller.persistChanges("next") {}.join() }
+
+        assertEquals(1, refreshes)
+        release.complete(Unit)
+    }
+
     @Test
     fun compactPreviewFailureRemainsObservableAfterSuccessfulJournalCompletion() = runBlocking {
         val repository = RecordingDocumentSource().apply {

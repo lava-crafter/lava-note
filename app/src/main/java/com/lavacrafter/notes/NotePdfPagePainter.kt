@@ -62,6 +62,7 @@ internal interface NotePreviewPagePainter {
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         outputScale: Float = 1f,
         preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null,
+        imageObjects: List<ImageObjectData> = emptyList(),
     ): PdfBackgroundRenderStatus
 }
 
@@ -181,7 +182,7 @@ internal class NotePdfPagePainter(
         }
     }
 
-    /** Draws the physical page, ink, and main-note math used by note previews. */
+    /** Draws the physical page, images, ink, and main-note math used by note previews. An image that cannot be read is left out. */
     override fun drawPdfAndInkPage(
         canvas: Canvas,
         noteId: Long,
@@ -196,6 +197,7 @@ internal class NotePdfPagePainter(
         mathRenderConfig: MathRenderConfig,
         outputScale: Float,
         preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
+        imageObjects: List<ImageObjectData>,
     ): PdfBackgroundRenderStatus {
         val safeScale = outputScale.coerceAtLeast(0.001f)
         drawPaperBackground(canvas, pageSpec.widthPx, pageSpec.heightPx)
@@ -219,6 +221,18 @@ internal class NotePdfPagePainter(
             mathRenderConfig = mathRenderConfig,
             preparedFunctions = preparedFunctions,
         )
+        drawImageObjects(
+            canvas = canvas,
+            noteId = noteId,
+            imageObjects = imageObjects,
+            noteContentFileStore = noteContentFileStore,
+            pageIndex = pageSpec.index,
+            pageTop = pageSpec.topPx,
+            pageWidth = pageSpec.widthPx,
+            pageHeight = pageSpec.heightPx,
+            outputScale = safeScale,
+            isCanceled = { false },
+        )
         drawInkPage(
             canvas = canvas,
             noteId = noteId,
@@ -227,7 +241,7 @@ internal class NotePdfPagePainter(
             pageSpec = pageSpec,
             canvasConfig = canvasConfig,
             pageContents = pageContents,
-            imageObjects = emptyList(),
+            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
         )
         drawMathWidgets(

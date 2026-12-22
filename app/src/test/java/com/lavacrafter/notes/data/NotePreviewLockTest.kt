@@ -310,6 +310,7 @@ class NotePreviewLockTest {
             mathRenderConfig: MathRenderConfig,
             outputScale: Float,
             preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
+            imageObjects: List<ImageObjectData>,
         ): PdfBackgroundRenderStatus {
             val id = mathWidgets.firstOrNull()?.id ?: 0L
             drawCounts.getOrPut(id) { AtomicInteger() }.incrementAndGet()

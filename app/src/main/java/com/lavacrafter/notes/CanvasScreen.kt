@@ -1004,7 +1004,7 @@ internal fun CanvasScreen(
         val branchId = documentState.activeNoteBranchId
         val snapshot = imageObjects.toList()
         val pageIds = documentState.materializedPageIds()
-        persistChanges("saveImageObjects noteId=$noteId") {
+        persistenceController.persistChangesShownInPreview(branchId, "saveImageObjects noteId=$noteId") {
             contentRepository.saveImageObjectsForPages(noteId, branchId, pageIds, snapshot)
         }
     }

@@ -6,6 +6,7 @@ package com.lavacrafter.notes.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import java.io.File
 
 /**
  * Older versions drew every preview into a square of this size, the page centred between
@@ -18,6 +19,14 @@ internal fun decodeNotePreview(path: String): Bitmap? {
     val bitmap = BitmapFactory.decodeFile(path) ?: return null
     if (bitmap.width != LEGACY_PREVIEW_SIZE_PX || bitmap.height != LEGACY_PREVIEW_SIZE_PX) return bitmap
     return withoutLegacyMargins(bitmap)
+}
+
+/** Whether an older version drew this preview: smaller, with margins and without the page's images. */
+internal fun isLegacyNotePreview(file: File): Boolean {
+    if (!file.exists()) return false
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.path, bounds)
+    return bounds.outWidth == LEGACY_PREVIEW_SIZE_PX && bounds.outHeight == LEGACY_PREVIEW_SIZE_PX
 }
 
 /** The margins are on two opposite sides, so the middle row and column show where the page starts and ends. */
