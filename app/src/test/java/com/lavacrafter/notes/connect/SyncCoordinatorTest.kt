@@ -230,7 +230,12 @@ class SyncCoordinatorTest {
         a.put("from a")
         a.coordinator.setVisible(true)
         b.coordinator.setVisible(true)
-        repeat(3) { a.control.runAll(); b.control.runAll() }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while ((a.opened == 0 || b.opened == 0) && System.nanoTime() < deadline) {
+            a.control.runAll()
+            b.control.runAll()
+            Thread.sleep(2)
+        }
         assertEquals("both opened", listOf(1, 1), listOf(a.opened, b.opened))
         held.forEach { it() }
         settle()
@@ -306,18 +311,57 @@ class SyncCoordinatorTest {
     @Test fun anIncompleteInventoryNeitherSyncsNorDeletes() {
         val (a, b) = pair()
         a.put("from a")
+        a.type.failInventory = true
         a.coordinator.setVisible(true)
         settle()
-        assertEquals(setOf("from a"), b.lines)
-        // Unreported, so that the next session has to look.
-        a.type.failInventory = true
-        a.coordinator.localChanged(key, null, 0)
-        a.put("changed", report = false)
-        advance(4_000)
-        assertEquals(setOf("from a"), b.lines)
+        assertNull(b.lines)
+        assertEquals("the other device is not left waiting", 0, a.opened)
         a.type.failInventory = false
-        advance(10_000)
-        assertEquals(setOf("changed"), b.lines)
+        advance(6_000)
+        assertEquals(setOf("from a"), b.lines)
+    }
+
+    @Test fun aChangeWhileIdleNeedsNoInventory() {
+        val (a, b) = pair()
+        a.coordinator.setVisible(true)
+        settle()
+        assertEquals(1, a.type.inventories)
+        // Another object that cannot be read must not hold this one up.
+        a.type.failInventory = true
+        a.put("one")
+        a.put("two")
+        advance(4_000)
+        assertEquals(setOf("two"), b.lines)
+        a.coordinator.localChanged(key, null, 0)
+        synchronized(a.repository) { a.repository.objects.remove(key) }
+        advance(4_000)
+        assertNull("a deletion too", b.lines)
+        assertEquals(1, a.type.inventories)
+    }
+
+    @Test fun whatArrivedBeforeAnErrorStillReachesTheThird() {
+        val (a, b) = pair()
+        val c = App("c")
+        a.knows(device("c"))
+        c.knows(device("a"))
+        a.coordinator.setVisible(true)
+        settle()
+        for (id in 1..3) {
+            val other = ObjectKey(SET_TYPE, "extra $id")
+            val content = encodeSet(setOf("$id"))
+            synchronized(b.repository) { b.repository.objects[other] = content }
+            b.coordinator.localChanged(other, ContentHash.of(content), content.size.toLong())
+        }
+        // The disk is full after the first; then b goes away.
+        a.repository.failWritesAfter = 1
+        b.coordinator.setVisible(true)
+        settle()
+        advance(4_000)
+        a.knows(device("b", allowed = false))
+        b.coordinator.setVisible(false)
+        advance(4_000)
+        assertEquals(1, a.repository.objects.size)
+        assertEquals(a.repository.objects.keys, c.repository.objects.keys)
     }
 
     @Test fun stateThatCannotBeOpenedStopsSyncAndNothingElse() {

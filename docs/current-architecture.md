@@ -368,10 +368,11 @@ which both declare; the two apps must be signed with the same key.
   Lava Connect keeps `SyncReceiverService` bound.
 
 The control thread owns the transport and all decisions. The session thread owns the state store, the
-index and the repositories. Binder threads only check the caller and ask for the session slot. Before
-the first session of a process, and after a session threw, the index is compared with an inventory of
-every registered type; an inventory that cannot be read completely stops the session, because an
-object missing from it would be deleted on the other devices.
+index and the repositories. Binder threads only check the caller and ask for the session slot. Local
+changes made while no session runs are kept and recorded in the index before the next one. Before the
+first session of a process, and after a session threw, the index is instead compared with an inventory
+of every registered type, before the app opens a stream; an inventory that cannot be read completely
+stops the session, because an object missing from it would be deleted on the other devices.
 
 An object type implements `SyncObjectType` and is passed to `SyncCoordinator.create` in
 `AppContainer`; local changes are reported with `localChanged`. With no type registered, the app

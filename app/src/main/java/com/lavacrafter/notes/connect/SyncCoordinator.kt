@@ -61,12 +61,19 @@ internal class SyncCoordinator(
     /** Session thread only. */
     private var state: SyncStateStore? = null
 
-    /** The index may differ from the repositories: compare them before the next session. */
+    /** The index may differ from the repositories: compare them before the next session. Set on the session thread only. */
     @Volatile private var indexOutdated = true
 
     private class Running(val deviceId: String, val runner: StreamSyncRunner)
 
-    @Volatile private var running: Running? = null
+    private class Change(val hash: ContentHash?, val size: Long)
+
+    /** Guards the two below, so that the changes of one object are recorded in the order they were made. */
+    private val changeLock = Any()
+    private var running: Running? = null
+
+    /** The latest change of each object that no session has taken over; recorded before the next one. */
+    private val pendingChanges = LinkedHashMap<ObjectKey, Change>()
 
     private sealed interface Outcome {
         class Finished(val hasUnsentChanges: Boolean) : Outcome
@@ -100,8 +107,11 @@ internal class SyncCoordinator(
     fun localChanged(key: ObjectKey, hash: ContentHash?, size: Long) {
         if (!isEnabled) return
         // The device whose session has taken the change over.
-        val informed = running?.takeIf { it.runner.notifyLocalChange(key, hash, size) }?.deviceId
-        if (informed == null) indexOutdated = true
+        val informed = synchronized(changeLock) {
+            val taken = running?.takeIf { it.runner.notifyLocalChange(key, hash, size) }
+            if (taken == null) pendingChanges[key] = Change(hash, size)
+            taken?.deviceId
+        }
         onControl {
             scheduler.changed(control.now(), except = informed)
             update()
@@ -182,7 +192,19 @@ internal class SyncCoordinator(
         // Null when a stream came in just now; its session brings everything up to date.
         val claim = slot.claim(deviceId, localDeviceId) ?: return
         scheduler.started(deviceId)
-        val stream = if (keepAlive.start()) transport.openStream(deviceId) else null
+        when {
+            !keepAlive.start() -> end(claim, Outcome.Failed)
+            // Before the stream is opened: the other device does not wait long for a first frame.
+            indexOutdated -> onSessionThread(claim) {
+                if (!claim.isCancelled) passOnNews(claim) { updateIndex(SyncIndex(state(), localDeviceId), null) }
+                control.execute { connect(claim, localDeviceId) }
+            }
+            else -> connect(claim, localDeviceId)
+        }
+    }
+
+    private fun connect(claim: SyncSlot.Claim, localDeviceId: String) {
+        val stream = if (claim.isCancelled) null else transport.openStream(claim.deviceId)
         when {
             stream == null -> end(claim, Outcome.Failed)
             claim.attach(stream) -> run(claim, localDeviceId)
@@ -230,18 +252,21 @@ internal class SyncCoordinator(
         update()
     }
 
-    private fun run(claim: SyncSlot.Claim, localDeviceId: String) = sessionThread.execute {
-        var outcome: Outcome = Outcome.Failed
+    private fun run(claim: SyncSlot.Claim, localDeviceId: String) = onSessionThread(claim) {
+        val outcome = if (claim.isCancelled) Outcome.Failed else passOnNews(claim) { runSession(claim, localDeviceId) }
+        claim.close()
+        control.execute { end(claim, outcome) }
+    }
+
+    /** Runs [task], which sees to it that the claim ends, or ends it as failed when [task] throws. */
+    private fun onSessionThread(claim: SyncSlot.Claim, task: () -> Unit) = sessionThread.execute {
         try {
-            if (!claim.isCancelled) outcome = runSession(claim, localDeviceId)
+            task()
         } catch (e: Exception) {
             // The index may no longer describe the object that was being written.
             indexOutdated = true
             Log.w(TAG, "session with ${shortId(claim.deviceId)} failed", e)
-        } finally {
-            running = null
-            claim.close()
-            control.execute { end(claim, outcome) }
+            control.execute { end(claim, Outcome.Failed) }
         }
     }
 
@@ -262,21 +287,47 @@ internal class SyncCoordinator(
 
     private fun state(): SyncStateStore = state ?: openState().also { state = it }
 
+    /** Whatever [block] adds to the index is new to the devices other than that of [claim], also when it throws. */
+    private fun <T> passOnNews(claim: SyncSlot.Claim, block: () -> T): T {
+        val state = state()
+        val known = state.localSequence
+        try {
+            return block()
+        } finally {
+            if (state.localSequence > known) control.execute {
+                scheduler.changed(control.now(), except = claim.deviceId)
+                update()
+            }
+        }
+    }
+
+    /** Brings the index in line with the repositories. From then on changes go to [next], if given. */
+    private fun updateIndex(index: SyncIndex, next: Running?) {
+        if (indexOutdated) {
+            // The inventory has these; what changes from here on is recorded after it.
+            synchronized(changeLock) { pendingChanges.clear() }
+            index.scan(types.inventory(), types::covers)
+            indexOutdated = false
+        }
+        val changes = synchronized(changeLock) {
+            running = next
+            pendingChanges.toMap().also { pendingChanges.clear() }
+        }
+        for ((key, change) in changes) index.recordLocalHash(key, change.hash, change.size)
+    }
+
     private fun runSession(claim: SyncSlot.Claim, localDeviceId: String): Outcome {
         val startedAt = control.now()
         val state = state()
         val index = SyncIndex(state, localDeviceId)
         val session = SyncSession(localDeviceId, state, index, types, expectedPeer = claim.deviceId)
         val runner = StreamSyncRunner(session, checkNotNull(claim.stream()))
-        // Before the scan: a change made during it waits in the runner and is recorded after it.
-        running = Running(claim.deviceId, runner)
-        val known = state.localSequence
-        if (indexOutdated) {
-            // Reset first: a change that comes too late for this scan sets it again.
-            indexOutdated = false
-            index.scan(types.inventory(), types::covers)
+        val result = try {
+            updateIndex(index, Running(claim.deviceId, runner))
+            runner.run()
+        } finally {
+            synchronized(changeLock) { running = null }
         }
-        val result = runner.run()
         val stats = result.stats
         Log.i(
             TAG,
@@ -285,11 +336,6 @@ internal class SyncCoordinator(
                 "fetched ${stats.objectsFetched}, served ${stats.objectsServed}, merged ${stats.merges}, " +
                 "deferred ${result.deferredKeys.size}",
         )
-        // Also after a failed session: what this device received is new to the other devices.
-        if (state.localSequence > known) control.execute {
-            scheduler.changed(control.now(), except = claim.deviceId)
-            update()
-        }
         return if (result.finished) Outcome.Finished(result.hasUnsentChanges) else Outcome.Failed
     }
 
