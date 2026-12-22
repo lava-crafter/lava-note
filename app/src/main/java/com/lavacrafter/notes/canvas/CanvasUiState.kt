@@ -57,7 +57,6 @@ internal class CanvasToolState(private val state: CanvasUiState) {
     var activeMenuTool by state::activeMenuTool
     var toolPanelClosedByPaperTouch by state::toolPanelClosedByPaperTouch
     var shapesModeEnabled by state::shapesModeEnabled
-    var sidebarVisible by state::sidebarVisible
     var selectedToolType by state::selectedToolType
     val lastWritingToolType: ToolType
         get() = state.lastWritingToolType
@@ -145,7 +144,6 @@ internal class CanvasUiState(
     /** The tool panel was last closed by a touch on the page, so it goes away without fading out. */
     var toolPanelClosedByPaperTouch by mutableStateOf(false)
     var shapesModeEnabled by mutableStateOf(false)
-    var sidebarVisible by mutableStateOf(false)
 
     var inProgressStrokeId by mutableStateOf<Int?>(null)
     private var inProgressInkIdState by mutableStateOf<InProgressStrokeId?>(null)

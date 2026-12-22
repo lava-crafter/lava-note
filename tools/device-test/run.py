@@ -190,6 +190,8 @@ PREPARE_TEST_CLASSES = (
     "com.lavacrafter.notes.automation.StorageSmokeRestartTest",
     # The same, through the task-reminders-cold suite.
     "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest",
+    # The same, through the sync-state-restart suite: its prepare half leaves a transaction open.
+    "com.lavacrafter.notes.data.sync.SyncStateRestartDeviceTest",
 )
 DEVICE_SETTING_SPECS = {
     "accelerometer_rotation": ("system", "accelerometer_rotation"),
@@ -1984,7 +1986,8 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
     elif suite == "landscape":
         args += ["-e", "class", ",".join(LANDSCAPE_TEST_CLASSES)]
     elif suite in suite_packages:
-        args += ["-e", "package", suite_packages[suite]]
+        # A package can hold the halves of a cold-start suite too; they only run through that suite.
+        args += ["-e", "package", suite_packages[suite], "-e", "notClass", ",".join(PREPARE_TEST_CLASSES)]
     elif suite == "all":
         args += ["-e", "notClass", ",".join(PREPARE_TEST_CLASSES)]
     elif suite != "all":
@@ -3149,6 +3152,11 @@ COLD_START_SUITES = {
         "com.lavacrafter.notes.automation.StorageSmokeRestartTest#prepare",
         "com.lavacrafter.notes.automation.StorageSmokeRestartTest#assertAfterRestart",
         "storageSmokeAssert",
+    ),
+    "sync-state-restart": (
+        "com.lavacrafter.notes.data.sync.SyncStateRestartDeviceTest#prepare",
+        "com.lavacrafter.notes.data.sync.SyncStateRestartDeviceTest#assertAfterRestart",
+        "syncStateRestartAssert",
     ),
     "task-reminders-cold": (
         "com.lavacrafter.notes.tasks.TaskReminderColdDeviceTest#prepare",

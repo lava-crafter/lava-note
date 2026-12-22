@@ -40,13 +40,13 @@ Run the fast checks. They need no device:
 ./gradlew verifyFast verifyReleaseIsolation
 ```
 
-- `verifyFast` runs the debug unit tests, compiles the instrumentation tests
-  and builds the debug APK.
+- `verifyFast` runs the debug unit tests and the `:sync` module's tests,
+  compiles the instrumentation tests and builds the debug APK.
 - `verifyReleaseIsolation` builds the release and profile APKs and checks
   that no debug-only diagnostics, test tags or test-artifact code ended up in
   either. It works with signed and unsigned release builds.
 
-`./gradlew verifyStatic` runs lint. The project still carries existing lint
+`./gradlew verifyStatic` runs lint on `:app` and `:sync`. The project still carries existing lint
 debt, so compare against `main` and fix only what your change introduces.
 
 ### Device tests
@@ -89,6 +89,10 @@ them. Build the older version's debug APKs first (for example in a separate
 `git worktree`) and pass them with
 `-PupgradeFromAppApk=<app-debug.apk> -PupgradeFromTestApk=<app-debug-androidTest.apk>`,
 either absolute or relative to the directory you run Gradle from.
+
+For changes to the sync state store (`data/sync/`), `-Psuite=sync-state-restart` stops the
+app in the middle of a transaction and checks in a new process that only what was committed is
+there.
 
 For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
 database to the current schema and checks it again in a new process.

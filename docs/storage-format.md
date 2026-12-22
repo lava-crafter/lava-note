@@ -258,6 +258,39 @@ its `branches.bin`. Switching, creating and deleting branches write both, so old
 backups and copied notes open on that branch. If the device file cannot be written it is deleted, so
 that an old entry never overrides a newer `branches.bin`.
 
+## Sync state
+
+`no_backup/sync/` holds what sync remembers between sessions (see [sync-protocol.md](./sync-protocol.md)).
+Like the active branch file, it is not part of a backup, a device-to-device transfer or a note copy.
+
+```text
+no_backup/sync/
+  state.db (+ -wal, -shm or -journal)   SQLite (Room), its own database, version 1
+  ancestors/<sha256 hex>                 common ancestor contents, one file per content
+```
+
+`state.db` has one `meta` row (instance ID, index ID, newest local sequence, a SHA-256 of the
+device's ANDROID_ID), the local index (`local_records`), and per peer device its state (`peers`), its
+index as last received (`peer_records`) and the common ancestor of each object shared with it
+(`ancestors`, a content hash or NULL for an object both sides deleted). A version vector is stored as
+(instance, counter) pairs of two big-endian 64-bit integers, sorted by instance. Every change is one
+SQLite transaction with `synchronous=FULL`, committed before the sync session sends anything that
+depends on it. Room also keeps an empty lock file for the database under `cache/`.
+
+An ancestor file is named by the SHA-256 of its content and never changed; peers that share an
+ancestor share the file. A file is written and synced before a row refers to it, and deleted after the
+last row referring to it is gone. Opening the state deletes files no row refers to (left by a crash) and
+half-written `*.tmp-*` files. A file that is missing or does not match its name counts as no ancestor:
+the next merge of that object is a two-way merge. A file that does not match is deleted when read, so
+the next time both sides agree on that content it is written again; a session only checks that the
+file is there, it does not read it, until a merge needs the content.
+
+The whole directory may be deleted at any time: the next open starts over with a new instance ID and
+index ID, and the next session with each peer compares everything again. The same happens when the
+database is missing, is damaged, has another version or schema (there are no migrations), or was
+written on a device with another ANDROID_ID (the data directory was copied). Any other error opening
+it (a full disk, an I/O error) is reported and the state is kept.
+
 ## Page content payload
 
 Each branch-local `page_content.bin` stores `PageContentSnapshot` / `PageContentData` entries.

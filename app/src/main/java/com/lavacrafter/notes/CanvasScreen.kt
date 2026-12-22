@@ -129,6 +129,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggle
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.CanvasToolbarChrome
 import com.lavacrafter.notes.canvas.ui.CanvasMoreMenuChrome
 import com.lavacrafter.notes.canvas.ui.CanvasSurfaceCallbacks
@@ -251,7 +252,6 @@ internal fun CanvasScreen(
     onBranchMetadataChanged: (List<NoteBranchMeta>) -> Unit = {},
     applySystemBarsInsets: Boolean = true,
     manageWindowExperience: Boolean = true,
-    keepSidebarComposed: Boolean = false,
     hostWorkspaceChrome: Boolean = false,
     onWorkspaceChromeContent: (CanvasHostedChromeContent?) -> Unit = {},
     workspaceSidebarState: CanvasSidebarHostState? = null,
@@ -507,7 +507,7 @@ internal fun CanvasScreen(
 
     val toolbarRouteBindings = CanvasToolbarRouteBindings.from(toolState, brushState)
     var shapesModeEnabled by toolbarRouteBindings::shapesModeEnabled
-    val effectiveSidebarVisible = workspaceSidebarState?.visible ?: toolbarRouteBindings.sidebarVisible
+    val effectiveSidebarVisible = workspaceSidebarState?.visible == true
 
     val useAndroidxInkBackend = true
     val inkBackend = remember(noteId) { InkBackendFactory.createInputBackend(strokeManager) }
@@ -640,9 +640,7 @@ internal fun CanvasScreen(
             pdfImport.showDialog ||
             pdfImport.errorMessage != null ||
             imageImport.errorMessage != null ||
-            pdfExport.errorMessage != null ||
-            effectiveSidebarVisible
-    var sidebarOpenResetToken by remember(noteId) { mutableIntStateOf(0) }
+            pdfExport.errorMessage != null
     var pendingPdfExportOptions by routeViewportState::pendingPdfExportOptions
     var toolbarBoundsPx by routeViewportState::toolbarBoundsPx
     var statusBarHeightPx by routeViewportState::statusBarHeightPx
@@ -1355,18 +1353,22 @@ internal fun CanvasScreen(
         rollbackPendingViewportTransaction = { viewportController.rollbackSpeculativeViewportTransaction() },
     )
 
+    // One thing floats over the page at a time: opening the sidebar closes the tool panel and the
+    // menus over the page, and opening a tool panel, the more menu, the PDF import or a math page
+    // closes the sidebar.
     fun setSidebarVisible(visible: Boolean) {
+        val sidebar = workspaceSidebarState ?: return
         if (visible) {
             toolbarRouteBindings.activeMenuTool = null
-            sidebarOpenResetToken += 1
             if (imageCropSession.draft == null) {
                 selectionMenuVisible = false
                 selectionMenuAnchor = null
             }
             pasteMenuState = null
+            sidebar.open()
+        } else {
+            sidebar.close(SidebarCloseReason.Toggle)
         }
-        if (workspaceSidebarState != null) workspaceSidebarState.visible = visible
-        else toolbarRouteBindings.sidebarVisible = visible
     }
 
     // Every tool transition must pass through this single synchronous path.  In
@@ -2457,6 +2459,8 @@ internal fun CanvasScreen(
         )
 
         fun openMathWorkspaceFromCanvas(editingEmbedId: Long? = null) {
+            // The math page hides the sidebar; left open, it would spring in again on return.
+            workspaceSidebarState?.close(SidebarCloseReason.OtherPanel)
             val targetEmbedWidget = editingEmbedId
                 ?.let { widgetId -> currentMathPageWidgets.firstOrNull { it.id == widgetId && it.isEmbedWidget() } }
             onNavigateToMathPage(
@@ -2837,7 +2841,7 @@ internal fun CanvasScreen(
                         // focus, so this down reaches the canvas. Close it here, synchronously, without consuming
                         // the event or changing the tool; deferring it to an effect could reset the stroke it starts.
                         if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
-                            toolbarRouteBindings.dismissPanelsOnPaperTouch()
+                            toolbarRouteBindings.dismissPanelsOnPaperTouch(workspaceSidebarState)
                         }
                         if (!documentMutationBlocked && shouldDirectDispatchActiveStylusMove(
                                 activeStylusStroke = inputRouteState.activeStylusStroke,
@@ -3229,8 +3233,6 @@ internal fun CanvasScreen(
                     scrollProgress = scrollProgress,
                     fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
                     fastScrollVisibleDocumentHeightPx = visibleDocumentHeightPx,
-                    sidebarVisible = effectiveSidebarVisible,
-                    keepSidebarComposed = keepSidebarComposed,
                     drawingData = drawingData,
                     canvasConfig = canvasConfig,
                     canvasPageGapPx = canvasPageGapPx,
@@ -3345,9 +3347,6 @@ internal fun CanvasScreen(
                 onOpenSelectedMathEmbedSource = selectedMathEmbedIdForMenu?.let { embedId ->
                     { openMathWorkspaceFromCanvas(editingEmbedId = embedId) }
                 },
-                onSidebarVisibleChange = { visible ->
-                    setSidebarVisible(visible)
-                },
                 onPageSelected = { index ->
                     if (imageCropSession.draft != null) {
                         selectionUiController.clearSelectionUi()
@@ -3363,9 +3362,6 @@ internal fun CanvasScreen(
                         canvasTopGapPx = canvasTopGapPx,
                         viewportController = viewportController,
                         applyViewportPosition = { position -> canvasUiState.updateViewport(position) },
-                        onPageSelectedCallback = {
-                            setSidebarVisible(false)
-                        },
                     )
                 },
                 onInsertPageAfter = { _, pageIndex ->
@@ -3456,11 +3452,9 @@ internal fun CanvasScreen(
                 },
                 notesContent = notesSidebarContent,
                 tasksContent = tasksSidebarContent,
-                showSidebarToggle = !hostWorkspaceChrome && !isHorizontalToolbarDocked,
                 readingModeActive = readingMode,
                 workspaceSidebarState = workspaceSidebarState,
                 onWorkspaceSidebarContent = onWorkspaceSidebarContent,
-                onSidebarToggleBoundsChanged = { sidebarToggleBoundsInRoot = it },
             )
             if (readingMode) {
                 val readingMinFlingVelocity = with(density) { READING_MIN_FLING_DP_PER_SECOND.dp.toPx() }
@@ -3664,6 +3658,7 @@ internal fun CanvasScreen(
                 onUndo = historyActions::performUndo,
                 onRedo = historyActions::performRedo,
                 onAddPage = { addNextPage() },
+                onToolPanelOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
                 onEnterReading = {
                     if (imageCropSession.draft != null) selectionUiController.clearSelectionUi()
                     readingPageIndex = currentPageIndex
@@ -3694,6 +3689,7 @@ internal fun CanvasScreen(
                      unableToResolveCurrentPageMessage = unableToResolveCurrentPageMessage,
                      showToast = { message -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show() },
                 ),
+                onPdfImportOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
             )
             val mathActions = rememberCanvasMathActions(
                 onNavigateToMathPage = { openMathWorkspaceFromCanvas() },
@@ -3733,15 +3729,14 @@ internal fun CanvasScreen(
                 onQuickColorUpdate = { family, index, colorArgb ->
                     quickColorSettingsState.updateColor(family, index, colorArgb)
                 },
-                interactionKey = remember(workspaceChromeIdentity, sidebarOpenResetToken) {
-                    workspaceChromeIdentity to sidebarOpenResetToken
-                },
+                interactionKey = workspaceChromeIdentity,
                 pdfImportInFlight = pdfImport.inFlight,
                 imageImportInFlight = imageImport.inFlight,
                 pdfExportInFlight = pdfExport.inFlight,
                 sidebarVisible = effectiveSidebarVisible,
                 onSidebarVisibleChange = ::setSidebarVisible,
-                sidebarToggleEligible = hostWorkspaceChrome || workspaceSidebarState == null,
+                sidebarToggleEligible = workspaceSidebarState != null,
+                onMoreMenuOpened = { workspaceSidebarState?.close(SidebarCloseReason.OtherPanel) },
                 twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
                 onTwoFingerScrollOnlyChange = { enabled ->
                     if (enabled != twoFingerScrollOnlyEnabled) {
@@ -3798,7 +3793,7 @@ internal fun CanvasScreen(
             }
             val overlayChrome: @Composable BoxScope.() -> Unit = {
                 if (!readingMode) {
-                    if (hostWorkspaceChrome && !isHorizontalToolbarDocked) {
+                    if (workspaceSidebarState != null && !isHorizontalToolbarDocked) {
                         CanvasSidebarToggle(
                             sidebarVisible = effectiveSidebarVisible,
                             onSidebarVisibleChange = ::setSidebarVisible,

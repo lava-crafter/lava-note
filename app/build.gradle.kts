@@ -153,6 +153,8 @@ kotlin {
 }
 
 dependencies {
+    // The sync engine; the app supplies its state store (data/sync). Sync is not wired into the app yet.
+    implementation(project(":sync"))
     implementation("com.lavacrafter.plugins:math:1.0.0-alpha.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
@@ -200,6 +202,8 @@ dependencies {
     implementation("io.legere:pdfiumandroid:2.0.3")
 
     testImplementation("junit:junit:4.13.2")
+    // The state store contract and the two-replica harness of :sync.
+    testImplementation(testFixtures(project(":sync")))
     testImplementation("org.robolectric:robolectric:4.15.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
@@ -211,6 +215,7 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     androidTestImplementation("androidx.test.espresso:espresso-intents:3.7.0")
     androidTestImplementation("androidx.room:room-testing:$roomVersion")
+    androidTestImplementation(testFixtures(project(":sync")))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestUtil("androidx.test:orchestrator:1.6.1")
 

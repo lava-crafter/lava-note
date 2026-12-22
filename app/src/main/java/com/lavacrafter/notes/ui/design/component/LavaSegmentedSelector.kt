@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
@@ -48,6 +49,15 @@ fun <T> LavaSegmentedSelector(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.small,
     optionModifier: (T) -> Modifier = { Modifier },
+    /** Behind the selected option; null keeps the theme's `primaryContainer`. */
+    selectedContainerColor: Color? = null,
+    /**
+     * Label and icon of the selected option; null keeps the theme's `onPrimaryContainer`. Set it with
+     * [selectedContainerColor]: that color is made for `primaryContainer` and may not show on another.
+     */
+    selectedContentColor: Color? = null,
+    /** Border of the selected option; null keeps the theme's `primary` border. */
+    selectedBorderColor: Color? = null,
 ) {
     Row(
         modifier = modifier
@@ -68,6 +78,9 @@ fun <T> LavaSegmentedSelector(
                 selectionSemantics = true,
                 onClick = { onSelectionChange(option.value) },
                 shape = MaterialTheme.shapes.extraSmall,
+                contentColor = if (option.value == selected) selectedContentColor else null,
+                selectedContainerColor = selectedContainerColor,
+                selectedBorderColor = selectedBorderColor,
                 minHeight = 48.dp,
                 contentPadding = PaddingValues(
                     horizontal = LavaSpacing.medium,

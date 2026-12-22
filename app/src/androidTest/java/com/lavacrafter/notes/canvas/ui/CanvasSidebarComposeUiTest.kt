@@ -12,6 +12,13 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.material3.Text
+import com.lavacrafter.notes.automation.AutomationTags
+import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.R
@@ -25,59 +32,59 @@ class CanvasSidebarComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun segmentedNavigationShowsSelectionAndChangesContent() {
-        var mode by mutableStateOf(CanvasSidebarMode.Notes)
+    fun threeTabsShowSelectionAndChangeContent() {
+        var mode by mutableStateOf(CanvasSidebarMode.Pages)
+        setSidebar(mode = { mode }, onModeChange = { mode = it })
 
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                Box {
-                    CanvasSidebar(
-                        mode = mode,
-                        onModeChange = { mode = it },
-                        notesContent = { androidx.compose.material3.Text("notes-content") },
-                        pagesContent = { androidx.compose.material3.Text("pages-content") },
-                        branchesContent = { androidx.compose.material3.Text("branches-content") },
-                        tasksContent = { androidx.compose.material3.Text("tasks-content") },
-                    )
-                }
-            }
-        }
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_notes)).assertIsSelected()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_pages)).performClick().assertIsSelected()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_pages)).assertIsSelected()
         composeRule.onNodeWithText("pages-content").assertExists()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_notes)).performClick().assertIsSelected()
+        composeRule.onNodeWithText("notes-content").assertExists()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_tasks)).performClick().assertIsSelected()
         composeRule.onNodeWithText("tasks-content").assertExists()
+        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.canvas_sidebar_branches)).assertCountEquals(0)
     }
 
     @Test
-    fun segmentedNavigationUsesCompactSingleLineBranchLabelWithClickSemantics() {
+    fun branchesOpenFromThePagesTabAndGoBack() {
+        var showingBranches by mutableStateOf(false)
+        setSidebar(showingBranches = { showingBranches }, onShowingBranchesChange = { showingBranches = it })
+
+        composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches)
+            .assertHasClickAction()
+            .assertTextContains("Main", substring = true)
+            .performClick()
+        composeRule.onNodeWithText("branches-content").assertExists()
+        composeRule.onAllNodesWithText("pages-content").assertCountEquals(0)
+
+        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.canvas_sidebar_back_to_pages))
+            .performClick()
+        composeRule.onNodeWithText("pages-content").assertExists()
+        composeRule.runOnIdle { assertFalse(showingBranches) }
+    }
+
+    private fun setSidebar(
+        mode: () -> CanvasSidebarMode = { CanvasSidebarMode.Pages },
+        onModeChange: (CanvasSidebarMode) -> Unit = {},
+        showingBranches: () -> Boolean = { false },
+        onShowingBranchesChange: (Boolean) -> Unit = {},
+    ) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box {
                     CanvasSidebar(
-                        mode = CanvasSidebarMode.Notes,
-                        onModeChange = {},
-                        notesContent = {},
-                        pagesContent = {},
-                        branchesContent = {},
-                        tasksContent = {},
+                        mode = mode(),
+                        onModeChange = onModeChange,
+                        notesContent = { Text("notes-content") },
+                        pagesContent = { Text("pages-content") },
+                        branchesContent = { Text("branches-content") },
+                        activeBranchName = "Main",
+                        showingBranches = showingBranches(),
+                        onShowingBranchesChange = onShowingBranchesChange,
+                        tasksContent = { Text("tasks-content") },
                     )
                 }
             }
         }
-
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_sidebar_notes),
-        ).assertHasClickAction()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_sidebar_pages),
-        ).assertHasClickAction()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_sidebar_branches),
-        ).assertHasClickAction()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.canvas_sidebar_tasks),
-        ).assertHasClickAction()
     }
 }

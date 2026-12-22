@@ -62,7 +62,8 @@ import com.lavacrafter.notes.data.WorkspaceBackAction
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
-import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.rememberCanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.workspace.PaneDestination
@@ -119,7 +120,7 @@ internal fun WorkspaceRoute(
     var drag by remember { mutableStateOf<WorkspaceNoteDrag?>(null) }
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
-    val workspaceSidebarState = remember { CanvasSidebarHostState() }
+    val workspaceSidebarState = rememberCanvasSidebarHostState()
     var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
     val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -299,7 +300,7 @@ internal fun WorkspaceRoute(
         WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
             chromeContent = focusedChromeContent,
-            sidebarVisible = focusedCanvasContentEnabled && workspaceSidebarState.visible,
+            sidebarState = workspaceSidebarState,
             tabBarExpanded = tabBarExpanded,
             workspaceTabsContent = {
                 WorkspaceTabBar(
@@ -343,7 +344,6 @@ internal fun WorkspaceRoute(
                     onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
                 )
             },
-            onSidebarDismissRequest = { workspaceSidebarState.visible = false },
             onToolbarRegionBoundsChanged = {
                 workspaceToolbarRegionBounds = it
                 updateWorkspaceToolbarBounds()
@@ -380,7 +380,7 @@ internal fun WorkspaceRoute(
             },
             onDragStart = { noteId, title, pointer ->
                 workspaceSidebarState.keepComposed = true
-                workspaceSidebarState.visible = false
+                workspaceSidebarState.close(SidebarCloseReason.DragOut)
                 drag = WorkspaceNoteDrag(noteId, title, pointer)
                 Log.d(
                     WORKSPACE_DRAG_LOG_TAG,
@@ -408,13 +408,17 @@ internal fun WorkspaceRoute(
             taskSidebarContent = taskFactory?.let { factory -> { paneId, noteId ->
                 key(paneId, noteId) {
                     TaskSidebarRoute(noteId, factory,
-                        onEditor = { taskEditorJson = Json.encodeToString(it) }, onOpenTarget = onOpenTaskReference)
+                        onEditor = { taskEditorJson = Json.encodeToString(it) },
+                        onOpenTarget = { reference ->
+                            onOpenTaskReference(reference)
+                            workspaceSidebarState.close(SidebarCloseReason.NoteOpened)
+                        })
                 }
             } },
             onReadingModeChanged = { tabId, enabled ->
                 readingTabId = tabId.takeIf { enabled }
                 if (enabled) {
-                    workspaceSidebarState.visible = false
+                    workspaceSidebarState.close(SidebarCloseReason.ReadingMode)
                     workspaceToolbarLocalBounds = null
                     workspaceToolbarBounds = null
                 }

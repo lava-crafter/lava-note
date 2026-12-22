@@ -4,6 +4,11 @@
 package com.lavacrafter.notes.tasks
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -91,6 +96,12 @@ class TaskSidebarDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar:$b").fetchSemanticsNodes().isNotEmpty() }
     }
 
+    /** The sidebar's list is lazy: in a phone's half-height sheet a row is not composed until it is scrolled to. */
+    private fun inSidebar(noteId: Any, matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        compose.onNodeWithTag("task-sidebar:$noteId").performScrollToNode(matcher)
+        return compose.onNode(matcher)
+    }
+
     @Test fun taskSidebarTracksFocusedPaneAndSupportsFilteringAndLiveCompletion() {
         val a = notes[0]; val b = notes[1]
         compose.onNodeWithText("B related $suffix").assertExists()
@@ -99,14 +110,14 @@ class TaskSidebarDeviceTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithText("Dual related $suffix").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Completed related $suffix").assertDoesNotExist()
         assertEquals(1, compose.onAllNodesWithTag("task-sidebar-card:${tasks.first()}").fetchSemanticsNodes().size)
-        compose.onNodeWithText(text(R.string.task_sidebar_remaining)).performScrollTo().performClick()
-        compose.onNodeWithText("Unrelated pending $suffix").performScrollTo().assertIsDisplayed()
+        inSidebar(a, hasText(text(R.string.task_sidebar_remaining))).performClick()
+        inSidebar(a, hasText("Unrelated pending $suffix")).assertIsDisplayed()
         compose.onNodeWithText("Completed related $suffix").assertDoesNotExist()
         compose.onNodeWithTag("task-sidebar-include-completed").assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.task_sidebar_related)).performScrollTo().performClick()
-        compose.onNodeWithTag("task-sidebar-include-completed").performClick()
-        compose.onNodeWithText("Completed related $suffix").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("task-sidebar-toggle:${tasks.last()}").performScrollTo().performClick()
+        inSidebar(a, hasText(text(R.string.task_sidebar_related))).performClick()
+        inSidebar(a, hasTestTag("task-sidebar-include-completed")).performClick()
+        inSidebar(a, hasText("Completed related $suffix")).assertIsDisplayed()
+        inSidebar(a, hasTestTag("task-sidebar-toggle:${tasks.last()}")).performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { !it.isCompleted(tasks.last()) } } }
         compose.onNodeWithTag("task-sidebar-toggle:${tasks.last()}").performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { it.isCompleted(tasks.last()) } } }
@@ -162,8 +173,8 @@ class TaskSidebarDeviceTest {
         }
         val task = tasks.last()
         compose.runOnIdle { workspace.focusPane(workspace.state.value.panes.values.first { workspace.state.value.tabs[it.activeTabId]?.noteId == a }.paneId) }
-        compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar-open:$task").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("task-sidebar-open:$task").performScrollTo().performClick()
+        compose.waitUntil(15_000) { runCatching { inSidebar(a, hasTestTag("task-sidebar-open:$task")) }.isSuccess }
+        compose.onNodeWithTag("task-sidebar-open:$task").performClick()
         val label = listOf(R.string.reference_unknown_title, R.string.reference_kind_note, R.string.task_editor_missing).joinToString(" · ", transform = ::text)
         compose.waitUntil(15_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()

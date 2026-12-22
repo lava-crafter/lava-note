@@ -81,22 +81,30 @@ class TaskSidebarScreenTest {
         assertEquals(available, opened)
     }
 
-    @Test fun allFourCanvasModesRemainAccessibleInNarrowLargeFontSidebar() {
-        var mode by mutableStateOf(CanvasSidebarMode.Notes)
+    @Test fun allThreeCanvasTabsRemainAccessibleInOneRowInANarrowLargeFontSidebar() {
+        var mode by mutableStateOf(CanvasSidebarMode.Pages)
         compose.setContent { LavaNoteTheme(SettingsUiState()) {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f)) {
                 Box(Modifier.width(320.dp)) {
-                    CanvasSidebar(mode, { mode = it },
-                        { androidx.compose.material3.Text("Notes content") },
-                        { androidx.compose.material3.Text("Pages content") },
-                        { androidx.compose.material3.Text("Branches content") },
-                        { androidx.compose.material3.Text("Tasks content") })
+                    CanvasSidebar(
+                        mode = mode,
+                        onModeChange = { mode = it },
+                        notesContent = { androidx.compose.material3.Text("Notes content") },
+                        pagesContent = { androidx.compose.material3.Text("Pages content") },
+                        branchesContent = { androidx.compose.material3.Text("Branches content") },
+                        activeBranchName = "Main",
+                        showingBranches = false,
+                        onShowingBranchesChange = {},
+                        tasksContent = { androidx.compose.material3.Text("Tasks content") },
+                    )
                 }
             }
         } }
-        listOf("Pages", "Branch", "Tasks", "Notes").forEach { label ->
+        val tops = listOf("Tasks", "Notes", "Pages").map { label ->
             compose.onNodeWithContentDescription(label).assertIsDisplayed().performClick().assertIsSelected()
+                .fetchSemanticsNode().boundsInRoot.top
         }
+        assertEquals(1, tops.distinct().size)
     }
 
     @Test fun materialTextWithoutLinksCanBeExpandedWithoutCopyingAnEditor() {

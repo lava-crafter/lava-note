@@ -55,6 +55,7 @@ import com.lavacrafter.notes.workspace.WorkspaceTabAvailability
 import com.lavacrafter.notes.workspace.TabId
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.render.CanvasRuntimeState
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
@@ -221,7 +222,10 @@ internal fun WorkspacePaneHost(
                                         activationKey = state.panes[state.focusedPaneId]?.activeTabId?.value,
                                         expansionState = noteExpansionState,
                                         recentNoteIds = recentNoteIds,
-                                        onNoteSelected = { selectedNoteId -> scope.launch { workspaceViewModel.openNote(selectedNoteId) } },
+                                        onNoteSelected = { selectedNoteId ->
+                                            workspaceSidebarState.close(SidebarCloseReason.NoteOpened)
+                                            scope.launch { workspaceViewModel.openNote(selectedNoteId) }
+                                        },
                                         onNoteDragStart = { draggedNoteId, title, pointer ->
                                             onDragStart(draggedNoteId, title, pointer)
                                         },

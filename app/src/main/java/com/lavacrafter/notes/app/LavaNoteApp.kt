@@ -4,20 +4,25 @@
 package com.lavacrafter.notes.app
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -27,6 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -42,6 +50,7 @@ import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun LavaNoteApp(
@@ -150,34 +159,39 @@ fun LavaNoteApp(
         }
     }
 
+    val noticeClearance = remember { BottomNoticeClearance() }
+    // Where the bottom of the window is, for keeping the notices clear of a sheet.
+    var rootBottomInWindow by remember { mutableFloatStateOf(0f) }
     LavaNoteTheme(settingsState) {
-        Box(Modifier.fillMaxSize()) {
-            AppNavigationChrome(navigator, windowClass) {
-            AppNavHost(
-                navigator = navigator,
-                windowClass = windowClass,
-                settingsViewModel = settingsViewModel,
-                workspaceViewModel = workspaceViewModel,
-                appContainer = appContainer,
-                pendingPlacementNoteIds = pendingPlacementNoteIds,
-                taskShortcutRequests = taskShortcutRequests,
-                onPlaceExternalNote = { noteId, folderId ->
-                    scope.launch {
-                        when (appContainer.externalPdfOpenCoordinator.moveToFolder(noteId, folderId)) {
-                            ExternalPdfPlacementResult.Moved -> {
-                                externalPdfSessionViewModel.markPlaced(noteId)
+        Box(Modifier.fillMaxSize().onGloballyPositioned { rootBottomInWindow = it.boundsInWindow().bottom }) {
+            CompositionLocalProvider(LocalBottomNoticeClearance provides noticeClearance) {
+                AppNavigationChrome(navigator, windowClass) {
+                    AppNavHost(
+                        navigator = navigator,
+                        windowClass = windowClass,
+                        settingsViewModel = settingsViewModel,
+                        workspaceViewModel = workspaceViewModel,
+                        appContainer = appContainer,
+                        pendingPlacementNoteIds = pendingPlacementNoteIds,
+                        taskShortcutRequests = taskShortcutRequests,
+                        onPlaceExternalNote = { noteId, folderId ->
+                            scope.launch {
+                                when (appContainer.externalPdfOpenCoordinator.moveToFolder(noteId, folderId)) {
+                                    ExternalPdfPlacementResult.Moved -> {
+                                        externalPdfSessionViewModel.markPlaced(noteId)
+                                    }
+                                    ExternalPdfPlacementResult.NoteNotFound,
+                                    is ExternalPdfPlacementResult.Failure,
+                                    -> snackbarHostState.showSnackbar(externalPdfPlacementFailedMessage)
+                                }
                             }
-                            ExternalPdfPlacementResult.NoteNotFound,
-                            is ExternalPdfPlacementResult.Failure,
-                            -> snackbarHostState.showSnackbar(externalPdfPlacementFailedMessage)
-                        }
-                    }
-                },
-                onDismissExternalNote = externalPdfSessionViewModel::markDismissed,
-                onPreviewPathUpdated = { noteId, previewResult ->
-                    scope.launch { appContainer.publishPreview(noteId, previewResult) }
-                },
-            )
+                        },
+                        onDismissExternalNote = externalPdfSessionViewModel::markDismissed,
+                        onPreviewPathUpdated = { noteId, previewResult ->
+                            scope.launch { appContainer.publishPreview(noteId, previewResult) }
+                        },
+                    )
+                }
             }
             // Messages at the bottom stay above the bottom navigation bar while it shows.
             val bottomBarPadding = if (
@@ -219,9 +233,32 @@ fun LavaNoteApp(
             val repairedTitles by produceState(emptyList<String>(), repairedNotes) {
                 value = repairedNotes.mapNotNull { appContainer.libraryRepository.noteTitle(it) }
             }
+            val navigationBars = WindowInsets.navigationBars
+            val statusBars = WindowInsets.statusBars
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(bottom = bottomBarPadding).padding(16.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) {
+                            // Rise above an open sheet, keeping the same gap as from the window's edge.
+                            val gap = 16.dp.toPx()
+                            val lift = noticeClearance.sheetTopInWindow?.invoke()?.let { sheetTop ->
+                                noticeLift(
+                                    noticeTop = rootBottomInWindow - placeable.height + gap,
+                                    noticeBottom = rootBottomInWindow - navigationBars.getBottom(this@layout) -
+                                        bottomBarPadding.toPx() - gap,
+                                    sheetTop = sheetTop,
+                                    gap = gap,
+                                    minTop = statusBars.getTop(this@layout).toFloat(),
+                                )
+                            } ?: 0f
+                            placeable.place(0, -lift.roundToInt())
+                        }
+                    }
+                    .navigationBarsPadding()
+                    .padding(bottom = bottomBarPadding)
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
