@@ -244,19 +244,29 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("workspace-action-expand-tabs").assertIsDisplayed().performClick()
         compose.onNodeWithTag("workspace-action-collapse-tabs").assertIsDisplayed()
         compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
+        // The sidebar opens on Pages.
+        compose.onNodeWithText(text(R.string.canvas_sidebar_notes)).performClick()
         compose.onNodeWithTag("note-browser-search").performTextInput("Deep $suffix")
         compose.onNodeWithTag("note-browser-search").performImeAction()
         compose.onNodeWithTag("note-browser-search:$target").performScrollTo().performClick()
         compose.waitUntil(15000) { workspace.state.value.let { ws -> ws.panes[ws.focusedPaneId]?.activeTabId?.let { ws.tabs[it]?.noteId } == target } }
         compose.waitForIdle()
+        // Opening a note closes the sidebar. The sidebar button closes it too: in a narrow window it
+        // is a bottom sheet, which a touch at a fixed place on the screen may land on.
+        fun sidebarGone() = compose.waitUntil(15000) { compose.onAllNodesWithTag("canvas-sidebar").fetchSemanticsNodes().isEmpty() }
+        fun closeSidebar() { compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick(); sidebarGone() }
+        sidebarGone()
+        compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
         compose.onNodeWithText(text(R.string.canvas_sidebar_pages)).performClick()
         compose.waitUntil(15000) { compose.onAllNodesWithTag("pages-scrollbar").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("pages-list").performScrollToIndex(101)
         compose.onNodeWithTag("page-thumbnail:10100").performClick()
-        compose.waitUntil(15000) { compose.onAllNodesWithTag("pages-list").fetchSemanticsNodes().isEmpty() }
+        // Choosing a page moves the canvas there and leaves the sidebar open.
+        compose.waitUntil(15000) { compose.onAllNodes(hasTestTag("page-thumbnail:10100") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pages-list").assertIsDisplayed()
+        closeSidebar()
         compose.onNodeWithContentDescription(text(R.string.canvas_toggle_sidebar)).performClick()
         compose.waitUntil(15000) { compose.onAllNodes(hasTestTag("page-thumbnail:10100") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
-        fun closeSidebar() { compose.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(width - 6f, height * .65f)) } }
         compose.onNodeWithTag("page-thumbnail:10100").assertIsDisplayed().assertIsSelected()
         val list = compose.onNodeWithTag("pages-list").fetchSemanticsNode().boundsInRoot
         val current = compose.onNodeWithTag("page-thumbnail:10100").fetchSemanticsNode().boundsInRoot

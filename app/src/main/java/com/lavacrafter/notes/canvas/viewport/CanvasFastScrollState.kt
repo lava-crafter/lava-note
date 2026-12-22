@@ -175,7 +175,6 @@ internal class CanvasFastScrollState(
         canvasTopGapPx: Float,
         viewportController: CanvasViewportController,
         applyViewportPosition: (PreciseViewportPosition) -> Unit,
-        onPageSelectedCallback: () -> Unit = {},
     ) {
         viewportController.positionForPageIndex(
             pageIndex = pageIndex,
@@ -184,10 +183,7 @@ internal class CanvasFastScrollState(
             viewportHeight = viewportHeight,
             toolbarHeightPx = toolbarHeightPx,
             canvasTopGapPx = canvasTopGapPx,
-        )?.let { position ->
-            applyViewportPosition(position)
-                onPageSelectedCallback()
-        }
+        )?.let(applyViewportPosition)
     }
 
     private fun applyPresentation() {

@@ -19,7 +19,6 @@ internal class CanvasToolbarRouteBindings(
     var activeMenuTool by toolState::activeMenuTool
     var toolPanelClosedByPaperTouch by toolState::toolPanelClosedByPaperTouch
     var shapesModeEnabled by toolState::shapesModeEnabled
-    var sidebarVisible by toolState::sidebarVisible
     val lastWritingToolType: com.lavacrafter.notes.model.ToolType
         get() = toolState.lastWritingToolType
     val toolBeforeLasso: com.lavacrafter.notes.model.ToolType
@@ -32,15 +31,17 @@ internal class CanvasToolbarRouteBindings(
     var eraserSize by brushState::eraserSize
 
     /**
-     * Closes what floats over the page when the page is touched (the tool settings panel). The touch itself still
-     * goes to the canvas. Called from the canvas touch path on every down, so it must stay cheap and synchronous.
+     * Closes what floats over the page when the page is touched (the tool settings panel and the
+     * [sidebar]). The touch itself still goes to the canvas. Called from the canvas touch path on every
+     * down, so it must stay cheap and synchronous.
      */
-    fun dismissPanelsOnPaperTouch() {
+    fun dismissPanelsOnPaperTouch(sidebar: CanvasSidebarHostState? = null) {
         if (activeMenuTool != null) {
             // Set first, in the same snapshot: the panel must not fade out over the stroke this touch draws.
             toolPanelClosedByPaperTouch = true
             activeMenuTool = null
         }
+        sidebar?.close(SidebarCloseReason.PaperTouch)
     }
 
     fun addPenPreset(kind: BrushKind?) = brushState.addPenPreset(kind)

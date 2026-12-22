@@ -181,7 +181,8 @@ internal fun BoxScope.LavaFloatingPanel(
 private const val CARD_START_SCALE = 0.85f
 private const val SHEET_TRAVEL = 0.25f
 
-private fun Shape.topOnly(): Shape =
+/** The shape with square bottom corners, for a sheet along the bottom edge. */
+internal fun Shape.topOnly(): Shape =
     (this as? CornerBasedShape)?.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)) ?: this
 
 private class FloatingPanelPositionProvider(

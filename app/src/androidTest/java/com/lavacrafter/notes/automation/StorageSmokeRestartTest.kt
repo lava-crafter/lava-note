@@ -309,10 +309,13 @@ class StorageSmokeRestartTest {
     }
 
     private fun pageAction(pageId: Long, action: String) {
-        composeRule.waitUntil(10_000L) {
-            composeRule.onAllNodesWithTag("page-thumbnail:$pageId").fetchSemanticsNodes().isNotEmpty()
+        // The list is lazy: a page outside the visible part has no thumbnail until it is scrolled to.
+        try {
+            composeRule.waitUntil(10_000L) { runCatching { thumbnail(pageId) }.isSuccess }
+        } catch (timeout: Throwable) {
+            screenshot("failed-$action")
+            throw AssertionError("$action: no thumbnail for page $pageId", timeout)
         }
-        thumbnail(pageId)
         composeRule.onNode(
             hasContentDescription(text(R.string.canvas_page_actions)) and hasAnyAncestor(hasTestTag("page-thumbnail:$pageId")),
         ).performClick()

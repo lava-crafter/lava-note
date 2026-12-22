@@ -9,8 +9,6 @@ import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,7 +27,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -122,7 +120,7 @@ import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.toolbar.RightFastScrollIndicator
-import com.lavacrafter.notes.workspace.ui.resolveWorkspaceSidebarWidth
+import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -146,8 +144,6 @@ internal data class CanvasOverlayUiState(
     val scrollProgress: Float,
     val fastScrollDocumentHeightPx: Float?,
     val fastScrollVisibleDocumentHeightPx: Float,
-    val sidebarVisible: Boolean,
-    val keepSidebarComposed: Boolean,
     val activeStylusStroke: Boolean,
     val drawingData: DrawingData,
     val canvasConfig: CanvasConfig,
@@ -182,8 +178,6 @@ internal data class CanvasOverlayUiState(
             scrollProgress: Float,
             fastScrollDocumentHeightPx: Float?,
             fastScrollVisibleDocumentHeightPx: Float,
-            sidebarVisible: Boolean,
-            keepSidebarComposed: Boolean,
             drawingData: DrawingData,
             canvasConfig: CanvasConfig,
             canvasPageGapPx: Float,
@@ -217,8 +211,6 @@ internal data class CanvasOverlayUiState(
                 scrollProgress = scrollProgress,
                 fastScrollDocumentHeightPx = fastScrollDocumentHeightPx,
                 fastScrollVisibleDocumentHeightPx = fastScrollVisibleDocumentHeightPx,
-                sidebarVisible = sidebarVisible,
-                keepSidebarComposed = keepSidebarComposed,
                 activeStylusStroke = inputRouteState.activeStylusStroke,
                 drawingData = drawingData,
                 canvasConfig = canvasConfig,
@@ -251,7 +243,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     pasteEnabled: Boolean,
     onDeleteSelection: () -> Unit,
     onOpenSelectedMathEmbedSource: (() -> Unit)? = null,
-    onSidebarVisibleChange: (Boolean) -> Unit,
     onPageSelected: (Int) -> Unit,
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
@@ -266,11 +257,9 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     tasksContent: (@Composable () -> Unit)? = null,
-    showSidebarToggle: Boolean = true,
     readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
-    onSidebarToggleBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     imageCropActive: Boolean = false,
     onCropImage: (() -> Unit)? = null,
     onCompleteImageCrop: () -> Unit = {},
@@ -304,66 +293,37 @@ internal fun BoxScope.CanvasOverlayLayer(
     val currentPageId = pageLayout?.let {
         currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())?.pageId
     }
-    var localSidebarMode by remember {
-        mutableStateOf(if (notesContent != null) CanvasSidebarMode.Notes else CanvasSidebarMode.Pages)
-    }
-
-    val sidebarContent: CanvasSidebarContent = {
-        CanvasSidebarLayer(
-            state = state,
-            currentPageId = currentPageId,
-            sidebarVisible = workspaceSidebarState?.visible ?: state.sidebarVisible,
-            keepSidebarComposed = workspaceSidebarState?.keepComposed ?: state.keepSidebarComposed,
-            sidebarMode = workspaceSidebarState?.mode ?: localSidebarMode,
-            onSidebarModeChange = { mode ->
-                if (workspaceSidebarState != null) workspaceSidebarState.mode = mode else localSidebarMode = mode
-            },
-            notesContent = notesContent,
-            tasksContent = tasksContent,
-            onPageSelected = onPageSelected,
-            onInsertPageAfter = onInsertPageAfter,
-            onDuplicatePage = onDuplicatePage,
-            onDeletePage = onDeletePage,
-            onMovePageAfter = onMovePageAfter,
-            onUpdatePageDefaults = onUpdatePageDefaults,
-            onSwitchNoteBranch = onSwitchNoteBranch,
-            onRenameNoteBranch = onRenameNoteBranch,
-            onDuplicateNoteBranch = onDuplicateNoteBranch,
-            onDeleteNoteBranch = onDeleteNoteBranch,
-            onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
-            onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
-        )
-    }
+    // The workspace hosts the sidebar: each pane registers its content and the focused pane's is shown.
     if (workspaceSidebarState != null) {
-        val latestSidebarContent by rememberUpdatedState(sidebarContent)
-        val hostedSidebarContent: CanvasSidebarContent = remember { { latestSidebarContent() } }
+        val sidebarContent: CanvasSidebarContent = {
+            CanvasSidebarLayer(
+                state = state,
+                currentPageId = currentPageId,
+                sidebarVisible = workspaceSidebarState.visible,
+                sidebarMode = workspaceSidebarState.mode,
+                onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
+                showingBranches = workspaceSidebarState.showingBranches,
+                onShowingBranchesChange = { workspaceSidebarState.showingBranches = it },
+                notesContent = notesContent,
+                tasksContent = tasksContent,
+                onPageSelected = onPageSelected,
+                onInsertPageAfter = onInsertPageAfter,
+                onDuplicatePage = onDuplicatePage,
+                onDeletePage = onDeletePage,
+                onMovePageAfter = onMovePageAfter,
+                onUpdatePageDefaults = onUpdatePageDefaults,
+                onSwitchNoteBranch = onSwitchNoteBranch,
+                onRenameNoteBranch = onRenameNoteBranch,
+                onDuplicateNoteBranch = onDuplicateNoteBranch,
+                onDeleteNoteBranch = onDeleteNoteBranch,
+                onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
+                onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
+            )
+        }
+        val hostedSidebarContent = rememberHostedSidebarContent(sidebarContent)
         DisposableEffect(hostedSidebarContent) {
             onWorkspaceSidebarContent(hostedSidebarContent)
             onDispose { onWorkspaceSidebarContent(null) }
-        }
-    } else if (!readingModeActive) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val sidebarWidth = resolveWorkspaceSidebarWidth(
-                availableWidth = maxWidth,
-                leftReservedWidth = 0.dp,
-                rightReservedWidth = 0.dp,
-            )
-            if (state.sidebarVisible) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = sidebarWidth)
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                        .clickable { onSidebarVisibleChange(false) },
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(sidebarWidth),
-            ) {
-                sidebarContent()
-            }
         }
     }
 
@@ -451,15 +411,6 @@ internal fun BoxScope.CanvasOverlayLayer(
             visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
             modifier = Modifier
                 .fillMaxSize()
-        )
-    }
-
-    if (!readingModeActive && showSidebarToggle && workspaceSidebarState == null) {
-        CanvasSidebarToggle(
-            sidebarVisible = state.sidebarVisible,
-            onSidebarVisibleChange = onSidebarVisibleChange,
-            activeStylusStroke = state.activeStylusStroke,
-            onBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }
 }
@@ -640,14 +591,30 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     }
 }
 
+/**
+ * The content a pane hands to the workspace's frame: one instance for the pane's lifetime, which
+ * shows [content] as of the pane's latest recomposition. [content] is the same lambda instance on
+ * every recomposition (the compiler swaps its body), and relying on that swap alone left the open
+ * sidebar's page list as it was when it opened. So every recomposition of the pane reaches the
+ * frame through a state that never compares equal.
+ */
 @Composable
-internal fun BoxScope.CanvasSidebarLayer(
+internal fun rememberHostedSidebarContent(content: CanvasSidebarContent): CanvasSidebarContent {
+    val latest = remember { mutableStateOf(content, neverEqualPolicy()) }
+    latest.value = content
+    return remember { { latest.value(this) } }
+}
+
+/** The sidebar's content for one pane; the workspace's frame draws the surface around it and animates it. */
+@Composable
+internal fun CanvasSidebarLayer(
     state: CanvasOverlayUiState,
     currentPageId: Long?,
     sidebarVisible: Boolean,
-    keepSidebarComposed: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
+    showingBranches: Boolean,
+    onShowingBranchesChange: (Boolean) -> Unit,
     notesContent: (@Composable () -> Unit)?,
     tasksContent: (@Composable () -> Unit)?,
     onPageSelected: (Int) -> Unit,
@@ -663,86 +630,62 @@ internal fun BoxScope.CanvasSidebarLayer(
     onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
-    val motion = LocalLavaMotion.current
-    AnimatedVisibility(
-        visible = sidebarVisible || keepSidebarComposed,
-        enter = slideInHorizontally(
-            animationSpec = motion.defaultCalmSpatial(),
-            initialOffsetX = { -it },
-        ),
-        exit = slideOutHorizontally(
-            animationSpec = motion.fastCalmSpatial(),
-            targetOffsetX = { -it },
-        ),
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth()
-                // During a drag the host keeps this content composed but hidden.
-                // A normal close must remain opaque so AnimatedVisibility can show its exit motion.
-                .alpha(if (keepSidebarComposed && !sidebarVisible) 0f else 1f),
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (sidebarVisible) {
-                    // Keep blank panel space out of the Android canvas hit path without
-                    // putting a click target in front of the sidebar controls.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) { detectTapGestures(onTap = {}) },
-                    )
-                }
-                CanvasSidebar(
-                    mode = sidebarMode,
-                    onModeChange = onSidebarModeChange,
-                    notesContent = notesContent ?: {},
-                    tasksContent = tasksContent ?: {},
-                    pagesContent = {
-                        if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
-                            PageThumbnailList(
-                                pageLayout = state.pageLayout,
-                                currentPageId = currentPageId,
-                                drawingData = state.drawingData,
-                                canvasConfig = state.canvasConfig,
-                                noteId = state.noteId,
-                                pageContents = state.pageContents,
-                                imageObjects = state.imageObjects,
-                                mathWidgets = state.mathWidgets,
-                                mathRenderConfig = state.mathRenderConfig,
-                                activeNoteBranchId = state.activeNoteBranchId,
-                                noteContentFileStore = state.noteContentFileStore,
-                                onPageSelected = onPageSelected,
-                                pageDefaults = state.pageDefaults,
-                                pageActionInFlight = state.pageActionInFlight,
-                                onInsertPageAfter = onInsertPageAfter,
-                                onDuplicatePage = onDuplicatePage,
-                                onDeletePage = onDeletePage,
-                                onMovePageAfter = onMovePageAfter,
-                                onUpdatePageDefaults = onUpdatePageDefaults,
-                            )
-                        }
-                    },
-                branchesContent = {
-                    NoteBranchSidebar(
-                        branches = state.noteBranches,
-                        activeBranchId = state.activeNoteBranchId,
-                        branchActionInFlight = state.branchActionInFlight,
-                        onSwitchBranch = onSwitchNoteBranch,
-                        onRenameBranch = onRenameNoteBranch,
-                        onDuplicateBranch = onDuplicateNoteBranch,
-                        onDeleteBranch = onDeleteNoteBranch,
-                        onCreateFromCurrent = onCreateNoteBranchFromCurrent,
-                        onCreateEmpty = onCreateEmptyNoteBranch,
-                    )
-                    },
+    CanvasSidebar(
+        mode = sidebarMode,
+        onModeChange = onSidebarModeChange,
+        activeBranchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
+        showingBranches = showingBranches,
+        onShowingBranchesChange = onShowingBranchesChange,
+        notesContent = notesContent ?: {},
+        tasksContent = tasksContent ?: {},
+        pagesContent = {
+            if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
+                PageThumbnailList(
+                    pageLayout = state.pageLayout,
+                    currentPageId = currentPageId,
+                    drawingData = state.drawingData,
+                    canvasConfig = state.canvasConfig,
+                    noteId = state.noteId,
+                    pageContents = state.pageContents,
+                    imageObjects = state.imageObjects,
+                    mathWidgets = state.mathWidgets,
+                    mathRenderConfig = state.mathRenderConfig,
+                    activeNoteBranchId = state.activeNoteBranchId,
+                    noteContentFileStore = state.noteContentFileStore,
+                    onPageSelected = onPageSelected,
+                    pageDefaults = state.pageDefaults,
+                    pageActionInFlight = state.pageActionInFlight,
+                    onInsertPageAfter = onInsertPageAfter,
+                    onDuplicatePage = onDuplicatePage,
+                    onDeletePage = onDeletePage,
+                    onMovePageAfter = onMovePageAfter,
+                    onUpdatePageDefaults = onUpdatePageDefaults,
                 )
             }
-        }
-    }
+        },
+        branchesContent = {
+            NoteBranchSidebar(
+                branches = state.noteBranches,
+                activeBranchId = state.activeNoteBranchId,
+                branchActionInFlight = state.branchActionInFlight,
+                onSwitchBranch = onSwitchNoteBranch,
+                onRenameBranch = onRenameNoteBranch,
+                onDuplicateBranch = onDuplicateNoteBranch,
+                onDeleteBranch = onDeleteNoteBranch,
+                onCreateFromCurrent = onCreateNoteBranchFromCurrent,
+                onCreateEmpty = onCreateEmptyNoteBranch,
+            )
+        },
+    )
 }
 
+/** Where the sidebar button sits when it floats over the page, and its size. */
+internal object CanvasSidebarToggleDefaults {
+    val inset = 12.dp
+    val size = 48.dp
+}
+
+/** Opens and closes the sidebar; it stays in place, selected, while the sidebar is open. */
 @Composable
 internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
@@ -751,41 +694,37 @@ internal fun BoxScope.CanvasSidebarToggle(
     onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
-    buttonSize: androidx.compose.ui.unit.Dp = 48.dp,
+    buttonSize: androidx.compose.ui.unit.Dp = CanvasSidebarToggleDefaults.size,
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
-    val motion = LocalLavaMotion.current
     val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
     DisposableEffect(Unit) {
         onDispose { latestOnBoundsChanged.value(null) }
     }
-    if (sidebarVisible) {
-        androidx.compose.runtime.SideEffect { latestOnBoundsChanged.value(null) }
-    }
-    AnimatedVisibility(
-        visible = !sidebarVisible,
-        enter = fadeIn(animationSpec = motion.defaultEffects()),
-        exit = fadeOut(animationSpec = motion.defaultEffects()),
-        modifier = modifier
-            .then(
-                if (embedded) {
-                    Modifier
-                } else {
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 12.dp, start = 12.dp)
-                },
-            )
-            .then(if (sidebarVisible) Modifier.clearAndSetSemantics {} else Modifier),
+    Box(
+        modifier = modifier.then(
+            if (embedded) {
+                Modifier
+            } else {
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = CanvasSidebarToggleDefaults.inset, start = CanvasSidebarToggleDefaults.inset)
+            },
+        ),
     ) {
         LavaTooltip(text = description) {
-            LavaIconButton(
+            LavaSelectableIconButton(
+                selected = sidebarVisible,
                 onClick = {
                     if (!activeStylusStroke) onSidebarVisibleChange(!sidebarVisible)
                 },
                 contentDescription = description,
                 containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
+                contentColor = ToolbarColors.content,
                 minimumSize = buttonSize,
+                // Neutral like the toolbar's selected tool.
+                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedBorderColor = ComposeColor.Transparent,
                 modifier = Modifier
                     // Docked, the button sits on the band, without a background or an edge of its own.
                     .then(if (embedded) Modifier else Modifier.border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small))

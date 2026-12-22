@@ -5,7 +5,6 @@ package com.lavacrafter.notes.workspace.ui
 
 import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
+import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
@@ -57,21 +56,6 @@ internal data class CanvasChromeRegions(
 )
 
 private val WorkspaceTabRegionHeight = 56.dp
-private val WorkspaceSidebarPreferredWidth = 280.dp
-private val WorkspaceSidebarDismissGutter = 48.dp
-
-internal fun resolveWorkspaceSidebarWidth(
-    availableWidth: Dp,
-    leftReservedWidth: Dp,
-    rightReservedWidth: Dp,
-): Dp {
-    val usableSidebarExtent = availableWidth - leftReservedWidth - rightReservedWidth
-    return minOf(
-        WorkspaceSidebarPreferredWidth,
-        (usableSidebarExtent - WorkspaceSidebarDismissGutter).coerceAtLeast(0.dp),
-    )
-}
-
 internal fun resolveCanvasChromeRegions(
     tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
@@ -86,19 +70,19 @@ internal fun resolveCanvasChromeRegions(
 
 /**
  * Owns the workspace/tab, edge-toolbar, sidebar and canvas regions.
- * Docked chrome is measured outside [content], while the sidebar is a modal overlay over it.
+ * Docked chrome is measured outside [content], while the sidebar floats over it without covering
+ * the rest of the page: a touch on the page reaches the canvas, which closes the sidebar.
  */
 @Composable
 internal fun WorkspaceChromeHost(
     sidebarContent: CanvasSidebarContent?,
     chromeContent: WorkspaceChromeContent?,
-    sidebarVisible: Boolean = sidebarContent != null,
+    sidebarState: CanvasSidebarHostState? = null,
     tabBarExpanded: Boolean = false,
     workspaceTabsContent: @Composable BoxScope.() -> Unit = {},
     workspaceTabsOverlayVisible: Boolean = false,
     workspaceTabsOverlayContent: @Composable BoxScope.() -> Unit = {},
     onToolbarRegionBoundsChanged: (Rect?) -> Unit = {},
-    onSidebarDismissRequest: () -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -111,14 +95,15 @@ internal fun WorkspaceChromeHost(
         dockedRegionThickness = dockedRegionThickness,
     )
     val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
-    val leftToolbarWidth = if (dockEdge == ToolbarDockEdge.LEFT) dockedRegionThickness else 0.dp
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val sidebarWidth = resolveWorkspaceSidebarWidth(
+        val sidebarPlacement = sidebarPlacement(
             availableWidth = maxWidth,
-            leftReservedWidth = leftToolbarWidth,
-            rightReservedWidth = regions.rightChromeWidth,
+            availableHeight = maxHeight,
+            regions = regions,
+            dockEdge = dockEdge,
         )
+        val sidebarVisible = sidebarState?.visible == true
         LaunchedEffect(
             chromeContent != null,
             sidebarContent != null,
@@ -127,13 +112,13 @@ internal fun WorkspaceChromeHost(
             workspaceTabsOverlayVisible,
             dockEdge,
             regions,
-            sidebarWidth,
+            sidebarPlacement,
         ) {
             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED) {
                 Log.d(
                     LONG_NOTE_INK_EXPERIMENT_TAG,
                     "workspaceInput: stage=workspaceChrome chrome=${chromeContent != null} sidebar=${sidebarContent != null} " +
-                        "sidebarVisible=$sidebarVisible sidebarWidth=$sidebarWidth tabBarExpanded=$tabBarExpanded " +
+                        "sidebarVisible=$sidebarVisible sidebar=$sidebarPlacement tabBarExpanded=$tabBarExpanded " +
                         "tabsOverlay=$workspaceTabsOverlayVisible dock=$dockEdge regions=$regions",
                 )
             }
@@ -235,26 +220,10 @@ internal fun WorkspaceChromeHost(
             )
         }
 
-        if (sidebarContent != null) {
-            if (sidebarVisible) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                        .clickable(onClick = onSidebarDismissRequest),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = leftToolbarWidth,
-                        top = regions.topChromeHeight,
-                        bottom = regions.bottomChromeHeight,
-                    )
-                    .width(sidebarWidth)
-                    .fillMaxHeight(),
+        if (sidebarContent != null && sidebarState != null) {
+            WorkspaceSidebarFrame(
+                state = sidebarState,
+                placement = sidebarPlacement,
                 content = sidebarContent,
             )
         }

@@ -76,6 +76,16 @@ class MainActivityFailedStrokeSaveE2eTest {
         composeRule.onAllNodesWithTag("canvas-sidebar-action-show-pages").let { tabs ->
             if (tabs.fetchSemanticsNodes().isNotEmpty()) tabs[0].performClick()
         }
+        // In a narrow window the sidebar is a sheet along the bottom: the notice rises above it
+        // instead of covering the page actions in it.
+        if (composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarHandle).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.waitUntil(5_000L) {
+                val notice = composeRule.onNodeWithTag(NOTICE).fetchSemanticsNode().boundsInRoot
+                val sheet = composeRule.onNodeWithTag(AutomationTags.canvasSidebar).fetchSemanticsNode().boundsInRoot
+                notice.bottom <= sheet.top
+            }
+            screenshot("notice-above-sheet")
+        }
         val pages = fixture.pageIds(noteId)
 
         // A copy would miss the strokes the user sees on the page, so there is none.

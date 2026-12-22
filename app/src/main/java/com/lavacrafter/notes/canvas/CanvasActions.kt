@@ -356,6 +356,7 @@ internal fun rememberCanvasToolbarActions(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddPage: () -> Unit,
+    onToolPanelOpened: () -> Unit = {},
     onEnterReading: () -> Unit = {},
     documentMutationBlocked: Boolean = false,
     documentMutationBlockedMessage: String,
@@ -370,6 +371,7 @@ internal fun rememberCanvasToolbarActions(
     val latestRedo = rememberUpdatedState(onRedo)
     val latestAddPage = rememberUpdatedState(onAddPage)
     val latestEnterReading = rememberUpdatedState(onEnterReading)
+    val latestToolPanelOpened = rememberUpdatedState(onToolPanelOpened)
     val latestMutationBlocked = rememberUpdatedState(documentMutationBlocked)
     val latestBlockedMessage = rememberUpdatedState(documentMutationBlockedMessage)
     val latestShowToast = rememberUpdatedState(showToast)
@@ -389,7 +391,10 @@ internal fun rememberCanvasToolbarActions(
             onActiveMenuToolChange = {
                 val bindings = latestRouteBindings.value
                 val opened = it?.takeIf { tool -> tool == bindings.selectedToolType }
-                if (opened != null) bindings.toolPanelClosedByPaperTouch = false
+                if (opened != null) {
+                    bindings.toolPanelClosedByPaperTouch = false
+                    latestToolPanelOpened.value()
+                }
                 bindings.activeMenuTool = opened
             },
             onSelectedToolTypeChange = {
@@ -421,6 +426,8 @@ internal fun rememberCanvasToolbarActions(
 
 internal fun rememberCanvasImportExportActions(
     uiState: CanvasImportExportUiState,
+    /** The import dialog opens; the page chooser that follows it is drawn below the sidebar. */
+    onPdfImportOpened: () -> Unit,
 ): CanvasImportExportActions {
     fun blockIfNeeded(): Boolean {
         if (!uiState.documentMutationBlocked) {
@@ -437,6 +444,7 @@ internal fun rememberCanvasImportExportActions(
             uiState.pdfImport.anchorPageIndex = uiState.currentPageIndex
             uiState.pdfImport.anchorPageCount = uiState.pageCount
             uiState.pdfImport.showDialog = true
+            onPdfImportOpened()
         },
         onChoosePdfImport = {
             if (blockIfNeeded()) return@CanvasImportExportActions
