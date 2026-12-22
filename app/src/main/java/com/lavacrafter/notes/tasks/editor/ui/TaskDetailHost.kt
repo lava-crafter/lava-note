@@ -20,6 +20,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -30,18 +31,22 @@ import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 /**
  * The task editor in a dialog window. The focused window decides whether the system bars show, so
  * [hideSystemBars] keeps them hidden over an immersive screen (the workspace); over a screen that
- * shows them (Tasks) the dialog leaves them alone.
+ * shows them (Tasks) the dialog leaves them alone. It also decides how their icons look, so they get
+ * the ones that show on the editor's surface.
  */
 @Composable
 internal fun TaskDetailHost(windowClass: LavaWindowClass, onDismiss: () -> Unit, hideSystemBars: Boolean = false, content: @Composable () -> Unit) {
     val density = LocalDensity.current
+    val lightSurface = MaterialTheme.colorScheme.surface.luminance() > .5f
     Dialog(onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as DialogWindowProvider).window
-        DisposableEffect(window, hideSystemBars) {
+        DisposableEffect(window, hideSystemBars, lightSurface) {
             window.setDimAmount(0f)
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.isAppearanceLightStatusBars = lightSurface
+            controller.isAppearanceLightNavigationBars = lightSurface
             if (hideSystemBars) {
-                val controller = WindowInsetsControllerCompat(window, window.decorView)
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             }
