@@ -10,8 +10,16 @@ package com.lavacrafter.notes.sync.merge
 object TieBreak {
 
     /** Orders device IDs by their UTF-8 bytes, compared unsigned; the same in every language. */
-    fun compareDeviceIds(a: String, b: String): Int =
-        java.util.Arrays.compareUnsigned(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    fun compareDeviceIds(a: String, b: String): Int {
+        // Not Arrays.compareUnsigned: Android has it only from API 33.
+        val first = a.toByteArray(Charsets.UTF_8)
+        val second = b.toByteArray(Charsets.UTF_8)
+        for (i in 0 until minOf(first.size, second.size)) {
+            val difference = (first[i].toInt() and 0xFF) - (second[i].toInt() and 0xFF)
+            if (difference != 0) return difference
+        }
+        return first.size - second.size
+    }
 
     /**
      * "Newer wins": true when the version made at [firstAtMillis] on [firstDevice] beats the one
