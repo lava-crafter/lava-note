@@ -421,6 +421,7 @@ internal class SyncCoordinator(
             // Once the full limit has held for as long, the shortage is history.
             fallbackLimit = if (objectLimit == maxObjectBytes) maxObjectBytes else minOf(fallbackLimit * 2, maxObjectBytes)
             objectLimit = maxObjectBytes
+            objectLimitUntil = startedAt + OBJECT_LIMIT_MILLIS
         }
         val config = SyncConfig().let { it.copy(maxObjectBytes = objectLimit, maxBytesInFlight = minOf(it.maxBytesInFlight, objectLimit)) }
         val session = SyncSession(localDeviceId, state, index, types, config, claim.deviceId)

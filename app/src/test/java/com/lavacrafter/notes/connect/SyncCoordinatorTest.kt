@@ -394,14 +394,24 @@ class SyncCoordinatorTest {
         val c = App("c", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(3 shl 19) })
         val received = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 }
         val d = App("d", newer = received)
+        val e = App("e")
         c.knows(device("d"))
         d.knows(device("c"))
+        d.knows(device("e"))
+        e.knows(device("d"))
         c.coordinator.setVisible(true)
         settle()
         repeat(4) { advance(600_000) }
         assertEquals("8, 4 and 2 MiB", 3, received.ranOut)
         repeat(2) { round ->
             advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
+            // Another device's session, without the object, proves nothing about the full limit.
+            e.coordinator.setVisible(true)
+            settle()
+            e.coordinator.setVisible(false)
+            settle()
+            e.knows(device("d", ready = false))
+            e.knows(device("d"))
             c.put("change $round")
             repeat(6) { advance(10_000) }
             assertEquals("8 and 2 MiB", 5 + 2 * round, received.ranOut)
