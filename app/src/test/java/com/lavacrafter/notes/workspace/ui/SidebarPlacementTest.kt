@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
 import com.lavacrafter.notes.canvas.ui.SidebarSheetHeight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,7 +25,7 @@ class SidebarPlacementTest {
     @Test
     fun `the card is 320dp wide and 8dp from the edges`() {
         val placement = card(ToolbarDockEdge.TOP, tabs = false)
-        assertEquals(SidebarCardPlacement(start = 8.dp, top = 48.dp, width = 320.dp, height = 744.dp), placement)
+        assertEquals(SidebarCardPlacement(start = 8.dp, top = 48.dp, width = 320.dp, height = 744.dp, coversToggle = false), placement)
     }
 
     @Test
@@ -34,16 +35,18 @@ class SidebarPlacementTest {
         val bottomDock = card(ToolbarDockEdge.BOTTOM)
         assertEquals(64.dp, bottomDock.top)
         assertEquals(800.dp - 64.dp - 40.dp - 8.dp, bottomDock.height)
+        assertFalse(bottomDock.coversToggle)
     }
 
     @Test
-    fun `with the button over the page the card starts below the button`() {
-        // Tabs 56dp, then the button 12dp in and 48dp tall.
-        assertEquals(56.dp + 12.dp + 48.dp + 8.dp, card(ToolbarDockEdge.NONE).top)
-        assertEquals(56.dp + 12.dp + 48.dp + 8.dp, card(ToolbarDockEdge.RIGHT).top)
+    fun `with the button over the page the card covers it and starts below the tabs`() {
+        for (dock in listOf(ToolbarDockEdge.NONE, ToolbarDockEdge.LEFT, ToolbarDockEdge.RIGHT)) {
+            assertEquals("$dock", 56.dp + 8.dp, card(dock).top)
+            assertEquals("$dock", 800.dp - 64.dp - 8.dp, card(dock).height)
+            assertTrue("$dock", card(dock).coversToggle)
+        }
         val leftDock = card(ToolbarDockEdge.LEFT)
         assertEquals(48.dp, leftDock.start)
-        assertEquals(56.dp + 12.dp + 48.dp + 8.dp, leftDock.top)
     }
 
     @Test

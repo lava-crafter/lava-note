@@ -3800,6 +3800,7 @@ internal fun CanvasScreen(
                             onSidebarVisibleChange = ::setSidebarVisible,
                             activeStylusStroke = inputRouteState.activeStylusStroke,
                             onBoundsChanged = { sidebarToggleBoundsInRoot = it },
+                            inUse = !(workspaceSidebarState.visible && workspaceSidebarState.holdsToggle),
                         )
                     }
                     CanvasDialogsChrome(canvasController, dialogsUiState)

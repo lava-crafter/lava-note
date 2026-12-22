@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -300,6 +301,8 @@ internal fun BoxScope.CanvasOverlayLayer(
                 note = sidebarNote,
                 noteActions = noteActions,
                 onCloseSidebar = { workspaceSidebarState.close(SidebarCloseReason.OtherPanel) },
+                holdsToggle = workspaceSidebarState.holdsToggle,
+                onToggleClose = { workspaceSidebarState.close(SidebarCloseReason.Toggle) },
                 sidebarVisible = workspaceSidebarState.visible,
                 sidebarMode = workspaceSidebarState.mode,
                 onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
@@ -614,6 +617,8 @@ internal fun CanvasSidebarLayer(
     note: CanvasSidebarNote?,
     noteActions: CanvasNoteActions,
     onCloseSidebar: () -> Unit,
+    holdsToggle: Boolean,
+    onToggleClose: () -> Unit,
     sidebarVisible: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
@@ -651,8 +656,23 @@ internal fun CanvasSidebarLayer(
                     actions = noteActions,
                     onCloseSidebar = onCloseSidebar,
                     compact = compact,
+                    besideToggle = holdsToggle,
                 )
             }
+        },
+        toggle = if (holdsToggle) {
+            {
+                CanvasSidebarToggle(
+                    sidebarVisible = sidebarVisible,
+                    onSidebarVisibleChange = { onToggleClose() },
+                    embedded = true,
+                    inCard = true,
+                    // Closing, the card still slides out with its button while the floating one is back.
+                    inUse = sidebarVisible,
+                )
+            }
+        } else {
+            null
         },
         showingBranches = showingBranches,
         onShowingBranchesChange = onShowingBranchesChange,
@@ -705,7 +725,12 @@ internal object CanvasSidebarToggleDefaults {
     val size = 48.dp
 }
 
-/** Opens and closes the sidebar; it stays in place, selected, while the sidebar is open. */
+/**
+ * Opens and closes the sidebar; it stays in place, selected, while the sidebar is open. Not [inUse],
+ * the button of the sidebar's card lies over it, or it slides out with that card: it is not there for
+ * accessibility and focus, and one that floats is not drawn, or it would show around the card's corner.
+ * [inCard], it has no selected background, which the card's corner would cut.
+ */
 @Composable
 internal fun BoxScope.CanvasSidebarToggle(
     sidebarVisible: Boolean,
@@ -715,6 +740,8 @@ internal fun BoxScope.CanvasSidebarToggle(
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
     buttonSize: androidx.compose.ui.unit.Dp = CanvasSidebarToggleDefaults.size,
+    inUse: Boolean = true,
+    inCard: Boolean = false,
 ) {
     val description = stringResource(R.string.canvas_toggle_sidebar)
     val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
@@ -730,7 +757,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                     .align(Alignment.TopStart)
                     .padding(top = CanvasSidebarToggleDefaults.inset, start = CanvasSidebarToggleDefaults.inset)
             },
-        ),
+        ).then(if (inUse) Modifier else Modifier.alpha(if (inCard) 1f else 0f).focusProperties { canFocus = false }.clearAndSetSemantics {}),
     ) {
         LavaTooltip(text = description) {
             LavaSelectableIconButton(
@@ -743,7 +770,7 @@ internal fun BoxScope.CanvasSidebarToggle(
                 contentColor = ToolbarColors.content,
                 minimumSize = buttonSize,
                 // Neutral like the toolbar's selected tool.
-                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedContainerColor = if (inCard) ComposeColor.Transparent else ToolbarColors.selectedContainer,
                 selectedBorderColor = ComposeColor.Transparent,
                 modifier = Modifier
                     // Docked, the button sits on the band, without a background or an edge of its own.

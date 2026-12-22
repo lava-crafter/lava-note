@@ -84,10 +84,12 @@ internal fun CanvasSidebarHeader(
     onCloseSidebar: () -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    /** The sidebar button is at the start of the header, with its top 4dp in. */
+    besideToggle: Boolean = false,
 ) {
     // Not saved: a restored sidebar starts closed, and the dialog would come up whenever it is next opened.
     var renaming by remember { mutableStateOf(false) }
-    Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = if (compact) 0.dp else 4.dp)) {
+    Column(modifier.fillMaxWidth().padding(start = if (besideToggle) 8.dp else 16.dp, end = 4.dp, top = if (compact && !besideToggle) 0.dp else 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             note.folderColor?.let { color ->
                 Box(

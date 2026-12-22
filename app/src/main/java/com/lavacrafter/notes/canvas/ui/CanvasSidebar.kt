@@ -88,6 +88,12 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     /** Only for the bottom sheet: it opens at half height. */
     var sheetHeight by mutableStateOf(SidebarSheetHeight.Half)
 
+    /**
+     * The open sidebar covers the button that floats over the page and shows its own in the same place.
+     * Only the one in use is there for accessibility and focus. Set by the workspace's frame.
+     */
+    var holdsToggle by mutableStateOf(false)
+
     /** Set with a close that hides the sidebar at once: the frame removes it in the same frame. */
     var closedWithoutAnimation by mutableStateOf(false)
         private set
@@ -135,6 +141,15 @@ internal fun rememberCanvasSidebarHostState(): CanvasSidebarHostState =
 /** Two header rows and the tabs would leave a lower sidebar less than half its height for the list. */
 private val COMPACT_HEADER_BELOW_HEIGHT = 360.dp
 
+/**
+ * The same limit for a card that holds the sidebar button. It starts 60dp higher, which a phone held
+ * sideways should gain for the list, not for a second header row.
+ */
+private val COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT = 420.dp
+
+/** From the card's edges to its sidebar button, which lies exactly over the one floating on the page. */
+private val TOGGLE_INSET = 4.dp
+
 @Composable
 internal fun CanvasSidebar(
     mode: CanvasSidebarMode,
@@ -147,12 +162,17 @@ internal fun CanvasSidebar(
     tasksContent: @Composable () -> Unit = {},
     /** Above the tabs; asked to be compact where the sidebar is low. */
     header: @Composable (compact: Boolean) -> Unit = {},
+    /** The sidebar button at the start of the header, in a card that covers the floating one. */
+    toggle: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val motion = LocalLavaMotion.current
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val compactHeader = maxHeight < COMPACT_HEADER_BELOW_HEIGHT
+        val compactHeader = maxHeight < if (toggle != null) COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT else COMPACT_HEADER_BELOW_HEIGHT
         Column(modifier = Modifier.fillMaxSize()) {
-            header(compactHeader)
+            Row {
+                if (toggle != null) Box(Modifier.padding(start = TOGGLE_INSET, top = TOGGLE_INSET), content = toggle)
+                Box(Modifier.weight(1f)) { header(compactHeader) }
+            }
             val options = listOf(
                 LavaSegment(
                     value = CanvasSidebarMode.Pages,

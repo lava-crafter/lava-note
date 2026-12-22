@@ -65,6 +65,7 @@ class CanvasSidebarHeaderRobolectricTest {
     private var fontScale by mutableStateOf(1f)
     private var direction by mutableStateOf(LayoutDirection.Ltr)
     private var actions by mutableStateOf(recordingActions())
+    private var withToggle by mutableStateOf(false)
     private val sidebar = CanvasSidebarHostState()
 
     @Test
@@ -161,14 +162,18 @@ class CanvasSidebarHeaderRobolectricTest {
     fun theHeaderFitsEverySidebarSizeAndLeavesRoomForTheList() {
         note = CanvasSidebarNote("Lecture notes on the electrodynamics of moving bodies, week 12", Color.Red)
         setSidebar()
-        for (area in listOf(tablet, phoneSheet, phoneSideways)) for (scale in listOf(1f, 1.8f)) for (layout in LayoutDirection.entries) {
+        for ((area, toggle) in listOf(
+            tablet to false, phoneSheet to false, phoneHalfSheet to false, phoneSideways to false,
+            tablet to true, phoneSidewaysWithToggle to true,
+        )) for (scale in listOf(1f, 1.8f)) for (layout in LayoutDirection.entries) {
             composeRule.runOnIdle {
                 size = area
+                withToggle = toggle
                 fontScale = scale
                 direction = layout
             }
             composeRule.waitForIdle()
-            val case = "$area font $scale $layout"
+            val case = "$area toggle $toggle font $scale $layout"
             val host = composeRule.onNodeWithTag("host").getBoundsInRoot()
             val more = composeRule.onNodeWithTag(AutomationTags.canvasActionMore).getBoundsInRoot()
             val branch = composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).getBoundsInRoot()
@@ -179,9 +184,17 @@ class CanvasSidebarHeaderRobolectricTest {
             assertTrue("$case more is ${more.right - more.left}", more.right - more.left >= 47.5.dp)
             assertTrue("$case the name is gone", title.right - title.left >= 40.dp)
             val oneRow = branch.top < title.bottom && branch.bottom > title.top
-            assertEquals(case, area == phoneSideways, oneRow)
+            val sideways = area == phoneSideways || area == phoneSidewaysWithToggle
+            assertEquals(case, sideways, oneRow)
+            if (toggle) {
+                val button = composeRule.onNodeWithTag(AutomationTags.canvasActionToggleSidebar).getBoundsInRoot()
+                assertEquals(case, 4f, (button.top - host.top).value, 0.5f)
+                val inset = if (layout == LayoutDirection.Ltr) button.left - host.left else host.right - button.right
+                assertEquals(case, 4f, inset.value, 0.5f)
+                assertTrue("$case the name runs into the button", title.left >= button.right || title.right <= button.left)
+            }
             val list = composeRule.onNodeWithText("pages-content").getBoundsInRoot()
-            if (scale == 1f && area == phoneSideways) assertTrue("$case list starts at ${list.top}", host.bottom - list.top >= 180.dp)
+            if (scale == 1f && sideways) assertTrue("$case list starts at ${list.top}", host.bottom - list.top >= 180.dp)
         }
     }
 
@@ -231,7 +244,13 @@ class CanvasSidebarHeaderRobolectricTest {
                                     actions = actions,
                                     onCloseSidebar = { calls += "close" },
                                     compact = compact,
+                                    besideToggle = withToggle,
                                 )
+                            },
+                            toggle = if (withToggle) {
+                                { CanvasSidebarToggle(sidebarVisible = true, onSidebarVisibleChange = {}, embedded = true) }
+                            } else {
+                                null
                             },
                         )
                     }
@@ -244,6 +263,10 @@ class CanvasSidebarHeaderRobolectricTest {
     private companion object {
         val tablet = DpSize(320.dp, 690.dp)
         val phoneSheet = DpSize(384.dp, 748.dp)
+        val phoneHalfSheet = DpSize(384.dp, 363.dp)
         val phoneSideways = DpSize(320.dp, 310.dp)
+
+        /** The card starts 60dp higher when it holds the sidebar button. */
+        val phoneSidewaysWithToggle = DpSize(320.dp, 385.dp)
     }
 }
