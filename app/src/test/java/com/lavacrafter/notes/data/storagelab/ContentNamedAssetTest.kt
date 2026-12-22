@@ -112,6 +112,14 @@ class ContentNamedAssetTest {
     }
 
     @Test
+    fun anImageImportedOntoTheFirstPageMakesThePreviewStale() = runBlocking {
+        repository.refreshPreview(lab.noteId, lab.branchId)
+        assertEquals(false, repository.isPreviewStale(lab.noteId))
+        requireNotNull(importImage())
+        assertTrue(repository.isPreviewStale(lab.noteId))
+    }
+
+    @Test
     fun anImageImportedTwiceIsStoredOnceUntilBothPlacementsAreGone() {
         val name = "${sha256(bytes(lab.imageSource()))}.png"
         val first = requireNotNull(importImage()).imageObject

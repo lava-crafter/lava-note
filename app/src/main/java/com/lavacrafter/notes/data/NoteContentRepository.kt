@@ -1009,6 +1009,8 @@ class NoteContentRepository internal constructor(
                         }
                     },
                 ) { images ->
+                    // The preview shows the first page's images; the canvas asks for it once the image is in.
+                    if (page.pageId == content.pages.minByOrNull(PageContentData::pageIndex)?.pageId) markPreviewStaleLocked(noteId)
                     // Here rather than by the change returned: a failed write must be known to the commit.
                     writeOrRepairLocked(noteId, branchId, content.manifest) { current ->
                         branchPageStore.replaceImagePages(noteId, branchId, setOf(page.pageId), images, current)

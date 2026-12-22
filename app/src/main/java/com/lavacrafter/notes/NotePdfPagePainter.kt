@@ -201,6 +201,9 @@ internal class NotePdfPagePainter(
     ): PdfBackgroundRenderStatus {
         val safeScale = outputScale.coerceAtLeast(0.001f)
         drawPaperBackground(canvas, pageSpec.widthPx, pageSpec.heightPx)
+        // Of a very long or wide page a preview shows only the start. The rest is not rasterized: at the
+        // scale of the part shown it can be larger than the backend draws.
+        val shown = canvas.clipBounds
         val pdfStatus = drawPdfBackground(
             canvas = canvas,
             noteId = noteId,
@@ -211,6 +214,8 @@ internal class NotePdfPagePainter(
             noteContentFileStore = noteContentFileStore,
             handlesByPath = handlesByPath,
             outputScale = safeScale,
+            shownWidth = if (shown.isEmpty) pageSpec.widthPx else minOf(pageSpec.widthPx, shown.right.toFloat()),
+            shownHeight = if (shown.isEmpty) pageSpec.heightPx else minOf(pageSpec.heightPx, shown.bottom.toFloat()),
         )
         drawMathWidgets(
             canvas = canvas,
@@ -300,6 +305,9 @@ internal class NotePdfPagePainter(
         outputScale: Float,
         pdfStripBudgetBytes: Long = 16L * 1024L * 1024L,
         isCanceled: () -> Boolean = { false },
+        /** The part of the page to draw, from its top left corner. */
+        shownWidth: Float = pageWidth,
+        shownHeight: Float = pageHeight,
     ): PdfBackgroundRenderStatus {
         val pageContent = pageContents.firstOrNull { it.pageIndex == pageIndex }
         val sourcePath = pageContent?.sourcePath
@@ -322,8 +330,8 @@ internal class NotePdfPagePainter(
         }
 
         val renderScale = outputScale.coerceAtLeast(0.001f)
-        val widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1)
-        val heightPx = (pageHeight * renderScale).roundToInt().coerceAtLeast(1)
+        val widthPx = (shownWidth * renderScale).roundToInt().coerceAtLeast(1)
+        val heightPx = (shownHeight * renderScale).roundToInt().coerceAtLeast(1)
         var stripTopPx = 0
         while (stripTopPx < heightPx) {
             throwIfCanceled(isCanceled)
@@ -348,8 +356,8 @@ internal class NotePdfPagePainter(
                 }
             try {
                 val destinationTop = stripTopPx / renderScale
-                val destinationBottom = minOf(pageHeight, (stripTopPx + stripHeightPx) / renderScale)
-                canvas.drawBitmap(bitmap, null, RectF(0f, destinationTop, pageWidth, destinationBottom), bitmapPaint)
+                val destinationBottom = minOf(shownHeight, (stripTopPx + stripHeightPx) / renderScale)
+                canvas.drawBitmap(bitmap, null, RectF(0f, destinationTop, shownWidth, destinationBottom), bitmapPaint)
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }

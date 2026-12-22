@@ -71,6 +71,8 @@ internal class CanvasPersistenceController(
     private val flushPendingAppendsRunnable = Runnable { flushPendingAppendMutations() }
     private val autoCompactRunnable = Runnable { runAutoCompactIfEligible() }
 
+    private var requestedPreview: Pair<String, String>? = null
+    private var previewRefreshRunning = false
     private var appendFlushScheduled = false
     private var autoCompactScheduled = false
     private var realtimeInputActive = false
@@ -80,19 +82,42 @@ internal class CanvasPersistenceController(
 
     fun persistChanges(label: String, block: suspend () -> Unit): Job = enqueue(label, onChangeNotSaved, block)
 
-    /**
-     * As [persistChanges], for a change that can mark the preview stale without a stroke to compact.
-     * The preview is drawn outside the queue: the saves behind this one do not wait for it.
-     */
+    /** As [persistChanges], for a change that can mark the preview stale without a stroke to compact. */
     fun persistChangesShownInPreview(branchId: String, label: String, block: suspend () -> Unit): Job =
         persistChanges(label) {
             block()
-            persistenceScope.launch {
-                if (currentBranchId() == branchId && contentRepository.isPreviewStale(noteId)) {
-                    refreshPreviewWork(branchId, label)
+            refreshStalePreview(branchId, label)
+        }
+
+    /**
+     * Redraws the preview if it is stale, outside the queue: saves do not wait for it. One redraw runs at a
+     * time; however many changes ask meanwhile, one more follows. Strokes changed together with an image
+     * are saved first, because the redraw clears the stale marker and a stroke save does not set it.
+     */
+    fun refreshStalePreview(branchId: String, label: String) {
+        synchronized(schedulingLock) {
+            requestedPreview = branchId to label
+            if (previewRefreshRunning) return
+            previewRefreshRunning = true
+        }
+        persistenceScope.launch {
+            while (true) {
+                val (requestedBranchId, requestedLabel) = synchronized(schedulingLock) {
+                    requestedPreview.also { request ->
+                        requestedPreview = null
+                        if (request == null) previewRefreshRunning = false
+                    }
+                } ?: break
+                flushPendingAppendMutations()
+                persistenceQueue.flush().join()
+                if (currentBranchId() == requestedBranchId && contentRepository.isPreviewStale(noteId)) {
+                    refreshPreviewWork(requestedBranchId, requestedLabel)
                 }
             }
+        }.invokeOnCompletion { failure ->
+            if (failure != null) synchronized(schedulingLock) { previewRefreshRunning = false }
         }
+    }
 
     private fun enqueue(label: String, onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit): Job {
         return persistenceQueue.enqueue {

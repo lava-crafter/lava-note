@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.library.ui
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -40,6 +41,11 @@ class NotePreviewCacheTest {
         write(file, width = 724, height = 1024, pageLeft = 0f, pageRight = 724f, modifiedAt = 2_000_000L)
         val redrawn = requireNotNull(NotePreviewCache.load(file.path, 1L))
         assertEquals(724 to 1024, redrawn.width to redrawn.height)
+
+        NotePreviewCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertSame(redrawn, NotePreviewCache.get(file.path, 1L))
+        NotePreviewCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        assertNull(NotePreviewCache.get(file.path, 1L))
     }
 
     private fun write(file: File, width: Int, height: Int, pageLeft: Float, pageRight: Float, modifiedAt: Long) {
