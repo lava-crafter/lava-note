@@ -158,6 +158,11 @@ class PersistentSyncStateStore private constructor(
         if (old != null && old != ancestor.hash) released += old
     }
 
+    override fun removeAncestor(deviceId: String, key: ObjectKey) = transaction {
+        dao.ancestor(deviceId, key.type, key.id)?.hash?.let { released += ContentHash.fromBytes(it) }
+        dao.deleteAncestor(deviceId, key.type, key.id)
+    }
+
     override fun forgetPeer(deviceId: String) = transaction {
         dao.deletePeer(deviceId)
         dao.deletePeerRecords(deviceId)

@@ -84,6 +84,11 @@ class InMemorySyncStateStore(
         return Ancestor(hash, contents.getValue(hash).copyOf())
     }
 
+    override fun removeAncestor(deviceId: String, key: ObjectKey) {
+        peers[deviceId]?.ancestors?.remove(key)
+        dropUnreferencedContent()
+    }
+
     override fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor) {
         val data = peers[deviceId] ?: error("unknown peer $deviceId")
         if (ancestor.hash != null) contents.getOrPut(ancestor.hash) { ancestor.content!!.copyOf() }

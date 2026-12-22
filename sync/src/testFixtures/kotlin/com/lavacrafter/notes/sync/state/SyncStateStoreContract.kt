@@ -135,8 +135,17 @@ abstract class SyncStateStoreContract {
         assertEquals(1, storedAncestorContents(store))
         assertEquals("newer", String(store.ancestor("p", key)!!.content!!))
 
+        store.putAncestor("q", key, ancestor("newer"))
+        store.removeAncestor("q", key)
+        assertNull(store.ancestor("q", key))
+        assertEquals("p still has it", 1, storedAncestorContents(store))
+        store.removeAncestor("q", key)
+        store.removeAncestor("stranger", key)
+
         store.putAncestor("p", key, Ancestor(null, null))
         assertEquals(0, storedAncestorContents(store))
+        store.removeAncestor("p", key)
+        assertNull(store.ancestor("p", key))
     }
 
     @Test

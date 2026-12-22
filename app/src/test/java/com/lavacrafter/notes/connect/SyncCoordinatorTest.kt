@@ -15,7 +15,9 @@ import com.lavacrafter.notes.sync.engine.decodeSet
 import com.lavacrafter.notes.sync.engine.encodeSet
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
+import com.lavacrafter.notes.sync.model.ObjectRecord
 import com.lavacrafter.notes.sync.state.SyncStateStore
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -53,6 +55,7 @@ class SyncCoordinatorTest {
     private class FakeType(val repository: FakeRepository, override val type: String = SET_TYPE) : SyncObjectType, ObjectRepository by repository {
         var inventories = 0
         var failInventory = false
+        var duringInventory: () -> Unit = {}
         val fetched = ArrayList<ObjectKey>()
 
         override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = repository.read(key, hash).also { if (it != null) synchronized(fetched) { fetched += key } }
@@ -64,6 +67,7 @@ class SyncCoordinatorTest {
 
         override fun inventory(): Map<ObjectKey, Pair<ContentHash, Long>> = synchronized(repository) {
             inventories++
+            duringInventory()
             if (failInventory) throw IOException("cannot read everything")
             repository.objects.mapValues { (_, content) -> ContentHash.of(content) to content.size.toLong() }
         }
@@ -76,6 +80,8 @@ class SyncCoordinatorTest {
         val sessions = Executors.newSingleThreadExecutor()
         var store: PersistentSyncStateStore? = null
         var failOpen = false
+        @Volatile var failRecords = false
+        @Volatile var recordsFailed = false
 
         // The transport.
         override val state = MutableStateFlow(TransportState.IDLE)
@@ -109,7 +115,16 @@ class SyncCoordinatorTest {
 
         private fun openState(): SyncStateStore {
             if (failOpen) throw IOException("disk full")
-            return PersistentSyncStateStore.open(context, File(root, id), "device").also { store = it }
+            val opened = PersistentSyncStateStore.open(context, File(root, id), "device").also { store = it }
+            return object : SyncStateStore by opened, Closeable by opened {
+                override fun putLocalRecord(record: ObjectRecord) {
+                    if (failRecords) {
+                        recordsFailed = true
+                        throw IOException("disk full")
+                    }
+                    opened.putLocalRecord(record)
+                }
+            }
         }
 
         init { network[id] = this }
@@ -342,7 +357,8 @@ class SyncCoordinatorTest {
         val large = ObjectKey(OPAQUE_TYPE, "large")
         val pages = FakeType(FakeRepository(), OPAQUE_TYPE)
         val c = App("c", newer = pages)
-        val d = App("d", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 })
+        val received = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 }
+        val d = App("d", newer = received)
         c.knows(device("d"))
         d.knows(device("c"))
         pages.repository.objects[large] = ByteArray(6 shl 20)
@@ -353,36 +369,90 @@ class SyncCoordinatorTest {
         c.put("small", "later")
         advance(60_000)
         assertEquals(setOf("small", "later"), d.lines)
+        assertNull(received.repository.objects[large])
+        // The memory was needed elsewhere for a while.
+        received.noMemoryFrom = Int.MAX_VALUE
+        advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
+        c.put("small", "last")
+        advance(10_000)
+        assertEquals(6 shl 20, received.repository.objects[large]?.size)
     }
 
-    @Test fun theLaterOfTwoOfflineChangesWins() {
-        fun app(id: String) = FakeType(FakeRepository(), OPAQUE_TYPE).let { App(id, newer = it) to it }
-        val (phone, phoneType) = app("phone")
-        val (tablet, tabletType) = app("tablet")
-        phone.knows(device("tablet"))
-        tablet.knows(device("phone"))
-        val shared = ObjectKey(OPAQUE_TYPE, "shared")
-        fun change(app: App, type: FakeType, at: Long, content: String) {
+    /** A phone and a tablet that both change one object, of which the newer version wins. */
+    private inner class Conflict {
+        private val key = ObjectKey(OPAQUE_TYPE, "shared")
+        val phoneType = FakeType(FakeRepository(), OPAQUE_TYPE)
+        val tabletType = FakeType(FakeRepository(), OPAQUE_TYPE)
+        val phone = App("phone", newer = phoneType)
+        val tablet = App("tablet", newer = tabletType)
+
+        init {
+            phone.knows(device("tablet"))
+            tablet.knows(device("phone"))
+        }
+
+        fun change(app: App, at: Long, content: String) {
+            val repository = (if (app === phone) phoneType else tabletType).repository
             app.clock = at
             val bytes = content.toByteArray()
-            synchronized(type.repository) { type.repository.objects[shared] = bytes }
-            app.coordinator.localChanged(shared, ContentHash.of(bytes), bytes.size.toLong())
+            synchronized(repository) { repository.objects[key] = bytes }
+            app.coordinator.localChanged(key, ContentHash.of(bytes), bytes.size.toLong())
         }
-        fun both() = listOf(phoneType, tabletType).map { type -> synchronized(type.repository) { type.repository.objects[shared]?.decodeToString() } }
-        // Once found by the first inventory, once recorded without one.
-        for (round in 1..2) {
-            phone.coordinator.setVisible(false)
-            advance(30_000)
-            change(phone, phoneType, at = round * 10_000_000L, "early $round")
-            change(tablet, tabletType, at = round * 10_000_000L + 5_000, "late $round")
-            // The phone records its change last.
-            phone.clock = round * 10_000_000L + 9_000
-            tablet.clock = round * 10_000_000L + 8_000
+
+        /** Each device's own clock during the next session. */
+        fun meetAt(phoneTime: Long, tabletTime: Long) {
+            phone.clock = phoneTime
+            tablet.clock = tabletTime
             phone.coordinator.setVisible(true)
             settle()
-            advance(5_000)
-            assertEquals(listOf("late $round", "late $round"), both())
+            advance(6_000)
         }
+
+        fun part() {
+            phone.coordinator.setVisible(false)
+            advance(30_000)
+        }
+
+        val contents get() = listOf(phoneType, tabletType).map { synchronized(it.repository) { it.repository.objects[key]?.decodeToString() } }
+    }
+
+    @Test fun theLaterOfTwoOfflineChangesWins() = Conflict().run {
+        // Once found by the first inventory, once recorded without one.
+        for (round in 1..2) {
+            val start = round * 10_000_000L
+            part()
+            change(phone, start, "early $round")
+            change(tablet, start + 5_000, "late $round")
+            // The phone records its change last.
+            meetAt(phoneTime = start + 9_000, tabletTime = start + 8_000)
+            assertEquals(List(2) { "late $round" }, contents)
+        }
+    }
+
+    @Test fun aChangeDuringTheInventoryIsNotTakenForTheOneBefore() = Conflict().run {
+        change(phone, 1_000_000, "early")
+        change(tablet, 2_000_000, "late")
+        phoneType.duringInventory = {
+            phoneType.duringInventory = {}
+            change(phone, 3_000_000, "latest")
+        }
+        meetAt(phoneTime = 3_000_000, tabletTime = 3_000_000)
+        assertEquals(listOf("latest", "latest"), contents)
+    }
+
+    @Test fun aChangeKeepsItsTimeWhenRecordingItFails() = Conflict().run {
+        meetAt(phoneTime = 1_000_000, tabletTime = 1_000_000)
+        part()
+        change(phone, 2_000_000, "early")
+        change(tablet, 3_000_000, "late")
+        phone.failRecords = true
+        phone.clock = 4_000_000
+        phone.coordinator.setVisible(true)
+        advance(4_000)
+        assertTrue(phone.recordsFailed)
+        phone.failRecords = false
+        meetAt(phoneTime = 5_000_000, tabletTime = 5_000_000)
+        assertEquals(listOf("late", "late"), contents)
     }
 
     @Test fun afterAnErrorWhileForgettingTheRepositoriesAreComparedAgain() {
@@ -420,9 +490,16 @@ class SyncCoordinatorTest {
         a.put("one")
         a.control.runAll()
         a.coordinator.setVisible(false)
+        // b connects again, and that session takes longer than the app may open others.
+        a.control.advance(2_000)
+        val (here2, there2) = SocketSyncStream.pair()
+        assertTrue(a.coordinator.offer("b", there2))
+        a.control.runAll()
+        a.control.advance(5_000)
         a.control.advance(15_000)
         assertNull(c.lines)
         here.close()
+        here2.close()
         settle()
         assertEquals(setOf("one"), c.lines)
         assertTrue(b.opened == 0)

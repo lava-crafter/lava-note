@@ -443,6 +443,8 @@ class SyncSession(
                     index.put(key, local.version.merge(remote.version), local.hash, local.size, winner.modifiedAtMillis, winner.modifiedBy)
                 }
                 TieBreak.compareDeviceIds(deviceId, peer.deviceId) > 0 -> Unit // the peer merges
+                // Before the peer's content is fetched for a merge that cannot be made.
+                local.size > config.maxObjectBytes -> deferred += key
                 remote.deleted -> mergeRemote(key, local, remote, null)
                 else -> requestContent(key, remote, local, Purpose.MERGE)
             }
@@ -479,10 +481,6 @@ class SyncSession(
     }
 
     private fun mergeRemote(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord, remoteContent: ByteArray?) {
-        if (local.size > config.maxObjectBytes) {
-            deferred += key
-            return
-        }
         val localContent = if (local.deleted) null else repository.read(key, local.hash!!)
         if (!local.deleted && localContent == null) {
             staleKeys += key
@@ -526,7 +524,11 @@ class SyncSession(
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
             return
         }
-        if (local.size > config.maxObjectBytes) return
+        if (local.size > config.maxObjectBytes) {
+            // An older one would pass for what both agreed on last, and the merge could undo a change.
+            state.removeAncestor(peer.deviceId, key)
+            return
+        }
         val content = repository.read(key, local.hash!!) ?: return
         state.putAncestor(peer.deviceId, key, Ancestor(local.hash, content))
     }

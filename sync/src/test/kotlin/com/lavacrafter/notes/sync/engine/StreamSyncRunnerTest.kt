@@ -334,6 +334,29 @@ class StreamSyncRunnerTest {
         assertEquals(setOf("small", "large too"), b.repository.objects.keys.map { it.id }.toSet())
     }
 
+    @Test
+    fun aConflictOnAnObjectTooLargeHereFetchesNothing() {
+        val key = ObjectKey(OPAQUE_TYPE, "x")
+        a.put(key, ByteArray(5_000))
+        b.put(key, ByteArray(500))
+        val (resultA, resultB) = runBoth(SyncConfig(maxObjectBytes = 1_000), configB = SyncConfig())
+        assertTrue(resultA.finished && resultB.finished)
+        assertEquals(0, resultA.stats.objectsFetched)
+        assertEquals(setOf(key), resultA.deferredKeys)
+    }
+
+    @Test
+    fun anAgreedObjectTooLargeToKeepLeavesNoOlderAncestor() {
+        val key = ObjectKey(OPAQUE_TYPE, "x")
+        a.put(key, ByteArray(500))
+        runBoth()
+        assertNotNull(a.state.ancestor("device-b", key))
+        for (device in listOf(a, b)) device.put(key, ByteArray(5_000))
+        runBoth(SyncConfig(maxObjectBytes = 1_000))
+        assertEquals(null, a.state.ancestor("device-b", key))
+        assertEquals(null, b.state.ancestor("device-a", key))
+    }
+
     /** On Android an exception that leaves a thread ends the app. */
     private fun runWithoutUncaughtExceptions(stream: SyncStream): SyncResult {
         val uncaught = java.util.Collections.synchronizedList(ArrayList<Throwable>())

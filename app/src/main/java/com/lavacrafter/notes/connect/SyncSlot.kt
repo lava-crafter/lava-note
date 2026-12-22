@@ -60,9 +60,6 @@ internal class SyncSlot {
 
     val isBusy: Boolean @Synchronized get() = current != null
 
-    /** Whoever has the slot now. */
-    val holder: Claim? @Synchronized get() = current
-
     /** For a session this device opens; null when another one has the slot. */
     @Synchronized
     fun claim(deviceId: String, localDeviceId: String): Claim? {

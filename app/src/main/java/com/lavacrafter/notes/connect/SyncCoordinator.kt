@@ -42,7 +42,7 @@ internal class SyncCoordinator(
     private val sessionThread: Executor,
     private val keepAlive: SyncKeepAlive,
     private val openState: () -> SyncStateStore,
-    maxObjectBytes: Long = SyncConfig().maxObjectBytes,
+    private val maxObjectBytes: Long = SyncConfig().maxObjectBytes,
     /** Wall-clock time, by which the newer of two devices' changes wins. */
     private val clock: () -> Long = System::currentTimeMillis,
 ) : SyncTransport.Listener {
@@ -56,9 +56,6 @@ internal class SyncCoordinator(
 
     /** After leaving the screen, sessions due before this time are still opened. */
     private var openUntil = Long.MIN_VALUE
-
-    /** The session that ran when the app left the screen; what waited for it gets its time afterwards. */
-    private var leftDuring: SyncSlot.Claim? = null
 
     /** Null while the transport is not connected. */
     private var localDeviceId: String? = null
@@ -77,8 +74,12 @@ internal class SyncCoordinator(
 
     private class Running(val deviceId: String, val runner: StreamSyncRunner)
 
-    /** Session thread only. Smaller after memory ran out, so that one object cannot stop every session. */
+    /**
+     * Session thread only. Smaller for a while after a session ran out of memory, so that one object
+     * cannot stop them all; not for good, since the memory may have been needed elsewhere.
+     */
     private var objectLimit = maxObjectBytes
+    private var objectLimitUntil = 0L
 
     private class Change(val hash: ContentHash?, val size: Long, val atMillis: Long)
 
@@ -88,6 +89,9 @@ internal class SyncCoordinator(
 
     /** The latest change of each object that no session has taken over; recorded before the next one. */
     private val pendingChanges = LinkedHashMap<ObjectKey, Change>()
+
+    /** The changes [running] has taken over: pending again if it throws, which could be before it recorded them. */
+    private val takenChanges = LinkedHashMap<ObjectKey, Change>()
 
     private sealed interface Outcome {
         class Finished(val hasUnsentChanges: Boolean) : Outcome
@@ -103,7 +107,6 @@ internal class SyncCoordinator(
         if (this.visible && !visible) {
             // Screens save when they are left, so more changes may come just after this.
             openUntil = control.now() + LEAVING_MILLIS
-            leftDuring = slot.holder
             scheduler.hurry(control.now())
         }
         this.visible = visible
@@ -129,11 +132,14 @@ internal class SyncCoordinator(
         // The device whose session has taken the change over.
         val informed = synchronized(changeLock) {
             val taken = running?.takeIf { it.runner.notifyLocalChange(key, hash, size) }
-            if (taken == null) pendingChanges[key] = Change(hash, size, clock())
+            (if (taken == null) pendingChanges else takenChanges)[key] = Change(hash, size, clock())
             taken?.deviceId
         }
         onControl {
-            scheduler.changed(control.now(), except = informed)
+            val now = control.now()
+            scheduler.changed(now, except = informed)
+            // Saved by a screen that closes.
+            if (!visible && now < openUntil) scheduler.hurry(now)
             update()
         }
     }
@@ -300,8 +306,7 @@ internal class SyncCoordinator(
         } catch (e: Exception) {
             failed(claim, e)
         } catch (e: OutOfMemoryError) {
-            // For a large object. It ends the session, not the app, and the next one leaves such objects out.
-            objectLimit = maxOf(objectLimit / 2, MIN_OBJECT_LIMIT_BYTES)
+            // It ends the session, not the app.
             failed(claim, e)
         }
     }
@@ -317,9 +322,9 @@ internal class SyncCoordinator(
         slot.release(claim)
         if (!slot.isBusy) keepAlive.stop()
         val now = control.now()
-        // Others may still wait for the same changes.
-        if (!visible && (claim.isOutgoing || claim === leftDuring)) openUntil = now + LEAVING_MILLIS
-        if (claim === leftDuring) leftDuring = null
+        // What could not be sent while this session had the slot gets its time now.
+        val unsent = outcome is Outcome.Finished && outcome.hasUnsentChanges
+        if (!visible && (claim.isOutgoing || unsent || scheduler.isHurried)) openUntil = now + LEAVING_MILLIS
         when (outcome) {
             // A cancelled session was replaced, or its device may not sync any more.
             Outcome.Failed -> if (!claim.isCancelled) scheduler.failed(claim.deviceId, now)
@@ -364,35 +369,60 @@ internal class SyncCoordinator(
     /** Brings the index in line with the repositories. From then on changes go to [next], if given. */
     private fun updateIndex(index: SyncIndex, next: Running?) {
         if (indexOutdated) {
-            // The inventory has the content of these, but not when they were made. What changes from
-            // here on is recorded after it.
-            val known = synchronized(changeLock) { pendingChanges.toMap().also { pendingChanges.clear() } }
-            try {
-                index.scan(types.inventory(), known.mapValues { it.value.atMillis }, types::covers)
-            } catch (e: Throwable) {
-                synchronized(changeLock) { for ((key, change) in known) pendingChanges.putIfAbsent(key, change) }
-                throw e
+            recordPending { known ->
+                val inventory = types.inventory()
+                // It may have found newer content than what was reported, or what was reported meanwhile.
+                val reported = known + synchronized(changeLock) { pendingChanges.toMap() }
+                val changedAt = reported.filter { (key, change) -> change.hash == inventory[key]?.first }.mapValues { it.value.atMillis }
+                index.scan(inventory, changedAt, types::covers)
             }
             indexOutdated = false
         }
-        val changes = synchronized(changeLock) {
-            running = next
-            pendingChanges.toMap().also { pendingChanges.clear() }
+        while (true) {
+            synchronized(changeLock) {
+                if (pendingChanges.isEmpty()) {
+                    running = next
+                    return
+                }
+            }
+            recordPending { for ((key, change) in it) index.recordLocalHash(key, change.hash, change.size, change.atMillis) }
         }
-        for ((key, change) in changes) index.recordLocalHash(key, change.hash, change.size, change.atMillis)
+    }
+
+    /** Hands the pending changes to [record]; they stay pending when it throws, for the time they were made. */
+    private fun recordPending(record: (Map<ObjectKey, Change>) -> Unit) {
+        val changes = synchronized(changeLock) { pendingChanges.toMap().also { pendingChanges.clear() } }
+        try {
+            record(changes)
+        } catch (e: Throwable) {
+            synchronized(changeLock) { keepPending(changes) }
+            throw e
+        }
+    }
+
+    /** Under [changeLock]. A later change of the same object replaces an earlier one. */
+    private fun keepPending(changes: Map<ObjectKey, Change>) {
+        for ((key, change) in changes) pendingChanges.putIfAbsent(key, change)
     }
 
     private fun runSession(claim: SyncSlot.Claim, localDeviceId: String): Outcome {
         val startedAt = control.now()
         val state = state()
         val index = SyncIndex(state, localDeviceId, clock)
-        val session = SyncSession(localDeviceId, state, index, types, SyncConfig(maxObjectBytes = objectLimit), claim.deviceId)
+        if (startedAt >= objectLimitUntil) objectLimit = maxObjectBytes
+        val config = SyncConfig().let { it.copy(maxObjectBytes = objectLimit, maxBytesInFlight = minOf(it.maxBytesInFlight, objectLimit)) }
+        val session = SyncSession(localDeviceId, state, index, types, config, claim.deviceId)
         val runner = StreamSyncRunner(session, checkNotNull(claim.stream()))
+        updateIndex(index, Running(claim.deviceId, runner))
         val result = try {
-            updateIndex(index, Running(claim.deviceId, runner))
-            runner.run()
-        } finally {
-            synchronized(changeLock) { running = null }
+            runner.run().also { stopRunning(keep = false) }
+        } catch (e: Throwable) {
+            stopRunning(keep = true)
+            if (e is OutOfMemoryError) {
+                objectLimit = maxOf(objectLimit / 2, MIN_OBJECT_LIMIT_BYTES)
+                objectLimitUntil = control.now() + OBJECT_LIMIT_MILLIS
+            }
+            throw e
         }
         val stats = result.stats
         Log.i(
@@ -403,6 +433,12 @@ internal class SyncCoordinator(
                 "deferred ${result.deferredKeys.size}",
         )
         return if (result.finished) Outcome.Finished(result.hasUnsentChanges) else Outcome.Failed
+    }
+
+    private fun stopRunning(keep: Boolean) = synchronized(changeLock) {
+        running = null
+        if (keep) keepPending(takenChanges)
+        takenChanges.clear()
     }
 
     /** Drops what the state store knows about a device the user removed. */
@@ -426,6 +462,7 @@ internal class SyncCoordinator(
         /** Less than the transport stays connected when no longer wanted. */
         const val LEAVING_MILLIS = 10_000L
         const val MIN_OBJECT_LIMIT_BYTES = 1L shl 20
+        const val OBJECT_LIMIT_MILLIS = 30 * 60_000L
 
         fun create(context: Context, types: List<SyncObjectType>): SyncCoordinator {
             val control = ExecutorControlThread()

@@ -29,6 +29,9 @@ internal class SyncScheduler {
         var failures = 0
         var unsentInARow = 0
 
+        /** The changes were made when the app was left, and no session has begun since. */
+        var hurried = false
+
         fun dueAt(): Long? {
             val change = firstChangeAt?.let { minOf(lastChangeAt + QUIET_MILLIS, it + MAX_CHANGE_DELAY_MILLIS) }
             val wanted = listOfNotNull(wantedAt, change).minOrNull() ?: return null
@@ -70,7 +73,16 @@ internal class SyncScheduler {
     }
 
     /** No time to wait for further changes: what has changed goes out now. */
-    fun hurry(now: Long) = entries.values.forEach { if (it.firstChangeAt != null) it.wantedAt = now }
+    fun hurry(now: Long) {
+        for (entry in entries.values) {
+            if (entry.firstChangeAt == null) continue
+            entry.wantedAt = now
+            entry.hurried = true
+        }
+    }
+
+    /** Whether something that [hurry] was for still waits, for a device that can be reached. */
+    val isHurried: Boolean get() = entries.values.any { it.hurried && it.ready }
 
     /** Every device should be asked again now. */
     fun wantAll(now: Long) = entries.values.forEach { it.wantedAt = now }
@@ -80,6 +92,7 @@ internal class SyncScheduler {
         val entry = entries[deviceId] ?: return
         entry.wantedAt = null
         entry.firstChangeAt = null
+        entry.hurried = false
     }
 
     fun failed(deviceId: String, now: Long) {
