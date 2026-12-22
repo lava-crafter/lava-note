@@ -286,7 +286,9 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("task-board-menu").performClick()
         compose.onNodeWithTag("lava-menu-item:new-board").performClick()
         createBoard("Phase9 source $suffix")
-        compose.waitUntil(15000) { vm.state.value.session.boardId == integrationBoards.first() }
+        // The new board is selected before createBoard ends, and the button stays disabled until then.
+        compose.waitUntil(15000) { vm.state.value.session.boardId == integrationBoards.first() &&
+            compose.onAllNodes(hasTestTag("task-new") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("task-new").performClick()
         compose.waitUntil(15000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("task-editor-title").performTextInput("Phase9 new $suffix")
@@ -332,7 +334,9 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("lava-menu-item:task-boards").performClick()
         compose.onNodeWithText(text(R.string.task_board_create)).performScrollTo().performClick()
         createBoard("Phase9 destination $suffix")
-        compose.onNode(hasText(text(R.string.task_editor_transfer_board)) and hasClickAction()).performClick()
+        val transfer = hasText(text(R.string.task_editor_transfer_board)) and hasClickAction() and isEnabled()
+        compose.waitUntil(15000) { compose.onAllNodes(transfer).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(transfer).performClick()
         compose.waitUntil(15000) { runBlocking {
             val members = container.taskRepository.snapshot().memberships
             BoardMembership(integrationBoards.last(), id) in members && BoardMembership(integrationBoards.first(), id) !in members
