@@ -142,7 +142,7 @@ internal class SyncCoordinator(
 
     override fun onDeviceRemoved(deviceId: String) {
         drop(deviceId)
-        sessionThread.execute { forget { it == deviceId } }
+        sessionThread.execute { forget(deviceId) }
         update()
     }
 
@@ -159,9 +159,9 @@ internal class SyncCoordinator(
         val listed = list.mapTo(HashSet()) { it.deviceId }
         for (id in devices.keys - listed) drop(id)
         list.forEach(::apply)
-        // An empty list also comes from a Lava Connect that was just installed again. Forgetting a
-        // device for nothing makes the next merge with it worse; remembering one only takes space.
-        if (listed.isNotEmpty()) sessionThread.execute { forget { it !in listed } }
+        // A device missing here is not forgotten: a Lava Connect that was installed again also lacks
+        // it. Forgetting a device for nothing makes the next merge with it worse; remembering one
+        // only takes space.
     }
 
     private fun apply(device: SyncDevice) {
@@ -339,17 +339,17 @@ internal class SyncCoordinator(
         return if (result.finished) Outcome.Finished(result.hasUnsentChanges) else Outcome.Failed
     }
 
-    /** Drops what the state store knows about the devices [gone] accepts. */
-    private fun forget(gone: (String) -> Boolean) {
+    /** Drops what the state store knows about a device the user removed. */
+    private fun forget(deviceId: String) {
         try {
             val state = state()
-            for (id in state.peerIds().filter(gone)) {
-                state.forgetPeer(id)
-                Log.i(TAG, "forgot ${shortId(id)}")
+            if (deviceId in state.peerIds()) {
+                state.forgetPeer(deviceId)
+                Log.i(TAG, "forgot ${shortId(deviceId)}")
             }
         } catch (e: Exception) {
-            // Tried again with the next complete list of devices.
-            Log.w(TAG, "cannot forget removed devices", e)
+            // What stays behind only takes space.
+            Log.w(TAG, "cannot forget ${shortId(deviceId)}", e)
         }
     }
 

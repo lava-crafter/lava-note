@@ -427,7 +427,7 @@ class SyncCoordinatorTest {
         here2.close()
     }
 
-    @Test fun aRemovedDeviceIsForgottenAndAnEmptyListForgetsNothing() {
+    @Test fun aRemovedDeviceIsForgottenButOneMissingFromTheListIsNot() {
         val (a, b) = pair()
         a.put("from a")
         a.coordinator.setVisible(true)
@@ -442,11 +442,11 @@ class SyncCoordinatorTest {
         b.coordinator.setVisible(true)
         settle()
         assertEquals(setOf("a"), b.peers)
-        // A list without a: it was removed while nobody listened.
+        // Then another device is paired, before a is again.
         b.known["c"] = device("c", allowed = false)
         b.connect()
         settle()
-        assertEquals(emptySet<String>(), b.peers)
+        assertEquals(setOf("a"), b.peers)
     }
 
     @Test fun noLongerAllowedEndsTheSession() {
