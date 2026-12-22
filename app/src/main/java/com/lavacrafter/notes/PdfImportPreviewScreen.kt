@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.recalculateWindowInsets
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -108,7 +109,8 @@ fun PdfImportPreviewScreen(
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
+        // A workspace pane may not reach the edges of the window, so only pad for the bars that overlap this screen.
+        Column(modifier = Modifier.fillMaxSize().recalculateWindowInsets().safeDrawingPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
