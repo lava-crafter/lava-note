@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -96,7 +97,9 @@ internal fun AppNavigationChrome(
                 bar -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom)
                 else -> WindowInsets(0, 0, 0, 0)
             }
-            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(consumed)) { content() }
+            // The keyboard covers the bar first, so a screen's IME padding leaves the bar's height out.
+            val barHeight = PaddingValues(bottom = if (bar) AppNavigationBarHeight else 0.dp)
+            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(consumed).consumeWindowInsets(barHeight)) { content() }
             if (bar) AppNavigationBar(selected, navigator::selectTab)
         }
     }

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyRow
@@ -325,13 +327,15 @@ fun HomeRoute(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .consumeWindowInsets(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID &&
                     selectedFolderId != TRASH_FOLDER_ID
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val compactWorkspaceLayout = maxHeight <= 400.dp
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    // The search is typed with its results below, so they end above the keyboard.
+                    Column(modifier = Modifier.fillMaxSize().imePadding()) {
                     HomeWorkspaceSection(
                         workspaces = homeWorkspaceScope(selectedFolderId, catalogWorkspaces),
                         compact = compactWorkspaceLayout,
