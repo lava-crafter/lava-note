@@ -299,6 +299,7 @@ internal fun rememberCanvasSession(
             historyRedrawScheduler = historyRedrawScheduler,
             currentBranchIdProvider = { documentState.activeNoteBranchId },
             flushPersistence = flushForImport,
+            refreshStalePreview = { branchId -> persistenceController.refreshStalePreview(branchId, "image import noteId=$noteId") },
             scope = scope,
         )
     }

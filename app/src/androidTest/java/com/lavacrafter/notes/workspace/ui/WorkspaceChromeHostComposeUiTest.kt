@@ -499,7 +499,7 @@ class WorkspaceChromeHostComposeUiTest {
     }
 
     @Test
-    fun leftDockKeepsMenuAtTopRightAndAllowsLongPressUndock() {
+    fun leftDockSitsBelowTheTabsAndAllowsLongPressUndock() {
         var committed: ToolbarLayoutConfig? = null
         var commitCount = 0
         var toolbarBounds: Rect? = null
@@ -528,14 +528,6 @@ class WorkspaceChromeHostComposeUiTest {
                                 Box(Modifier.requiredSize(48.dp))
                             }
                         },
-                        menuContent = {
-                            Box(
-                                Modifier
-                                    .align(androidx.compose.ui.Alignment.TopEnd)
-                                    .requiredSize(48.dp)
-                                    .testTag("hosted-more"),
-                            )
-                        },
                         overlayContent = {},
                     ),
                     tabBarExpanded = true,
@@ -550,13 +542,10 @@ class WorkspaceChromeHostComposeUiTest {
             }
         }
 
-        val host = composeRule.onNodeWithTag("workspace-chrome-host").getUnclippedBoundsInRoot()
         val tabs = composeRule.onNodeWithTag("hosted-tabs").getUnclippedBoundsInRoot()
         val toolbar = composeRule.onNodeWithTag("hosted-toolbar").getUnclippedBoundsInRoot()
-        val more = composeRule.onNodeWithTag("hosted-more").getUnclippedBoundsInRoot()
         assertTrue(toolbar.left < 8.dp)
-        assertEquals(host.right.value, more.right.value, 1f)
-        assertEquals(tabs.bottom.value, more.top.value, 1f)
+        assertTrue("toolbar ${toolbar.top} above the tabs ${tabs.bottom}", toolbar.top >= tabs.bottom - 1.dp)
 
         var dragStart = Offset.Zero
         composeRule.runOnIdle {

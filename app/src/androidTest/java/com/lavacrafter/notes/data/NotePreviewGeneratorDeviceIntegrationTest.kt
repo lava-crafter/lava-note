@@ -73,6 +73,59 @@ class NotePreviewGeneratorDeviceIntegrationTest {
         }
     }
 
+    /** The whole strip at the preview's scale is 9216 px high, more than the PDF backend draws at once. */
+    @Test
+    fun aVeryLongPdfPageShowsItsStartUnstretched() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "preview-generator-strip-device-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val noteId = 903L
+            val fileStore = NoteContentFileStore(context, root)
+            val document = PdfDocument()
+            val page = document.startPage(PdfDocument.PageInfo.Builder(200, 14_400, 1).create())
+            page.canvas.drawColor(Color.WHITE)
+            page.canvas.drawRect(0f, 400f, 200f, 800f, android.graphics.Paint().apply { color = Color.BLUE })
+            document.finishPage(page)
+            File(fileStore.ensurePdfAssetsDir(noteId), "strip.pdf").outputStream().use(document::writeTo)
+            document.close()
+
+            val result = NotePreviewGenerator(context, fileStore).generate(
+                noteId = noteId,
+                content = NotePreviewContent(
+                    strokes = emptyList(),
+                    pageContents = listOf(
+                        PageContentData(
+                            pageId = 1L,
+                            pageIndex = 0,
+                            pageKind = NotePageKind.PDF,
+                            pageSize = PageSizeData(200f, 14_400f),
+                            background = PageBackgroundData(
+                                kind = PageBackgroundKind.PDF_PAGE,
+                                assetPath = "pdf/strip.pdf",
+                                pdfSourcePageIndex = 0,
+                                pdfSourceWidth = 200f,
+                                pdfSourceHeight = 14_400f,
+                                pdfSourceMetricsVersion = 1,
+                            ),
+                        ),
+                    ),
+                ),
+            )
+
+            val bitmap = requireNotNull(BitmapFactory.decodeFile((result as NotePreviewGenerationResult.Generated).path))
+            assertTrue("${bitmap.width} x ${bitmap.height}", bitmap.width == 128 && bitmap.height == 1024)
+            // 400 to 800 on the page is 256 to 512 in the preview.
+            fun blue(y: Int) = bitmap.getPixel(64, y).let { Color.blue(it) > 200 && Color.red(it) < 60 }
+            assertTrue(blue(262) && blue(506))
+            assertFalse(blue(250) || blue(518))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun realFirstPageHandwritingProducesDecodablePng() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

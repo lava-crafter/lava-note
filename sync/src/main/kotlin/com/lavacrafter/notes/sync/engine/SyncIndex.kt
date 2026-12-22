@@ -27,13 +27,17 @@ class SyncIndex(
         recordLocalHash(key, content?.let(ContentHash::of), content?.size?.toLong() ?: 0L)
     }
 
-    /** [recordLocalChange] by hash and size, for content the caller has already hashed. */
-    fun recordLocalHash(key: ObjectKey, hash: ContentHash?, size: Long) {
+    /**
+     * [recordLocalChange] by hash and size, for content the caller has already hashed. [atMillis] is
+     * when the change was made, which decides between two devices' versions: pass it when the change
+     * is recorded later than that.
+     */
+    fun recordLocalHash(key: ObjectKey, hash: ContentHash?, size: Long, atMillis: Long = clock()) {
         val current = state.localRecord(key)
         if (current == null && hash == null) return
         if (current != null && current.hash == hash) return
         val version = (current?.version ?: VersionVector.EMPTY).increment(state.instanceId)
-        put(key, version, hash, size, clock(), deviceId)
+        put(key, version, hash, size, atMillis, deviceId)
     }
 
     /**
@@ -41,14 +45,21 @@ class SyncIndex(
      * maps every object existing there to its hash and size. Objects of that part which the index
      * knows but [current] lacks are recorded as deleted, and the peers then delete them too: leave
      * out of [covers] whatever was not looked at or could not be read. Entries outside it stay as
-     * they are. One [SyncStateStore.transaction].
+     * they are. A change found here counts as made at the time [changedAt] has for it, or else now. One
+     * [SyncStateStore.transaction].
      */
-    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>, covers: (ObjectKey) -> Boolean): Unit = state.transaction {
+    fun scan(
+        current: Map<ObjectKey, Pair<ContentHash, Long>>,
+        changedAt: Map<ObjectKey, Long>,
+        covers: (ObjectKey) -> Boolean,
+    ): Unit = state.transaction {
         current.keys.firstOrNull { !covers(it) }?.let { throw IllegalArgumentException("$it is outside the scan") }
-        for ((key, value) in current.entries.sortedBy { it.key }) recordLocalHash(key, value.first, value.second)
+        for ((key, value) in current.entries.sortedBy { it.key }) recordLocalHash(key, value.first, value.second, changedAt[key] ?: clock())
         val known = state.localRecordsAfter(0).filter { !it.deleted && it.key !in current && covers(it.key) }
-        for (record in known) recordLocalHash(record.key, null, 0)
+        for (record in known) recordLocalHash(record.key, null, 0, changedAt[record.key] ?: clock())
     }
+
+    fun scan(current: Map<ObjectKey, Pair<ContentHash, Long>>, covers: (ObjectKey) -> Boolean) = scan(current, emptyMap(), covers)
 
     internal fun put(key: ObjectKey, version: VersionVector, hash: ContentHash?, size: Long, atMillis: Long, by: String) {
         state.putLocalRecord(

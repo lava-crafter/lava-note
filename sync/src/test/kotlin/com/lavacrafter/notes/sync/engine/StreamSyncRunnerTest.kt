@@ -16,6 +16,7 @@ import com.lavacrafter.notes.sync.wire.SyncProtocolException
 import com.lavacrafter.notes.sync.wire.WireFrame
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -115,14 +116,14 @@ class StreamSyncRunnerTest {
     /** [stream] with its output replaced. */
     private class WithOutput(private val stream: SyncStream, override val output: OutputStream) : SyncStream by stream
 
-    private fun runBoth(config: SyncConfig = SyncConfig(), wrapOutputA: (OutputStream) -> OutputStream = { it }): Pair<SyncResult, SyncResult> {
+    private fun runBoth(config: SyncConfig = SyncConfig(), configB: SyncConfig = config, wrapOutputA: (OutputStream) -> OutputStream = { it }): Pair<SyncResult, SyncResult> {
         val (streamA, streamB) = SocketSyncStream.pair()
         val pool = Executors.newFixedThreadPool(2)
         try {
             val ra = pool.submit(
                 Callable { StreamSyncRunner(a.session(config), WithOutput(streamA, wrapOutputA(streamA.output)), 10_000).run() },
             )
-            val rb = pool.submit(Callable { StreamSyncRunner(b.session(config), streamB, 10_000).run() })
+            val rb = pool.submit(Callable { StreamSyncRunner(b.session(configB), streamB, 10_000).run() })
             return ra.get(30, TimeUnit.SECONDS) to rb.get(30, TimeUnit.SECONDS)
         } finally {
             pool.shutdownNow()
@@ -319,6 +320,86 @@ class StreamSyncRunnerTest {
         runCatching { peer.input.readAllBytes() }
         peer.close()
         assertEquals(before, syncThreads())
+    }
+
+    @Test
+    fun anObjectTooLargeForOneSideIsLeftOutAndTheRestSyncs() {
+        val large = ObjectKey(OPAQUE_TYPE, "large")
+        a.put(large, ByteArray(5_000))
+        a.put(ObjectKey(OPAQUE_TYPE, "small"), ByteArray(50))
+        b.put(ObjectKey(OPAQUE_TYPE, "large too"), ByteArray(5_000))
+        val (resultA, resultB) = runBoth(SyncConfig(maxObjectBytes = 1_000), configB = SyncConfig())
+        assertTrue(resultA.finished && resultB.finished)
+        assertEquals(0, a.repository.objects.keys.count { it.id == "large too" })
+        assertEquals(setOf("small", "large too"), b.repository.objects.keys.map { it.id }.toSet())
+    }
+
+    @Test
+    fun aConflictOnAnObjectTooLargeHereFetchesNothing() {
+        val key = ObjectKey(OPAQUE_TYPE, "x")
+        a.put(key, ByteArray(5_000))
+        b.put(key, ByteArray(500))
+        val (resultA, resultB) = runBoth(SyncConfig(maxObjectBytes = 1_000), configB = SyncConfig())
+        assertTrue(resultA.finished && resultB.finished)
+        assertEquals(0, resultA.stats.objectsFetched)
+        assertEquals(setOf(key), resultA.deferredKeys)
+    }
+
+    @Test
+    fun anAgreedObjectTooLargeToKeepLeavesNoOlderAncestor() {
+        val key = ObjectKey(OPAQUE_TYPE, "x")
+        a.put(key, ByteArray(500))
+        runBoth()
+        assertNotNull(a.state.ancestor("device-b", key))
+        for (device in listOf(a, b)) device.put(key, ByteArray(5_000))
+        runBoth(SyncConfig(maxObjectBytes = 1_000))
+        assertEquals(null, a.state.ancestor("device-b", key))
+        assertEquals(null, b.state.ancestor("device-a", key))
+    }
+
+    /** On Android an exception that leaves a thread ends the app. */
+    private fun runWithoutUncaughtExceptions(stream: SyncStream): SyncResult {
+        val uncaught = java.util.Collections.synchronizedList(ArrayList<Throwable>())
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught += e }
+        try {
+            return StreamSyncRunner(a.session(), stream, idleTimeoutMillis = 500, closeTimeoutMillis = 5_000).run()
+                .also { assertEquals(emptyList<Throwable>(), uncaught) }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
+    @Test
+    fun aWriterInterruptedWhileItsStreamFailsEndsQuietly() {
+        val (stream, peer) = SocketSyncStream.pair()
+        val output = object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                try {
+                    Thread.sleep(20_000)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("interrupted")
+                }
+            }
+        }
+        assertFalse(runWithoutUncaughtExceptions(WithOutput(stream, output)).finished)
+        peer.close()
+    }
+
+    @Test
+    fun aReaderWithoutMemoryFailsOnlyTheSession() {
+        val (stream, peer) = SocketSyncStream.pair()
+        val input = object : java.io.InputStream() {
+            var thrown = false
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int = if (thrown) -1 else { thrown = true; throw OutOfMemoryError("test") }
+        }
+        val result = runWithoutUncaughtExceptions(object : SyncStream by stream { override val input = input })
+        assertFalse(result.finished)
+        assertTrue(result.failure, "memory" in result.failure!!)
+        peer.close()
     }
 
     @Test

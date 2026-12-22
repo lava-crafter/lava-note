@@ -88,9 +88,8 @@
     <string name="canvas_tool_redo">Redo</string>
     <string name="canvas_add_next_page">Add next page</string>
     <string name="canvas_more_options">More options</string>
-    <string name="canvas_menu_add">Add</string>
-    <string name="canvas_menu_add_image">Image</string>
-    <string name="canvas_menu_add_pdf">PDF</string>
+    <string name="canvas_menu_insert_image">Insert image</string>
+    <string name="canvas_menu_insert_pdf">Insert PDF</string>
     <string name="canvas_menu_math_workspace">Math Workspace</string>
     <string name="canvas_menu_section_page">Page</string>
     <string name="canvas_menu_section_import">Import</string>
@@ -114,6 +113,7 @@
     <string name="canvas_sidebar_pages">Pages</string>
     <string name="canvas_sidebar_branches">Branch</string>
     <string name="canvas_sidebar_branch_row">Branch: %1$s</string>
+    <string name="canvas_sidebar_page_position">Page %1$d of %2$d</string>
     <string name="canvas_sidebar_back_to_pages">Back to pages</string>
     <string name="canvas_sidebar_resize_handle">Resize sidebar</string>
     <string name="canvas_branch_create_title">Create branch</string>

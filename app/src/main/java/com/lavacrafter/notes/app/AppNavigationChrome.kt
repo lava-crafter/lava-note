@@ -3,11 +3,15 @@
 
 package com.lavacrafter.notes.app
 
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -79,6 +84,7 @@ internal fun AppNavigationChrome(
     content: @Composable () -> Unit,
 ) {
     val visible = showsAppNavigation(navigator.current)
+    LibraryKeyboardResize(navigator.current)
     val selected = navigator.currentTab
     val form = appNavigationForm(windowClass)
     val rail = visible && form == AppNavigationForm.RAIL
@@ -96,9 +102,34 @@ internal fun AppNavigationChrome(
                 bar -> WindowInsets.systemBars.only(WindowInsetsSides.Bottom)
                 else -> WindowInsets(0, 0, 0, 0)
             }
-            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(consumed)) { content() }
+            // The keyboard covers the bar first, so a screen's IME padding leaves the bar's height out.
+            val barHeight = PaddingValues(bottom = if (bar) AppNavigationBarHeight else 0.dp)
+            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(consumed).consumeWindowInsets(barHeight)) { content() }
             if (bar) AppNavigationBar(selected, navigator::selectTab)
         }
+    }
+}
+
+/**
+ * Before Android 15 the window is not edge to edge, and the system keeps the keyboard's height to itself,
+ * so IME padding is zero. The library then has the window shrink instead, or the keyboard would cover the
+ * search results. Only the library: a canvas must not be laid out anew for a keyboard.
+ */
+@Composable
+private fun LibraryKeyboardResize(current: AppKey) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+    val window = LocalActivity.current?.window ?: return
+    val library = current == AppKey.Home || current == AppKey.Recent
+    DisposableEffect(window, library) {
+        val before = window.attributes.softInputMode
+        // Not setSoftInputMode: it cannot go back to "unspecified".
+        fun set(mode: Int) {
+            window.attributes = window.attributes.apply { softInputMode = mode }
+        }
+        @Suppress("DEPRECATION")
+        val resize = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        if (library) set((before and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST.inv()) or resize)
+        onDispose { if (library) set(before) }
     }
 }
 

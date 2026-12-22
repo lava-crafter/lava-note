@@ -66,6 +66,10 @@ class WorkspaceViewModelTest {
             workspaceRepository = repository,
             mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(
                 com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager()), repository),
+            renameNote = { noteId, title ->
+                if (title == "fails") throw java.io.IOException("disk full")
+                database.noteDao().updateNote(requireNotNull(database.noteDao().getNoteById(noteId)).copy(title = title))
+            },
         )
 
     @After
@@ -181,7 +185,8 @@ class WorkspaceViewModelTest {
         assertTrue(viewModel.activateWorkspace(persisted.workspaceId))
         assertEquals(persisted.workspaceId, viewModel.managerState.value.activeWorkspaceId)
         assertEquals(
-            persisted.tabs,
+            // The tabs take the notes' names; the saved workspace had others.
+            persisted.tabs.mapValues { (_, tab) -> tab.copy(title = "Note ${tab.noteId}") },
             viewModel.managerState.value.workspaces[persisted.workspaceId]?.tabs,
         )
         assertEquals(2, viewModel.managerState.value.globalTabCount)
@@ -827,6 +832,23 @@ class WorkspaceViewModelTest {
         }
 
         assertTrue(viewModel.managerState.value.workspaces.isEmpty())
+    }
+
+    @Test fun aRenamedNoteShowsItsNewNameOnItsTabAndAFailedRenameIsReported() = runBlocking {
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        fun titles() = viewModel.state.value.tabs.values.associate { it.noteId to it.title }
+        assertEquals("Note 1", titles()[1L])
+
+        viewModel.rename(1L, "Optics")
+        awaitMain { titles()[1L] == "Optics" }
+        assertEquals("Note 2", titles()[2L])
+
+        val event = async(kotlinx.coroutines.Dispatchers.Unconfined) { viewModel.events.first() }
+        viewModel.rename(1L, "fails")
+        awaitMain { event.isCompleted }
+        assertEquals(WorkspaceEvent.RenameFailed, event.await())
+        assertEquals("Optics", titles()[1L])
     }
 
     @Test fun newOpenStandaloneAndSplitRejectTrashAndMissingNotesWithoutChangingWorkspace() = runBlocking {

@@ -91,6 +91,8 @@ class AppContainer(context: Context) {
     internal val mathInputClient by lazy { com.lavacrafter.notes.math.compute.MathInputClient(applicationContext) }
     internal val mathConstructionSolver by lazy { com.lavacrafter.notes.math.compute.MathConstructionSolver(mathInputClient) }
     internal val mathExactGeometrySolver by lazy { com.lavacrafter.notes.math.compute.MathExactGeometrySolver(mathInputClient) }
+    /** No object type is registered yet, so it does nothing. */
+    internal val syncCoordinator by lazy { com.lavacrafter.notes.connect.SyncCoordinator.create(applicationContext, emptyList()) }
     val libraryPdfImportCoordinator = LibraryPdfImportCoordinator(
         store = libraryRepository,
         gateway = DocumentLibraryPdfImportGateway(

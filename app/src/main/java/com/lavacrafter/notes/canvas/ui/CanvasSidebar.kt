@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Description
@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
@@ -35,13 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.takeOrElse
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
-import com.lavacrafter.notes.ui.design.component.LavaButton
-import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
@@ -84,11 +85,17 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     var keepComposed by mutableStateOf(false)
     var mode by mutableStateOf(initialMode)
 
-    /** The branch list, opened from the Pages tab in place of the page list. */
+    /** The branch list, opened from the row above the page list, in its place. */
     var showingBranches by mutableStateOf(false)
 
     /** Only for the bottom sheet: it opens at half height. */
     var sheetHeight by mutableStateOf(SidebarSheetHeight.Half)
+
+    /**
+     * The open sidebar covers the button that floats over the page and shows its own in the same place.
+     * Only the one in use is there for accessibility and focus. Set by the workspace's frame.
+     */
+    var holdsToggle by mutableStateOf(false)
 
     /** Set with a close that hides the sidebar at once: the frame removes it in the same frame. */
     var closedWithoutAnimation by mutableStateOf(false)
@@ -134,6 +141,24 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
 internal fun rememberCanvasSidebarHostState(): CanvasSidebarHostState =
     rememberSaveable(saver = CanvasSidebarHostState.Saver) { CanvasSidebarHostState() }
 
+/** The header, the tabs and the page row would leave a lower sidebar less than half its height for the list. */
+private val COMPACT_HEADER_BELOW_HEIGHT = 360.dp
+
+/**
+ * The same limit for a card that holds the sidebar button. It starts 60dp higher, which a phone held
+ * sideways should gain for the list, not for the page row.
+ */
+private val COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT = 420.dp
+
+/**
+ * The height the sidebar comes to rest at, where that differs from the one it is laid out at while it
+ * moves. The header goes by it, or it would change its rows and back when the sheet springs open.
+ */
+internal val LocalSidebarRestingHeight = compositionLocalOf { Dp.Unspecified }
+
+/** From the card's edges to its sidebar button, which lies exactly over the one floating on the page. */
+private val TOGGLE_INSET = 4.dp
+
 @Composable
 internal fun CanvasSidebar(
     mode: CanvasSidebarMode,
@@ -141,81 +166,93 @@ internal fun CanvasSidebar(
     notesContent: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
-    activeBranchName: String?,
     showingBranches: Boolean,
     onShowingBranchesChange: (Boolean) -> Unit,
     tasksContent: @Composable () -> Unit = {},
+    /** Above the tabs; asked to be compact where the sidebar is low. */
+    header: @Composable (compact: Boolean) -> Unit = {},
+    /** Above the page list, unless the header is compact and shows the same. */
+    pageRow: @Composable () -> Unit = {},
+    /** The sidebar button at the start of the header, in a card that covers the floating one. */
+    toggle: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     val motion = LocalLavaMotion.current
-    Column(modifier = Modifier.fillMaxSize()) {
-        val options = listOf(
-            LavaSegment(
-                value = CanvasSidebarMode.Pages,
-                label = stringResource(R.string.canvas_sidebar_pages),
-                icon = Icons.Default.Description,
-                labelStyle = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            ),
-            LavaSegment(
-                value = CanvasSidebarMode.Notes,
-                label = stringResource(R.string.canvas_sidebar_notes),
-                icon = Icons.AutoMirrored.Filled.Note,
-                labelStyle = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            ),
-            LavaSegment(
-                value = CanvasSidebarMode.Tasks,
-                label = stringResource(R.string.canvas_sidebar_tasks),
-                icon = Icons.Default.Checklist,
-                labelStyle = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            ),
-        )
-        // Three tabs fit one row in the card and in a phone's sheet; long labels end in an ellipsis.
-        LavaSegmentedSelector(
-            options = options,
-            selected = mode,
-            onSelectionChange = onModeChange,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            optionModifier = { Modifier.automationTag("canvas-sidebar-action-show-${it.name.lowercase()}") },
-            // Neutral like the toolbar's selected tool.
-            selectedContainerColor = ToolbarColors.selectedContainer,
-            selectedContentColor = ToolbarColors.content,
-            selectedBorderColor = Color.Transparent,
-        )
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactHeader = LocalSidebarRestingHeight.current.takeOrElse { maxHeight } < if (toggle != null) COMPACT_HEADER_WITH_TOGGLE_BELOW_HEIGHT else COMPACT_HEADER_BELOW_HEIGHT
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row {
+                if (toggle != null) Box(Modifier.padding(start = TOGGLE_INSET, top = TOGGLE_INSET), content = toggle)
+                Box(Modifier.weight(1f)) { header(compactHeader) }
+            }
+            val options = listOf(
+                LavaSegment(
+                    value = CanvasSidebarMode.Pages,
+                    label = stringResource(R.string.canvas_sidebar_pages),
+                    icon = Icons.Default.Description,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+                LavaSegment(
+                    value = CanvasSidebarMode.Notes,
+                    label = stringResource(R.string.canvas_sidebar_notes),
+                    icon = Icons.AutoMirrored.Filled.Note,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+                LavaSegment(
+                    value = CanvasSidebarMode.Tasks,
+                    label = stringResource(R.string.canvas_sidebar_tasks),
+                    icon = Icons.Default.Checklist,
+                    labelStyle = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                ),
+            )
+            // Three tabs fit one row in the card and in a phone's sheet; long labels end in an ellipsis.
+            LavaSegmentedSelector(
+                options = options,
+                selected = mode,
+                onSelectionChange = onModeChange,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                optionModifier = { Modifier.automationTag("canvas-sidebar-action-show-${it.name.lowercase()}") },
+                // Neutral like the toolbar's selected tool.
+                selectedContainerColor = ToolbarColors.selectedContainer,
+                selectedContentColor = ToolbarColors.content,
+                selectedBorderColor = Color.Transparent,
+            )
 
-        AnimatedContent(
-            targetState = mode,
-            transitionSpec = { fadeIn(motion.fastEffects()) togetherWith fadeOut(motion.fastEffects()) },
-            modifier = Modifier.fillMaxSize(),
-            label = "canvas-sidebar-tab",
-        ) { shownMode ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                when (shownMode) {
-                    CanvasSidebarMode.Pages -> PagesTab(
-                        pagesContent = pagesContent,
-                        branchesContent = branchesContent,
-                        activeBranchName = activeBranchName,
-                        showingBranches = showingBranches,
-                        onShowingBranchesChange = onShowingBranchesChange,
-                    )
-                    CanvasSidebarMode.Notes -> notesContent()
-                    CanvasSidebarMode.Tasks -> tasksContent()
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = { fadeIn(motion.fastEffects()) togetherWith fadeOut(motion.fastEffects()) },
+                modifier = Modifier.fillMaxSize(),
+                label = "canvas-sidebar-tab",
+            ) { shownMode ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (shownMode) {
+                        CanvasSidebarMode.Pages -> PagesTab(
+                            pageRow = { if (!compactHeader) pageRow() },
+                            pagesContent = pagesContent,
+                            branchesContent = branchesContent,
+                            showingBranches = showingBranches,
+                            onShowingBranchesChange = onShowingBranchesChange,
+                        )
+                        CanvasSidebarMode.Notes -> notesContent()
+                        CanvasSidebarMode.Tasks -> tasksContent()
+                    }
                 }
             }
         }
     }
 }
 
-/** The page list, with a row at the top that shows the note's branches in its place. */
+/** The page list, or the note's branches in its place with a way back. */
 @Composable
 private fun PagesTab(
+    pageRow: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
     branchesContent: @Composable () -> Unit,
-    activeBranchName: String?,
     showingBranches: Boolean,
     onShowingBranchesChange: (Boolean) -> Unit,
 ) {
@@ -241,22 +278,7 @@ private fun PagesTab(
             }
             Box(Modifier.fillMaxSize()) { branchesContent() }
         } else {
-            LavaButton(
-                onClick = { onShowingBranchesChange(true) },
-                style = LavaButtonStyle.Text,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .automationTag(AutomationTags.canvasSidebarShowBranches),
-            ) {
-                Text(
-                    text = stringResource(R.string.canvas_sidebar_branch_row, activeBranchName.orEmpty()),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-            }
+            pageRow()
             Box(Modifier.fillMaxSize()) { pagesContent() }
         }
     }

@@ -86,6 +86,9 @@ interface SyncStateStore {
 
     fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor)
 
+    /** Forgets the common ancestor of [key]: the next merge has none. Does nothing where there is none. */
+    fun removeAncestor(deviceId: String, key: ObjectKey)
+
     /**
      * Forgets the peer: its state, its entries and the common ancestors shared with it, for a
      * device that was removed. The next session with it starts from nothing.

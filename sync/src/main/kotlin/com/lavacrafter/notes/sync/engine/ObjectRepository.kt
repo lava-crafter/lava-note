@@ -13,6 +13,12 @@ import com.lavacrafter.notes.sync.model.ObjectKey
  */
 interface ObjectRepository {
 
+    /**
+     * Whether this app can hold [key] at all. The peer may be a newer version with types this one does
+     * not know; their content is not fetched, and they stay out of sync until this app knows them.
+     */
+    fun supports(key: ObjectKey): Boolean = true
+
     /** The content of [key] if it currently hashes to [hash], otherwise null. */
     fun read(key: ObjectKey, hash: ContentHash): ByteArray?
 

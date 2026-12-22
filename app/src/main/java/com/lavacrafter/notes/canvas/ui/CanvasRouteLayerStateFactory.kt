@@ -99,7 +99,6 @@ internal object CanvasRouteLayerStateFactory {
         minimumReachableViewportScale: Float,
         historyZoomGestureActive: Boolean = false,
         toolbarBoundsPx: Rect? = null,
-        canvasMoreBoundsPx: Rect? = null,
         sidebarToggleBoundsPx: Rect? = null,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
@@ -123,7 +122,6 @@ internal object CanvasRouteLayerStateFactory {
                 historyZoomGestureActive = historyZoomGestureActive,
                 inProgressStrokeMaskOcclusionBounds = listOfNotNull(
                     toolbarBoundsPx,
-                    canvasMoreBoundsPx,
                     sidebarToggleBoundsPx,
                 ).map(Rect::toInProgressStrokeMaskBounds),
             ),
@@ -211,11 +209,9 @@ internal object CanvasRouteLayerStateFactory {
         sidebarVisible: Boolean,
         onSidebarVisibleChange: (Boolean) -> Unit,
         sidebarToggleEligible: Boolean,
-        onMoreMenuOpened: () -> Unit = {},
         twoFingerScrollOnlyEnabled: Boolean = false,
         onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
         activeStylusStroke: Boolean = false,
-        onMoreBoundsChanged: (Rect?) -> Unit = {},
         onSidebarToggleBoundsChanged: (Rect?) -> Unit = {},
     ): CanvasToolbarUiState {
         return CanvasToolbarUiState.from(
@@ -233,11 +229,9 @@ internal object CanvasRouteLayerStateFactory {
             sidebarVisible = sidebarVisible,
             onSidebarVisibleChange = onSidebarVisibleChange,
             sidebarToggleEligible = sidebarToggleEligible,
-            onMoreMenuOpened = onMoreMenuOpened,
             twoFingerScrollOnlyEnabled = twoFingerScrollOnlyEnabled,
             onTwoFingerScrollOnlyChange = onTwoFingerScrollOnlyChange,
             activeStylusStroke = activeStylusStroke,
-            onMoreBoundsChanged = onMoreBoundsChanged,
             onSidebarToggleBoundsChanged = onSidebarToggleBoundsChanged,
         )
     }

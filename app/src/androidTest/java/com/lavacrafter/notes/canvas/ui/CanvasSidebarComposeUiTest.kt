@@ -9,15 +9,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertTextContains
 import androidx.compose.material3.Text
-import com.lavacrafter.notes.automation.AutomationTags
 import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -46,14 +42,11 @@ class CanvasSidebarComposeUiTest {
     }
 
     @Test
-    fun branchesOpenFromThePagesTabAndGoBack() {
+    fun branchesTakeThePageListsPlaceAndGoBack() {
         var showingBranches by mutableStateOf(false)
         setSidebar(showingBranches = { showingBranches }, onShowingBranchesChange = { showingBranches = it })
 
-        composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches)
-            .assertHasClickAction()
-            .assertTextContains("Main", substring = true)
-            .performClick()
+        composeRule.runOnIdle { showingBranches = true }
         composeRule.onNodeWithText("branches-content").assertExists()
         composeRule.onAllNodesWithText("pages-content").assertCountEquals(0)
 
@@ -78,7 +71,6 @@ class CanvasSidebarComposeUiTest {
                         notesContent = { Text("notes-content") },
                         pagesContent = { Text("pages-content") },
                         branchesContent = { Text("branches-content") },
-                        activeBranchName = "Main",
                         showingBranches = showingBranches(),
                         onShowingBranchesChange = onShowingBranchesChange,
                         tasksContent = { Text("tasks-content") },

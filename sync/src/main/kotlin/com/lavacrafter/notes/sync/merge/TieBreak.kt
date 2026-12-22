@@ -3,6 +3,8 @@
 
 package com.lavacrafter.notes.sync.merge
 
+import com.lavacrafter.notes.sync.model.compareUnsigned
+
 /**
  * The fixed rules that decide between two sides when nothing else does. Every replica applies the
  * same rules to the same inputs, so they reach the same answer without talking to each other.
@@ -11,7 +13,7 @@ object TieBreak {
 
     /** Orders device IDs by their UTF-8 bytes, compared unsigned; the same in every language. */
     fun compareDeviceIds(a: String, b: String): Int =
-        java.util.Arrays.compareUnsigned(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+        compareUnsigned(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
     /**
      * "Newer wins": true when the version made at [firstAtMillis] on [firstDevice] beats the one

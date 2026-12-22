@@ -82,20 +82,16 @@ class MainActivityReadingE2eTest {
             composeRule.onAllNodesWithTag("library-entry:note:$noteId").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("library-entry:note:$noteId").performClick()
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("canvas-action-more").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("canvas-action-more").performClick()
+        composeRule.openNoteMenu()
         listOf(
-            "lava-menu-item:add",
+            "lava-menu-item:image",
+            "lava-menu-item:pdf",
+            "lava-menu-item:math-workspace",
             "lava-menu-item:export-pdf",
             "lava-menu-item:reading-mode",
-            "lava-menu-item:math-workspace",
+            "lava-menu-item:rename",
         ).forEach { actionTag ->
             composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
-        }
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
         }
 
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "enter-requested")
@@ -162,13 +158,7 @@ class MainActivityReadingE2eTest {
         composeRule.onNodeWithTag("reading-action-exit").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) { !keepScreenOnFlagIsSet() }
         assertFalse("leaving reading mode should clear the keep-screen-on flag", keepScreenOnFlagIsSet())
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("canvas-action-more").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("canvas-action-more").performClick()
-        composeRule.waitUntil(timeoutMillis = 30_000L) {
-            composeRule.onAllNodesWithTag("lava-menu-item:reading-mode").fetchSemanticsNodes().isNotEmpty()
-        }
+        composeRule.openNoteMenu()
         composeRule.onNodeWithTag("lava-menu-item:reading-mode").assertIsDisplayed()
         DebugTestDiagnostics.record(fixture.context, TestRun.runId, testId, "reading", "exit-confirmed")
         fixture.writeStateSnapshot(TestRun.runId, testId, "reading-e2e")

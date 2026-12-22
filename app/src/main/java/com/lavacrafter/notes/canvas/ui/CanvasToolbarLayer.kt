@@ -19,27 +19,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Functions
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import com.lavacrafter.notes.data.BrushKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
@@ -51,8 +43,6 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,7 +61,6 @@ import com.lavacrafter.notes.data.QuickColorFamily
 import com.lavacrafter.notes.data.QuickColorSettingsSnapshot
 import com.lavacrafter.notes.model.ToolType
 import com.lavacrafter.notes.shape.ShapeToolMode
-import com.lavacrafter.notes.PdfImportInsertionPoint
 import com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbar
 import com.lavacrafter.notes.ui.toolbar.toolbarGroupGapsBefore
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
@@ -90,8 +79,6 @@ import com.lavacrafter.notes.ui.toolbar.toolbarScrollFade
 import com.lavacrafter.notes.ui.toolbar.glyphSize
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
-import com.lavacrafter.notes.ui.design.component.LavaContextAction
-import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.LavaFloatingPanel
@@ -206,7 +193,6 @@ internal fun BoxScope.CanvasToolbarLayer(
     onTwoFingerScrollOnlyChange: (Boolean) -> Unit = {},
     activeStylusStroke: Boolean = false,
     horizontalDockLeadingInset: Dp = 0.dp,
-    horizontalDockTrailingInset: Dp = 0.dp,
     onAddPenPreset: (BrushKind?) -> Unit = {},
     onPenPresetEdited: (BrushPresetId) -> Unit = {},
     onDeletePenPreset: (BrushPresetId) -> Unit = {},
@@ -423,7 +409,6 @@ internal fun BoxScope.CanvasToolbarLayer(
         onDragStarted = { onActiveMenuToolChange(null) },
         onBoundsChanged = onToolbarBoundsChanged,
         horizontalDockLeadingInset = horizontalDockLeadingInset,
-        horizontalDockTrailingInset = horizontalDockTrailingInset,
     ) {
         val actions = config.visibleActions
         val quickColorAnchor = quickColorAnchorIndex(actions)
@@ -735,149 +720,6 @@ internal fun BoxScope.CanvasToolbarLayer(
         }
     }
 
-}
-
-@Composable
-internal fun BoxScope.CanvasMoreMenuLayer(
-    interactionKey: Any?,
-    sidebarVisible: Boolean = false,
-    onMenuOpened: () -> Unit = {},
-    activeStylusStroke: Boolean = false,
-    onBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
-    pdfImportInFlight: Boolean,
-    onOpenPdfImport: () -> Unit,
-    imageImportInFlight: Boolean,
-    onImportImage: () -> Unit,
-    pdfExportInFlight: Boolean,
-    onOpenPdfExport: () -> Unit,
-    onEnterReading: () -> Unit,
-    onNavigateToMathPage: () -> Unit,
-    modifier: Modifier = Modifier,
-    embedded: Boolean = false,
-    buttonSize: Dp = 48.dp,
-) {
-    var showMoreMenu by remember { mutableStateOf(false) }
-    val latestOnBoundsChanged = rememberUpdatedState(onBoundsChanged)
-    DisposableEffect(Unit) {
-        onDispose { latestOnBoundsChanged.value(null) }
-    }
-    LaunchedEffect(interactionKey, activeStylusStroke) {
-        showMoreMenu = false
-    }
-    // One thing floats over the page at a time: the sidebar and this menu close each other.
-    LaunchedEffect(sidebarVisible) {
-        if (sidebarVisible) showMoreMenu = false
-    }
-    Box(
-        modifier = modifier.then(
-            if (embedded) {
-                Modifier
-            } else {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-            },
-        )
-    ) {
-        val moreDescription = stringResource(com.lavacrafter.notes.R.string.canvas_more_options)
-        LavaTooltip(text = moreDescription) {
-            LavaIconButton(
-                onClick = {
-                    if (!activeStylusStroke) {
-                        showMoreMenu = true
-                        onMenuOpened()
-                    }
-                },
-                contentDescription = moreDescription,
-                containerColor = if (embedded) ComposeColor.Transparent else ToolbarColors.container,
-                minimumSize = buttonSize,
-                modifier = Modifier
-                    .size(buttonSize)
-                    // Docked, the button sits on the band, without a background or an edge of its own.
-                    .then(if (embedded) Modifier else Modifier.border(1.dp, ToolbarColors.outline, MaterialTheme.shapes.small))
-                    .automationTag(AutomationTags.canvasActionMore)
-                    .gateCanvasFingerInteraction(activeStylusStroke)
-                    .onGloballyPositioned { latestOnBoundsChanged.value(it.boundsInRoot()) },
-            ) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = null,
-                )
-            }
-        }
-
-        LavaMenu(
-            expanded = showMoreMenu && !activeStylusStroke,
-            onDismissRequest = { showMoreMenu = false },
-            modifier = Modifier.gateCanvasFingerInteraction(activeStylusStroke),
-            actions = listOf(
-                LavaContextAction(
-                    id = "add",
-                    label = stringResource(R.string.canvas_menu_add),
-                    onClick = {},
-                    leadingIcon = { Icon(Icons.Default.Add, null) },
-                    children = listOf(
-                        LavaContextAction(
-                            id = "image",
-                            label = stringResource(
-                                if (imageImportInFlight) {
-                                    R.string.canvas_menu_importing_image
-                                } else {
-                                    R.string.canvas_menu_add_image
-                                },
-                            ),
-                            onClick = onImportImage,
-                            enabled = !imageImportInFlight,
-                            leadingIcon = {
-                                if (imageImportInFlight) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.Add, null)
-                                }
-                            },
-                        ),
-                        LavaContextAction(
-                            id = "pdf",
-                            label = stringResource(R.string.canvas_menu_add_pdf),
-                            onClick = onOpenPdfImport,
-                            enabled = !pdfImportInFlight,
-                            leadingIcon = {
-                                if (pdfImportInFlight) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.PictureAsPdf, null)
-                                }
-                            },
-                        ),
-                    ),
-                ),
-                LavaContextAction(
-                    id = "export-pdf",
-                    label = stringResource(
-                        if (pdfExportInFlight) R.string.canvas_menu_exporting_pdf else R.string.canvas_menu_export_pdf,
-                    ),
-                    onClick = onOpenPdfExport,
-                    enabled = !pdfExportInFlight,
-                    leadingIcon = {
-                        if (pdfExportInFlight) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.Default.PictureAsPdf, null)
-                    },
-                ),
-                LavaContextAction(
-                    id = "reading-mode",
-                    label = stringResource(R.string.canvas_menu_reading),
-                    onClick = onEnterReading,
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
-                ),
-                LavaContextAction(
-                    id = "math-workspace",
-                    label = stringResource(R.string.canvas_menu_math_workspace),
-                    onClick = onNavigateToMathPage,
-                    leadingIcon = { Icon(Icons.Default.Functions, null) },
-                ),
-            ),
-        )
-    }
 }
 
 /**

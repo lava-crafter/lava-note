@@ -24,10 +24,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentWithReceiverOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
@@ -60,6 +61,7 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarToggleDefaults
+import com.lavacrafter.notes.canvas.ui.LocalSidebarRestingHeight
 import com.lavacrafter.notes.canvas.ui.SidebarCloseReason
 import com.lavacrafter.notes.canvas.ui.SidebarSheetHeight
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
@@ -72,7 +74,7 @@ import kotlin.math.roundToInt
 internal object WorkspaceSidebarDefaults {
     val cardWidth = 320.dp
 
-    /** Between the card and the window edges, the docked toolbar and the sidebar button. */
+    /** Between the card and the window edges and the docked toolbar. */
     val margin = 8.dp
 
     /** A card let go closer than this share of its width to its open place closes. */
@@ -88,12 +90,16 @@ internal object WorkspaceSidebarDefaults {
 /** Where the sidebar goes in the workspace: a card in wide areas, a sheet along the bottom in narrow ones. */
 internal sealed interface SidebarPlacement
 
-/** Offsets of the card from the start and top edges, and its size. */
+/**
+ * Offsets of the card from the start and top edges, and its size. With [coversToggle] it lies over the
+ * sidebar button that floats on the page, and shows a button of its own in the same place.
+ */
 internal data class SidebarCardPlacement(
     val start: Dp,
     val top: Dp,
     val width: Dp,
     val height: Dp,
+    val coversToggle: Boolean,
 ) : SidebarPlacement
 
 /**
@@ -125,18 +131,13 @@ internal fun sidebarPlacement(
     sidebarCardPlacement(availableWidth, availableHeight, regions, dockEdge)
 }
 
-/**
- * Where the sidebar may start from the top: below the toolbar when the sidebar button is on the
- * docked band, and below the button when it floats over the page, so the sidebar never covers the
- * button that closes it.
- */
-private fun sidebarTop(regions: CanvasChromeRegions, dockEdge: ToolbarDockEdge): Dp {
-    val toggleOnBand = dockEdge == ToolbarDockEdge.TOP || dockEdge == ToolbarDockEdge.BOTTOM
-    return regions.topChromeHeight + WorkspaceSidebarDefaults.margin +
-        if (toggleOnBand) 0.dp else CanvasSidebarToggleDefaults.inset + CanvasSidebarToggleDefaults.size
-}
+/** Whether the sidebar button sits on the docked toolbar's band; otherwise it floats over the page. */
+private fun toggleOnBand(dockEdge: ToolbarDockEdge) = dockEdge == ToolbarDockEdge.TOP || dockEdge == ToolbarDockEdge.BOTTOM
 
-/** The card on the start side, [WorkspaceSidebarDefaults.margin] from the edges and from the docked toolbar. */
+/**
+ * The card on the start side, [WorkspaceSidebarDefaults.margin] from the edges and from the docked
+ * toolbar. A button floating over the page does not push it down: the card shows the button itself.
+ */
 internal fun sidebarCardPlacement(
     availableWidth: Dp,
     availableHeight: Dp,
@@ -144,7 +145,7 @@ internal fun sidebarCardPlacement(
     dockEdge: ToolbarDockEdge,
 ): SidebarCardPlacement {
     val margin = WorkspaceSidebarDefaults.margin
-    val top = sidebarTop(regions, dockEdge)
+    val top = regions.topChromeHeight + margin
     val bottom = regions.bottomChromeHeight + margin
     val usableWidth = availableWidth - regions.leftChromeWidth - regions.rightChromeWidth - margin * 2
     return SidebarCardPlacement(
@@ -152,20 +153,22 @@ internal fun sidebarCardPlacement(
         top = top,
         width = min(WorkspaceSidebarDefaults.cardWidth, usableWidth).coerceAtLeast(0.dp),
         height = (availableHeight - top - bottom).coerceAtLeast(0.dp),
+        coversToggle = !toggleOnBand(dockEdge),
     )
 }
 
 /**
  * The sheet spans the area between docked toolbars on the sides and rests above a toolbar docked
  * at the bottom, like a panel does above the button that opened it. Half height is half the page
- * area; full height leaves the tab bar and the sidebar button in view.
+ * area; full height leaves the tab bar and the sidebar button, which closes the sheet, in view.
  */
 internal fun sidebarSheetPlacement(
     availableHeight: Dp,
     regions: CanvasChromeRegions,
     dockEdge: ToolbarDockEdge,
 ): SidebarSheetPlacement {
-    val top = sidebarTop(regions, dockEdge)
+    val top = regions.topChromeHeight + WorkspaceSidebarDefaults.margin +
+        if (toggleOnBand(dockEdge)) 0.dp else CanvasSidebarToggleDefaults.inset + CanvasSidebarToggleDefaults.size
     val bottom = regions.bottomChromeHeight
     val fullHeight = (availableHeight - top - bottom).coerceAtLeast(0.dp)
     val pageHeight = availableHeight - regions.topChromeHeight - regions.bottomChromeHeight
@@ -234,30 +237,54 @@ internal fun BoxScope.WorkspaceSidebarFrame(
     // the sidebar over the stroke for one more frame.
     if (!shown && (!present || state.closedWithoutAnimation)) return
 
-    // Rotating a phone turns the sheet into a card and back. Moved between them, the content keeps
-    // what the user is doing in it: a search, a scroll position, an open dialog.
-    val latestContent = rememberUpdatedState(content)
-    val movableContent = remember { movableContentWithReceiverOf<BoxScope> { latestContent.value(this) } }
-
     // Hidden under a dragged note, but still composed: the drag gesture lives in the sidebar.
     val hiddenForDrag = state.keepComposed && !state.visible
-    when (placement) {
-        is SidebarCardPlacement -> SidebarCard(state, placement, progress, hiddenForDrag, movableContent)
+    val look = when (placement) {
+        is SidebarCardPlacement -> sidebarCardLook(state, placement, progress, hiddenForDrag)
         is SidebarSheetPlacement -> {
             val (sheetPlacement, fullHeight) = requireNotNull(sheet)
-            SidebarSheet(state, sheetPlacement, fullHeight, progress, hiddenForDrag, movableContent)
+            sidebarSheetLook(state, sheetPlacement, fullHeight, progress, hiddenForDrag)
+        }
+    }
+    val restingHeight = sheet?.let { (_, fullHeight) -> fullHeight * openTarget - WorkspaceSidebarDefaults.sheetHandleHeight }
+        ?: Dp.Unspecified
+    // Rotating a phone turns the sheet into a card and back. Both are this one tree, so the content
+    // keeps what the user is doing in it: a search, a scroll position, an open dialog. It must not be
+    // movable content instead: closing the sidebar then crashed Compose ("Missed recording an endGroup").
+    Box(look.area) {
+        Surface(
+            modifier = look.surface,
+            shape = look.shape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = LavaFloatingPanelDefaults.elevation,
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                look.handle?.invoke()
+                CompositionLocalProvider(LocalSidebarRestingHeight provides restingHeight) {
+                    Box(look.content, content = content)
+                }
+            }
         }
     }
 }
 
+/** What differs between the card and the sheet around the same content. */
+private class SidebarLook(
+    val area: Modifier,
+    val surface: Modifier,
+    val shape: Shape,
+    val content: Modifier,
+    val handle: (@Composable () -> Unit)? = null,
+)
+
 @Composable
-private fun BoxScope.SidebarCard(
+private fun BoxScope.sidebarCardLook(
     state: CanvasSidebarHostState,
     placement: SidebarCardPlacement,
     progress: Animatable<Float, AnimationVector1D>,
     hiddenForDrag: Boolean,
-    content: CanvasSidebarContent,
-) {
+): SidebarLook {
     val density = LocalDensity.current
     val motion = LocalLavaMotion.current
     val scope = rememberCoroutineScope()
@@ -269,8 +296,9 @@ private fun BoxScope.SidebarCard(
         val target = (progress.value - towardStart * delta / travelPx).coerceIn(0f, 1f)
         scope.launch { progress.snapTo(target) }
     }
-    Surface(
-        modifier = Modifier
+    return SidebarLook(
+        area = Modifier.matchParentSize(),
+        surface = Modifier
             .align(Alignment.TopStart)
             .padding(start = placement.start, top = placement.top)
             .size(placement.width, placement.height)
@@ -298,23 +326,18 @@ private fun BoxScope.SidebarCard(
                 },
             ),
         shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = LavaFloatingPanelDefaults.elevation,
-    ) {
-        Box(Modifier.fillMaxSize(), content = content)
-    }
+        content = Modifier.fillMaxSize(),
+    )
 }
 
 @Composable
-private fun BoxScope.SidebarSheet(
+private fun BoxScope.sidebarSheetLook(
     state: CanvasSidebarHostState,
     placement: SidebarSheetPlacement,
     fullHeight: Dp,
     progress: Animatable<Float, AnimationVector1D>,
     hiddenForDrag: Boolean,
-    content: CanvasSidebarContent,
-) {
+): SidebarLook {
     val density = LocalDensity.current
     val motion = LocalLavaMotion.current
     val scope = rememberCoroutineScope()
@@ -359,78 +382,68 @@ private fun BoxScope.SidebarSheet(
     val otherHeight = if (state.sheetHeight == SidebarSheetHeight.Full) SidebarSheetHeight.Half else SidebarSheetHeight.Full
     // Clipped at its resting edge: opening and closing, the sheet slides from and to there, not over a
     // toolbar docked below it. The room above full height keeps its shadow.
-    Box(
-        Modifier
+    return SidebarLook(
+        area = Modifier
             .align(Alignment.BottomStart)
             .padding(start = placement.start, end = placement.end, bottom = placement.bottom)
             .fillMaxWidth()
             .height(fullHeight + LavaFloatingPanelDefaults.elevation * 2)
             .onGloballyPositioned { restingBottomInWindow.floatValue = it.boundsInWindow().bottom }
             .clipToBounds(),
-    ) {
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                // The sheet is laid out at least half height and slid down below that, so its content
-                // reflows only between half and full height.
-                .layout { measurable, constraints ->
-                    val height = (progress.value * fullPx).coerceIn(halfShare * fullPx, fullPx).roundToInt()
-                    val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-                    layout(placeable.width, height) { placeable.place(0, 0) }
-                }
-                .automationTag(AutomationTags.canvasSidebar)
-                .graphicsLayer {
-                    translationY = size.height - progress.value * fullPx
-                    alpha = if (hiddenForDrag) 0f else 1f
-                }
-                .blockTouchesBelow(),
-            shape = MaterialTheme.shapes.extraLarge.topOnly(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = LavaFloatingPanelDefaults.elevation,
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                // Only the handle drags the sheet: the lists below scroll, and pages and notes are
-                // long-pressed and dragged, without competing with it.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(WorkspaceSidebarDefaults.sheetHandleHeight)
-                        .automationTag(AutomationTags.canvasSidebarHandle)
-                        .semantics {
-                            contentDescription = handleDescription
-                            onClick(label = handleDescription) {
-                                settle(otherHeight)
-                                true
-                            }
+        surface = Modifier
+            .align(Alignment.BottomStart)
+            .fillMaxWidth()
+            // The sheet is laid out at least half height and slid down below that, so its content
+            // reflows only between half and full height.
+            .layout { measurable, constraints ->
+                val height = (progress.value * fullPx).coerceIn(halfShare * fullPx, fullPx).roundToInt()
+                val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                layout(placeable.width, height) { placeable.place(0, 0) }
+            }
+            .automationTag(AutomationTags.canvasSidebar)
+            .graphicsLayer {
+                translationY = size.height - progress.value * fullPx
+                alpha = if (hiddenForDrag) 0f else 1f
+            }
+            .blockTouchesBelow(),
+        shape = MaterialTheme.shapes.extraLarge.topOnly(),
+        content = Modifier
+            .fillMaxSize()
+            // Typing (the note search) needs the room above the keyboard.
+            .onFocusChanged { if (it.hasFocus) state.sheetHeight = SidebarSheetHeight.Full },
+        handle = {
+            // Only the handle drags the sheet: the lists below scroll, and pages and notes are
+            // long-pressed and dragged, without competing with it.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(WorkspaceSidebarDefaults.sheetHandleHeight)
+                    .automationTag(AutomationTags.canvasSidebarHandle)
+                    .semantics {
+                        contentDescription = handleDescription
+                        onClick(label = handleDescription) {
+                            settle(otherHeight)
+                            true
                         }
-                        .draggable(
-                            state = dragState,
-                            orientation = Orientation.Vertical,
-                            enabled = state.visible,
-                            onDragStopped = { velocity ->
-                                settle(sheetRestingHeight(progress.value, halfShare, velocity, flingVelocityPx))
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .size(width = 32.dp, height = 4.dp)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), MaterialTheme.shapes.extraSmall),
-                    )
-                }
+                    }
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        enabled = state.visible,
+                        onDragStopped = { velocity ->
+                            settle(sheetRestingHeight(progress.value, halfShare, velocity, flingVelocityPx))
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        // Typing (the note search) needs the room above the keyboard.
-                        .onFocusChanged { if (it.hasFocus) state.sheetHeight = SidebarSheetHeight.Full },
-                    content = content,
+                    Modifier
+                        .size(width = 32.dp, height = 4.dp)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), MaterialTheme.shapes.extraSmall),
                 )
             }
-        }
-    }
+        },
+    )
 }
 
 /**

@@ -16,8 +16,9 @@ the PoC entry or its API dependency.
 The project currently ships as one Android `:app` module. A second module, `:sync`, is a
 plain Kotlin/JVM library with the sync protocol and engine ([sync-protocol.md](./sync-protocol.md));
 `:app` depends on it and implements its state store (`data/sync/`, stored as described in
-[storage-format.md](./storage-format.md#sync-state)) and the conversion of notes to sync objects
-([sync-objects.md](./sync-objects.md)), but does not sync yet. `MainActivity` hosts the
+[storage-format.md](./storage-format.md#sync-state)), its connection to other devices
+([Sync transport](#sync-transport)) and the conversion of notes to sync objects
+([sync-objects.md](./sync-objects.md)). No object type is registered yet, so nothing syncs. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed.
 
 Navigation has four top-level destinations, recent, home, tasks and settings, and two destinations
@@ -224,6 +225,10 @@ background always comes from the note's page defaults.
 `NotePreviewGenerator` owns preview bounds, bitmap rendering, and `preview.png`
 writing. `NoteContentRepository` only decides when a document mutation should
 request a new preview.
+A preview shows the first page with its images, in the page's proportions, 1024
+pixels on its longer side. Older versions drew a 512 × 512 square with transparent
+margins and no images: such a file is read without its margins and drawn again
+when its note is opened.
 
 `NoteDocumentLoader` owns branch load/reconciliation, current page-index
 resolution, pending-operation reporting, and runtime stroke-ID advancement.
@@ -346,8 +351,41 @@ stable through device regression and performance testing.
 
 `:sync` is not one of these splits: it has no Android or app dependency and only
 knows a byte stream, an object repository and a state store. The app implements the
-state store (`PersistentSyncStateStore`); the byte stream and the repositories are still
-to come.
+state store (`PersistentSyncStateStore`) and the byte stream (`SyncChannel`); the
+repositories are still to come.
+
+## Sync transport
+
+`connect/` joins the engine in `:sync` to Lava Connect, a separate app that pairs devices and carries
+byte streams between them. The contract is the `sync` artifact of `lava_plugin_api`. Each app binds a
+service of the other, both guarded by the signature permission `${applicationId}.permission.SYNC`,
+which both declare; the two apps must be signed with the same key.
+
+- `ConnectTransport` binds Lava Connect while the app is on screen or a session runs, checks its
+  signature and version, and follows its devices. Lava Connect missing, stopped by the user,
+  incompatible, dead or hanging only shows as a `TransportState`.
+- `SyncReceiverService` takes the streams other devices open. Lava Connect can start the app this way.
+- `SyncCoordinator` runs one session at a time. The app opens sessions only while it is on screen,
+  and for a minute after so that the last changes go out:
+  when a device becomes ready, a few seconds after local changes, and after a growing delay when one
+  failed (`SyncScheduler`). When two devices open a stream to each other at once, the one opened by
+  the smaller device ID stays (`SyncSlot`).
+- `SyncKeepAliveService` keeps the process running for a session the app opened. For one it received,
+  Lava Connect keeps `SyncReceiverService` bound.
+
+The control thread owns the transport and all decisions. The session thread owns the state store, the
+index and the repositories. Binder threads only check the caller and ask for the session slot. Local
+changes made while no session runs are kept and recorded in the index before the next one. Before the
+first session of a process, and after a session threw, the index is instead compared with an inventory
+of every registered type, before the app opens a stream; an inventory that cannot be read completely
+stops the session, because an object missing from it would be deleted on the other devices. After an
+error the state store is also closed and opened again, which is when a damaged one is found.
+
+The content of object types this version does not know is not fetched. They sync once it does.
+
+An object type implements `SyncObjectType` and is passed to `SyncCoordinator.create` in
+`AppContainer`; local changes are reported with `localChanged`. With no type registered, the app
+starts no thread, binds nothing, writes no sync state, and offers Lava Connect no sync capability.
 
 ## Dependency direction
 

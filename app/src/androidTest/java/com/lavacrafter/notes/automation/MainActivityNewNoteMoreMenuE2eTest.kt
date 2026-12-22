@@ -10,7 +10,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.filters.LargeTest
@@ -27,7 +26,7 @@ class MainActivityNewNoteMoreMenuE2eTest {
     val composeRule = createFreshMainActivityComposeRule()
 
     @Test
-    fun newlyCreatedNoteShowsCanvasMoreMenuAfterInitialLoad() {
+    fun newlyCreatedNoteShowsItsMenuAfterInitialLoad() {
         val fixture = DeviceTestFixture()
         fixture.reset(TestRun.runId, "NEW-NOTE-MORE-MENU-E2E-01")
         composeRule.waitUntil(timeoutMillis = 30_000L) {
@@ -50,32 +49,25 @@ class MainActivityNewNoteMoreMenuE2eTest {
 
         val noteId = composeRule.waitForSingleNoteId(fixture)
         composeRule.waitUntil(timeoutMillis = 30_000L) {
-            runCatching {
-                composeRule.onNodeWithTag(AutomationTags.canvasActionMore).fetchSemanticsNode()
-            }.isSuccess &&
+            composeRule.canvasControlsShown() &&
                 composeRule.onAllNodesWithText(text(R.string.canvas_note_loading)).fetchSemanticsNodes().isEmpty() &&
                 fixture.pageCount(noteId) == 1
         }
         assertEquals(1, fixture.pageCount(noteId))
 
-        composeRule.onNodeWithTag(AutomationTags.canvasActionMore).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            runCatching {
-                composeRule.onNodeWithTag("lava-menu-item:add").fetchSemanticsNode()
-            }.isSuccess
-        }
+        composeRule.openNoteMenu()
 
         listOf(
-            "lava-menu-item:add",
+            "lava-menu-item:image",
+            "lava-menu-item:pdf",
+            "lava-menu-item:math-workspace",
             "lava-menu-item:export-pdf",
             "lava-menu-item:reading-mode",
-            "lava-menu-item:math-workspace",
+            "lava-menu-item:rename",
         ).forEach { actionTag ->
             composeRule.onNodeWithTag(actionTag).assertIsDisplayed()
         }
         composeRule.onAllNodesWithTag("lava-menu-item:add-page").assertCountEquals(0)
-        composeRule.onAllNodesWithTag("lava-menu-item:image").assertCountEquals(0)
-        composeRule.onAllNodesWithTag("lava-menu-item:pdf").assertCountEquals(0)
     }
 
     private fun text(resourceId: Int): String = composeRule.activity.getString(resourceId)

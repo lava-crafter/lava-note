@@ -26,6 +26,8 @@ internal class CanvasImageImportController(
     private val historyRedrawScheduler: HistoryRedrawScheduler,
     private val currentBranchIdProvider: () -> String,
     private val flushPersistence: suspend () -> Unit,
+    /** Redraws the note's preview if the import made it stale. */
+    private val refreshStalePreview: (branchId: String) -> Unit = {},
     private val scope: CoroutineScope,
 ) {
     fun importImage(
@@ -65,6 +67,7 @@ internal class CanvasImageImportController(
                     )
                 } ?: throw IllegalStateException("Unable to import image. Supported formats: JPG, PNG, WEBP, BMP.")
 
+                refreshStalePreview(branchId)
                 if (documentState.activeNoteBranchId == branchId) {
                     // Storage took this ID from the note counter; the image's page may later unload.
                     documentState.raiseImageObjectIdFloor(result.imageObject.id + 1L)
