@@ -411,7 +411,8 @@ class SyncCoordinatorTest {
 
     @Test fun afterAShortageOfMemoryTheFullLimitIsBackAtOnce() {
         val large = ObjectKey(OPAQUE_TYPE, "large")
-        val c = App("c", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(6 shl 20) })
+        val sent = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(6 shl 20) }
+        val c = App("c", newer = sent)
         val received = FakeType(FakeRepository(), OPAQUE_TYPE)
         val d = App("d", newer = received)
         c.knows(device("d"))
@@ -429,6 +430,22 @@ class SyncCoordinatorTest {
         c.put("small", "more")
         advance(4_000)
         assertEquals(6 shl 20, received.repository.objects[large]?.size)
+
+        // It held. The next shortage begins with half of it again, not with what the first one came to.
+        advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
+        c.put("small", "again")
+        advance(4_000)
+        received.noMemoryFrom = 0
+        val other = ObjectKey(OPAQUE_TYPE, "other")
+        val content = ByteArray(3 shl 20)
+        synchronized(sent.repository) { sent.repository.objects[other] = content }
+        c.coordinator.localChanged(other, ContentHash.of(content), content.size.toLong())
+        val ranOut = received.ranOut
+        advance(4_000)
+        assertEquals(ranOut + 1, received.ranOut)
+        received.noMemoryFrom = Int.MAX_VALUE
+        advance(6_000)
+        assertEquals(3 shl 20, received.repository.objects[other]?.size)
     }
 
     @Test fun aChangeLateInTheMinuteAfterLeavingIsSent() {
