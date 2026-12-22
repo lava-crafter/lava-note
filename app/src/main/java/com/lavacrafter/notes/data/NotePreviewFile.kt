@@ -6,6 +6,7 @@ package com.lavacrafter.notes.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.os.Build
 import java.io.File
 
 /**
@@ -14,11 +15,21 @@ import java.io.File
  */
 internal const val LEGACY_PREVIEW_SIZE_PX = 512
 
-/** Reads a preview; one of an older version is returned without its margins. Null when it cannot be read. */
-internal fun decodeNotePreview(path: String): Bitmap? {
-    val bitmap = BitmapFactory.decodeFile(path) ?: return null
-    if (bitmap.width != LEGACY_PREVIEW_SIZE_PX || bitmap.height != LEGACY_PREVIEW_SIZE_PX) return bitmap
-    return withoutLegacyMargins(bitmap)
+/**
+ * Reads a preview; one of an older version is returned without its margins. Null when it cannot be read,
+ * also for want of memory. Before Android 8 the pixels of every preview on screen are on the Java heap,
+ * so today's are read at [halfSize], as large as the older ones.
+ */
+internal fun decodeNotePreview(
+    path: String,
+    halfSize: Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.O,
+    decodeFile: (String, BitmapFactory.Options) -> Bitmap? = BitmapFactory::decodeFile,
+): Bitmap? = try {
+    val legacy = isLegacyNotePreview(File(path))
+    val options = BitmapFactory.Options().apply { if (halfSize && !legacy) inSampleSize = 2 }
+    decodeFile(path, options)?.let { if (legacy) withoutLegacyMargins(it) else it }
+} catch (_: OutOfMemoryError) {
+    null
 }
 
 /** Whether an older version drew this preview: smaller, with margins and without the page's images. */

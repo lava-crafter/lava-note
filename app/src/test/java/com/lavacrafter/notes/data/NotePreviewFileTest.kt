@@ -58,6 +58,23 @@ class NotePreviewFileTest {
     }
 
     @Test
+    fun atHalfSizeOnlyTodaysPreviewsGetSmaller() {
+        val current = requireNotNull(decodeNotePreview(preview(724, 1024, RectF(0f, 0f, 724f, 1024f)), halfSize = true))
+        assertEquals(362 to 512, current.width to current.height)
+        // Half of a square one is as large as an older one, but has no margins to lose.
+        val square = requireNotNull(decodeNotePreview(preview(1024, 1024, RectF(200f, 0f, 800f, 1024f)), halfSize = true))
+        assertEquals(512 to 512, square.width to square.height)
+        val older = requireNotNull(decodeNotePreview(preview(512, 512, RectF(75f, 0f, 437f, 512f)), halfSize = true))
+        assertEquals(362 to 512, older.width to older.height)
+    }
+
+    @Test
+    fun aPreviewThereIsNoMemoryForIsMissing() {
+        val path = preview(724, 1024, RectF(0f, 0f, 724f, 1024f))
+        assertNull(decodeNotePreview(path, decodeFile = { _, _ -> throw OutOfMemoryError("test") }))
+    }
+
+    @Test
     fun onlyAnOlderPreviewCountsAsLegacy() {
         assertTrue(isLegacyNotePreview(File(preview(512, 512, RectF(75f, 0f, 437f, 512f)))))
         assertFalse(isLegacyNotePreview(File(preview(724, 1024, RectF(0f, 0f, 724f, 1024f)))))

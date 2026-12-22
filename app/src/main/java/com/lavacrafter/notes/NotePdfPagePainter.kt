@@ -71,11 +71,11 @@ internal class NotePdfPagePainter(
     private val retainInkCacheBetweenPages: Boolean = true,
     private val inkRendererFactory: () -> com.lavacrafter.notes.ink.InkHistoryRenderer = { AndroidxInkHistoryRenderer() },
     computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
+    private val imageObjectRenderer: FileImageObjectRenderer = FileImageObjectRenderer(),
 ) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
     private val mathText = com.lavacrafter.notes.math.MathRenderText.of(context)
     private val inkRenderer by lazy(inkRendererFactory)
-    private val imageObjectRenderer = FileImageObjectRenderer()
     private val computedMathContent = computedMathContent.toMap()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -237,6 +237,7 @@ internal class NotePdfPagePainter(
             pageHeight = pageSpec.heightPx,
             outputScale = safeScale,
             isCanceled = { false },
+            leaveOutTooLarge = true,
         )
         drawInkPage(
             canvas = canvas,
@@ -428,6 +429,8 @@ internal class NotePdfPagePainter(
         pageHeight: Float,
         outputScale: Float,
         isCanceled: () -> Boolean,
+        /** For a preview, which is better without one image than not redrawn at all. An export must not lose one. */
+        leaveOutTooLarge: Boolean = false,
     ) {
         val pageImages = imageObjects.filter { it.pageIndex == pageIndex }
         if (pageImages.isEmpty()) {
@@ -439,14 +442,21 @@ internal class NotePdfPagePainter(
             canvas.clipRect(RectF(0f, pageTop, pageWidth, pageTop + pageHeight))
             pageImages.forEach { imageObject ->
                 throwIfCanceled(isCanceled)
-                imageObjectRenderer.renderImage(
-                    canvas = canvas,
-                    imageObject = imageObject,
-                    noteId = noteId,
-                    fileStore = noteContentFileStore,
-                    pageTopPx = pageTop,
-                    scale = outputScale,
-                )
+                val imageSaveCount = canvas.save()
+                try {
+                    imageObjectRenderer.renderImage(
+                        canvas = canvas,
+                        imageObject = imageObject,
+                        noteId = noteId,
+                        fileStore = noteContentFileStore,
+                        pageTopPx = pageTop,
+                        scale = outputScale,
+                    )
+                } catch (tooLarge: OutOfMemoryError) {
+                    if (!leaveOutTooLarge) throw tooLarge
+                } finally {
+                    canvas.restoreToCount(imageSaveCount)
+                }
             }
         } finally {
             canvas.restoreToCount(saveCount)
