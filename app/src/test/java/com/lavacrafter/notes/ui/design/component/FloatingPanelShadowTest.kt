@@ -71,4 +71,22 @@ class FloatingPanelShadowTest {
 
     @Test
     fun theShadowOfASheetOpensWithIt() = assertShadowGrowsWithThePanel(sheet = true)
+
+    /** White on white: anything darker inside the panel is its shadow, seen through it. */
+    private fun assertNoShadowInside(sheet: Boolean) {
+        show(sheet)
+        for (p in listOf(0.02f, 0.1f, 0.3f, 0.6f, 1f)) {
+            compose.runOnIdle { progress.floatValue = p }
+            val image = compose.onNodeWithTag("page").captureToImage().asAndroidBitmap()
+            // Well inside the border at every size and place the panel has while it opens.
+            val darkest = (160..260 step 5).minOf { y -> (130..270 step 5).minOf { x -> image.getPixel(x, y) and 0xFF } }
+            assertTrue("the shadow shows through the panel at $p: $darkest", darkest >= 253)
+        }
+    }
+
+    @Test
+    fun noShadowShowsThroughACardThatIsStillTransparent() = assertNoShadowInside(sheet = false)
+
+    @Test
+    fun noShadowShowsThroughASheetThatIsStillTransparent() = assertNoShadowInside(sheet = true)
 }

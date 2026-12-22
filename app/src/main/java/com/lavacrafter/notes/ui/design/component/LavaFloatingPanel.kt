@@ -5,6 +5,7 @@ package com.lavacrafter.notes.ui.design.component
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -22,9 +23,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -167,7 +173,8 @@ internal fun BoxScope.LavaFloatingPanel(
 /**
  * The panel's surface, drawn as far open as [progress] says. The shadow is on a layer of its own that
  * does not fade: a half transparent layer cuts off what is drawn outside its edges, so a shadow inside
- * it would only appear once the panel is fully open. It rises with the panel instead.
+ * it would only appear once the panel is fully open. It rises with the panel instead, and is drawn
+ * around the panel only, or it would show through the panel while that is still transparent.
  */
 @Composable
 internal fun FloatingPanelSurface(
@@ -180,27 +187,38 @@ internal fun FloatingPanelSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val panelShape = shape
-    Surface(
-        modifier = Modifier
-            .graphicsLayer {
-                val p = progress()
-                if (sheet) {
-                    translationY = (1f - p) * size.height * SHEET_TRAVEL
-                } else {
-                    scaleX = CARD_START_SCALE + (1f - CARD_START_SCALE) * p
-                    scaleY = scaleX
-                    this.transformOrigin = transformOrigin()
-                }
-                shadowElevation = LavaFloatingPanelDefaults.elevation.toPx() * p.coerceIn(0f, 1f)
-                this.shape = panelShape
+    Box(
+        Modifier.graphicsLayer {
+            val p = progress()
+            if (sheet) {
+                translationY = (1f - p) * size.height * SHEET_TRAVEL
+            } else {
+                scaleX = CARD_START_SCALE + (1f - CARD_START_SCALE) * p
+                scaleY = scaleX
+                this.transformOrigin = transformOrigin()
             }
-            .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
-            .then(modifier),
-        shape = shape,
-        color = containerColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        },
     ) {
-        Column(content = content)
+        Spacer(
+            Modifier
+                .matchParentSize()
+                .drawWithCache {
+                    val inside = Path().apply { addOutline(panelShape.createOutline(size, layoutDirection, this@drawWithCache)) }
+                    onDrawWithContent { clipPath(inside, ClipOp.Difference) { this@onDrawWithContent.drawContent() } }
+                }
+                .graphicsLayer {
+                    shadowElevation = LavaFloatingPanelDefaults.elevation.toPx() * progress().coerceIn(0f, 1f)
+                    this.shape = panelShape
+                },
+        )
+        Surface(
+            modifier = Modifier.graphicsLayer { alpha = progress().coerceIn(0f, 1f) }.then(modifier),
+            shape = shape,
+            color = containerColor,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(content = content)
+        }
     }
 }
 
