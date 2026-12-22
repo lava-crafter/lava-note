@@ -152,29 +152,55 @@ internal fun BoxScope.LavaFloatingPanel(
             dismissOnClickOutside = dismissOnClickOutside,
         ),
     ) {
-        Surface(
-            modifier = Modifier
-                .graphicsLayer {
-                    val p = progress.value
-                    alpha = p.coerceIn(0f, 1f)
-                    if (sheet) {
-                        translationY = (1f - p) * size.height * SHEET_TRAVEL
-                    } else {
-                        scaleX = CARD_START_SCALE + (1f - CARD_START_SCALE) * p
-                        scaleY = scaleX
-                        this.transformOrigin = transformOrigin
-                    }
-                }
-                .width(panelWidth)
-                .heightIn(max = maxHeight)
-                .then(modifier),
+        FloatingPanelSurface(
+            progress = { progress.value },
+            sheet = sheet,
+            transformOrigin = { transformOrigin },
             shape = shape,
-            color = containerColor,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = LavaFloatingPanelDefaults.elevation,
-        ) {
-            Column(content = content)
-        }
+            containerColor = containerColor,
+            modifier = Modifier.width(panelWidth).heightIn(max = maxHeight).then(modifier),
+            content = content,
+        )
+    }
+}
+
+/**
+ * The panel's surface, drawn as far open as [progress] says. The shadow is on a layer of its own that
+ * does not fade: a half transparent layer cuts off what is drawn outside its edges, so a shadow inside
+ * it would only appear once the panel is fully open. It rises with the panel instead.
+ */
+@Composable
+internal fun FloatingPanelSurface(
+    progress: () -> Float,
+    sheet: Boolean,
+    transformOrigin: () -> TransformOrigin,
+    shape: Shape,
+    containerColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val panelShape = shape
+    Surface(
+        modifier = Modifier
+            .graphicsLayer {
+                val p = progress()
+                if (sheet) {
+                    translationY = (1f - p) * size.height * SHEET_TRAVEL
+                } else {
+                    scaleX = CARD_START_SCALE + (1f - CARD_START_SCALE) * p
+                    scaleY = scaleX
+                    this.transformOrigin = transformOrigin()
+                }
+                shadowElevation = LavaFloatingPanelDefaults.elevation.toPx() * p.coerceIn(0f, 1f)
+                this.shape = panelShape
+            }
+            .graphicsLayer { alpha = progress().coerceIn(0f, 1f) }
+            .then(modifier),
+        shape = shape,
+        color = containerColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(content = content)
     }
 }
 
