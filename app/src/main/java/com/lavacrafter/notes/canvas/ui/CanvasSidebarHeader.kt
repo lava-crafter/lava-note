@@ -29,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +85,8 @@ internal fun CanvasSidebarHeader(
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var renaming by rememberSaveable { mutableStateOf(false) }
+    // Not saved: a restored sidebar starts closed, and the dialog would come up whenever it is next opened.
+    var renaming by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = if (compact) 0.dp else 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             note.folderColor?.let { color ->

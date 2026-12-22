@@ -28,6 +28,7 @@ private const val NOTE_ID_QUERY_BATCH_SIZE = 900
 sealed interface WorkspaceEvent {
     data object MaxDocuments : WorkspaceEvent
     data object NoteUnavailable : WorkspaceEvent
+    data object RenameFailed : WorkspaceEvent
 }
 
 class WorkspaceViewModel(
@@ -45,7 +46,16 @@ class WorkspaceViewModel(
 
     /** In this view model's scope, so closing the note right after does not lose the new name. */
     fun rename(noteId: Long, title: String) {
-        viewModelScope.launch { renameNote(noteId, title) }
+        viewModelScope.launch {
+            try {
+                renameNote(noteId, title)
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                // Uncaught it would end the process, and with it any strokes not saved yet.
+                android.util.Log.e("WorkspaceViewModel", "note not renamed noteId=$noteId", failure)
+                _events.emit(WorkspaceEvent.RenameFailed)
+            }
+        }
     }
 
     private data class ViewportSessionOwner(
@@ -1082,6 +1092,8 @@ class WorkspaceViewModel(
                 .firstOrNull { tab.tabId in it.tabIds }
                 ?.paneId
                 ?: return@forEach
+            // Renamed here or in the library: the tab and the saved workspace follow.
+            if (note != null && note.title != tab.title) restoredController.updateDocumentTitle(tab.noteId, note.title)
             when {
                 note == null -> restoredController.closeTab(paneId, tab.tabId)
                 note.deletedAt != null -> restoredController.updateTabAvailability(tab.tabId, WorkspaceTabAvailability.InTrash)

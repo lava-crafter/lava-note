@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -140,6 +142,20 @@ class CanvasSidebarHeaderRobolectricTest {
         composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_rename_note)).assertCountEquals(0)
     }
 
+    @Test
+    fun theRenameDialogDoesNotComeBackAfterARestore() {
+        val restoration = StateRestorationTester(composeRule)
+        setSidebar(restoration::setContent)
+        openMenu()
+        composeRule.onNodeWithTag("lava-menu-item:rename").performClick()
+        val title = composeRule.activity.getString(R.string.home_rename_note)
+        composeRule.onAllNodesWithText(title).assertCountEquals(1)
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        composeRule.onAllNodesWithText(title).assertCountEquals(0)
+    }
+
     /** The card on a tablet, the sheet and the card on a phone; with a long name, large text and right to left. */
     @Test
     fun theHeaderFitsEverySidebarSizeAndLeavesRoomForTheList() {
@@ -186,8 +202,8 @@ class CanvasSidebarHeaderRobolectricTest {
         },
     )
 
-    private fun setSidebar() {
-        composeRule.setContent {
+    private fun setSidebar(setContent: (@Composable () -> Unit) -> Unit = composeRule::setContent) {
+        setContent {
             LavaNoteTheme(SettingsUiState()) {
                 CompositionLocalProvider(
                     LocalDensity provides Density(LocalDensity.current.density, fontScale),

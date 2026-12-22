@@ -95,6 +95,7 @@ fun LavaNoteApp(
     val externalPdfMaxDocumentsMessage = stringResource(R.string.external_pdf_max_documents)
     val externalPdfPlacementFailedMessage = stringResource(R.string.external_pdf_placement_failed)
     val unavailableNoteMessage = stringResource(R.string.workspace_note_unavailable)
+    val operationFailedMessage = stringResource(R.string.home_operation_failed)
 
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.events.collect { event ->
@@ -103,6 +104,7 @@ fun LavaNoteApp(
                     snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
                 }
                 WorkspaceEvent.NoteUnavailable -> snackbarHostState.showSnackbar(unavailableNoteMessage)
+                WorkspaceEvent.RenameFailed -> snackbarHostState.showSnackbar(operationFailedMessage)
             }
         }
     }
