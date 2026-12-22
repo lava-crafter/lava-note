@@ -575,6 +575,100 @@ class CanvasPersistenceControllerTest {
         assertEquals(listOf<NotePreviewGenerationResult>(generated), published)
     }
 
+    /** Images save without a stroke to compact, so their save has to ask for the preview, and only when it is stale. */
+    @Test
+    fun aSavedChangeThatMakesThePreviewStaleRedrawsItBehindTheQueue() = runBlocking<Unit> {
+        var stale = false
+        var refreshes = 0
+        val drawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = stale
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                refreshes++
+                drawing.complete(Unit)
+                release.await()
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        val controller = controller(repository, FakePersistenceCallbackDispatcher())
+
+        controller.persistChangesShownInPreview("main", "image on page 2") {}.join()
+        controller.persistChangesShownInPreview("other", "image in another branch") { stale = true }.join()
+        controller.persistChangesShownInPreview("main", "image on page 1") {}.join()
+        kotlinx.coroutines.withTimeout(5_000) { drawing.await() }
+        // The preview is still being drawn, and the next save goes through.
+        kotlinx.coroutines.withTimeout(5_000) { controller.persistChanges("next") {}.join() }
+
+        assertEquals(1, refreshes)
+        release.complete(Unit)
+    }
+
+    @Test
+    fun changesDuringARedrawShareOneMoreRedraw() = runBlocking<Unit> {
+        val refreshes = java.util.concurrent.atomic.AtomicInteger()
+        val drawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                if (refreshes.incrementAndGet() == 1) drawing.complete(Unit) else second.complete(Unit)
+                release.await()
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        val controller = controller(repository, FakePersistenceCallbackDispatcher())
+
+        controller.persistChangesShownInPreview("main", "drag 0") {}.join()
+        kotlinx.coroutines.withTimeout(5_000) { drawing.await() }
+        repeat(5) { controller.persistChangesShownInPreview("main", "drag ${it + 1}") {}.join() }
+        assertEquals(1, refreshes.get())
+        release.complete(Unit)
+        kotlinx.coroutines.withTimeout(5_000) { second.await() }
+        controller.flush().join()
+        kotlinx.coroutines.delay(100)
+
+        assertEquals(2, refreshes.get())
+    }
+
+    /** Strokes wait for their batch; a preview read before it would show the image moved and its label not. */
+    @Test
+    fun strokesChangedWithAnImageAreSavedBeforeThePreviewIsRead() = runBlocking<Unit> {
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val drawn = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun saveStrokes(noteId: Long, mutations: List<BranchNoteMutation>) {
+                events += "strokes"
+            }
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                events += "preview"
+                drawn.complete(Unit)
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        val controller = controller(repository, FakePersistenceCallbackDispatcher())
+
+        controller.persistStrokesRemoved("main", listOf(1))
+        controller.persistChangesShownInPreview("main", "move") { events += "images" }.join()
+        kotlinx.coroutines.withTimeout(5_000) { drawn.await() }
+
+        assertEquals(listOf("images", "strokes", "preview"), events.toList())
+    }
+
     @Test
     fun compactPreviewFailureRemainsObservableAfterSuccessfulJournalCompletion() = runBlocking {
         val repository = RecordingDocumentSource().apply {

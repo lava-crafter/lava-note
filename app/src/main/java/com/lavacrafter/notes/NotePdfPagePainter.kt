@@ -62,6 +62,7 @@ internal interface NotePreviewPagePainter {
         mathRenderConfig: MathRenderConfig = MathRenderConfig.Default,
         outputScale: Float = 1f,
         preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions? = null,
+        imageObjects: List<ImageObjectData> = emptyList(),
     ): PdfBackgroundRenderStatus
 }
 
@@ -70,11 +71,11 @@ internal class NotePdfPagePainter(
     private val retainInkCacheBetweenPages: Boolean = true,
     private val inkRendererFactory: () -> com.lavacrafter.notes.ink.InkHistoryRenderer = { AndroidxInkHistoryRenderer() },
     computedMathContent: Map<Long, com.lavacrafter.notes.math.MathComputedContent> = emptyMap(),
+    private val imageObjectRenderer: FileImageObjectRenderer = FileImageObjectRenderer(),
 ) : NotePreviewPagePainter {
     private val applicationContext = context.applicationContext
     private val mathText = com.lavacrafter.notes.math.MathRenderText.of(context)
     private val inkRenderer by lazy(inkRendererFactory)
-    private val imageObjectRenderer = FileImageObjectRenderer()
     private val computedMathContent = computedMathContent.toMap()
     private val pdfiumBackend = PdfiumBackend(applicationContext)
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -181,7 +182,7 @@ internal class NotePdfPagePainter(
         }
     }
 
-    /** Draws the physical page, ink, and main-note math used by note previews. */
+    /** Draws the physical page, images, ink, and main-note math used by note previews. An image that cannot be read is left out. */
     override fun drawPdfAndInkPage(
         canvas: Canvas,
         noteId: Long,
@@ -196,9 +197,13 @@ internal class NotePdfPagePainter(
         mathRenderConfig: MathRenderConfig,
         outputScale: Float,
         preparedFunctions: com.lavacrafter.notes.math.MathPreparedFunctions?,
+        imageObjects: List<ImageObjectData>,
     ): PdfBackgroundRenderStatus {
         val safeScale = outputScale.coerceAtLeast(0.001f)
         drawPaperBackground(canvas, pageSpec.widthPx, pageSpec.heightPx)
+        // Of a very long or wide page a preview shows only the start. The rest is not rasterized: at the
+        // scale of the part shown it can be larger than the backend draws.
+        val shown = canvas.clipBounds
         val pdfStatus = drawPdfBackground(
             canvas = canvas,
             noteId = noteId,
@@ -209,6 +214,8 @@ internal class NotePdfPagePainter(
             noteContentFileStore = noteContentFileStore,
             handlesByPath = handlesByPath,
             outputScale = safeScale,
+            shownWidth = if (shown.isEmpty) pageSpec.widthPx else minOf(pageSpec.widthPx, shown.right.toFloat()),
+            shownHeight = if (shown.isEmpty) pageSpec.heightPx else minOf(pageSpec.heightPx, shown.bottom.toFloat()),
         )
         drawMathWidgets(
             canvas = canvas,
@@ -219,6 +226,19 @@ internal class NotePdfPagePainter(
             mathRenderConfig = mathRenderConfig,
             preparedFunctions = preparedFunctions,
         )
+        drawImageObjects(
+            canvas = canvas,
+            noteId = noteId,
+            imageObjects = imageObjects,
+            noteContentFileStore = noteContentFileStore,
+            pageIndex = pageSpec.index,
+            pageTop = pageSpec.topPx,
+            pageWidth = pageSpec.widthPx,
+            pageHeight = pageSpec.heightPx,
+            outputScale = safeScale,
+            isCanceled = { false },
+            leaveOutTooLarge = true,
+        )
         drawInkPage(
             canvas = canvas,
             noteId = noteId,
@@ -227,7 +247,7 @@ internal class NotePdfPagePainter(
             pageSpec = pageSpec,
             canvasConfig = canvasConfig,
             pageContents = pageContents,
-            imageObjects = emptyList(),
+            imageObjects = imageObjects,
             noteContentFileStore = noteContentFileStore,
         )
         drawMathWidgets(
@@ -286,6 +306,9 @@ internal class NotePdfPagePainter(
         outputScale: Float,
         pdfStripBudgetBytes: Long = 16L * 1024L * 1024L,
         isCanceled: () -> Boolean = { false },
+        /** The part of the page to draw, from its top left corner. */
+        shownWidth: Float = pageWidth,
+        shownHeight: Float = pageHeight,
     ): PdfBackgroundRenderStatus {
         val pageContent = pageContents.firstOrNull { it.pageIndex == pageIndex }
         val sourcePath = pageContent?.sourcePath
@@ -308,8 +331,8 @@ internal class NotePdfPagePainter(
         }
 
         val renderScale = outputScale.coerceAtLeast(0.001f)
-        val widthPx = (pageWidth * renderScale).roundToInt().coerceAtLeast(1)
-        val heightPx = (pageHeight * renderScale).roundToInt().coerceAtLeast(1)
+        val widthPx = (shownWidth * renderScale).roundToInt().coerceAtLeast(1)
+        val heightPx = (shownHeight * renderScale).roundToInt().coerceAtLeast(1)
         var stripTopPx = 0
         while (stripTopPx < heightPx) {
             throwIfCanceled(isCanceled)
@@ -334,8 +357,8 @@ internal class NotePdfPagePainter(
                 }
             try {
                 val destinationTop = stripTopPx / renderScale
-                val destinationBottom = minOf(pageHeight, (stripTopPx + stripHeightPx) / renderScale)
-                canvas.drawBitmap(bitmap, null, RectF(0f, destinationTop, pageWidth, destinationBottom), bitmapPaint)
+                val destinationBottom = minOf(shownHeight, (stripTopPx + stripHeightPx) / renderScale)
+                canvas.drawBitmap(bitmap, null, RectF(0f, destinationTop, shownWidth, destinationBottom), bitmapPaint)
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }
@@ -406,6 +429,8 @@ internal class NotePdfPagePainter(
         pageHeight: Float,
         outputScale: Float,
         isCanceled: () -> Boolean,
+        /** For a preview, which is better without one image than not redrawn at all. An export must not lose one. */
+        leaveOutTooLarge: Boolean = false,
     ) {
         val pageImages = imageObjects.filter { it.pageIndex == pageIndex }
         if (pageImages.isEmpty()) {
@@ -417,14 +442,21 @@ internal class NotePdfPagePainter(
             canvas.clipRect(RectF(0f, pageTop, pageWidth, pageTop + pageHeight))
             pageImages.forEach { imageObject ->
                 throwIfCanceled(isCanceled)
-                imageObjectRenderer.renderImage(
-                    canvas = canvas,
-                    imageObject = imageObject,
-                    noteId = noteId,
-                    fileStore = noteContentFileStore,
-                    pageTopPx = pageTop,
-                    scale = outputScale,
-                )
+                val imageSaveCount = canvas.save()
+                try {
+                    imageObjectRenderer.renderImage(
+                        canvas = canvas,
+                        imageObject = imageObject,
+                        noteId = noteId,
+                        fileStore = noteContentFileStore,
+                        pageTopPx = pageTop,
+                        scale = outputScale,
+                    )
+                } catch (tooLarge: OutOfMemoryError) {
+                    if (!leaveOutTooLarge) throw tooLarge
+                } finally {
+                    canvas.restoreToCount(imageSaveCount)
+                }
             }
         } finally {
             canvas.restoreToCount(saveCount)

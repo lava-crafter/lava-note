@@ -167,6 +167,44 @@ class NotePdfPagePainterTest {
         }
     }
 
+    /** The preview goes on without the image; an export fails instead of losing it silently. */
+    @Test
+    fun anImageThereIsNoMemoryForIsLeftOutOfAPreviewButNotOfAnExport() {
+        val page = PageContentData(pageId = 1L, pageIndex = 0, pageSize = PageSizeData(width = 100f, height = 100f))
+        val layout = PageLayout.build(listOf(page), defaultPageWidthPx = 100f, defaultPageHeightPx = 100f, pageGapPx = 0f)
+        val decoded = mutableListOf<String>()
+        val painter = NotePdfPagePainter(
+            org.robolectric.RuntimeEnvironment.getApplication(),
+            imageObjectRenderer = com.lavacrafter.notes.ink.FileImageObjectRenderer { request ->
+                decoded += request.sourcePath
+                if (request.sourcePath == "huge.png") throw OutOfMemoryError("test")
+                com.lavacrafter.notes.ink.image.ImageDecodeResult.Failure
+            },
+        )
+        val images = listOf("huge.png", "small.png").mapIndexed { index, path ->
+            com.lavacrafter.notes.data.ImageObjectData(index + 1L, 0, 1L, path, 10f, 10f, 50f, 50f, 100, 100)
+        }
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val saves = canvas.saveCount
+
+        painter.drawPdfAndInkPage(
+            canvas = canvas, noteId = 1L, drawingData = DrawingData(), pageLayout = layout,
+            pageSpec = requireNotNull(layout.pageSpec(0)), canvasConfig = CanvasConfig(), pageContents = listOf(page),
+            noteContentFileStore = null, handlesByPath = linkedMapOf(), imageObjects = images,
+        )
+        assertEquals(listOf("huge.png", "small.png"), decoded)
+        assertEquals(saves, canvas.saveCount)
+
+        org.junit.Assert.assertThrows(OutOfMemoryError::class.java) {
+            painter.drawPage(
+                canvas = canvas, noteId = 1L, drawingData = DrawingData(), mathWidgets = emptyList(), pageLayout = layout,
+                pageSpec = requireNotNull(layout.pageSpec(0)), canvasConfig = CanvasConfig(), pageContents = listOf(page),
+                imageObjects = images, noteContentFileStore = null, handlesByPath = linkedMapOf(),
+            )
+        }
+    }
+
     @Test
     fun resolveRenderableMathWidgetsForPage_resolvesEmbedsAgainstWorkspaceAndFiltersByPage() {
         val workspacePoint = GeoObject.Point(x = 50.0, y = 50.0, radius = 18f, color = Color.RED)

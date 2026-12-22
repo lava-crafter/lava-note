@@ -315,7 +315,8 @@ private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
             androidx.compose.foundation.Image(
                 bitmap = renderedPreview.asImageBitmap(),
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                // The whole page, whatever its proportions.
+                contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {

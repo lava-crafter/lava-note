@@ -807,7 +807,7 @@ class NoteContentRepository internal constructor(
                     read = { content -> content.pages.associate { it.pageId to content.images(it.pageId) } },
                 ) { content, before ->
                     val after = imagesByPage(content.pages, imageObjects)
-                    writeImagePagesLocked(noteId, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
+                    writeImagePagesLocked(noteId, content.pages, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
                 }
             }
         }
@@ -829,7 +829,7 @@ class NoteContentRepository internal constructor(
                     read = { content -> content.pages.filter { it.pageId in pageIds }.associate { it.pageId to content.images(it.pageId) } },
                 ) { content, before ->
                     val after = imagesByPage(content.pages, imageObjects)
-                    writeImagePagesLocked(noteId, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
+                    writeImagePagesLocked(noteId, content.pages, before, before.mapValues { (pageId, _) -> after[pageId].orEmpty() })
                 }
             }
         }
@@ -841,6 +841,7 @@ class NoteContentRepository internal constructor(
      */
     private fun writeImagePagesLocked(
         noteId: Long,
+        pages: List<PageContentData>,
         before: Map<Long, List<ImageObjectData>>,
         after: Map<Long, List<ImageObjectData>>,
     ): PageContentChange<Unit> {
@@ -849,7 +850,10 @@ class NoteContentRepository internal constructor(
         if (assetPathsDropped(before.values.flatten().map { it.sourcePath }, after.values.flatten().map { it.sourcePath })) {
             markAssetGcPending(noteId)
         }
-        return PageContentChange(Unit, images = after.filter { (pageId, images) -> images != before[pageId] })
+        val changed = after.filter { (pageId, images) -> images != before[pageId] }
+        // The preview shows the first page's images; it follows separately and can be retired with the note.
+        if (pages.minByOrNull(PageContentData::pageIndex)?.pageId in changed) markPreviewStaleLocked(noteId)
+        return PageContentChange(Unit, images = changed)
     }
 
     override suspend fun loadNoteBranches(noteId: Long): List<NoteBranchMeta> {
@@ -1005,6 +1009,8 @@ class NoteContentRepository internal constructor(
                         }
                     },
                 ) { images ->
+                    // The preview shows the first page's images; the canvas asks for it once the image is in.
+                    if (page.pageId == content.pages.minByOrNull(PageContentData::pageIndex)?.pageId) markPreviewStaleLocked(noteId)
                     // Here rather than by the change returned: a failed write must be known to the commit.
                     writeOrRepairLocked(noteId, branchId, content.manifest) { current ->
                         branchPageStore.replaceImagePages(noteId, branchId, setOf(page.pageId), images, current)
@@ -1372,7 +1378,7 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {
-        fileStore.previewStaleMarkerFile(noteId).exists()
+        fileStore.previewStaleMarkerFile(noteId).exists() || isLegacyNotePreview(fileStore.previewFile(noteId))
     }
 
     /** A preview is derived data: failing to record that it is stale must not fail the content write. */
@@ -1946,14 +1952,15 @@ class NoteContentRepository internal constructor(
             val reusable = retainedPageModels.peek(noteId, branchId, pageId).orEmpty()
             return {
                 val page = branchPageStore.buildPage(data, checkActive, reusable)
-                NotePreviewContent(strokes = page.strokes, pageContents = manifest.pages, mathWidgets = page.mathWidgets)
+                NotePreviewContent(strokes = page.strokes, pageContents = manifest.pages, mathWidgets = page.mathWidgets, imageObjects = page.imageObjects)
             }
         }
         checkActive()
         val page = manifest.pages.first { it.pageId == pageId }
         val math = sharedContentStore.resolveMathEmbeds(noteId, branchPageStore.readPageMathWidgets(noteId, branchId, manifest, pageId))
             .filter { widget -> widget.isRenderableOnMainNote() && widget.matchesCanvasNotePage(page.pageIndex) }
-        return { NotePreviewContent(strokes = reused, pageContents = manifest.pages, mathWidgets = math) }
+        val images = branchPageStore.readPageImages(noteId, branchId, manifest, pageId)
+        return { NotePreviewContent(strokes = reused, pageContents = manifest.pages, mathWidgets = math, imageObjects = images) }
     }
 
     private fun compactPageStoreAndCapturePreviewLocked(
