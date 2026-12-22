@@ -43,7 +43,10 @@ data class SyncConfig(
      */
     val maxBytesInFlight: Long = 16L shl 20,
     val chunkBytes: Int = 1 shl 20,
-    /** Objects larger than this are not fetched; they stay out of sync and are reported as deferred. */
+    /**
+     * Objects larger than this are neither fetched nor served nor merged; they stay out of sync. Moving
+     * one takes about three times its size in memory.
+     */
     val maxObjectBytes: Long = 64L shl 20,
     val maxRecordsPerUpdate: Int = 256,
     val maxUpdateBytes: Int = 1 shl 20,
@@ -332,7 +335,9 @@ class SyncSession(
 
     private fun onRequest(request: Request) {
         if (request.type.isEmpty() || request.hash.size != ContentHash.SIZE_BYTES) throw SyncProtocolException("invalid request")
-        val content = repository.read(ObjectKey(request.type, request.id), ContentHash.fromBytes(request.hash))
+        val key = ObjectKey(request.type, request.id)
+        val tooLarge = (state.localRecord(key)?.size ?: 0) > config.maxObjectBytes
+        val content = if (tooLarge) null else repository.read(key, ContentHash.fromBytes(request.hash))
         if (content == null) {
             emit(DataBody(Data(requestId = request.requestId, unavailable = true)))
             return
@@ -474,6 +479,10 @@ class SyncSession(
     }
 
     private fun mergeRemote(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord, remoteContent: ByteArray?) {
+        if (local.size > config.maxObjectBytes) {
+            deferred += key
+            return
+        }
         val localContent = if (local.deleted) null else repository.read(key, local.hash!!)
         if (!local.deleted && localContent == null) {
             staleKeys += key
@@ -517,6 +526,7 @@ class SyncSession(
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
             return
         }
+        if (local.size > config.maxObjectBytes) return
         val content = repository.read(key, local.hash!!) ?: return
         state.putAncestor(peer.deviceId, key, Ancestor(local.hash, content))
     }

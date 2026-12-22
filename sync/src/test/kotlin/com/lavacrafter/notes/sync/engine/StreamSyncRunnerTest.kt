@@ -116,14 +116,14 @@ class StreamSyncRunnerTest {
     /** [stream] with its output replaced. */
     private class WithOutput(private val stream: SyncStream, override val output: OutputStream) : SyncStream by stream
 
-    private fun runBoth(config: SyncConfig = SyncConfig(), wrapOutputA: (OutputStream) -> OutputStream = { it }): Pair<SyncResult, SyncResult> {
+    private fun runBoth(config: SyncConfig = SyncConfig(), configB: SyncConfig = config, wrapOutputA: (OutputStream) -> OutputStream = { it }): Pair<SyncResult, SyncResult> {
         val (streamA, streamB) = SocketSyncStream.pair()
         val pool = Executors.newFixedThreadPool(2)
         try {
             val ra = pool.submit(
                 Callable { StreamSyncRunner(a.session(config), WithOutput(streamA, wrapOutputA(streamA.output)), 10_000).run() },
             )
-            val rb = pool.submit(Callable { StreamSyncRunner(b.session(config), streamB, 10_000).run() })
+            val rb = pool.submit(Callable { StreamSyncRunner(b.session(configB), streamB, 10_000).run() })
             return ra.get(30, TimeUnit.SECONDS) to rb.get(30, TimeUnit.SECONDS)
         } finally {
             pool.shutdownNow()
@@ -320,6 +320,18 @@ class StreamSyncRunnerTest {
         runCatching { peer.input.readAllBytes() }
         peer.close()
         assertEquals(before, syncThreads())
+    }
+
+    @Test
+    fun anObjectTooLargeForOneSideIsLeftOutAndTheRestSyncs() {
+        val large = ObjectKey(OPAQUE_TYPE, "large")
+        a.put(large, ByteArray(5_000))
+        a.put(ObjectKey(OPAQUE_TYPE, "small"), ByteArray(50))
+        b.put(ObjectKey(OPAQUE_TYPE, "large too"), ByteArray(5_000))
+        val (resultA, resultB) = runBoth(SyncConfig(maxObjectBytes = 1_000), configB = SyncConfig())
+        assertTrue(resultA.finished && resultB.finished)
+        assertEquals(0, a.repository.objects.keys.count { it.id == "large too" })
+        assertEquals(setOf("small", "large too"), b.repository.objects.keys.map { it.id }.toSet())
     }
 
     /** On Android an exception that leaves a thread ends the app. */

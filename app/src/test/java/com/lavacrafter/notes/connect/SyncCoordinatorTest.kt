@@ -5,6 +5,7 @@ package com.lavacrafter.notes.connect
 
 import com.lavacrafter.notes.data.sync.PersistentSyncStateStore
 import com.lavacrafter.notes.sync.engine.FakeRepository
+import com.lavacrafter.notes.sync.engine.OPAQUE_TYPE
 import com.lavacrafter.notes.sync.engine.ObjectRepository
 import com.lavacrafter.notes.sync.engine.SET_TYPE
 import com.lavacrafter.notes.sync.engine.SocketSyncStream
@@ -56,10 +57,10 @@ class SyncCoordinatorTest {
 
         override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = repository.read(key, hash).also { if (it != null) synchronized(fetched) { fetched += key } }
         override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
-            if (noMemory) throw OutOfMemoryError("test")
+            if ((content?.size ?: 0) >= noMemoryFrom) throw OutOfMemoryError("test")
             return repository.write(key, expected, content)
         }
-        var noMemory = false
+        var noMemoryFrom = Int.MAX_VALUE
 
         override fun inventory(): Map<ObjectKey, Pair<ContentHash, Long>> = synchronized(repository) {
             inventories++
@@ -88,6 +89,9 @@ class SyncCoordinatorTest {
         /** Replaces delivering the other end to the other app. */
         var deliver: (App, SyncStream) -> Boolean = { to, stream -> to.coordinator.offer(id, stream) }
 
+        var beforeOpen: () -> Unit = {}
+        var clock = 1_000_000L
+
         // The keep-alive service.
         var alive = false
         var mayStart = true
@@ -99,6 +103,8 @@ class SyncCoordinatorTest {
             sessionThread = sessions,
             keepAlive = this,
             openState = ::openState,
+            maxObjectBytes = 8L shl 20,
+            clock = { clock },
         )
 
         private fun openState(): SyncStateStore {
@@ -129,6 +135,7 @@ class SyncCoordinatorTest {
 
         override fun openStream(deviceId: String): SyncStream? {
             opened++
+            beforeOpen()
             if (known[deviceId]?.ready != true) return null
             val (here, there) = SocketSyncStream.pair()
             streams += here
@@ -321,12 +328,114 @@ class SyncCoordinatorTest {
     @Test fun runningOutOfMemoryEndsOnlyTheSession() {
         val (a, b) = pair()
         a.put("from a")
-        b.type.noMemory = true
+        b.type.noMemoryFrom = 0
         a.coordinator.setVisible(true)
         settle()
         assertNull(b.lines)
         assertFalse(b.held)
-        b.type.noMemory = false
+        b.type.noMemoryFrom = Int.MAX_VALUE
+        advance(6_000)
+        assertEquals(setOf("from a"), b.lines)
+    }
+
+    @Test fun anObjectTooLargeForTheMemoryDoesNotStopTheOthers() {
+        val large = ObjectKey(OPAQUE_TYPE, "large")
+        val pages = FakeType(FakeRepository(), OPAQUE_TYPE)
+        val c = App("c", newer = pages)
+        val d = App("d", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 })
+        c.knows(device("d"))
+        d.knows(device("c"))
+        pages.repository.objects[large] = ByteArray(6 shl 20)
+        c.put("small")
+        c.coordinator.setVisible(true)
+        settle()
+        advance(6_000)
+        c.put("small", "later")
+        advance(60_000)
+        assertEquals(setOf("small", "later"), d.lines)
+    }
+
+    @Test fun theLaterOfTwoOfflineChangesWins() {
+        fun app(id: String) = FakeType(FakeRepository(), OPAQUE_TYPE).let { App(id, newer = it) to it }
+        val (phone, phoneType) = app("phone")
+        val (tablet, tabletType) = app("tablet")
+        phone.knows(device("tablet"))
+        tablet.knows(device("phone"))
+        val shared = ObjectKey(OPAQUE_TYPE, "shared")
+        fun change(app: App, type: FakeType, at: Long, content: String) {
+            app.clock = at
+            val bytes = content.toByteArray()
+            synchronized(type.repository) { type.repository.objects[shared] = bytes }
+            app.coordinator.localChanged(shared, ContentHash.of(bytes), bytes.size.toLong())
+        }
+        fun both() = listOf(phoneType, tabletType).map { type -> synchronized(type.repository) { type.repository.objects[shared]?.decodeToString() } }
+        // Once found by the first inventory, once recorded without one.
+        for (round in 1..2) {
+            phone.coordinator.setVisible(false)
+            advance(30_000)
+            change(phone, phoneType, at = round * 10_000_000L, "early $round")
+            change(tablet, tabletType, at = round * 10_000_000L + 5_000, "late $round")
+            // The phone records its change last.
+            phone.clock = round * 10_000_000L + 9_000
+            tablet.clock = round * 10_000_000L + 8_000
+            phone.coordinator.setVisible(true)
+            settle()
+            advance(5_000)
+            assertEquals(listOf("late $round", "late $round"), both())
+        }
+    }
+
+    @Test fun afterAnErrorWhileForgettingTheRepositoriesAreComparedAgain() {
+        val a = pair().first
+        a.put("from a")
+        a.coordinator.setVisible(true)
+        settle()
+        assertEquals(1, a.type.inventories)
+        // As with a damaged database: closed when used, and empty when opened again.
+        a.onSessionThread {
+            a.store!!.close()
+            File(root, "a").deleteRecursively()
+        }
+        a.forgets("b")
+        settle()
+        a.knows(device("c"))
+        val c = App("c")
+        c.knows(device("a"))
+        settle()
+        assertEquals(2, a.type.inventories)
+        assertEquals(setOf("from a"), c.lines)
+    }
+
+    @Test fun whatWaitedForAnotherDevicesSessionIsSentAfterLeaving() {
+        val (a, b) = pair()
+        val c = App("c")
+        a.knows(device("c"))
+        c.knows(device("a"))
+        a.coordinator.setVisible(true)
+        settle()
+        // b's session holds the slot: a stream on which nothing comes.
+        val (here, there) = SocketSyncStream.pair()
+        assertTrue(a.coordinator.offer("b", there))
+        a.control.runAll()
+        a.put("one")
+        a.control.runAll()
+        a.coordinator.setVisible(false)
+        a.control.advance(15_000)
+        assertNull(c.lines)
+        here.close()
+        settle()
+        assertEquals(setOf("one"), c.lines)
+        assertTrue(b.opened == 0)
+    }
+
+    @Test fun anErrorWhileOpeningAStreamFreesTheSlot() {
+        val (a, b) = pair()
+        a.put("from a")
+        a.beforeOpen = { throw OutOfMemoryError("test") }
+        a.coordinator.setVisible(true)
+        settle()
+        assertFalse(a.alive)
+        a.beforeOpen = {}
         advance(6_000)
         assertEquals(setOf("from a"), b.lines)
     }

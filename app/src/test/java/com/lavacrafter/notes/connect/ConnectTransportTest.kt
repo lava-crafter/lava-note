@@ -73,9 +73,13 @@ class ConnectTransportTest {
         /** `openChannel` waits for this before it answers. */
         var beforeChannel: CountDownLatch? = null
 
-        override fun localDeviceId() = id
+        /** `localDeviceId` waits for this. */
+        var beforeId: CountDownLatch? = null
+        val listenersSet = LinkedBlockingQueue<Boolean>()
+
+        override fun localDeviceId() = id.also { beforeId?.await() }
         override fun peers(): Array<SyncPeer?> = list.also { failure?.let { throw it }; duringPeers() }
-        override fun setListener(listener: ISyncEvents?) { events = listener }
+        override fun setListener(listener: ISyncEvents?) { events = listener; listenersSet.add(listener != null) }
         override fun openChannel(peerId: String?): ParcelFileDescriptor? {
             failure?.let { throw it }
             beforeChannel?.await()
@@ -227,6 +231,27 @@ class ConnectTransportTest {
         settle()
         assertEquals("a new binding does not wait for the old call", TransportState.CONNECTED, transport.state.value)
         release.countDown()
+    }
+
+    @Test fun aListenerSetByAnEarlierBindingStillReportsToThisOne() {
+        install()
+        val release = CountDownLatch(1)
+        connect.beforeId = release
+        transport.setWanted(true)
+        settle()
+        assertEquals(TransportState.UNREACHABLE, transport.state.value)
+        connect.beforeId = null
+        control.advance(5_000)
+        settle()
+        assertEquals(TransportState.CONNECTED, transport.state.value)
+        assertEquals(true, connect.listenersSet.poll(10, TimeUnit.SECONDS))
+        // Now the call that was given up goes on, and sets its listener last.
+        release.countDown()
+        assertEquals(true, connect.listenersSet.poll(10, TimeUnit.SECONDS))
+        news.clear()
+        connect.events!!.onPeerChanged(peer("c", ready = true))
+        settle()
+        assertEquals(listOf("changed c true"), news)
     }
 
     @Test fun whatACallReturnsTooLateIsDiscarded() {

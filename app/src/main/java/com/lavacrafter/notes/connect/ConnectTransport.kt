@@ -62,6 +62,26 @@ internal class ConnectTransport(
     /** Failures in a row, for the delay before the next try. */
     private var failures = 0
 
+    /**
+     * One for all bindings: Lava Connect keeps the listener set last, and a call of an earlier binding
+     * that was given up can still arrive after the one of its successor.
+     */
+    private val events = object : ISyncEvents.Stub() {
+        override fun onPeerChanged(peer: SyncPeer?) {
+            PeerIdentity.requireCaller(context, CONNECT_PACKAGE)
+            whileConnected { binding -> peer.toDevice(binding.localDeviceId)?.let { device -> tell { it.onDeviceChanged(device) } } }
+        }
+
+        override fun onPeerRemoved(deviceId: String?) {
+            PeerIdentity.requireCaller(context, CONNECT_PACKAGE)
+            if (deviceId == null || !SyncProtocol.isValidDeviceId(deviceId)) return
+            whileConnected { tell { it.onDeviceRemoved(deviceId) } }
+        }
+
+        /** Without a connection there is no news to take: the next one begins with the complete list. */
+        private fun whileConnected(task: (Binding) -> Unit) = control.execute { binding?.takeIf { it.transport != null }?.let(task) }
+    }
+
     private inner class Binding : ServiceConnection {
         var ended = false
         val calls = BindingCalls(callTimeoutMillis)
@@ -69,19 +89,6 @@ internal class ConnectTransport(
         var transport: ISyncTransport? = null
         var localDeviceId = ""
         var connectedAt = 0L
-
-        val events = object : ISyncEvents.Stub() {
-            override fun onPeerChanged(peer: SyncPeer?) {
-                PeerIdentity.requireCaller(context, CONNECT_PACKAGE)
-                onControl { peer.toDevice(localDeviceId)?.let { device -> tell { it.onDeviceChanged(device) } } }
-            }
-
-            override fun onPeerRemoved(deviceId: String?) {
-                PeerIdentity.requireCaller(context, CONNECT_PACKAGE)
-                if (deviceId == null || !SyncProtocol.isValidDeviceId(deviceId)) return
-                onControl { tell { it.onDeviceRemoved(deviceId) } }
-            }
-        }
 
         override fun onServiceConnected(name: ComponentName?, binder: IBinder) = onControl { connected(this, binder) }
         override fun onServiceDisconnected(name: ComponentName?) = onControl { lost(this, "its process ended") }
@@ -173,7 +180,7 @@ internal class ConnectTransport(
     private class Answer(val transport: ISyncTransport, val localDeviceId: String, val devices: List<SyncDevice>)
 
     /** Null when Lava Connect offers no sync this app can use. */
-    private fun ask(binder: IBinder, events: ISyncEvents): Answer? {
+    private fun ask(binder: IBinder): Answer? {
         val plugin = ILavaPlugin.Stub.asInterface(binder)
         if (plugin.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR) < 0) return null
         val capability = plugin.getCapability(SyncProtocol.CAPABILITY, SyncProtocol.MAJOR, SyncProtocol.MINOR)
@@ -187,7 +194,7 @@ internal class ConnectTransport(
 
     private fun connected(current: Binding, binder: IBinder) {
         try {
-            val answer = current.calls.run { ask(binder, current.events) }
+            val answer = current.calls.run { ask(binder) }
             if (answer == null) {
                 unusable(current, TransportState.INCOMPATIBLE)
                 return
@@ -232,10 +239,13 @@ internal class ConnectTransport(
         unbindLater = null
         if (binding === current) binding = null
         // Also after bindService returned false or threw: the system may still hold the connection.
-        current.transport?.let { transport -> runCatching { current.calls.run { transport.setListener(null) } } }
+        current.transport?.let { transport -> runCatching { current.calls.run({ listenerTakenBackLate() }) { transport.setListener(null) } } }
         current.calls.end()
         runCatching { context.unbindService(current) }
     }
+
+    /** From another thread: the listener of a binding made meanwhile may be gone too. Connecting again sets it. */
+    private fun listenerTakenBackLate() = control.execute { binding?.takeIf { it.transport != null }?.let { lost(it, "its listener was taken back") } }
 
     private fun setState(state: TransportState) {
         if (mutableState.value == state) return

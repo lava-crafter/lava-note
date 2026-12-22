@@ -40,7 +40,7 @@ internal class ExecutorControlThread : ControlThread {
     private fun run(task: () -> Unit) {
         try {
             task()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "sync control task failed", e)
         }
     }
