@@ -215,6 +215,15 @@ internal class PageStoreRepair(
     val contentMayBeMissing: Boolean,
 )
 
+/** A branch as [BranchPageStore.readScanState] found it; good until the next write to its page store. */
+internal class PageStoreScanState(
+    val manifest: PageStoreManifestSnapshot,
+    /** By page; 0 is the global shard. */
+    val lastCommits: Map<Long, CommitStamp>,
+    /** Null when it has no strokes. */
+    val global: ShardStamp?,
+)
+
 /** What [BranchPageStore.compact] could not fold; their logs and the commit log are kept. */
 internal data class PageStoreCompaction(val skipped: List<StorageCorruptionException>)
 
@@ -253,6 +262,8 @@ internal class BranchPageStore(
         const val MANIFEST_VERSION = 2
         val READABLE_MANIFEST_VERSIONS = setOf(MANIFEST_VERSION)
         const val COMMIT_LOG_CACHE_LIMIT = 64
+        val STROKE_FILES = listOf("strokes.snapshot", "strokes.ops")
+        val PAGE_FILES = STROKE_FILES + listOf("objects.bin", "math.bin")
         val NOTHING_COMMITTED = OperationLog.CommittedEnds(emptyMap())
     }
 
@@ -494,13 +505,15 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        /** False skips the global shard, for a caller that knows it has no stroke ([readScanState]). */
+        withGlobalStrokes: Boolean = true,
     ): PageStoreReadPage {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         // Missing or damaged math and images fail the page before any ink is built.
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
         val images = readPageImages(noteId, branchId, manifest, pageId)
-        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId)
+        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId, withGlobalStrokes)
         return PageStoreReadPage(noteId, branchId, page, strokes, widgets, images)
     }
 
@@ -589,6 +602,41 @@ internal class BranchPageStore(
         return PageStoreAssetSources(manifest.pages, images)
     }
 
+    /** What [probePage] and [readPageForScan] need of the branch; reads no page, repairs nothing. */
+    fun readScanState(noteId: Long, branchId: String, nowMillis: Long): PageStoreScanState {
+        val manifest = readManifest(noteId, branchId)
+        val lastCommits = hashMapOf<Long, CommitStamp>()
+        commitLogState(noteId, branchId).commits.sortedBy(PageStoreCommit::sequence).forEach { commit ->
+            commit.pageIds.forEach { lastCommits[it] = CommitStamp(commit.sequence, commit.nonce) }
+        }
+        val global = if (GLOBAL_PAGE_ID !in manifest.strokePageIndex.values) null
+        else ShardStamp.of(globalGenerationDir(noteId, branchId, manifest.storageGeneration), STROKE_FILES, nowMillis)
+        return PageStoreScanState(manifest, lastCommits, global)
+    }
+
+    /** [page]'s fingerprint; four file times and a directory listing. */
+    fun probePage(noteId: Long, branchId: String, state: PageStoreScanState, page: PageContentData, nowMillis: Long): PageProbe {
+        val manifest = state.manifest
+        val unwritten = page.pageId in manifest.unwrittenPageIds
+        val own = if (unwritten) ShardStamp(emptyList(), settled = true)
+        else ShardStamp.of(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration), PAGE_FILES, nowMillis)
+        return PageProbe(
+            PageFingerprint(
+                generation = manifest.storageGeneration,
+                clearEpoch = manifest.clearEpoch,
+                unwritten = unwritten,
+                lastCommit = state.lastCommits[page.pageId],
+                files = own.files,
+                global = state.global?.let { GlobalStamp(page.pageIndex, state.lastCommits[GLOBAL_PAGE_ID], it.files) },
+            ),
+            settled = own.settled && state.global?.settled != false,
+        )
+    }
+
+    /** [readPageData] without looking into a global shard that has no strokes. */
+    fun readPageForScan(noteId: Long, branchId: String, state: PageStoreScanState, pageId: Long): PageStoreReadPage =
+        readPageData(noteId, branchId, state.manifest, pageId, withGlobalStrokes = state.global != null)
+
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =
         readPageStrokeData(noteId, branchId, readManifest(noteId, branchId), pageId)
 
@@ -598,11 +646,12 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        withGlobalStrokes: Boolean = true,
     ): List<StrokeData> {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val localData = if (pageId in manifest.unwrittenPageIds) emptyList() else readMergedStrokeData(noteId, branchId, pageId, manifest)
-        val globalData = readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
+        val globalData = if (!withGlobalStrokes) emptyList() else readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
         return (localData + globalData).map { it.copy(pageId = pageId, pageIndex = page.pageIndex) }
     }
 
