@@ -46,7 +46,8 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
  onManage:()->Unit, onDismissError:()->Unit,
   time: TaskTime = TaskTime(), onDrop: (TaskDrop) -> Unit = {},
   onBatch: (Set<String>, List<TaskBatchOperation>) -> Unit = { _, _ -> },
-  onCreateBoard: (String) -> Unit = {}) {
+  onCreateBoard: (String) -> Unit = {},
+  onOpenSettings: (() -> Unit)? = null) {
  val snap=state.snapshot; val session=state.session
  val dragController = remember { TaskDragController() }
  var dateInput by rememberSaveable { mutableStateOf("") }; var dateError by rememberSaveable { mutableStateOf(false) }
@@ -73,7 +74,9 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
   // Hiding the FAB during a drag keeps the clearance so drop targets don't shift.
   val fabClearance = if (fabAvailable) with(density) { fabHeight.toDp() } else 0.dp
  Surface(Modifier.fillMaxSize(), color=MaterialTheme.colorScheme.surface) {
- BoxWithConstraints(Modifier.fillMaxSize()) {
+ // Everything stays clear of the status bar and a cutout; lists and the new-task button handle the bottom.
+ BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(
+     WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
  val cardWidth=when { maxWidth<300.dp -> maxWidth; windowClass.width.name=="COMPACT" -> (maxWidth*.85f).coerceAtLeast(280.dp); else -> maxWidth.coerceIn(300.dp,360.dp) }
  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
   if (selecting && state.view.mode != TaskViewMode.TRASH) {
@@ -82,7 +85,7 @@ fun TasksScreen(state: TaskBrowserState, windowClass: LavaWindowClass, onBack:()
           { selected = emptyList() }, { batchIds = selectedIds })
   } else {
       TaskBrowserToolbar(state, onBack, onSelectBoard, { creatingBoard = true }, onView, onSort,
-          { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage)
+          { filtersOpen = true }, { selecting = true; selected = emptyList() }, onManage, onOpenSettings)
   }
   session.highlight?.takeIf { state.view.mode != TaskViewMode.TRASH }?.let { highlight ->
       InputChip(selected = true, onClick = { onHighlight(DateHighlight.None) }, enabled = !state.busy,

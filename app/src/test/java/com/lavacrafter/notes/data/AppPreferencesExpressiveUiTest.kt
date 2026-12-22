@@ -62,6 +62,16 @@ class AppPreferencesExpressiveUiTest {
     }
 
     @Test
+    fun allNotesIsHiddenUntilTurnedOn() = runBlocking {
+        val context = isolatedContext()
+        val preferences = AppPreferences(context)
+
+        assertEquals(false, preferences.showAllNotes.first())
+        preferences.setShowAllNotes(true)
+        assertEquals(true, AppPreferences(context).showAllNotes.first())
+    }
+
+    @Test
     fun locationKeysRoundTripAndRejectInvalidValues() {
         assertEquals(LibraryLocationKey.All, LibraryLocationKey.fromStorageKey("all"))
         assertEquals(LibraryLocationKey.Home, LibraryLocationKey.fromStorageKey("home"))

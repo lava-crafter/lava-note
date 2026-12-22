@@ -39,6 +39,7 @@ data class SettingsUiState(
     val readingKeepScreenOnEnabled: Boolean = true,
     val readingScreenOnTimeoutMinutes: Int = com.lavacrafter.notes.data.DEFAULT_READING_SCREEN_ON_TIMEOUT_MINUTES,
     val taskDueReminderLeadMinutes: Int = com.lavacrafter.notes.tasks.domain.DueReminder.DEFAULT_APP_LEAD_MINUTES,
+    val showAllNotes: Boolean = false,
 )
 
 class SettingsViewModel(
@@ -60,6 +61,7 @@ class SettingsViewModel(
         appPreferences.readingKeepScreenOnEnabled,
         appPreferences.readingScreenOnTimeoutMinutes,
         appPreferences.taskDueReminderLeadMinutes,
+        appPreferences.showAllNotes,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -77,6 +79,7 @@ class SettingsViewModel(
             readingKeepScreenOnEnabled = args[12] as Boolean,
             readingScreenOnTimeoutMinutes = args[13] as Int,
             taskDueReminderLeadMinutes = args[14] as Int,
+            showAllNotes = args[15] as Boolean,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -218,6 +221,12 @@ class SettingsViewModel(
     fun setHomeLanding(landing: HomeLanding) {
         viewModelScope.launch {
             appPreferences.setHomeLanding(landing)
+        }
+    }
+
+    fun setShowAllNotes(show: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setShowAllNotes(show)
         }
     }
 

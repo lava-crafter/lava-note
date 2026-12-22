@@ -34,7 +34,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,14 +61,13 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
+import com.lavacrafter.notes.library.LibraryPdfImportViewModel
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
@@ -97,22 +95,26 @@ import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 @Composable
 fun HomeRoute(
     onNavigateToCanvas: (Long) -> Unit,
-    onNavigateToSettings: () -> Unit,
     windowClass: LavaWindowClass,
     viewModel: LibraryViewModel,
     pdfImportCoordinator: LibraryPdfImportCoordinator,
     stagePdfImportPreview: suspend (android.net.Uri) -> com.lavacrafter.notes.data.PdfImportPreview?,
     workspaceViewModel: WorkspaceViewModel,
     onNavigateToWorkspace: (WorkspaceId) -> Unit,
-    onNavigateToTasks: () -> Unit = {},
     initialFolderId: Long? = null,
     onInitialFolderBack: (() -> Unit)? = null,
+    /** False on recent, which shows Recent only and has no folder pane. */
+    showFolderPane: Boolean = true,
+    rootTag: String? = AutomationTags.homeRoot,
+    /** Settings at the top end, for windows where the bottom bar has no room for it. */
+    onOpenSettings: (() -> Unit)? = null,
+    /** Where the empty Recent view sends the user: the home destination. */
+    onOpenHome: () -> Unit = {},
 ) {
-    LaunchedEffect(viewModel, initialFolderId) {
-        if (initialFolderId != null) viewModel.selectInitialFolder(initialFolderId)
-    }
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
+    val contentLoaded by viewModel.contentLoaded.collectAsState()
+    val showAllNotes by viewModel.showAllNotes.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
     val trashFolders by viewModel.trashFolders.collectAsState()
@@ -165,7 +167,12 @@ fun HomeRoute(
     var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
     val inRecent = selectedFolderId == RECENT_FOLDER_ID
     val sort = if (inRecent) recentSort else librarySort
-    var importingNoteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val pdfImports: LibraryPdfImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+        key = "pdf-import-home",
+        factory = LibraryPdfImportViewModel.factory(pdfImportCoordinator),
+    )
+    val pdfImportState by pdfImports.state.collectAsState()
+    val importingNoteIds by pdfImportCoordinator.importingNoteIds.collectAsState()
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
@@ -211,55 +218,25 @@ fun HomeRoute(
         factory = PdfImportPreviewViewModel.factory(stagePdfImportPreview),
     )
     val pdfImportPreviewState by pdfImportPreview.state.collectAsState()
-    var pdfImportsRunning by remember { mutableIntStateOf(0) }
-    var pdfBatchImported by rememberSaveable { mutableIntStateOf(0) }
-    var pdfBatchFailed by rememberSaveable { mutableIntStateOf(0) }
+    // The folder shown when the picker opened. The navigation stays usable while pages are chosen.
+    var pdfTargetFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
     val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) pdfImportPreview.open(uris)
+        if (uris.isNotEmpty()) pdfImportPreview.open(uris, pdfTargetFolderId)
     }
     fun importChosenPdfPages() {
         val choice = pdfImportPreview.take() ?: return
-        pdfImportsRunning += 1
-        scope.launch {
-            try {
-                val summary = pdfImportCoordinator.importPreviewedPdf(
-                    targetFolderId = selectedFolderId?.takeIf { it >= 0L },
-                    preview = choice.preview,
-                    sourcePageIndexes = choice.sourcePageIndexes,
-                    onNoteCreated = { noteId ->
-                        withContext(Dispatchers.Main.immediate) {
-                            importingNoteIds = importingNoteIds + noteId
-                        }
-                    },
-                    onNoteFinished = { noteId ->
-                        withContext(Dispatchers.Main.immediate) {
-                            importingNoteIds = importingNoteIds - noteId
-                        }
-                    },
-                )
-                pdfBatchImported += summary.importedCount
-                pdfBatchFailed += summary.failedCount
-            } finally {
-                pdfImportsRunning -= 1
-            }
-        }
+        pdfImports.import(choice)
     }
     // A file that could not be read counts as failed when the user moves past it.
     fun countUnreadablePdf() {
-        if (pdfImportPreviewState is PdfImportPreviewUiState.Failed) pdfBatchFailed += 1
+        if (pdfImportPreviewState is PdfImportPreviewUiState.Failed) pdfImports.countUnreadable()
     }
-    LaunchedEffect(pdfImportPreviewState, pdfImportsRunning) {
-        if (pdfImportPreviewState == PdfImportPreviewUiState.Idle && pdfImportsRunning == 0 &&
-            pdfBatchImported + pdfBatchFailed > 0
-        ) {
-            val imported = pdfBatchImported
-            val failed = pdfBatchFailed
-            pdfBatchImported = 0
-            pdfBatchFailed = 0
-            snackbarHostState.showSnackbar(
-                String.format(Locale.getDefault(), importSummaryTemplate, imported, failed)
-            )
-        }
+    LaunchedEffect(pdfImportPreviewState, pdfImportState.running) {
+        if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) return@LaunchedEffect
+        val outcome = pdfImports.takeOutcome() ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            String.format(Locale.getDefault(), importSummaryTemplate, outcome.imported, outcome.failed)
+        )
     }
 
     @Composable
@@ -310,18 +287,9 @@ fun HomeRoute(
         ),
     )
 
-    HomeSidebar(
-        folders = folders,
-        selectedFolderId = selectedFolderId,
-        windowClass = windowClass,
-        onFolderSelected = viewModel::selectFolder,
-        onAddFolder = viewModel::addFolder,
-        onFolderLongClick = { folderForOptions = it },
-        onSettingsClick = onNavigateToSettings,
-        onTasksClick = onNavigateToTasks,
-    ) { onToggleSidebar ->
+    val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
         Scaffold(
-            modifier = Modifier.automationTag(AutomationTags.homeRoot),
+            modifier = Modifier.automationTag(rootTag),
             topBar = {
                 Column {
                 LibraryTopBar(
@@ -337,6 +305,7 @@ fun HomeRoute(
                     showRecentlyOpenedSort = inRecent,
                     windowWidthClass = windowClass.width,
                     onToggleSidebar = onToggleSidebar,
+                    onOpenSettings = onOpenSettings,
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
                 )
                 if (selectingNotes) com.lavacrafter.notes.library.ui.HomeNoteSelectionBar(
@@ -425,14 +394,19 @@ fun HomeRoute(
                         mode = contentMode,
                         entries = entries,
                         modifier = Modifier.weight(1f).testTag("library-content"),
+                        loading = !contentLoaded,
                         isSearchResult = searchQuery.isNotBlank(),
                         emptyActionLabel = stringResource(
-                            if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_all_notes,
+                            when {
+                                canCreateInCurrentLocation -> R.string.home_new_note
+                                inRecent -> R.string.app_nav_home
+                                else -> R.string.home_folder
+                            },
                         ),
-                        onEmptyAction = if (canCreateInCurrentLocation) {
-                            { showCreateNoteDialog = true }
-                        } else {
-                            { viewModel.selectFolder(null) }
+                        onEmptyAction = when {
+                            canCreateInCurrentLocation -> { { showCreateNoteDialog = true } }
+                            inRecent -> onOpenHome
+                            else -> { { viewModel.selectFolder(HOME_FOLDER_ID) } }
                         },
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
@@ -461,7 +435,10 @@ fun HomeRoute(
                                 id = "import-pdf",
                                 label = stringResource(R.string.home_import_pdf),
                                 icon = Icons.Default.PictureAsPdf,
-                                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                onClick = {
+                                    pdfTargetFolderId = selectedFolderId?.takeIf { it >= 0L }
+                                    pdfPicker.launch(arrayOf("application/pdf"))
+                                },
                                 modifier = Modifier.testTag("library-create-action:import-pdf"),
                             ),
                         ),
@@ -476,6 +453,20 @@ fun HomeRoute(
                 }
             }
         }
+    }
+    if (showFolderPane) {
+        HomeSidebar(
+            folders = folders,
+            selectedFolderId = selectedFolderId,
+            windowClass = windowClass,
+            onFolderSelected = viewModel::selectFolder,
+            onAddFolder = viewModel::addFolder,
+            onFolderLongClick = { folderForOptions = it },
+            showAllNotes = showAllNotes,
+            content = screen,
+        )
+    } else {
+        screen(null)
     }
 
     val batchErrorMessage = noteSelection.error?.let { stringResource(it.messageRes()) }

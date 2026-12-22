@@ -3,8 +3,6 @@
 
 package com.lavacrafter.notes.tasks.ui
 
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.material3.MaterialTheme
@@ -23,11 +21,16 @@ import com.lavacrafter.notes.tasks.editor.*
 import com.lavacrafter.notes.tasks.editor.ui.TaskEditorRoute
 import com.lavacrafter.notes.tasks.editor.ui.TaskDetailHost
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
-import com.lavacrafter.notes.ui.system.WindowExperienceController
 
 @Composable
 fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowClass: LavaWindowClass,
-    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0, shortcutTaskId: String? = null) {
+    onBack: () -> Unit, onOpenTarget: suspend (ResolvedTarget) -> Unit, shortcutRequest: Long = 0, shortcutTaskId: String? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    /**
+     * Receives the check to run before another top-level destination is shown, and null once this
+     * screen leaves. The check closes an open editor first, as back does, then lets leaving go on.
+     */
+    onLeaveGuard: (((proceed: () -> Unit) -> Unit)?) -> Unit = {}) {
     val state by viewModel.state.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(shortcutRequest) {
@@ -48,16 +51,17 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
         if (editor?.state?.value?.busy == true) return
         if (editor != null) { afterClose = action; editor.requestLeave(EditorAction.Close) } else action()
     }
+    val leave by rememberUpdatedState<(() -> Unit) -> Unit> { proceed -> switchEditor(proceed) }
+    val currentOnLeaveGuard by rememberUpdatedState(onLeaveGuard)
+    DisposableEffect(Unit) {
+        currentOnLeaveGuard { proceed -> leave(proceed) }
+        onDispose { currentOnLeaveGuard(null) }
+    }
     val holder = rememberSaveableStateHolder()
     val owner = LocalLifecycleOwner.current
     val lifecycleState by owner.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(state.session.boardId, state.loading, lifecycleState) {
         if (!state.loading && lifecycleState == Lifecycle.State.RESUMED) viewModel.markBoardVisited()
-    }
-    val activity = LocalActivity.current as? ComponentActivity
-    DisposableEffect(activity) {
-        val immersive = activity?.let(WindowExperienceController::enterImmersive)
-        onDispose { immersive?.restore() }
     }
     DisposableEffect(owner, viewModel) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh() }
@@ -83,7 +87,8 @@ fun TasksRoute(viewModel: TasksViewModel, factory: AppViewModelFactory, windowCl
                 onDismissError = viewModel::dismissError,
                 time = viewModel.repository.time,
                 onDrop = viewModel::dropTask,
-                onBatch = viewModel::batchTasks, onCreateBoard = viewModel::createBoard
+                onBatch = viewModel::batchTasks, onCreateBoard = viewModel::createBoard,
+                onOpenSettings = onOpenSettings,
             )
         }
     }

@@ -8,7 +8,7 @@
     <string name="common_more_actions">更多操作</string>
     <string name="common_save">保存</string>
 
-    <string name="home_app_name">Lava Note</string>
+    <string name="app_nav_home">主目录</string>
     <string name="home_all_notes">所有笔记</string>
     <string name="home_folder">根目录</string>
     <string name="home_recent">最近</string>
@@ -146,6 +146,8 @@
     <string name="settings_default_home_folder">根目录</string>
     <string name="settings_default_home_all_notes">所有笔记</string>
     <string name="settings_default_home_recent_notes">最近笔记</string>
+    <string name="settings_show_all_notes">显示“所有笔记”</string>
+    <string name="settings_show_all_notes_description">在文件夹侧栏中列出“所有笔记”；设为默认开屏时总会列出</string>
     <string name="settings_interface_shape">界面形状</string>
     <string name="settings_interface_shape_description">选择控件和表面的显示形状配置</string>
     <string name="settings_shape_expressive">表现力</string>

@@ -182,6 +182,8 @@ Current prefixes:
 
 | Surface | Root | Examples |
 | --- | --- | --- |
+| App navigation | `app-nav-rail`, `app-nav-bar` | `app-nav-recent`, `app-nav-settings` |
+| Recent | `recent-root` | |
 | Home | `home-root` | `home-action-new-note`, `home-folder-card:<id>` |
 | Settings | `settings-root` | `settings-action-theme-mode` |
 | Canvas | `canvas-toolbar`, `canvas-surface` | `canvas-action-undo` |

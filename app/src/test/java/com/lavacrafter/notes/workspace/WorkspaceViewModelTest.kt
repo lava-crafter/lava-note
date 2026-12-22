@@ -381,6 +381,19 @@ class WorkspaceViewModelTest {
     }
 
     @Test
+    fun closingAllWorkspacesFreesTheirTabsAndKeepsOneOpenedAfterwards() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2L))
+
+        viewModel.closeAllWorkspacesAfterViewportFlush()
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(3L))
+        awaitMain { viewModel.managerState.value.workspaces.size == 1 }
+
+        assertEquals(listOf(3L), viewModel.state.value.tabs.values.map { it.noteId })
+        assertEquals(1, viewModel.managerState.value.globalTabCount)
+    }
+
+    @Test
     fun lateViewportCallbackDoesNotResurrectClosedWorkspace() = runBlocking {
         assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(1L))
         val workspace = viewModel.state.value
