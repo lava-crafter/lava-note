@@ -257,6 +257,8 @@ internal fun BoxScope.CanvasOverlayLayer(
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     tasksContent: (@Composable () -> Unit)? = null,
+    sidebarNote: CanvasSidebarNote? = null,
+    noteActions: CanvasNoteActions = CanvasNoteActions(),
     readingModeActive: Boolean = false,
     workspaceSidebarState: CanvasSidebarHostState? = null,
     onWorkspaceSidebarContent: (CanvasSidebarContent?) -> Unit = {},
@@ -290,15 +292,18 @@ internal fun BoxScope.CanvasOverlayLayer(
     val noteContentFileStore = state.noteContentFileStore
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     Box(Modifier.fillMaxSize().onSizeChanged { viewportSize = it })
-    val currentPageId = pageLayout?.let {
-        currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())?.pageId
+    val currentPage = pageLayout?.let {
+        currentVisiblePage(it, viewportTransform, viewportScale, viewportSize.width.toFloat(), viewportSize.height.toFloat())
     }
     // The workspace hosts the sidebar: each pane registers its content and the focused pane's is shown.
     if (workspaceSidebarState != null) {
         val sidebarContent: CanvasSidebarContent = {
             CanvasSidebarLayer(
                 state = state,
-                currentPageId = currentPageId,
+                currentPage = currentPage,
+                note = sidebarNote,
+                noteActions = noteActions,
+                onCloseSidebar = { workspaceSidebarState.close(SidebarCloseReason.OtherPanel) },
                 sidebarVisible = workspaceSidebarState.visible,
                 sidebarMode = workspaceSidebarState.mode,
                 onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
@@ -609,7 +614,10 @@ internal fun rememberHostedSidebarContent(content: CanvasSidebarContent): Canvas
 @Composable
 internal fun CanvasSidebarLayer(
     state: CanvasOverlayUiState,
-    currentPageId: Long?,
+    currentPage: PageSpec?,
+    note: CanvasSidebarNote?,
+    noteActions: CanvasNoteActions,
+    onCloseSidebar: () -> Unit,
     sidebarVisible: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
@@ -633,7 +641,23 @@ internal fun CanvasSidebarLayer(
     CanvasSidebar(
         mode = sidebarMode,
         onModeChange = onSidebarModeChange,
-        activeBranchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
+        header = { compact ->
+            if (note != null) {
+                CanvasSidebarHeader(
+                    note = note,
+                    currentPageNumber = currentPage?.let { it.index + 1 },
+                    pageCount = state.pageCount,
+                    branchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName,
+                    onShowBranches = {
+                        onSidebarModeChange(CanvasSidebarMode.Pages)
+                        onShowingBranchesChange(true)
+                    },
+                    actions = noteActions,
+                    onCloseSidebar = onCloseSidebar,
+                    compact = compact,
+                )
+            }
+        },
         showingBranches = showingBranches,
         onShowingBranchesChange = onShowingBranchesChange,
         notesContent = notesContent ?: {},
@@ -642,7 +666,7 @@ internal fun CanvasSidebarLayer(
             if (sidebarVisible && sidebarMode == CanvasSidebarMode.Pages) {
                 PageThumbnailList(
                     pageLayout = state.pageLayout,
-                    currentPageId = currentPageId,
+                    currentPageId = currentPage?.pageId,
                     drawingData = state.drawingData,
                     canvasConfig = state.canvasConfig,
                     noteId = state.noteId,

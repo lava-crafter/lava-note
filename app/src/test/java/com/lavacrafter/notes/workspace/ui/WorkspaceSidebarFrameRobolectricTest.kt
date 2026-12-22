@@ -292,7 +292,6 @@ class WorkspaceSidebarFrameRobolectricTest {
                     notesContent = {},
                     pagesContent = {},
                     branchesContent = {},
-                    activeBranchName = null,
                     showingBranches = false,
                     onShowingBranchesChange = {},
                 )

@@ -452,11 +452,14 @@ class LibraryRepository(
         tx.updateNote(current.copy(folderId = target, deletedAt = null, deletionBatchId = null))
     }
 
-    suspend fun renameNote(note: NoteEntity, title: String) {
+    suspend fun renameNote(note: NoteEntity, title: String) = renameNote(note.id, title)
+
+    /** A blank title, or a note that is gone or in Trash, changes nothing. */
+    suspend fun renameNote(noteId: Long, title: String) {
         val trimmedTitle = title.trim()
         if (trimmedTitle.isBlank()) return
         library.transaction { tx ->
-            val current = noteDao.getNoteById(note.id)?.takeIf { it.deletedAt == null } ?: return@transaction
+            val current = noteDao.getNoteById(noteId)?.takeIf { it.deletedAt == null } ?: return@transaction
             tx.updateNote(current.copy(title = trimmedTitle))
         }
     }

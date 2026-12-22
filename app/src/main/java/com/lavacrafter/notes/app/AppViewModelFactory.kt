@@ -89,7 +89,10 @@ class AppViewModelFactory(
         modelClass.isAssignableFrom(BackupViewModel::class.java) ->
             BackupViewModel(backupService) as T
         modelClass.isAssignableFrom(WorkspaceViewModel::class.java) ->
-            WorkspaceViewModel(noteDao, appPreferences, workspaceRepository, mathPageStateStore, onDocumentUnloaded) { noteId, title ->
+            WorkspaceViewModel(
+                noteDao, appPreferences, workspaceRepository, mathPageStateStore, onDocumentUnloaded,
+                renameNote = libraryRepository::renameNote,
+            ) { noteId, title ->
                 libraryRepository.copyNoteAs(noteId, title)
             } as T
         else -> error("Unknown ViewModel class: ${modelClass.name}")

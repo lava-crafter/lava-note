@@ -36,11 +36,17 @@ class WorkspaceViewModel(
     private val workspaceRepository: WorkspaceRepository,
     val mathPageStateStore: com.lavacrafter.notes.data.MathPageStateStore,
     onDocumentUnloaded: (noteId: Long, saved: suspend () -> Unit) -> Unit = { _, _ -> },
+    private val renameNote: suspend (noteId: Long, title: String) -> Unit = { _, _ -> throw UnsupportedOperationException("No library") },
     /** Copies a note, files as they are, into its folder under a new title. */
     private val copyNote: suspend (noteId: Long, title: String) -> Unit = { _, _ -> throw UnsupportedOperationException("No library") },
 ) : ViewModel() {
     /** See [copyNote]. */
     suspend fun copyNoteAs(noteId: Long, title: String) = copyNote(noteId, title)
+
+    /** In this view model's scope, so closing the note right after does not lose the new name. */
+    fun rename(noteId: Long, title: String) {
+        viewModelScope.launch { renameNote(noteId, title) }
+    }
 
     private data class ViewportSessionOwner(
         val workspaceId: WorkspaceId?,
