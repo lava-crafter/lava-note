@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.RemoteException
@@ -20,6 +21,11 @@ import com.lavacrafter.plugin.sync.ISyncEvents
 import com.lavacrafter.plugin.sync.ISyncTransport
 import com.lavacrafter.plugin.sync.SyncPeer
 import com.lavacrafter.plugin.sync.SyncProtocol
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -34,8 +40,15 @@ internal const val CONNECT_PACKAGE = BuildConfig.CONNECT_PACKAGE
  * Android calls back on the main thread and Lava Connect on Binder threads; both only pass the news
  * on to the control thread, in order. An event that overtakes the reply to `peers()` therefore waits
  * behind the task that asked for the list, and is applied after it, as the contract requires.
+ *
+ * Calls to Lava Connect run on a thread of their binding ([BindingCalls]) while the control thread waits,
+ * so that one that never returns costs a timeout and not the control thread.
  */
-internal class ConnectTransport(context: Context, private val control: ControlThread) : SyncTransport {
+internal class ConnectTransport(
+    context: Context,
+    private val control: ControlThread,
+    private val callTimeoutMillis: Long = ANSWER_TIMEOUT_MILLIS,
+) : SyncTransport {
     private val context = context.applicationContext
     private val mutableState = MutableStateFlow(TransportState.IDLE)
     override val state: StateFlow<TransportState> get() = mutableState
@@ -51,6 +64,7 @@ internal class ConnectTransport(context: Context, private val control: ControlTh
 
     private inner class Binding : ServiceConnection {
         var ended = false
+        val calls = BindingCalls(callTimeoutMillis)
         var answerTimeout: ControlThread.Cancellation? = null
         var transport: ISyncTransport? = null
         var localDeviceId = ""
@@ -108,13 +122,13 @@ internal class ConnectTransport(context: Context, private val control: ControlTh
     override fun devices(): List<SyncDevice>? = call { transport, binding -> transport.peers().toDevices(binding.localDeviceId) }
 
     override fun openStream(deviceId: String): SyncStream? =
-        call { transport, _ -> transport.openChannel(deviceId)?.let(::SyncChannel) }
+        call(discard = { it?.close() }) { transport, _ -> transport.openChannel(deviceId)?.let(::SyncChannel) }
 
-    private fun <T> call(block: (ISyncTransport, Binding) -> T?): T? {
+    private fun <T> call(discard: (T?) -> Unit = {}, block: (ISyncTransport, Binding) -> T?): T? {
         val current = binding ?: return null
         val transport = current.transport ?: return null
         return try {
-            block(transport, current)
+            current.calls.run(discard) { block(transport, current) }
         } catch (e: RemoteException) {
             lost(current, e.toString())
             null
@@ -140,34 +154,50 @@ internal class ConnectTransport(context: Context, private val control: ControlTh
         setState(TransportState.CONNECTING)
         next.answerTimeout = control.schedule(ANSWER_TIMEOUT_MILLIS) { lost(next, "no answer") }
         try {
-            // Without FLAG_INCLUDE_STOPPED_PACKAGES: a user who force-stopped Lava Connect does not want it back.
-            val intent = Intent(SyncProtocol.ACTION_TRANSPORT).setPackage(CONNECT_PACKAGE)
-            if (!context.bindService(intent, next, Context.BIND_AUTO_CREATE)) unusable(next, TransportState.INCOMPATIBLE)
+            // By default binding would start a stopped app: a user who force-stopped Lava Connect does not want it back.
+            val intent = Intent(SyncProtocol.ACTION_TRANSPORT).setPackage(CONNECT_PACKAGE).addFlags(Intent.FLAG_EXCLUDE_STOPPED_PACKAGES)
+            if (!context.bindService(intent, next, Context.BIND_AUTO_CREATE)) {
+                unusable(next, if (isStopped()) TransportState.STOPPED else TransportState.INCOMPATIBLE)
+            }
         } catch (e: SecurityException) {
             unusable(next, TransportState.UNTRUSTED)
         }
     }
 
+    private fun isStopped(): Boolean = try {
+        context.packageManager.getApplicationInfo(CONNECT_PACKAGE, 0).flags and ApplicationInfo.FLAG_STOPPED != 0
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    private class Answer(val transport: ISyncTransport, val localDeviceId: String, val devices: List<SyncDevice>)
+
+    /** Null when Lava Connect offers no sync this app can use. */
+    private fun ask(binder: IBinder, events: ISyncEvents): Answer? {
+        val plugin = ILavaPlugin.Stub.asInterface(binder)
+        if (plugin.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR) < 0) return null
+        val capability = plugin.getCapability(SyncProtocol.CAPABILITY, SyncProtocol.MAJOR, SyncProtocol.MINOR)
+        val transport = capability?.let(ISyncTransport.Stub::asInterface) ?: return null
+        val localDeviceId = transport.localDeviceId()
+        if (localDeviceId == null || !SyncProtocol.isValidDeviceId(localDeviceId)) return null
+        // First the listener, then the list: no change falls between them.
+        transport.setListener(events)
+        return Answer(transport, localDeviceId, transport.peers().toDevices(localDeviceId))
+    }
+
     private fun connected(current: Binding, binder: IBinder) {
         try {
-            val plugin = ILavaPlugin.Stub.asInterface(binder)
-            val capability = if (plugin.negotiate(PluginProtocol.MAJOR, PluginProtocol.MINOR) < 0) null
-                else plugin.getCapability(SyncProtocol.CAPABILITY, SyncProtocol.MAJOR, SyncProtocol.MINOR)
-            val transport = capability?.let(ISyncTransport.Stub::asInterface)
-            val localDeviceId = transport?.localDeviceId()
-            if (transport == null || localDeviceId == null || !SyncProtocol.isValidDeviceId(localDeviceId)) {
+            val answer = current.calls.run { ask(binder, current.events) }
+            if (answer == null) {
                 unusable(current, TransportState.INCOMPATIBLE)
                 return
             }
-            current.localDeviceId = localDeviceId
-            // First the listener, then the list: no change falls between them.
-            transport.setListener(current.events)
-            val devices = transport.peers().toDevices(localDeviceId)
+            current.localDeviceId = answer.localDeviceId
             current.answerTimeout?.cancel()
-            current.transport = transport
+            current.transport = answer.transport
             current.connectedAt = control.now()
             setState(TransportState.CONNECTED)
-            tell { it.onConnected(localDeviceId, devices) }
+            tell { it.onConnected(answer.localDeviceId, answer.devices) }
         } catch (e: RemoteException) {
             lost(current, e.toString())
         } catch (e: RuntimeException) {
@@ -202,7 +232,8 @@ internal class ConnectTransport(context: Context, private val control: ControlTh
         unbindLater = null
         if (binding === current) binding = null
         // Also after bindService returned false or threw: the system may still hold the connection.
-        runCatching { current.transport?.setListener(null) }
+        current.transport?.let { transport -> runCatching { current.calls.run { transport.setListener(null) } } }
+        current.calls.end()
         runCatching { context.unbindService(current) }
     }
 
@@ -220,6 +251,51 @@ internal class ConnectTransport(context: Context, private val control: ControlTh
         const val ANSWER_TIMEOUT_MILLIS = 10_000L
         const val STABLE_MILLIS = 60_000L
     }
+}
+
+/**
+ * The calls into one binding, made one after the other on a thread of its own. [run] and [end] are for the
+ * control thread. After a call that did not return in time no other is made: its thread is given up.
+ */
+internal class BindingCalls(private val timeoutMillis: Long) {
+    private val thread = Executors.newSingleThreadExecutor { Thread(it, "sync-connect").apply { isDaemon = true } }
+    private var hangs = false
+
+    /** The result of [block], or what it threw. What comes after the timeout goes to [discard]. */
+    fun <T> run(discard: (T) -> Unit = {}, block: () -> T): T {
+        if (hangs) throw RemoteException("an earlier call has not returned")
+        val lock = Any()
+        var returned = false
+        var abandoned = false
+        val result = thread.submit(Callable {
+            val value = block()
+            val late = synchronized(lock) {
+                returned = true
+                abandoned
+            }
+            if (late) discard(value)
+            value
+        })
+        return try {
+            try {
+                result.get(timeoutMillis, TimeUnit.MILLISECONDS)
+            } catch (e: TimeoutException) {
+                val justInTime = synchronized(lock) {
+                    abandoned = !returned
+                    returned
+                }
+                if (!justInTime) {
+                    hangs = true
+                    throw RemoteException("no answer to a call within $timeoutMillis ms")
+                }
+                result.get()
+            }
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    fun end() = thread.shutdown()
 }
 
 private fun Array<SyncPeer?>?.toDevices(localDeviceId: String): List<SyncDevice> =

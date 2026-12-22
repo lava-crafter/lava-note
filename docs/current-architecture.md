@@ -357,10 +357,11 @@ service of the other, both guarded by the signature permission `${applicationId}
 which both declare; the two apps must be signed with the same key.
 
 - `ConnectTransport` binds Lava Connect while the app is on screen or a session runs, checks its
-  signature and version, and follows its devices. Lava Connect missing, incompatible or dead only
-  shows as a `TransportState`.
+  signature and version, and follows its devices. Lava Connect missing, stopped by the user,
+  incompatible, dead or hanging only shows as a `TransportState`.
 - `SyncReceiverService` takes the streams other devices open. Lava Connect can start the app this way.
-- `SyncCoordinator` runs one session at a time. The app opens sessions only while it is on screen:
+- `SyncCoordinator` runs one session at a time. The app opens sessions only while it is on screen,
+  and for some seconds after so that the last changes go out:
   when a device becomes ready, a few seconds after local changes, and after a growing delay when one
   failed (`SyncScheduler`). When two devices open a stream to each other at once, the one opened by
   the smaller device ID stays (`SyncSlot`).
@@ -372,7 +373,10 @@ index and the repositories. Binder threads only check the caller and ask for the
 changes made while no session runs are kept and recorded in the index before the next one. Before the
 first session of a process, and after a session threw, the index is instead compared with an inventory
 of every registered type, before the app opens a stream; an inventory that cannot be read completely
-stops the session, because an object missing from it would be deleted on the other devices.
+stops the session, because an object missing from it would be deleted on the other devices. After an
+error the state store is also closed and opened again, which is when a damaged one is found.
+
+The content of object types this version does not know is not fetched. They sync once it does.
 
 An object type implements `SyncObjectType` and is passed to `SyncCoordinator.create` in
 `AppContainer`; local changes are reported with `localChanged`. With no type registered, the app

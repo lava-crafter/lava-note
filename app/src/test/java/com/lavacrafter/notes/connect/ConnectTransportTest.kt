@@ -4,16 +4,24 @@
 package com.lavacrafter.notes.connect
 
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.ApplicationInfo
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import com.lavacrafter.plugin.api.ILavaPlugin
 import com.lavacrafter.plugin.api.PluginProtocol
 import com.lavacrafter.plugin.sync.ISyncEvents
 import com.lavacrafter.plugin.sync.ISyncTransport
 import com.lavacrafter.plugin.sync.SyncPeer
 import com.lavacrafter.plugin.sync.SyncProtocol
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -39,7 +47,7 @@ class ConnectTransportTest {
     private val connect = FakeConnect()
     private val component = ComponentName(CONNECT_PACKAGE, "$CONNECT_PACKAGE.SyncService")
 
-    private val transport = ConnectTransport(context, control).apply {
+    private val transport = ConnectTransport(context, control, callTimeoutMillis = 2_000).apply {
         listener = object : SyncTransport.Listener {
             override fun onConnected(localDeviceId: String, devices: List<SyncDevice>) {
                 news += "connected $localDeviceId ${devices.map { it.deviceId }}"
@@ -62,11 +70,15 @@ class ConnectTransportTest {
         var duringPeers: () -> Unit = {}
         val handed = ArrayList<ParcelFileDescriptor>()
 
+        /** `openChannel` waits for this before it answers. */
+        var beforeChannel: CountDownLatch? = null
+
         override fun localDeviceId() = id
         override fun peers(): Array<SyncPeer?> = list.also { failure?.let { throw it }; duringPeers() }
         override fun setListener(listener: ISyncEvents?) { events = listener }
         override fun openChannel(peerId: String?): ParcelFileDescriptor? {
             failure?.let { throw it }
+            beforeChannel?.await()
             if (peerId != "b") return null
             val (read, write) = ParcelFileDescriptor.createPipe()
             handed += write
@@ -179,6 +191,56 @@ class ConnectTransportTest {
         install()
         application.declareActionUnbindable(SyncProtocol.ACTION_TRANSPORT)
         assertUnusable(TransportState.INCOMPATIBLE)
+    }
+
+    @Test fun aStoppedAppIsLeftAlone() {
+        install()
+        val info = shadowOf(context.packageManager).getInternalMutablePackageInfo(CONNECT_PACKAGE).applicationInfo!!
+        info.flags = info.flags or ApplicationInfo.FLAG_STOPPED
+        application.declareActionUnbindable(SyncProtocol.ACTION_TRANSPORT)
+        assertUnusable(TransportState.STOPPED)
+    }
+
+    @Test fun bindingLeavesOutStoppedApps() {
+        var asked: Intent? = null
+        FakeConnectPackage.install(context)
+        val recording = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun bindService(service: Intent, connection: ServiceConnection, flags: Int): Boolean {
+                asked = service
+                return false
+            }
+        }
+        ConnectTransport(recording, control).setWanted(true)
+        assertTrue(asked!!.flags and Intent.FLAG_EXCLUDE_STOPPED_PACKAGES != 0)
+    }
+
+    @Test fun aCallThatHangsLosesTheBindingAndNothingElse() {
+        connected()
+        val release = CountDownLatch(1)
+        connect.beforeChannel = release
+        assertNull(transport.openStream("b"))
+        settle()
+        assertEquals(TransportState.UNREACHABLE, transport.state.value)
+        connect.beforeChannel = null
+        control.advance(5_000)
+        settle()
+        assertEquals("a new binding does not wait for the old call", TransportState.CONNECTED, transport.state.value)
+        release.countDown()
+    }
+
+    @Test fun whatACallReturnsTooLateIsDiscarded() {
+        val calls = BindingCalls(timeoutMillis = 200)
+        val release = CountDownLatch(1)
+        val discarded = LinkedBlockingQueue<String>()
+        assertEquals("in time", calls.run<String>({ discarded.add(it) }) { "in time" })
+        assertThrows(IllegalStateException::class.java) { calls.run { error("thrown there") } }
+        assertThrows(RemoteException::class.java) { calls.run<String>({ discarded.add(it) }) { release.await(); "late" } }
+        assertThrows("no second wait", RemoteException::class.java) { calls.run { "next" } }
+        release.countDown()
+        assertEquals("late", discarded.poll(10, TimeUnit.SECONDS))
+        assertTrue(discarded.isEmpty())
+        calls.end()
     }
 
     @Test fun anotherBaseProtocol() {

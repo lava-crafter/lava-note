@@ -16,6 +16,7 @@ import com.lavacrafter.notes.sync.engine.SyncStream
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.state.SyncStateStore
+import java.io.Closeable
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.StateFlow
@@ -23,8 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Runs the sync sessions of the app, one at a time.
  *
- * The app opens sessions only while it is on screen; a session another device opens is served at any
- * time. So two devices sync whenever the app is open on either of them.
+ * The app opens sessions only while it is on screen and for a moment after, to send the last changes;
+ * a session another device opens is served at any time. So two devices sync whenever the app is open on either of them.
  *
  * - The control thread owns everything here that is not marked otherwise, and all of [transport].
  * - The session thread owns the state store and the index: it opens the store, brings the index in
@@ -48,6 +49,9 @@ internal class SyncCoordinator(
     private val slot = SyncSlot()
     private val scheduler = SyncScheduler()
     private var visible = false
+
+    /** After leaving the screen, sessions due before this time are still opened. */
+    private var openUntil = Long.MIN_VALUE
 
     /** Null while the transport is not connected. */
     private var localDeviceId: String? = null
@@ -86,6 +90,11 @@ internal class SyncCoordinator(
 
     /** Whether the app is on screen. From any thread. */
     fun setVisible(visible: Boolean) = onControl {
+        if (this.visible && !visible) {
+            // Screens save when they are left, so more changes may come just after this.
+            openUntil = control.now() + LEAVING_MILLIS
+            scheduler.hurry(control.now())
+        }
         this.visible = visible
         // The user may have installed or updated Lava Connect meanwhile.
         if (visible) transport.retryNow()
@@ -182,8 +191,9 @@ internal class SyncCoordinator(
         timer?.cancel()
         timer = null
         val local = localDeviceId
-        if (!visible || local == null || slot.isBusy) return
+        if (local == null || slot.isBusy) return
         val due = scheduler.next() ?: return
+        if (!visible && maxOf(due.at, control.now()) >= openUntil) return
         val delay = due.at - control.now()
         if (delay > 0) timer = control.schedule(delay) { update() } else open(due.deviceId, local)
     }
@@ -263,11 +273,19 @@ internal class SyncCoordinator(
         try {
             task()
         } catch (e: Exception) {
-            // The index may no longer describe the object that was being written.
-            indexOutdated = true
-            Log.w(TAG, "session with ${shortId(claim.deviceId)} failed", e)
-            control.execute { end(claim, Outcome.Failed) }
+            failed(claim, e)
+        } catch (e: OutOfMemoryError) {
+            // For a large object. It ends the session, not the app.
+            failed(claim, e)
         }
+    }
+
+    private fun failed(claim: SyncSlot.Claim, e: Throwable) {
+        // The index may no longer describe the object that was being written.
+        indexOutdated = true
+        Log.w(TAG, "session with ${shortId(claim.deviceId)} failed", e)
+        closeState()
+        control.execute { end(claim, Outcome.Failed) }
     }
 
     private fun end(claim: SyncSlot.Claim, outcome: Outcome) {
@@ -275,6 +293,8 @@ internal class SyncCoordinator(
         slot.release(claim)
         if (!slot.isBusy) keepAlive.stop()
         val now = control.now()
+        // Others may still wait for the same changes.
+        if (!visible && claim.isOutgoing) openUntil = now + LEAVING_MILLIS
         when (outcome) {
             // A cancelled session was replaced, or its device may not sync any more.
             Outcome.Failed -> if (!claim.isCancelled) scheduler.failed(claim.deviceId, now)
@@ -286,6 +306,17 @@ internal class SyncCoordinator(
     // The rest runs on the session thread.
 
     private fun state(): SyncStateStore = state ?: openState().also { state = it }
+
+    /** After an error. Only opening the store finds a damaged database and starts over. */
+    private fun closeState() {
+        val old = state ?: return
+        state = null
+        try {
+            (old as? Closeable)?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot close the sync state", e)
+        }
+    }
 
     /** Whatever [block] adds to the index is new to the devices other than that of [claim], also when it throws. */
     private fun <T> passOnNews(claim: SyncSlot.Claim, block: () -> T): T {
@@ -350,11 +381,15 @@ internal class SyncCoordinator(
         } catch (e: Exception) {
             // What stays behind only takes space.
             Log.w(TAG, "cannot forget ${shortId(deviceId)}", e)
+            closeState()
         }
     }
 
     companion object {
         const val WAIT_FOR_TRANSPORT_MILLIS = 10_000L
+
+        /** Less than the transport stays connected when no longer wanted. */
+        const val LEAVING_MILLIS = 10_000L
 
         fun create(context: Context, types: List<SyncObjectType>): SyncCoordinator {
             val control = ExecutorControlThread()

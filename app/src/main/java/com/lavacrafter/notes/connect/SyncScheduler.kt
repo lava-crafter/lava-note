@@ -69,6 +69,9 @@ internal class SyncScheduler {
         }
     }
 
+    /** No time to wait for further changes: what has changed goes out now. */
+    fun hurry(now: Long) = entries.values.forEach { if (it.firstChangeAt != null) it.wantedAt = now }
+
     /** Every device should be asked again now. */
     fun wantAll(now: Long) = entries.values.forEach { it.wantedAt = now }
 

@@ -9,6 +9,7 @@ import com.lavacrafter.notes.sync.engine.ObjectRepository
 import com.lavacrafter.notes.sync.engine.SET_TYPE
 import com.lavacrafter.notes.sync.engine.SocketSyncStream
 import com.lavacrafter.notes.sync.engine.SyncStream
+import com.lavacrafter.notes.sync.engine.WriteResult
 import com.lavacrafter.notes.sync.engine.decodeSet
 import com.lavacrafter.notes.sync.engine.encodeSet
 import com.lavacrafter.notes.sync.model.ContentHash
@@ -48,10 +49,17 @@ class SyncCoordinatorTest {
         root.deleteRecursively()
     }
 
-    private class FakeType(val repository: FakeRepository) : SyncObjectType, ObjectRepository by repository {
-        override val type = SET_TYPE
+    private class FakeType(val repository: FakeRepository, override val type: String = SET_TYPE) : SyncObjectType, ObjectRepository by repository {
         var inventories = 0
         var failInventory = false
+        val fetched = ArrayList<ObjectKey>()
+
+        override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = repository.read(key, hash).also { if (it != null) synchronized(fetched) { fetched += key } }
+        override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
+            if (noMemory) throw OutOfMemoryError("test")
+            return repository.write(key, expected, content)
+        }
+        var noMemory = false
 
         override fun inventory(): Map<ObjectKey, Pair<ContentHash, Long>> = synchronized(repository) {
             inventories++
@@ -60,7 +68,7 @@ class SyncCoordinatorTest {
         }
     }
 
-    private inner class App(val id: String, types: Boolean = true) : SyncTransport, SyncKeepAlive {
+    private inner class App(val id: String, types: Boolean = true, newer: FakeType? = null) : SyncTransport, SyncKeepAlive {
         val control = ManualControlThread()
         val repository = FakeRepository()
         val type = FakeType(repository)
@@ -85,7 +93,7 @@ class SyncCoordinatorTest {
         var mayStart = true
 
         val coordinator = SyncCoordinator(
-            types = SyncObjectTypes(if (types) listOf(type) else emptyList()),
+            types = SyncObjectTypes(if (types) listOfNotNull(type, newer) else emptyList()),
             transport = this,
             control = control,
             sessionThread = sessions,
@@ -254,6 +262,73 @@ class SyncCoordinatorTest {
         advance(1_500)
         assertEquals(before + 1, a.opened)
         assertEquals(setOf("one"), b.lines)
+    }
+
+    @Test fun theLastChangesAreSentWhenTheAppIsLeft() {
+        val (a, b) = pair()
+        val c = App("c")
+        a.knows(device("c"))
+        c.knows(device("a"))
+        a.coordinator.setVisible(true)
+        settle()
+        a.put("one")
+        a.control.runAll()
+        a.coordinator.setVisible(false)
+        settle()
+        assertEquals("without the quiet moment", setOf("one"), b.lines)
+        assertEquals("to every device", setOf("one"), c.lines)
+        // Saved by a screen that closes.
+        a.put("two")
+        repeat(2) { advance(4_000) }
+        assertEquals(setOf("two"), b.lines)
+        assertEquals(setOf("two"), c.lines)
+        advance(60_000)
+        val opened = a.opened
+        a.put("three")
+        advance(60_000)
+        assertEquals("but not for long", opened, a.opened)
+        assertFalse(a.held || a.alive)
+    }
+
+    @Test fun aTypeOnlyTheOtherDeviceKnowsIsNotFetched() {
+        val pages = FakeType(FakeRepository(), "page")
+        val page = ObjectKey("page", "1")
+        pages.repository.objects[page] = byteArrayOf(1, 2, 3)
+        val a = App("a", newer = pages)
+        val b = App("b")
+        a.knows(device("b"))
+        b.knows(device("a"))
+        a.put("from a")
+        a.coordinator.setVisible(true)
+        settle()
+        assertEquals(setOf("from a"), b.lines)
+        assertEquals("the content stays where it is", emptyList<ObjectKey>(), pages.fetched)
+        assertTrue(a.opened <= 2)
+    }
+
+    @Test fun aStateStoreThatBrokeIsOpenedAgain() {
+        val (a, b) = pair()
+        a.coordinator.setVisible(true)
+        settle()
+        // As SQLite does with a damaged database.
+        a.onSessionThread { a.store!!.close() }
+        a.put("after")
+        advance(4_000)
+        advance(6_000)
+        assertEquals(setOf("after"), b.lines)
+    }
+
+    @Test fun runningOutOfMemoryEndsOnlyTheSession() {
+        val (a, b) = pair()
+        a.put("from a")
+        b.type.noMemory = true
+        a.coordinator.setVisible(true)
+        settle()
+        assertNull(b.lines)
+        assertFalse(b.held)
+        b.type.noMemory = false
+        advance(6_000)
+        assertEquals(setOf("from a"), b.lines)
     }
 
     @Test fun whatOneDeviceSendsReachesTheThird() {

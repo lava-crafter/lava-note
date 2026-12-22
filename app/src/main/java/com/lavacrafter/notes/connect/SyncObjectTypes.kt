@@ -31,6 +31,8 @@ internal class SyncObjectTypes(types: List<SyncObjectType>) : ObjectRepository {
 
     val isEmpty: Boolean get() = byType.isEmpty()
 
+    override fun supports(key: ObjectKey): Boolean = key.type in byType
+
     /** Whether [inventory] would list [key] if it existed. */
     fun covers(key: ObjectKey): Boolean = key.type in byType
 

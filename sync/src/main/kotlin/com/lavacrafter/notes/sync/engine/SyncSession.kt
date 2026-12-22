@@ -119,7 +119,7 @@ class SyncSession(
 
     val stats = SyncStats()
 
-    /** Objects left out of sync in this session: deferred by the repository or too large. */
+    /** Objects left out of sync in this session: deferred or not supported by the repository, or too large. */
     val deferredKeys: Set<ObjectKey> get() = deferred
 
     /**
@@ -445,7 +445,7 @@ class SyncSession(
     }
 
     private fun requestContent(key: ObjectKey, remote: ObjectRecord, local: ObjectRecord?, purpose: Purpose) {
-        if (remote.size > config.maxObjectBytes) {
+        if (remote.size > config.maxObjectBytes || !repository.supports(key)) {
             deferred += key
             return
         }

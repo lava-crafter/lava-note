@@ -31,6 +31,9 @@ internal enum class TransportState(
     /** Signed with another key, or it does not let this app bind it. */
     UNTRUSTED(needsUser = true),
 
+    /** The user force-stopped it, or has never opened it; it is not started against their will. */
+    STOPPED(needsUser = true),
+
     /** It has no sync service, or none in a version this app knows. */
     INCOMPATIBLE(needsUser = true),
 

@@ -74,7 +74,7 @@ class StreamSyncRunner(
      * the change with [SyncIndex.recordLocalHash] then.
      */
     fun notifyLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): Boolean = synchronized(acceptLock) {
-        if (accepting) events.put(Event.LocalChange(key, hash, size))
+        if (accepting) events.add(Event.LocalChange(key, hash, size))
         accepting
     }
 
@@ -179,11 +179,14 @@ class StreamSyncRunner(
         try {
             while (!winding) {
                 val frame = FrameCodec.read(input) ?: break
-                events.put(Event.Frame(frame))
+                events.add(Event.Frame(frame))
             }
-            events.put(Event.InputEnded(null))
+            events.add(Event.InputEnded(null))
         } catch (e: IOException) {
-            events.put(Event.InputEnded(e))
+            events.add(Event.InputEnded(e))
+        } catch (e: OutOfMemoryError) {
+            // Nobody else would catch it on this thread, and it would end the whole app.
+            events.add(Event.InputEnded(IOException("no memory for a frame", e)))
         }
         // Up to the end of the stream, whatever it is: unread bytes would reset the peer (see the class).
         try {
@@ -204,7 +207,7 @@ class StreamSyncRunner(
             }
             output.flush()
         } catch (e: IOException) {
-            events.put(Event.OutputFailed(e))
+            events.add(Event.OutputFailed(e))
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
