@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes
 
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,9 +23,11 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.lavacrafter.notes.app.AppKey
 import com.lavacrafter.notes.app.AppNavigationBarHeight
 import com.lavacrafter.notes.app.AppNavigationChrome
 import com.lavacrafter.notes.app.AppNavigator
@@ -84,13 +87,19 @@ class CompactSearchKeyboardRobolectricTest {
     }
 
     @Test
-    fun openingTheFolderDrawerTakesTheFocusFromTheSearch() {
+    fun openingTheFolderDrawerTakesTheFocusFromTheSearch() = openingTheFoldersTakesTheFocus(LavaWindowWidthClass.COMPACT, "home-folder-drawer")
+
+    /** From 600 dp the rail can leave the library narrow enough for this bar, with a pane that floats over it. */
+    @Test
+    fun openingTheFloatingFolderPaneTakesTheFocusFromTheSearch() = openingTheFoldersTakesTheFocus(LavaWindowWidthClass.MEDIUM, "home-folder-pane")
+
+    private fun openingTheFoldersTakesTheFocus(width: LavaWindowWidthClass, folders: String) {
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 HomeSidebar(
                     folders = emptyList(),
                     selectedFolderId = HOME_FOLDER_ID,
-                    windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
+                    windowClass = LavaWindowClass(width),
                     onFolderSelected = {},
                     onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
@@ -105,7 +114,7 @@ class CompactSearchKeyboardRobolectricTest {
                             onModeChange = {},
                             sort = LibrarySort.NAME,
                             onSortChange = {},
-                            windowWidthClass = LavaWindowWidthClass.COMPACT,
+                            windowWidthClass = width,
                             onToggleSidebar = toggle,
                         )
                     }
@@ -117,7 +126,43 @@ class CompactSearchKeyboardRobolectricTest {
         compose.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithTag("home-folder-drawer").assertIsDisplayed()
+        compose.onNodeWithTag(folders).assertIsDisplayed()
         compose.onNodeWithTag("library-search-input").assertIsNotFocused()
+    }
+
+    /** Android 14 and older do not report the keyboard's height; a canvas must not shrink for one. */
+    @Test
+    @Config(sdk = [34])
+    fun beforeAndroid15OnlyTheLibraryHasTheWindowMakeRoomForTheKeyboard() {
+        lateinit var navigator: AppNavigator
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                navigator = remember { AppNavigator(TopLevel.Home) }
+                AppNavigationChrome(navigator, LavaWindowClass(LavaWindowWidthClass.COMPACT)) {}
+            }
+        }
+        fun adjust() = compose.runOnIdle {
+            compose.activity.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        }
+        @Suppress("DEPRECATION")
+        val resize = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        assertEquals(resize, adjust())
+        compose.runOnIdle { navigator.selectTab(TopLevel.Recent) }
+        assertEquals(resize, adjust())
+        compose.runOnIdle { navigator.open(AppKey.Workspace) }
+        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED, adjust())
+    }
+
+    @Test
+    fun aSearchWithLittleRoomShowsOnlyItsResults() {
+        // A phone: 600 dp for the page, 300 dp of them under the keyboard.
+        assertEquals(false, showsOnlySearchResults("", 0.dp, 600.dp))
+        assertEquals(true, showsOnlySearchResults("", 300.dp, 600.dp))
+        assertEquals(true, showsOnlySearchResults("plan", 300.dp, 600.dp))
+        assertEquals(false, showsOnlySearchResults("plan", 0.dp, 600.dp))
+        // Before Android 15 the window has shrunk instead.
+        assertEquals(true, showsOnlySearchResults("plan", 0.dp, 300.dp))
+        // A tablet has room for both.
+        assertEquals(false, showsOnlySearchResults("plan", 400.dp, 1000.dp))
     }
 }

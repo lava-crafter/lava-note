@@ -322,7 +322,11 @@ private fun CompactLibrarySearchBar(
                             onToggleSidebar?.let { toggle ->
                                 LavaTooltip(text = stringResource(R.string.home_toggle_sidebar)) {
                                     LavaIconButton(
-                                        onClick = toggle,
+                                        onClick = {
+                                            // The keyboard would stay over the lower folders.
+                                            focusManager.clearFocus()
+                                            toggle()
+                                        },
                                         contentDescription = stringResource(R.string.home_toggle_sidebar),
                                         modifier = Modifier.automationTag(AutomationTags.homeToggleSidebar),
                                     ) {

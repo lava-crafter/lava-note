@@ -49,6 +49,7 @@ class CompactSearchKeyboardDeviceTest {
     @Test
     fun theLastResultScrollsAboveTheKeyboard() = withHome { lastNote ->
         openKeyboard()
+        compose.onNodeWithTag("library-scope-title").assertDoesNotExist()
         val list = compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("library-content")))
         list.performScrollToKey(lastNote)
         // Scrolling to a key stops once the item shows; the end of the list is further.
