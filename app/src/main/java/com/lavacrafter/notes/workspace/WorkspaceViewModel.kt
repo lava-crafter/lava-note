@@ -599,6 +599,13 @@ class WorkspaceViewModel(
             finalizeWorkspaceClose(workspaceId)
         }
     }
+    /** Closes every open workspace as [closeWorkspaceAfterViewportFlush] does; one opened after this call stays. */
+    fun closeAllWorkspacesAfterViewportFlush() {
+        val workspaceIds = _managerState.value.workspaces.keys.toList()
+        viewModelScope.launch {
+            workspaceIds.forEach { finalizeWorkspaceClose(it) }
+        }
+    }
     fun pinCurrent(pinned: Boolean = true) {
         setWorkspacePinned(controller.state.workspaceId, pinned)
     }

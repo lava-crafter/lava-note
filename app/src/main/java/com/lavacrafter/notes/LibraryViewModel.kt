@@ -21,9 +21,10 @@ import com.lavacrafter.notes.library.NoteBatchException
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
+import com.lavacrafter.notes.library.LibraryRoot
 import com.lavacrafter.notes.library.libraryBackNavigation
-import com.lavacrafter.notes.library.toFolderRootScopeOrNull
-import com.lavacrafter.notes.library.toLibrarySelectionId
+import com.lavacrafter.notes.library.toFolderRootScope
+import com.lavacrafter.notes.library.toHomeRootSelectionId
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,17 +43,40 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import com.lavacrafter.notes.library.LibraryCleanupFailure
 
-class LibraryViewModel(
+class LibraryViewModel internal constructor(
     private val repository: LibraryRepository,
     private val appPreferences: AppPreferences,
+    private val root: LibraryRoot,
 ) : ViewModel() {
+    /** The home destination's library. */
+    constructor(repository: LibraryRepository, appPreferences: AppPreferences) :
+        this(repository, appPreferences, LibraryRoot.Home)
+
+    private val foldersLoaded = MutableStateFlow(false)
+    private val notesLoaded = MutableStateFlow(false)
+
+    /** False until the first folders and notes are read; until then an empty list does not mean an empty library. */
+    val contentLoaded: StateFlow<Boolean> = combine(foldersLoaded, notesLoaded) { folders, notes -> folders && notes }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val folders: StateFlow<List<FolderEntity>> = repository.folders
+        .onEach { foldersLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val _selectedFolderId = MutableStateFlow<Long?>(HOME_FOLDER_ID)
+    private val _selectedFolderId = MutableStateFlow<Long?>(
+        when (root) {
+            LibraryRoot.Recent -> RECENT_FOLDER_ID
+            LibraryRoot.Home -> HOME_FOLDER_ID
+            is LibraryRoot.Folder -> root.folderId
+        },
+    )
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
-    private var hasExplicitSelection = false
+    private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
+    /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
+    val showAllNotes: StateFlow<Boolean> = combine(appPreferences.showAllNotes, _sessionLanding) { show, landing ->
+        show || landing == HomeLanding.ALL_NOTES
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     private val _folderRootScope = MutableStateFlow(FolderRootScope.HOME_FOLDER)
     private val _trashFolderId = MutableStateFlow<Long?>(null)
     val trashFolderId: StateFlow<Long?> = _trashFolderId.asStateFlow()
@@ -60,20 +85,25 @@ class LibraryViewModel(
     private val _operationErrors = Channel<Throwable>(Channel.BUFFERED)
     val operationErrors = _operationErrors.receiveAsFlow()
 
-    internal val homeBackNavigation: StateFlow<LibraryBackNavigation> = combine(
-        _selectedFolderId,
-        folders,
-        _sessionLanding,
-        _folderRootScope,
-    ) { selectedFolderId, folders, sessionLanding, folderRootScope ->
-        sessionLanding?.let { landing ->
-            libraryBackNavigation(selectedFolderId, folders, landing, folderRootScope)
-        } ?: LibraryBackNavigation.Pending
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        LibraryBackNavigation.Pending,
-    )
+    /** Recent never handles back itself: back there belongs to the navigation. */
+    internal val homeBackNavigation: StateFlow<LibraryBackNavigation> = if (root == LibraryRoot.Recent) {
+        MutableStateFlow(LibraryBackNavigation.Exit).asStateFlow()
+    } else {
+        combine(
+            _selectedFolderId,
+            folders,
+            _sessionLanding,
+            _folderRootScope,
+        ) { selectedFolderId, folders, sessionLanding, folderRootScope ->
+            sessionLanding?.let { landing ->
+                libraryBackNavigation(selectedFolderId, folders, landing.toHomeRootSelectionId(), folderRootScope)
+            } ?: LibraryBackNavigation.Pending
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            LibraryBackNavigation.Pending,
+        )
+    }
 
     private val _noteSelection = MutableStateFlow(NoteSelectionState())
     val noteSelection: StateFlow<NoteSelectionState> = _noteSelection.asStateFlow()
@@ -92,6 +122,7 @@ class LibraryViewModel(
             if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
             else repository.notesForSelection(selected)
         }
+        .onEach { notesLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -118,7 +149,7 @@ class LibraryViewModel(
                 _trashFolders.value = next
             }
         }
-        viewModelScope.launch {
+        if (root != LibraryRoot.Recent) viewModelScope.launch {
             try {
                 val landing = appPreferences.homeLanding.first()
                 if (!hasExplicitSelection) {
@@ -127,7 +158,7 @@ class LibraryViewModel(
                         hasExplicitSelection = false,
                         landing = landing,
                     )
-                    landing.toFolderRootScopeOrNull()?.let { _folderRootScope.value = it }
+                    _folderRootScope.value = landing.toFolderRootScope()
                 }
                 _sessionLanding.value = landing
             } catch (failure: Throwable) {
@@ -147,9 +178,14 @@ class LibraryViewModel(
         _trashFolderId.value = null
     }
 
-    /** A navigation entry may recompose after visiting Workspace; don't reset its current child folder. */
-    fun selectInitialFolder(folderId: Long) {
-        if (!hasExplicitSelection) selectFolder(folderId)
+    /** Goes back to where this library starts, as when its destination is selected again. */
+    fun returnToRoot() {
+        when (root) {
+            LibraryRoot.Recent -> Unit
+            // All Notes is the null selection, so no elvis here.
+            LibraryRoot.Home -> selectFolder(_sessionLanding.value.let { if (it == null) HOME_FOLDER_ID else it.toHomeRootSelectionId() })
+            is LibraryRoot.Folder -> selectFolder(root.folderId)
+        }
     }
 
     fun selectTrashFolder(folderId: Long?) {
@@ -402,5 +438,5 @@ internal fun selectionAfterInitialLanding(
 ): Long? = if (hasExplicitSelection) {
     currentSelection
 } else {
-    landing.toLibrarySelectionId()
+    landing.toHomeRootSelectionId()
 }

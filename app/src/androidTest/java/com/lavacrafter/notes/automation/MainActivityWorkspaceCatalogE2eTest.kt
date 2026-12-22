@@ -44,24 +44,18 @@ class MainActivityWorkspaceCatalogE2eTest {
             runBlocking { fixture.database.workspaceDao().getWorkspacesSnapshot().isEmpty() }
         }
 
-        selectHomeScope(R.string.home_recent)
+        showRecent()
         composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_workspaces)).assertCountEquals(0)
         fixture.writeStateSnapshot(TestRun.runId, testId, "workspace-catalog-standalone")
     }
 
-    private fun selectHomeScope(labelRes: Int) {
-        val tag = when (labelRes) {
-            R.string.home_recent -> AutomationTags.homeRecent
-            R.string.home_all_notes -> AutomationTags.homeAllNotes
-            else -> error("Unsupported Home workspace scope")
+    /** Recent, where unpinned workspaces show, is a top-level destination of its own. */
+    private fun showRecent() {
+        composeRule.onNodeWithTag(AutomationTags.appNavRecent).performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithTag(AutomationTags.recentRoot).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isEmpty()
         }
-        if (composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) {
-            composeRule.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
-                composeRule.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-            }
-        }
-        composeRule.onNodeWithTag(tag, useUnmergedTree = true).performClick()
     }
 
     private fun waitForHome() {

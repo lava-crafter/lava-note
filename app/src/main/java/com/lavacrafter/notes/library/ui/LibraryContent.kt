@@ -38,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +51,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.LibraryContentMode
-import com.lavacrafter.notes.data.decodeNotePreview
 import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.folderIconOption
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
@@ -61,10 +59,7 @@ import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicReference
 
 internal enum class LibraryDetailsPresentation {
     COMPACT_LIST,
@@ -115,10 +110,15 @@ fun LibraryContent(
     mode: LibraryContentMode,
     entries: List<LibraryEntryUiModel>,
     modifier: Modifier = Modifier,
+    loading: Boolean = false,
     isSearchResult: Boolean = false,
     emptyActionLabel: String? = null,
     onEmptyAction: (() -> Unit)? = null,
 ) {
+    if (entries.isEmpty() && loading) {
+        Box(modifier)
+        return
+    }
     if (entries.isEmpty()) {
         LavaEmptyState(
             title = stringResource(
@@ -303,31 +303,10 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
 private fun EntryPreview(entry: LibraryEntryUiModel, modifier: Modifier) {
     val previewPath = entry.note?.previewPath
     val previewRevision = entry.note?.previewRevision
-    val preview = produceState<android.graphics.Bitmap?>(null, previewPath, previewRevision) {
-        val allocatedBitmap = AtomicReference<android.graphics.Bitmap?>()
-        try {
-            val bitmap = previewPath?.let { path ->
-                withContext(Dispatchers.IO) {
-                    decodeNotePreview(path)?.also(allocatedBitmap::set)
-                }
-            }
-            currentCoroutineContext().ensureActive()
-            value = bitmap
-            if (bitmap != null) allocatedBitmap.compareAndSet(bitmap, null)
-        } finally {
-            allocatedBitmap.getAndSet(null)?.let { bitmap ->
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
-        }
+    val preview = produceState(previewPath?.let { NotePreviewCache.get(it, previewRevision) }, previewPath, previewRevision) {
+        value = previewPath?.let { path -> withContext(Dispatchers.IO) { NotePreviewCache.load(path, previewRevision) } }
     }
     val renderedPreview = preview.value
-    DisposableEffect(renderedPreview) {
-        onDispose {
-            renderedPreview?.let { bitmap ->
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
-        }
-    }
     Box(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
         contentAlignment = Alignment.Center,

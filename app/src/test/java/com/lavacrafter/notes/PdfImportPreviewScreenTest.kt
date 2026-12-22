@@ -5,17 +5,28 @@ package com.lavacrafter.notes
 
 import android.net.Uri
 import android.os.Looper
+import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.lavacrafter.notes.app.PdfImportPageChoice
 import com.lavacrafter.notes.app.PdfImportPreviewUiState
 import com.lavacrafter.notes.app.PdfImportPreviewViewModel
@@ -93,6 +104,65 @@ class PdfImportPreviewScreenTest {
     }
 
     @Test
+    fun theScreenStaysClearOfTheSystemBars() {
+        lateinit var view: View
+        composeRule.setContent {
+            view = LocalView.current
+            PdfImportPreviewScreen(PdfImportPreviewUiState.Loading(1, 1), false, {}, {}, {}, {}, {}, {})
+        }
+        val before = composeRule.onNodeWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG).getBoundsInRoot()
+        composeRule.runOnUiThread {
+            ViewCompat.dispatchApplyWindowInsets(
+                view.rootView,
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 40, 0, 0))
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 30, 0))
+                    .build(),
+            )
+        }
+        composeRule.waitForIdle()
+
+        val after = composeRule.onNodeWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG).getBoundsInRoot()
+        with(composeRule.density) {
+            assertEquals(before.top + 40.toDp(), after.top)
+            assertEquals(before.right - 30.toDp(), after.right)
+        }
+    }
+
+    @Test
+    fun aPaneOnlyAvoidsTheBarsItReaches() {
+        lateinit var view: View
+        composeRule.setContent {
+            view = LocalView.current
+            // The lower right pane of a split: it reaches the right edge of the window, not the top or the left one.
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+                Box(Modifier.fillMaxSize(0.75f)) {
+                    PdfImportPreviewScreen(PdfImportPreviewUiState.Loading(1, 1), false, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        val cancel = composeRule.onNode(hasContentDescription("Cancel import"))
+        val import = composeRule.onNodeWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG)
+        val cancelBefore = cancel.getBoundsInRoot()
+        val importBefore = import.getBoundsInRoot()
+        composeRule.runOnUiThread {
+            ViewCompat.dispatchApplyWindowInsets(
+                view.rootView,
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 40, 0, 0))
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(20, 0, 30, 0))
+                    .build(),
+            )
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(cancelBefore.top, cancel.getBoundsInRoot().top)
+        assertEquals(cancelBefore.left, cancel.getBoundsInRoot().left)
+        assertEquals(importBefore.top, import.getBoundsInRoot().top)
+        with(composeRule.density) { assertEquals(importBefore.right - 30.toDp(), import.getBoundsInRoot().right) }
+    }
+
+    @Test
     fun selectNoneThenPickingPagesImportsOnlyThose() {
         showScreen()
 
@@ -115,7 +185,7 @@ class PdfImportPreviewScreenTest {
     fun backCancelsTheImport() {
         showScreen()
 
-        composeRule.onNode(androidx.compose.ui.test.hasContentDescription("Cancel import")).performClick()
+        composeRule.onNode(hasContentDescription("Cancel import")).performClick()
 
         assertEquals(true, cancelled)
         assertNull(taken)
