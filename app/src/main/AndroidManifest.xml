@@ -5,9 +5,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     >
 
-    <queries><package android:name="${mathPluginPackage}" /></queries>
+    <queries>
+        <package android:name="${mathPluginPackage}" />
+        <package android:name="${connectPackage}" />
+    </queries>
     <permission android:name="${applicationId}.permission.BIND_LAVA_PLUGIN" android:protectionLevel="signature" />
     <uses-permission android:name="${applicationId}.permission.BIND_LAVA_PLUGIN" />
+    <!-- Guards the sync services of this app and of Lava Connect, which declares it too: whichever is installed first defines it. -->
+    <permission android:name="${applicationId}.permission.SYNC" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.SYNC" />
     <!-- Task reminders: notifications, exact alarms when the user allows them, and the alarm again after a restart. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />

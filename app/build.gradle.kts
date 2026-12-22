@@ -51,6 +51,8 @@ extensions.configure<ApplicationExtension> {
         versionName = "1.0"
         manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin"
         buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin\"")
+        manifestPlaceholders["connectPackage"] = "com.lavacrafter.connect"
+        buildConfigField("String", "CONNECT_PACKAGE", "\"com.lavacrafter.connect\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
 
@@ -100,6 +102,8 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".debug"
             manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin.debug"
             buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin.debug\"")
+            manifestPlaceholders["connectPackage"] = "com.lavacrafter.connect.debug"
+            buildConfigField("String", "CONNECT_PACKAGE", "\"com.lavacrafter.connect.debug\"")
             buildConfigField("boolean", "ENABLE_PDF_BACKEND", "true")
             buildConfigField("boolean", "ENABLE_HISTORY_TILE_APPEND_CACHE", "true")
             buildConfigField("boolean", "ENABLE_SHAPE_DEBUG_RECORDING", enableShapeDebugRecording.toString())
@@ -130,6 +134,8 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".profile"
             manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin.profile"
             buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin.profile\"")
+            manifestPlaceholders["connectPackage"] = "com.lavacrafter.connect.profile"
+            buildConfigField("String", "CONNECT_PACKAGE", "\"com.lavacrafter.connect.profile\"")
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_CANVAS_MEASUREMENT_DETAILS", "true")
             // Profileable builds must be locally installable even when release signing is absent.
@@ -153,8 +159,9 @@ kotlin {
 }
 
 dependencies {
-    // The sync engine; the app supplies its state store (data/sync). Sync is not wired into the app yet.
+    // The sync engine; the app supplies its state store (data/sync) and its byte streams (connect).
     implementation(project(":sync"))
+    implementation("com.lavacrafter.plugins:sync:1.0.0-alpha.1")
     implementation("com.lavacrafter.plugins:math:1.0.0-alpha.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")

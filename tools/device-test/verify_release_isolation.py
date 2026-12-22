@@ -22,6 +22,8 @@ FORBIDDEN = (
     b"workspace-tab-close:",
     b"note-card:",
     b"folder-item:",
+    # Release pairs with the release Lava Connect only.
+    b"com.lavacrafter.connect.debug",
 )
 if args.release:
     # The profile variant ships these activities; release must not.

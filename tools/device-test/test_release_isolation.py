@@ -32,7 +32,9 @@ class ReleaseIsolationTest(unittest.TestCase):
 
     def test_existing_debug_markers_still_rejected_in_both(self):
         for release in (False, True):
-            self.assertNotEqual(self.run_check(b"DebugTestDiagnostics", release).returncode, 0)
+            for marker in (b"DebugTestDiagnostics", b"com.lavacrafter.connect.debug"):
+                with self.subTest(marker=marker, release=release):
+                    self.assertNotEqual(self.run_check(marker, release).returncode, 0)
 
     def test_release_without_automation_allowed(self):
         self.assertEqual(self.run_check(b"production-only", release=True).returncode, 0)
