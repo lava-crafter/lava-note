@@ -4,8 +4,8 @@
 package com.lavacrafter.notes.library.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.LruCache
+import com.lavacrafter.notes.data.decodeNotePreview
 import java.io.File
 
 /**
@@ -15,7 +15,11 @@ import java.io.File
 internal object NotePreviewCache {
     private class Entry(val bitmap: Bitmap, val modifiedAt: Long)
 
-    private val maxBytes = (Runtime.getRuntime().maxMemory() / 8).coerceAtMost(48L * 1024 * 1024).toInt()
+    /**
+     * About 20 A4 previews of 3 MB: two to three screens of a phone's or tablet's grid. The pixels are
+     * not on the Java heap; its limit only tells how much memory the device gives an app.
+     */
+    private val maxBytes = (Runtime.getRuntime().maxMemory() / 4).coerceAtMost(64L * 1024 * 1024).toInt()
 
     private val entries = object : LruCache<Pair<String, Long?>, Entry>(maxBytes) {
         override fun sizeOf(key: Pair<String, Long?>, value: Entry): Int = value.bitmap.allocationByteCount
@@ -31,7 +35,7 @@ internal object NotePreviewCache {
         val key = path to revision
         val modifiedAt = File(path).lastModified()
         entries.get(key)?.takeIf { it.modifiedAt == modifiedAt }?.let { return it.bitmap }
-        val bitmap = BitmapFactory.decodeFile(path)
+        val bitmap = decodeNotePreview(path)
         if (bitmap == null) entries.remove(key) else entries.put(key, Entry(bitmap, modifiedAt))
         return bitmap
     }
