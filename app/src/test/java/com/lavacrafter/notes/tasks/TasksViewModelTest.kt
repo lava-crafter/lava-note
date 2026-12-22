@@ -45,6 +45,26 @@ class TasksViewModelTest {
         }
     }
 
+    /** Commits writes at once but publishes them to observers only when the test says so, like a late database notification. */
+    private class LateObservedStore : TaskStore {
+        private var committed = TaskDefaults.snapshot()
+        private val observed = MutableStateFlow(committed)
+        fun publish() { observed.value = committed }
+        override suspend fun snapshot() = committed
+        override fun observe() = observed
+        override suspend fun <T> transaction(block: suspend (TaskSnapshot) -> Pair<TaskSnapshot, T>): T {
+            val (next, result) = block(committed)
+            committed = next
+            return result
+        }
+    }
+    /** Publishes a selected board to collectors, then keeps the caller suspended until [written] completes. */
+    private class SlowPreferences(private val delegate: Preferences = Preferences()) : TaskViewPreferenceStore by delegate {
+        val written = CompletableDeferred<Unit>()
+        val selected get() = delegate.value.value.selectedBoardId
+        override suspend fun selectBoard(boardId: String) { delegate.selectBoard(boardId); written.await() }
+    }
+
     private fun settle() {
         repeat(8) { shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS) }
     }
@@ -183,6 +203,45 @@ class TasksViewModelTest {
             instant = instant.plusSeconds(86400)
             signals.emit(Unit); settle()
             assertEquals("date:2028-01-01", vm.state.value.columns.first().key)
+        } finally { owner.clear() }
+    }
+    @Test fun newBoardStaysSelectedWhenPreferencesArriveBeforeTheBoardList() = runBlocking {
+        val backing = LateObservedStore()
+        val repo = TaskRepository(backing, targets = TargetResolvers(emptyList()))
+        val prefs = SlowPreferences()
+        val vm = TasksViewModel(repo, prefs)
+        val owner = ViewModelStore().also { it.put("vm", vm) }
+        try {
+            await { !vm.state.value.loading }
+            vm.createBoard("New board")
+            await { prefs.selected != null }
+            settle() // The view model collects the selected board; the board list has not been published yet.
+            val id = repo.snapshot().boards.values.single { it.name == "New board" }.id
+            assertEquals(id, prefs.selected)
+            backing.publish()
+            settle()
+            prefs.written.complete(Unit)
+            await { !vm.state.value.busy }
+            assertTrue(id in vm.state.value.snapshot!!.boards)
+            assertEquals(id, vm.state.value.session.boardId)
+        } finally { owner.clear() }
+    }
+    @Test fun deletingTheSelectedBoardFallsBackToTheGlobalBoard() = runBlocking {
+        val repo = TaskRepository(ObservableStore(), targets = TargetResolvers(emptyList()))
+        val prefs = Preferences()
+        val vm = TasksViewModel(repo, prefs)
+        val owner = ViewModelStore().also { it.put("vm", vm) }
+        try {
+            await { !vm.state.value.loading }
+            vm.createBoard("Short-lived board")
+            await { !vm.state.value.busy }
+            settle()
+            val id = repo.snapshot().boards.values.single { it.name == "Short-lived board" }.id
+            assertEquals(id, vm.state.value.session.boardId)
+            repo.deleteBoard(id)
+            await { vm.state.value.snapshot?.boards?.containsKey(id) == false }
+            assertEquals(id, prefs.value.value.selectedBoardId)
+            assertEquals("global", vm.state.value.session.boardId)
         } finally { owner.clear() }
     }
 }
