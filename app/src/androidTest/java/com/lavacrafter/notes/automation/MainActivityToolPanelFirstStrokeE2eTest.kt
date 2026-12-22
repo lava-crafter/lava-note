@@ -60,8 +60,9 @@ class MainActivityToolPanelFirstStrokeE2eTest {
         composeRule.onNodeWithTag(AutomationTags.canvasActionPen).performScrollTo().performClick()
         composeRule.waitUntil(5_000L) { penPanelShown() }
 
-        // Low on the page, clear of the panel under the toolbar.
-        val y = surface.top + surface.height * 0.8f
+        // Clear of the panel: a card under the toolbar, or below 600dp a sheet along the bottom edge.
+        val sheet = composeRule.activity.resources.configuration.screenWidthDp < 600
+        val y = surface.top + surface.height * (if (sheet) 0.4f else 0.8f)
         injectStylusPath(
             listOf(
                 screenPoint(Offset(surface.center.x - 80f, y)),

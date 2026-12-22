@@ -9,10 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
@@ -26,12 +30,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.Card
 import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +50,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -53,6 +60,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.workspace.WorkspaceId
@@ -319,20 +327,36 @@ fun HomeRoute(
                 }
                 }
             },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            // The scaffold already keeps it above the system bars, so only the rest of the keyboard counts.
+            snackbarHost = {
+                SnackbarHost(
+                    snackbarHostState,
+                    Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding().testTag("home-snackbars"),
+                )
+            },
         ) { padding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .consumeWindowInsets(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
                 val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID &&
                     selectedFolderId != TRASH_FOLDER_ID
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val compactWorkspaceLayout = maxHeight <= 400.dp
-                    Column(modifier = Modifier.fillMaxSize()) {
-                    HomeWorkspaceSection(
+                    val density = LocalDensity.current
+                    val ime = WindowInsets.ime
+                    val availableHeight = maxHeight
+                    val onlyResults by remember(density, ime, availableHeight) {
+                        derivedStateOf {
+                            showsOnlySearchResults(searchQuery, with(density) { ime.getBottom(density).toDp() }, availableHeight)
+                        }
+                    }
+                    // The search is typed with its results below, so they end above the keyboard.
+                    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+                    if (!onlyResults) HomeWorkspaceSection(
                         workspaces = homeWorkspaceScope(selectedFolderId, catalogWorkspaces),
                         compact = compactWorkspaceLayout,
                         onOpen = onNavigateToWorkspace,
@@ -344,7 +368,7 @@ fun HomeRoute(
                         folders = trashFolders,
                         folderId = trashFolderId,
                         onSelect = viewModel::selectTrashFolder,
-                    ) else HomeScopeTitle(
+                    ) else if (!onlyResults) HomeScopeTitle(
                         selectedFolderId = selectedFolderId,
                         folders = folders,
                         modifier = Modifier
@@ -688,6 +712,13 @@ internal fun homeWorkspaceScope(
 }
 
 /** Presents only the workspace collection supplied by the current Home scope. */
+/**
+ * Whether a search leaves out the workspaces and the title, which would take the room of its results:
+ * with a keyboard over a phone, or in a window that is low by itself.
+ */
+internal fun showsOnlySearchResults(query: String, keyboardHeight: Dp, availableHeight: Dp): Boolean =
+    (query.isNotBlank() || keyboardHeight > 0.dp) && availableHeight - keyboardHeight <= 400.dp
+
 @Composable
 internal fun HomeWorkspaceSection(
     workspaces: List<com.lavacrafter.notes.workspace.WorkspaceState>,
