@@ -11,6 +11,7 @@ import com.lavacrafter.notes.workspace.WorkspaceSessionMemoryPressure
 class LavaNoteApplication : Application() {
     val appContainer by lazy { com.lavacrafter.notes.app.AppContainer(this).also { it.startTaskShortcuts(); it.startTaskReminders() } }
     private val retentionStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val syncStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     private val retiredLegacyCleanupStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Deletes the legacy files older versions retired, once per process, for a process the user opened. */
@@ -21,6 +22,16 @@ class LavaNoteApplication : Application() {
     /** Runs the destructive Trash sweep once per process, and only for a process the user opened, never for a widget or tile. */
     fun startRetentionCleanupOnce() {
         if (retentionStarted.compareAndSet(false, true)) appContainer.startRetentionCleanup()
+    }
+
+    /**
+     * Lets the app open sync sessions while it is on screen, from the first time the user opens it.
+     * A widget, tile or reminder does not start this; a stream from another device is served anyway.
+     */
+    fun startSyncOnce() {
+        val coordinator = appContainer.syncCoordinator
+        if (!coordinator.isEnabled || !syncStarted.compareAndSet(false, true)) return
+        registerActivityLifecycleCallbacks(com.lavacrafter.notes.connect.AppVisibility(coordinator::setVisible))
     }
 
     override fun onCreate() {

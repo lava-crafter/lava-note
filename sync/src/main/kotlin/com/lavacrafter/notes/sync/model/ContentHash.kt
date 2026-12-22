@@ -19,7 +19,7 @@ class ContentHash private constructor(private val bytes: ByteArray) : Comparable
 
     override fun hashCode(): Int = bytes.contentHashCode()
 
-    override fun compareTo(other: ContentHash): Int = java.util.Arrays.compareUnsigned(bytes, other.bytes)
+    override fun compareTo(other: ContentHash): Int = compareUnsigned(bytes, other.bytes)
 
     override fun toString(): String = toHex().take(12)
 

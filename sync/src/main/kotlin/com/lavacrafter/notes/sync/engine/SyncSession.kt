@@ -43,7 +43,10 @@ data class SyncConfig(
      */
     val maxBytesInFlight: Long = 16L shl 20,
     val chunkBytes: Int = 1 shl 20,
-    /** Objects larger than this are not fetched; they stay out of sync and are reported as deferred. */
+    /**
+     * Objects larger than this are neither fetched nor served nor merged; they stay out of sync. Moving
+     * one takes about three times its size in memory.
+     */
     val maxObjectBytes: Long = 64L shl 20,
     val maxRecordsPerUpdate: Int = 256,
     val maxUpdateBytes: Int = 1 shl 20,
@@ -119,7 +122,7 @@ class SyncSession(
 
     val stats = SyncStats()
 
-    /** Objects left out of sync in this session: deferred by the repository or too large. */
+    /** Objects left out of sync in this session: deferred or not supported by the repository, or too large. */
     val deferredKeys: Set<ObjectKey> get() = deferred
 
     /**
@@ -332,7 +335,9 @@ class SyncSession(
 
     private fun onRequest(request: Request) {
         if (request.type.isEmpty() || request.hash.size != ContentHash.SIZE_BYTES) throw SyncProtocolException("invalid request")
-        val content = repository.read(ObjectKey(request.type, request.id), ContentHash.fromBytes(request.hash))
+        val key = ObjectKey(request.type, request.id)
+        val tooLarge = (state.localRecord(key)?.size ?: 0) > config.maxObjectBytes
+        val content = if (tooLarge) null else repository.read(key, ContentHash.fromBytes(request.hash))
         if (content == null) {
             emit(DataBody(Data(requestId = request.requestId, unavailable = true)))
             return
@@ -438,6 +443,8 @@ class SyncSession(
                     index.put(key, local.version.merge(remote.version), local.hash, local.size, winner.modifiedAtMillis, winner.modifiedBy)
                 }
                 TieBreak.compareDeviceIds(deviceId, peer.deviceId) > 0 -> Unit // the peer merges
+                // Before the peer's content is fetched for a merge that cannot be made.
+                local.size > config.maxObjectBytes -> deferred += key
                 remote.deleted -> mergeRemote(key, local, remote, null)
                 else -> requestContent(key, remote, local, Purpose.MERGE)
             }
@@ -445,7 +452,7 @@ class SyncSession(
     }
 
     private fun requestContent(key: ObjectKey, remote: ObjectRecord, local: ObjectRecord?, purpose: Purpose) {
-        if (remote.size > config.maxObjectBytes) {
+        if (remote.size > config.maxObjectBytes || !repository.supports(key)) {
             deferred += key
             return
         }
@@ -515,6 +522,11 @@ class SyncSession(
         if (state.hasAncestor(peer.deviceId, key, local.hash)) return
         if (local.deleted) {
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
+            return
+        }
+        if (local.size > config.maxObjectBytes) {
+            // An older one would pass for what both agreed on last, and the merge could undo a change.
+            state.removeAncestor(peer.deviceId, key)
             return
         }
         val content = repository.read(key, local.hash!!) ?: return

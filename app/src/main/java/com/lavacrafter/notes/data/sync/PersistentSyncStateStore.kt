@@ -101,6 +101,8 @@ class PersistentSyncStateStore private constructor(
         meta = meta.copy(localSequence = record.sequence)
     }
 
+    override fun peerIds(): Set<String> = synchronized(lock) { dao.peerIds().toSet() }
+
     override fun peer(deviceId: String): PeerState? = synchronized(lock) {
         dao.peer(deviceId)?.let { PeerState(it.instanceId, it.indexId, it.sequence) }
     }
@@ -154,6 +156,11 @@ class PersistentSyncStateStore private constructor(
         }
         dao.putAncestor(AncestorEntity(deviceId, key.type, key.id, ancestor.hash?.toByteArray()))
         if (old != null && old != ancestor.hash) released += old
+    }
+
+    override fun removeAncestor(deviceId: String, key: ObjectKey) = transaction {
+        dao.ancestor(deviceId, key.type, key.id)?.hash?.let { released += ContentHash.fromBytes(it) }
+        dao.deleteAncestor(deviceId, key.type, key.id)
     }
 
     override fun forgetPeer(deviceId: String) = transaction {

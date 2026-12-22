@@ -131,6 +131,9 @@ internal interface SyncStateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun putLocalRecord(record: LocalRecordEntity)
 
+    @Query("SELECT deviceId FROM peers")
+    fun peerIds(): List<String>
+
     @Query("SELECT * FROM peers WHERE deviceId = :deviceId")
     fun peer(deviceId: String): PeerEntity?
 
@@ -163,6 +166,9 @@ internal interface SyncStateDao {
 
     @Query("SELECT DISTINCT hash FROM ancestors WHERE deviceId = :deviceId AND hash IS NOT NULL")
     fun ancestorHashes(deviceId: String): List<ByteArray>
+
+    @Query("DELETE FROM ancestors WHERE deviceId = :deviceId AND type = :type AND objectId = :objectId")
+    fun deleteAncestor(deviceId: String, type: String, objectId: String)
 
     @Query("DELETE FROM ancestors WHERE deviceId = :deviceId")
     fun deleteAncestors(deviceId: String)

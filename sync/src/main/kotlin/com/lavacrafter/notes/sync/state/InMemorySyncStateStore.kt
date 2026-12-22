@@ -50,6 +50,8 @@ class InMemorySyncStateStore(
         localSequence = record.sequence
     }
 
+    override fun peerIds(): Set<String> = peers.keys.toSet()
+
     override fun peer(deviceId: String): PeerState? = peers[deviceId]?.state
 
     override fun peerRecord(deviceId: String, key: ObjectKey): ObjectRecord? = peers[deviceId]?.records?.get(key)
@@ -80,6 +82,11 @@ class InMemorySyncStateStore(
         if (!ancestors.containsKey(key)) return null
         val hash = ancestors[key] ?: return Ancestor(null, null)
         return Ancestor(hash, contents.getValue(hash).copyOf())
+    }
+
+    override fun removeAncestor(deviceId: String, key: ObjectKey) {
+        peers[deviceId]?.ancestors?.remove(key)
+        dropUnreferencedContent()
     }
 
     override fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor) {

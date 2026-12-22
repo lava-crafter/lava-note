@@ -112,7 +112,7 @@ class Device(val id: String, initialState: SyncStateStore, private val clock: ()
 
     /** Brings the index up to date with the repository, as after a restart. */
     fun scan() {
-        index.scan(repository.objects.mapValues { (_, v) -> ContentHash.of(v) to v.size.toLong() })
+        index.scan(repository.objects.mapValues { (_, v) -> ContentHash.of(v) to v.size.toLong() }) { true }
     }
 
     /** Rebuilds the index under a new index ID, keeping versions; what it knew of peers is lost. */

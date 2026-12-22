@@ -125,6 +125,11 @@ Both sides run the same steps; there is no client or server.
    `IndexRequest`, records out of order, data for an unknown request, a malformed frame) is a
    protocol error: the receiver sends `Close(PROTOCOL_ERROR)` and stops.
 
+A side whose session has ended sends its remaining frames, ends its direction of the stream, reads
+the peer's direction to its end, dropping any frames that still arrive, and only then closes the
+stream. Closing earlier, with unread bytes left, resets a socket, and the peer could lose the last
+frames.
+
 When the stream ends before the session has ended, the session fails. Everything stored up to
 then stays valid; the next session continues from it.
 

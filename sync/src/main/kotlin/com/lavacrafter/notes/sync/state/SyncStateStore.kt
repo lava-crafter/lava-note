@@ -55,6 +55,9 @@ interface SyncStateStore {
     /** Stores [record] as the local entry of its key. Its sequence must be [localSequence] + 1. */
     fun putLocalRecord(record: ObjectRecord)
 
+    /** The device IDs of every peer this store remembers something about. */
+    fun peerIds(): Set<String>
+
     fun peer(deviceId: String): PeerState?
 
     fun peerRecord(deviceId: String, key: ObjectKey): ObjectRecord?
@@ -82,6 +85,9 @@ interface SyncStateStore {
         ancestor(deviceId, key)?.let { it.hash == hash } ?: false
 
     fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor)
+
+    /** Forgets the common ancestor of [key]: the next merge has none. Does nothing where there is none. */
+    fun removeAncestor(deviceId: String, key: ObjectKey)
 
     /**
      * Forgets the peer: its state, its entries and the common ancestors shared with it, for a

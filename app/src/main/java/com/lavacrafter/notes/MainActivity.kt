@@ -63,6 +63,8 @@ open class MainActivity : AppCompatActivity() {
         onAppContainerCreated(appContainer)
         (application as LavaNoteApplication).startRetentionCleanupOnce()
         (application as LavaNoteApplication).startRetiredLegacyCleanupOnce()
+        // Before onStart, which it needs to see.
+        (application as LavaNoteApplication).startSyncOnce()
         if (savedInstanceState == null) intent.taskOpenRequestOrNull()?.let(taskShortcutRequests::trySend)
         val initialExternalPdfOpenRequest = intent.externalPdfOpenRequestOrNull()
         initialExternalPdfOpenRequest?.let(externalPdfOpenRequests::trySend)
