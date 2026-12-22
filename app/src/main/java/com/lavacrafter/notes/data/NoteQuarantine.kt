@@ -70,6 +70,12 @@ internal class NoteQuarantine(
         return entry
     }
 
+    /** Whether anything of the note was ever set aside for [reason]. */
+    fun hasEntry(noteId: Long, reason: String): Boolean {
+        val name = Regex("[0-9]+-${Regex.escape(reason.sanitize())}(-[0-9]+)?")
+        return fileStore.quarantineDir(noteId).list().orEmpty().any(name::matches)
+    }
+
     /** Streams [source] into [entry] as [name]; a missing source is recorded, not an error. */
     fun copyFile(entry: File, source: File, name: String = source.name) {
         if (!source.isFile) {

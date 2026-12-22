@@ -24,8 +24,13 @@ import com.lavacrafter.notes.data.PageStoreReadPage
 import com.lavacrafter.notes.data.PointData
 import com.lavacrafter.notes.data.READABLE_MATH_SNAPSHOT_VERSIONS
 import com.lavacrafter.notes.data.StrokeData
+import com.lavacrafter.notes.data.math.MathCalculation
+import com.lavacrafter.notes.data.math.MathCalculationStatus
+import com.lavacrafter.notes.data.math.MathValueKind
+import com.lavacrafter.notes.data.math.MathValueNode
 import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.math.FUNCTION_TANGENT_SLOPE_KEY
 import com.lavacrafter.notes.math.GeoObject
 import com.lavacrafter.notes.math.MathCurveKind
 import com.lavacrafter.notes.math.MathDerivedValue
@@ -39,6 +44,8 @@ import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetDependencySpec
 import com.lavacrafter.notes.math.MathWidgetInteractionMode
 import com.lavacrafter.notes.math.MathWidgetStorageRole
+import com.lavacrafter.notes.math.exactValue
+import com.lavacrafter.notes.math.isFunctionTangent
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
 import com.lavacrafter.notes.sync.note.NoteObjectCodec
 import com.lavacrafter.notes.sync.note.StrokeColumns
@@ -50,6 +57,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -121,6 +129,7 @@ class NoteObjectContentTest {
 
     @Test
     fun whatIsComputedAgainOrCopiedIsNotContent() {
+        val point = point.copy(metadata = metadata.copy(solution = null))
         val expected = math(widget(6, point), embed)
         val recomputed = point.copy(metadata = metadata.copy(
             calculationJson = null, sourceId = "", widgetId = 0, derivedValues = emptyMap(), solution = null,
@@ -132,6 +141,54 @@ class NoteObjectContentTest {
 
         val edited = math(widget(6, point.copy(x = 3.0)), embed.copy(contentViewport = RectF(0f, 0f, 6f, 5f)))
         expected.zip(edited).forEach { (a, b) -> assertNotEquals(a.toList(), b.toList()) }
+    }
+
+    private fun exact(raw: String, value: Long, revision: Long = 3) =
+        MathCalculation(revision, MathCalculation.hash(raw), "test", MathCalculationStatus.EXACT, MathValueNode(MathValueKind.INTEGER, "$value"))
+
+    private fun sent(widget: MathWidget): GeoObject {
+        val sent = PageStoreReadPage(1, "main", page, emptyList(), listOf(widget), emptyList()).toPageObject()
+        val received = NoteObjectCodec.decodePage(NoteObjectCodec.encode(sent)).toPageContent(4, 0)
+        assertEquals(sent, PageStoreReadPage(2, "main", page, emptyList(), received.math, emptyList()).toPageObject())
+        return received.math.single().geoObjects.single()
+    }
+
+    /** Loading computes none of these, so a device that lacked them would show less than the one they come from. */
+    @Test
+    fun exactValuesThatLoadingDoesNotComputeAreContent() {
+        fun typed(revision: Long) = GeoObject.Point(x = 1.0, y = 2.0, metadata = MathObjectMetadata(UUID(1, 1).toString(),
+            scalarInputs = mapOf("x" to MathScalarInput("2/2", 1.0, exact("2/2", 1, revision).json().toString()))))
+        assertEquals(exact("2/2", 1, revision = 0), sent(widget(6, typed(3))).exactValue("x"))
+        assertArrayEquals("the revision is the device's own", math(widget(6, typed(3))).single(), math(widget(6, typed(8))).single())
+
+        fun tangent(values: Map<String, MathDerivedValue>) =
+            GeoObject.LineSegment(1.0, 1.0, 2.0, 3.0, metadata = MathObjectMetadata(UUID(1, 2).toString(), derivedValues = values))
+        val slope = FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue.of(2.0, exact("slope", 2))
+        val length = "length" to MathDerivedValue.of(5.0, exact("length", 5))
+        val line = sent(widget(6, tangent(mapOf(slope, length, "startX" to MathDerivedValue.of(1.0, exact("x", 1)))))) as GeoObject.LineSegment
+        assertTrue(line.isFunctionTangent)
+        assertEquals(setOf(FUNCTION_TANGENT_SLOPE_KEY, "startX"), line.metadata!!.derivedValues.keys)
+        assertEquals(exact("slope", 2, revision = 0), line.metadata!!.derivedValues.getValue(FUNCTION_TANGENT_SLOPE_KEY).calculationFor(2.0))
+        val approximate = sent(widget(6, tangent(mapOf(FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue(7.0, ""))))) as GeoObject.LineSegment
+        assertTrue(approximate.isFunctionTangent)
+        assertTrue(!(sent(widget(6, tangent(mapOf(length)))) as GeoObject.LineSegment).isFunctionTangent)
+
+        val solution = MathSolutionInfo(MathSolutionStatus.COMPLETE, count = 2, excludedJson = listOf(exact("0", 0).json().toString()))
+        val zero = sent(widget(6, GeoObject.Point(x = 1.0, y = 0.0, metadata = MathObjectMetadata(UUID(1, 3).toString(),
+            derivedValues = mapOf("x" to MathDerivedValue.of(1.0, exact("x", 1))), solution = solution))))
+        assertEquals(exact("x", 1, revision = 0), zero.exactValue("x"))
+        assertEquals(listOf(exact("0", 0, revision = 0)), zero.metadata!!.solution!!.excluded)
+        assertEquals(2, zero.metadata!!.solution!!.count)
+    }
+
+    @Test
+    fun theMathPageSavedLastDoesNotMatter() {
+        fun on(id: Long, mathPage: Long) = widget(id, curve).copy(storageRole = MathWidgetStorageRole.WORKSPACE, notePageId = null, pageIndex = 0, workspaceId = 1, workspacePageId = mathPage).toSnapshot()
+        fun encoded(vararg widgets: com.lavacrafter.notes.data.MathWidgetData) =
+            NoteObjectCodec.encode(noteMathObject(MathSnapshot(sourceId = UUID.randomUUID().toString(), widgets = widgets.toList()))!!).toList()
+        val stored = encoded(on(5, 1), on(3, 1), on(4, 2))
+        assertEquals(stored, encoded(on(4, 2), on(5, 1), on(3, 1)))
+        assertNotEquals("the order within a page is content", stored, encoded(on(3, 1), on(5, 1), on(4, 2)))
     }
 
     @Test

@@ -11,11 +11,13 @@ import com.lavacrafter.notes.data.MathSourceSnapshotStore
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteBranchStore
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteQuarantine
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageProbe
 import com.lavacrafter.notes.data.PageStoreReadPage
 import com.lavacrafter.notes.data.PageStoreScanState
+import com.lavacrafter.notes.data.SharedNoteContentStore
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.note.NoteObjectCodec
@@ -57,11 +59,12 @@ internal class NoteObjectScan private constructor(
 
     /**
      * Whether an object under [key] that [objects] lacks does not exist. False for other notes and
-     * types, and for whatever could not be read.
+     * types, for whatever could not be read, and for a note written meanwhile, where it may be new.
      */
     fun covers(key: ObjectKey): Boolean {
         val parsed = NoteObjectKey.parse(key) ?: return false
         if (parsed.noteUuid !in notes || key in unknown) return false
+        if (parsed.noteUuid in changedMeanwhile) return key in objects
         return parsed !is NoteObjectKey.Page || !unknown.containsKey(NoteObjectKey.PageList(parsed.noteUuid, parsed.branchId).toObjectKey())
     }
 
@@ -120,6 +123,7 @@ internal class NoteObjectScanner(
 
     /** Without a way to set a source aside, one that cannot be read fails the read and stays. */
     private val mathSource = MathSourceSnapshotStore(ProtoBuf)
+    private val quarantine = NoteQuarantine(fileStore)
 
     /** Runs on the caller's dispatcher and reads files there. Can be cancelled between pages. */
     suspend fun scan(noteId: Long, noteUuid: String): NoteObjectScan = oneAtATime.withLock {
@@ -192,8 +196,11 @@ internal class NoteObjectScanner(
     }
 
     private fun readMath(noteId: Long): (() -> ByteArray)? {
-        val stored = mathSource.read(fileStore.mathSnapshotFile(noteId)) ?: return null
-        return noteMathObject(stored)?.let { math -> { NoteObjectCodec.encode(math) } }
+        val math = noteMathObject(mathSource.read(fileStore.mathSnapshotFile(noteId)))
+        if (math != null) return { NoteObjectCodec.encode(math) }
+        // Opening a note moves a damaged workspace out of the way; the user did not delete it.
+        if (quarantine.hasEntry(noteId, SharedNoteContentStore.UNREADABLE_MATH_SOURCE)) throw IOException("math workspace was unreadable and set aside")
+        return null
     }
 
     private suspend fun readState(noteId: Long, branchId: String): PageStoreScanState? =

@@ -26,11 +26,16 @@ import com.lavacrafter.notes.data.PreciseMathGeoObjectData
 import com.lavacrafter.notes.data.StrokeData
 import com.lavacrafter.notes.data.toMathWidget
 import com.lavacrafter.notes.data.toSnapshot
+import com.lavacrafter.notes.data.math.MathCalculation
 import com.lavacrafter.notes.data.withLegacyCornellAsBlank
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_PAGE_ID
+import com.lavacrafter.notes.math.FUNCTION_TANGENT_SLOPE_KEY
+import com.lavacrafter.notes.math.MathDerivedValue
 import com.lavacrafter.notes.math.MathObjectMetadata
 import com.lavacrafter.notes.math.MathScalarInput
+import com.lavacrafter.notes.math.MathSolutionInfo
+import com.lavacrafter.notes.math.MathSolutionStatus
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.hasExplicitEmbedSource
@@ -242,7 +247,7 @@ private fun MathWidget.toPageMathPayload(): ByteArray =
     proto.encodeToByteArray(MathWidgetData.serializer(), toNormalizedData().copy(id = 0L, pageIndex = 0, notePageId = null))
 
 /**
- * What the user made of this widget: no legacy copies, nothing that is computed again, nothing that
+ * What the user made of this widget: no legacy copies, nothing that loading computes again, nothing that
  * names this device's math source, and no copy of the workspace content an embed shows.
  */
 private fun MathWidget.toNormalizedData(): MathWidgetData {
@@ -266,29 +271,59 @@ private fun MathWidget.toNormalizedData(): MathWidgetData {
 }
 
 private fun PreciseMathGeoObjectData.normalized(): PreciseMathGeoObjectData = when (this) {
-    is PreciseMathGeoObjectData.Point -> copy(metadata = metadata?.normalized())
-    is PreciseMathGeoObjectData.LineSegment -> copy(metadata = metadata?.normalized())
+    is PreciseMathGeoObjectData.Point -> copy(metadata = metadata?.normalized(metadata.solutionValues()))
+    is PreciseMathGeoObjectData.LineSegment -> copy(metadata = metadata?.normalized(tangentValues(metadata)))
     is PreciseMathGeoObjectData.Circle -> copy(metadata = metadata?.normalized())
     is PreciseMathGeoObjectData.FunctionGraph -> copy(metadata = metadata?.normalized())
     is PreciseMathGeoObjectData.Curve -> copy(
-        parameterStart = parameterStart.copy(calculationJson = null),
-        parameterEnd = parameterEnd.copy(calculationJson = null),
+        parameterStart = parameterStart.normalized(),
+        parameterEnd = parameterEnd.normalized(),
         metadata = metadata?.normalized(),
     )
 }
 
-private fun MathObjectMetadata.normalized() = copy(
+/**
+ * The exact values that come with the solution set of a zero, extremum or crossing point. Only a
+ * change of the function computes them again, so another device would not have them.
+ */
+private fun MathObjectMetadata.solutionValues(): Map<String, MathDerivedValue> =
+    if (solution == null || solution.status == MathSolutionStatus.NUMERIC) emptyMap() else canonicalValues("x", "y")
+
+/** Likewise the slope of a tangent to a function, which also marks the line as one, and its point of tangency. */
+private fun PreciseMathGeoObjectData.LineSegment.tangentValues(metadata: MathObjectMetadata): Map<String, MathDerivedValue> {
+    if (FUNCTION_TANGENT_SLOPE_KEY !in metadata.derivedValues) return emptyMap()
+    val slope = if (endX == startX) Double.NaN else (endY - startY) / (endX - startX)
+    val exact = metadata.canonicalValues(FUNCTION_TANGENT_SLOPE_KEY).filterValues { it.projection.toBits() == slope.toBits() }
+    if (exact.isEmpty()) return mapOf(FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue(slope, ""))
+    return metadata.canonicalValues("startX", "startY") + exact
+}
+
+private fun MathObjectMetadata.canonicalValues(vararg keys: String): Map<String, MathDerivedValue> = buildMap {
+    for (key in keys) {
+        val value = derivedValues[key] ?: continue
+        value.calculationFor(value.projection)?.let { put(key, MathDerivedValue.of(value.projection, it.copy(revision = 0))) }
+    }
+}
+
+private fun MathSolutionInfo.normalized() = copy(excludedJson = excluded.map { it.canonicalJson() })
+
+private fun MathCalculation.canonicalJson(): String = copy(revision = 0).json().toString()
+
+private fun MathObjectMetadata.normalized(keptValues: Map<String, MathDerivedValue> = emptyMap()) = copy(
     rawInputs = rawInputs.inUtf8Order(),
     calculationJson = null,
     sourceId = "",
     widgetId = 0L,
     scalarInputs = scalarInputs.normalized(),
-    derivedValues = emptyMap(),
-    solution = null,
+    derivedValues = keptValues.inUtf8Order(),
+    solution = solution?.normalized(),
 )
 
 private fun Map<String, MathScalarInput>.normalized(): Map<String, MathScalarInput> =
-    mapValues { it.value.copy(calculationJson = null) }.inUtf8Order()
+    mapValues { it.value.normalized() }.inUtf8Order()
+
+/** What a typed value means exactly is computed when it is typed, not when it is loaded. */
+private fun MathScalarInput.normalized() = copy(calculationJson = calculation()?.canonicalJson())
 
 /** Protobuf writes a map in its iteration order. */
 private fun <T> Map<String, T>.inUtf8Order(): Map<String, T> = toSortedMap(NoteObjectCodec::compareUtf8)
@@ -307,11 +342,12 @@ private fun MathSnapshot.normalizedWorkspace() = MathSnapshot(
         val background = page.background?.withLegacyCornellAsBlank()
         page.copy(createdAt = 0L, updatedAt = 0L, background = background?.copy(params = background.params.inUtf8Order()))
     },
+    // Every save moves the widgets of its page behind the others; only the order within a page is content.
     widgets = widgets.map { it.toMathWidget() }.filter { it.isWorkspaceWidgetForMathPage() }.map { widget ->
         widget.copy(
             storageRole = MathWidgetStorageRole.WORKSPACE,
             workspaceId = widget.workspaceId ?: DEFAULT_MATH_WORKSPACE_ID,
             workspacePageId = widget.workspacePageId ?: DEFAULT_MATH_WORKSPACE_PAGE_ID,
-        ).toNormalizedData()
-    },
+        )
+    }.sortedWith(compareBy({ it.workspaceId }, { it.workspacePageId })).map { it.toNormalizedData() },
 )

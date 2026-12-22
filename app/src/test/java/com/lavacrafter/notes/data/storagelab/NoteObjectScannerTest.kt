@@ -445,6 +445,13 @@ class NoteObjectScannerTest {
         assertFalse(scan.covers(mathKey))
         assertTrue(scan.covers(first))
         assertEquals("not set aside", "damaged", math.readText())
+        // Opening the note does set it aside, and starts a new workspace.
+        repository = lab.newRepository()
+        runBlocking { repository.ensureDefaultMathWorkspacePage(lab.noteId) }
+        assertNotEquals("damaged", math.readText())
+        assertFalse("the user did not delete it", scan().covers(mathKey))
+        runBlocking { repository.createMathWorkspace(lab.noteId, "Third") }
+        assertTrue(scan().objects.containsKey(mathKey))
 
         // A page beside the damaged one is still found changed.
         lab.restore(start)
@@ -552,8 +559,12 @@ class NoteObjectScannerTest {
         val scan = scanner.scan(lab.noteId, uuid)
         assertEquals(setOf(uuid), scan.changedMeanwhile)
         assertEquals(state.pages.map { pageKey(it) }.toSet(), scan.objects.keys.filterTo(hashSetOf()) { it.type == NoteObjectKey.PAGE })
+        assertTrue(scan.objects.keys.all(scan::covers))
+        assertFalse("may be new", scan.covers(listKey("new-branch")))
+        assertFalse(scan.covers(pageKey(999_999)))
         val next = scanner.scan(lab.noteId, uuid)
         assertTrue(next.complete)
+        assertTrue(next.covers(pageKey(999_999)))
         assertSameAsWithoutCache("scanned again", next)
     }
 }
