@@ -7,6 +7,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
+import com.lavacrafter.notes.data.sync.NoteObjectScan
+import com.lavacrafter.notes.data.sync.NoteObjectScanner
+import com.lavacrafter.notes.data.sync.NoteReadLock
+import com.lavacrafter.notes.data.sync.PageHashCache
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
@@ -14,6 +18,7 @@ import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.sync.note.NoteObjectKey
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -130,6 +135,18 @@ class NoteContentRepository internal constructor(
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(sharedContentStore = sharedContentStore)
+
+    private val noteObjectScanner = NoteObjectScanner(
+        fileStore = fileStore,
+        branchStore = branchStore,
+        pageMetadataStore = pageMetadataStore,
+        pageStore = branchPageStore,
+        cache = PageHashCache(NoteObjectScanner.cacheDirectory(context.noBackupFilesDir)),
+        lock = object : NoteReadLock {
+            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = mutexFor(noteId).readLocked { block() }
+            override fun writeGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration
+        },
+    )
 
     private val unsavedStrokes = UnsavedStrokes(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -389,6 +406,18 @@ class NoteContentRepository internal constructor(
             branches.size
         }
     }
+
+    /** The note's sync objects and their hashes as saved now; see [NoteObjectScanner]. */
+    internal suspend fun scanNoteObjects(noteId: Long, noteUuid: String): NoteObjectScan =
+        withContext(Dispatchers.IO) { noteObjectScanner.scan(noteId, noteUuid) }
+
+    /** One sync object of the note; null when it does not exist, throws when it cannot be read. */
+    internal suspend fun readNoteObject(noteId: Long, key: NoteObjectKey): ByteArray? =
+        withContext(Dispatchers.IO) { noteObjectScanner.read(noteId, key) }
+
+    /** Deletes what [scanNoteObjects] keeps about notes that are gone; [noteUuids]: all there are. */
+    internal suspend fun retainNoteObjectCaches(noteUuids: Set<String>) =
+        withContext(Dispatchers.IO) { noteObjectScanner.retainOnly(noteUuids) }
 
     override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
         loadPage(noteId, activeBranchIdForOperation(noteId), pageIndex)
