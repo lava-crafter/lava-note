@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoNotTouch
@@ -487,6 +488,13 @@ private fun DisplaySettingsSection(uiState: SettingsUiState, viewModel: Settings
                 },
             )
         }
+        SettingsSwitchItem(
+            title = stringResource(R.string.settings_show_all_notes),
+            description = stringResource(R.string.settings_show_all_notes_description),
+            icon = Icons.AutoMirrored.Filled.Note,
+            checked = uiState.showAllNotes,
+            onCheckedChange = viewModel::setShowAllNotes,
+        )
         SettingsChoiceItem(
             title = stringResource(R.string.settings_interface_shape),
             description = stringResource(R.string.settings_interface_shape_description),

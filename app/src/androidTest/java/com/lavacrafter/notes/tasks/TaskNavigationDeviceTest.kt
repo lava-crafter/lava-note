@@ -24,6 +24,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.LibraryViewModel
 import com.lavacrafter.notes.app.*
+import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.*
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
@@ -61,7 +62,6 @@ class TaskNavigationDeviceTest {
     private val suffix = UUID.randomUUID().toString().take(8)
     private fun text(id: Int) = compose.activity.getString(id)
     private val compact get() = args.getString("taskWindow") == "compact"
-    private var wrappedContext by mutableStateOf(false)
 
     @Before fun prepare() = runBlocking {
         com.lavacrafter.notes.prepareUiPhase2Orientation()
@@ -86,19 +86,18 @@ class TaskNavigationDeviceTest {
         }
         compose.setContent {
             val baseDensity = LocalDensity.current
-            val baseContext = LocalContext.current
-            val wrapper = remember(baseContext) { ContextWrapper(baseContext) }
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density, args.getString("taskFontScale")?.toFloat() ?: baseDensity.fontScale),
-                LocalContext provides if (wrappedContext) wrapper else baseContext,
             ) {
                 LavaTheme(lavaColorScheme(args.getString("taskTheme") == "dark", ColorFamily.ORANGE), lavaThemeProfile(UiShapeProfile.EXPRESSIVE)) {
                     nav = rememberAppNavigator()
                     val settings = remember { ViewModelProvider(compose.activity, container.viewModelFactory)[SettingsViewModel::class.java] }
                     val window = if (compact) LavaWindowClass.Compact else calculateLavaWindowClass(compose.activity)
                     androidx.compose.material3.Surface(if (compact) Modifier.width(390.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
-                        AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> },
-                            entryOwners = entryOwners)
+                        AppNavigationChrome(nav, window) {
+                            AppNavHost(nav, window, settings, workspace, container, emptySet(), { _, _ -> }, {}, { _, _ -> },
+                                entryOwners = entryOwners)
+                        }
                     }
                 }
             }
@@ -116,14 +115,13 @@ class TaskNavigationDeviceTest {
         }
     }
     private fun enterTasks(): TasksViewModel {
-        // Compact mode opens the app's modal drawer first; other modes expose the rail.
-        if (compact) compose.onRoot().performTouchInput { swipeRight(startX = 1f, endX = width * .75f) }
-        compose.onNodeWithText(text(R.string.task_entry_title)).performClick()
+        // The bottom bar in compact mode, the rail otherwise.
+        compose.onNodeWithTag(AutomationTags.appNavTasks).performClick()
         waitForDestination(AppKey.Tasks)
         lateinit var vm: TasksViewModel
         compose.runOnIdle { vm = tasks() }
         compose.waitUntil(15_000) { !vm.state.value.loading }
-        assertSystemBarsVisible(false)
+        assertSystemBarsVisible(true)
         compose.runOnIdle {
             vm.setSearch(suffix)
             vm.setRequiredTags(setOf("category-1"))
@@ -136,7 +134,7 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("task-editor-edit").performClick()
         // Link resolution is asynchronous and may finish after the form's initial snapshot.
         compose.waitUntil(15_000) { compose.onAllNodesWithText(text(R.string.task_editor_open)).fetchSemanticsNodes().size == 2 }
-        assertSystemBarsVisible(false)
+        assertSystemBarsVisible(true)
         return vm
     }
 
@@ -155,13 +153,29 @@ class TaskNavigationDeviceTest {
             workspace.close(WorkspaceTabRef(state.workspaceId, pane.paneId, tab.tabId, tab.noteId))
         }
         waitForDestination(AppKey.Tasks)
-        assertSystemBarsVisible(false)
+        assertSystemBarsVisible(true)
         // The same Tasks screen, not a new one: its view model is still the one from before.
         compose.runOnIdle { assertSame(vm, tasks()) }
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Unsaved $suffix")
         assertEquals("Unsaved $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
         capture("note-return")
+    }
+
+    @Test fun leavingTasksWithAnOpenEditorClosesItThroughItsLeavePath() {
+        val vm = enterTasks()
+        compose.onNodeWithTag("task-editor-title").performTextReplacement("Left for recent $suffix")
+        compose.onNodeWithTag(AutomationTags.appNavRecent).performClick()
+        // The editor closes and saves first; only then does recent show.
+        compose.waitUntil(15_000) { nav.currentTab == TopLevel.Recent }
+        assertEquals(null, vm.state.value.session.editor)
+        assertEquals("Left for recent $suffix", runBlocking { container.taskRepository.snapshot().tasks.getValue(taskId!!).title })
+        compose.onNodeWithTag(AutomationTags.appNavTasks).performClick()
+        waitForDestination(AppKey.Tasks)
+        compose.runOnIdle { assertSame(vm, tasks()) }
+        compose.onNodeWithTag("task-card-$taskId").assertExists()
+        compose.onAllNodesWithTag("task-editor-title").assertCountEquals(0)
+        capture("leave-with-editor")
     }
 
     @Test fun folderOpenUsesInitialSelectionAndBackReturnsToSameTaskDetail() {
@@ -176,7 +190,7 @@ class TaskNavigationDeviceTest {
         capture("folder-open")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitForDestination(AppKey.Tasks)
-        assertSystemBarsVisible(false)
+        assertSystemBarsVisible(true)
         assertEquals(before, vm.state.value.session)
         compose.onNodeWithTag("task-editor-title").assertTextContains("Phase4 task $suffix")
     }
@@ -199,26 +213,13 @@ class TaskNavigationDeviceTest {
         compose.onNodeWithTag("task-editor-save-status").performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun taskBrowserAndDetailHideSystemBarsAndHomeRestoresThem() {
+    @Test fun taskBrowserAndDetailKeepTheSystemBarsLikeTheOtherTopLevelScreens() {
         assertSystemBarsVisible(true)
         val vm = enterTasks()
         compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
         compose.waitUntil(15_000) { vm.state.value.session.editor == null }
-        assertSystemBarsVisible(false)
-        capture("browser-system-bars-hidden")
-        compose.onNodeWithTag("task-back").performClick()
-        waitForDestination(AppKey.Home)
         assertSystemBarsVisible(true)
-        capture("home-system-bars-restored")
-    }
-
-    @Test fun taskImmersionUsesActivityEvenWhenComposeContextIsWrapped() {
-        compose.runOnIdle { wrappedContext = true }
-        assertSystemBarsVisible(true)
-        val vm = enterTasks()
-        compose.onNodeWithText(text(R.string.task_editor_close)).performClick()
-        compose.waitUntil(15_000) { vm.state.value.session.editor == null }
-        assertSystemBarsVisible(false)
+        capture("browser-system-bars-shown")
         compose.onNodeWithTag("task-back").performClick()
         waitForDestination(AppKey.Home)
         assertSystemBarsVisible(true)

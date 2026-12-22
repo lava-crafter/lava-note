@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.app.AppSettingsButton
 import com.lavacrafter.notes.tasks.*
 import com.lavacrafter.notes.tasks.domain.*
 import com.lavacrafter.notes.ui.design.component.*
@@ -34,7 +35,7 @@ import com.lavacrafter.notes.ui.design.component.*
 @Composable
 internal fun TaskBrowserToolbar(state: TaskBrowserState, onBack: () -> Unit, onBoard: (String) -> Unit,
     onCreateBoard: () -> Unit, onView: (TaskViewMode, String?) -> Unit, onSort: (TaskSort) -> Unit,
-    onFilters: () -> Unit, onSelectMode: () -> Unit, onManage: () -> Unit) {
+    onFilters: () -> Unit, onSelectMode: () -> Unit, onManage: () -> Unit, onOpenSettings: (() -> Unit)? = null) {
     var more by remember { mutableStateOf(false) }
     val session = state.session
     // Highlight only dims tasks and has its own on-screen chip, so it isn't counted as a filter.
@@ -56,6 +57,7 @@ internal fun TaskBrowserToolbar(state: TaskBrowserState, onBack: () -> Unit, onB
                     add(LavaContextAction("manage", stringResource(R.string.task_browser_manage), onManage, enabled = !state.busy))
                 })
             }
+            onOpenSettings?.let { AppSettingsButton(onClick = it) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             TaskViewMenu(state, onView, Modifier.weight(1f))

@@ -89,13 +89,13 @@ class FolderDialogsComposeUiTest {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-                    AppSidebar(
+                    FolderPane(
                         folders = basicFolders,
                         selectedFolderId = null,
-                        isExpanded = true,
+                        collapsedFolderIds = emptySet(),
+                        onCollapsedFolderIdsChange = {},
                         onFolderSelected = {},
                         onAddFolder = { _, _, _, _ -> },
-                        onSettingsClick = {},
                         onFolderLongClick = { folderForOptions = it },
                     )
                     folderForOptions?.let { folder ->
@@ -265,10 +265,11 @@ class FolderDialogsComposeUiTest {
                             .width(320.dp)
                             .height(332.dp),
                     ) {
-                        AppSidebar(
+                        FolderPane(
                             folders = emptyList(),
                             selectedFolderId = null,
-                            isExpanded = true,
+                            collapsedFolderIds = emptySet(),
+                            onCollapsedFolderIdsChange = {},
                             onFolderSelected = {},
                             onAddFolder = { name, parentId, iconName, iconColor ->
                                 addedName = name
@@ -276,14 +277,14 @@ class FolderDialogsComposeUiTest {
                                 addedIconName = iconName
                                 addedIconColor = iconColor
                             },
-                            onSettingsClick = {},
+                            onFolderLongClick = {},
                         )
                     }
                 }
             }
         }
 
-        // The compact expanded sidebar owns a LazyColumn; its header is not composed
+        // The compact folder pane owns a LazyColumn; its header is not composed
         // until that list scrolls. performScrollTo() cannot discover an absent lazy item.
         val addFolder = composeRule.activity.getString(R.string.home_add_folder)
         composeRule.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.homeFolderList)

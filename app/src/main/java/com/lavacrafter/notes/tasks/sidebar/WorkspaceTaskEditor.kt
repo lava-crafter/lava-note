@@ -36,7 +36,7 @@ internal fun WorkspaceTaskEditor(
     // and coroutines as soon as its modal session closes (rather than after the workspace).
     val editor: TaskEditorViewModel = viewModel(viewModelStoreOwner = owner, extras = extras,
         key = "workspace-task-editor:${request.sessionId}", factory = factory.taskEditorFactory(request))
-    TaskDetailHost(windowClass, { editor.requestLeave(EditorAction.Close) }) {
+    TaskDetailHost(windowClass, { editor.requestLeave(EditorAction.Close) }, hideSystemBars = true) {
         TaskEditorRoute(editor, windowClass, onClose = onClose, onSaved = {}, onOpenTarget = {
             onOpenTarget(it)
             onClose()

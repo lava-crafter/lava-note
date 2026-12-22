@@ -38,8 +38,15 @@ sealed interface PdfImportPreviewUiState {
     data class Failed(val uri: Uri, val fileIndex: Int, val fileCount: Int) : PdfImportPreviewUiState
 }
 
-/** A preview handed over by [PdfImportPreviewViewModel.take]; the receiver closes [preview]. */
-data class PdfImportPageChoice(val preview: PdfImportPreview, val sourcePageIndexes: List<Int>)
+/**
+ * A preview handed over by [PdfImportPreviewViewModel.take]; the receiver closes [preview].
+ * [targetFolderId] is the folder the files were picked for, null for the top level.
+ */
+data class PdfImportPageChoice(
+    val preview: PdfImportPreview,
+    val sourcePageIndexes: List<Int>,
+    val targetFolderId: Long? = null,
+)
 
 /**
  * Holds the PDFs the user is choosing pages from, one at a time, across activity recreation.
@@ -56,15 +63,20 @@ class PdfImportPreviewViewModel(
     private val queue = ArrayDeque<Uri>()
     private var fileIndex = 0
     private var fileCount = 0
+    private var targetFolderId: Long? = null
     private var stagingJob: Job? = null
 
-    /** Replaces whatever is open with [uris], shown in order. Nothing happens for an empty list. */
-    fun open(uris: List<Uri>) {
+    /**
+     * Replaces whatever is open with [uris], shown in order. Nothing happens for an empty list.
+     * [targetFolderId] stays with them: the library may show another folder by the time they are taken.
+     */
+    fun open(uris: List<Uri>, targetFolderId: Long? = null) {
         if (uris.isEmpty()) return
         cancelAll()
         queue.addAll(uris)
         fileIndex = 0
         fileCount = uris.size
+        this.targetFolderId = targetFolderId
         showNext()
     }
 
@@ -84,7 +96,7 @@ class PdfImportPreviewViewModel(
         val ready = _state.value as? PdfImportPreviewUiState.Ready ?: return null
         if (ready.selected.isEmpty()) return null
         showNext()
-        return PdfImportPageChoice(ready.preview, ready.selectedInOrder)
+        return PdfImportPageChoice(ready.preview, ready.selectedInOrder, targetFolderId)
     }
 
     /** Drops the current file, loaded or not, and shows the next one. */

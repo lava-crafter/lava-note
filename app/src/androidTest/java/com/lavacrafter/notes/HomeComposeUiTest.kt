@@ -163,6 +163,27 @@ class HomeComposeUiTest {
     }
 
     @Test
+    fun topBarWithoutFolderPaneHasNoMenuAndPutsSettingsAtTheEnd() {
+        var settingsClicks = 0
+        composeRule.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.width(360.dp)) {
+                    LibraryTopBar(rememberTextFieldState(), rememberSearchBarWithGapState(), "Search recent notes",
+                        {}, LibraryContentMode.GRID, {}, LibrarySort.RECENTLY_OPENED, {}, LavaWindowWidthClass.COMPACT,
+                        onToggleSidebar = null, showRecentlyOpenedSort = true, onOpenSettings = { settingsClicks++ })
+                }
+            }
+        }
+        composeRule.onAllNodesWithTag(com.lavacrafter.notes.automation.AutomationTags.homeToggleSidebar).assertCountEquals(0)
+        val search = composeRule.onNodeWithTag("library-search-input").getUnclippedBoundsInRoot()
+        val settings = composeRule.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.appNavSettings)
+            .assertIsDisplayed()
+        assertTrue("settings sits after the search field", settings.getUnclippedBoundsInRoot().left >= search.right)
+        settings.performClick()
+        composeRule.runOnIdle { assertEquals(1, settingsClicks) }
+    }
+
+    @Test
     fun emptyRuntimeWorkspaceIsNotPresented() {
         val emptyWorkspace = WorkspaceState(
             workspaceId = WorkspaceId("empty-runtime"),
@@ -1127,7 +1148,6 @@ class HomeComposeUiTest {
                 LavaNoteTheme(SettingsUiState()) {
                     HomeRoute(
                         onNavigateToCanvas = {},
-                        onNavigateToSettings = {},
                         windowClass = LavaWindowClass.Compact,
                         viewModel = libraryViewModel,
                         pdfImportCoordinator = container.libraryPdfImportCoordinator,
@@ -1181,7 +1201,6 @@ class HomeComposeUiTest {
                 LavaNoteTheme(SettingsUiState()) {
                     HomeRoute(
                         onNavigateToCanvas = {},
-                        onNavigateToSettings = {},
                         windowClass = LavaWindowClass.Compact,
                         viewModel = libraryViewModel,
                         pdfImportCoordinator = container.libraryPdfImportCoordinator,

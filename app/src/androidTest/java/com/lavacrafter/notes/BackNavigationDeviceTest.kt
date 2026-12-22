@@ -24,7 +24,6 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
-import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.entryProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -32,7 +31,9 @@ import com.lavacrafter.notes.app.AppKey
 import com.lavacrafter.notes.app.AppNavigator
 import com.lavacrafter.notes.app.LavaNavDisplay
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.app.TopLevel
 import com.lavacrafter.notes.app.WithoutTransition
+import com.lavacrafter.notes.app.topLevelRoot
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import org.junit.Assert.assertEquals
@@ -49,6 +50,7 @@ class BackNavigationDeviceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val device get() = UiDevice.getInstance(instrumentation)
 
+    /** Tasks is another top-level destination: back from its root goes to the start destination, Home. */
     @Test
     fun swipeToHomeKeepsScreenSize() = assertSwipeKeepsScreenSize(listOf(AppKey.Tasks), AppKey.Home)
 
@@ -78,14 +80,17 @@ class BackNavigationDeviceTest {
         lateinit var nav: AppNavigator
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                nav = remember { AppNavigator(NavBackStack(AppKey.Home)) }
+                nav = remember { AppNavigator(TopLevel.Home) }
                 LavaNavDisplay(
-                    backStack = nav.backStack,
+                    allKeys = nav.allKeys,
+                    shownKeys = nav.displayed,
                     onBack = nav::back,
-                    // The same metadata as the app's workspace entry.
+                    // The same metadata as the app's entries.
                     entryProvider = entryProvider {
-                        entry<AppKey.Home> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
-                        entry<AppKey.Tasks> { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Recent>(metadata = topLevelRoot(TopLevel.Recent)) { Box(Modifier.fillMaxSize()) }
+                        entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { Box(Modifier.fillMaxSize()) }
+                        entry<AppKey.Home>(metadata = topLevelRoot(TopLevel.Home)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
+                        entry<AppKey.Tasks>(metadata = topLevelRoot(TopLevel.Tasks)) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
                         entry<AppKey.Workspace>(metadata = WithoutTransition) { Box(Modifier.fillMaxSize().testTag(tag(it))) }
                     },
                 )
