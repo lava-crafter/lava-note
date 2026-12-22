@@ -136,8 +136,15 @@ class SyncCoordinatorTest {
         override fun setWanted(wanted: Boolean) {
             if (held == wanted) return
             held = wanted
-            if (wanted && reachable) connect()
+            unbind?.cancel()
+            unbind = null
+            when {
+                !wanted -> unbind = control.schedule(ConnectTransport.LINGER_MILLIS) { disconnect(TransportState.IDLE) }
+                reachable && state.value != TransportState.CONNECTED -> connect()
+            }
         }
+
+        private var unbind: ControlThread.Cancellation? = null
 
         fun connect() {
             state.value = TransportState.CONNECTED
@@ -382,7 +389,7 @@ class SyncCoordinatorTest {
         assertEquals(6 shl 20, received.repository.objects[large]?.size)
     }
 
-    @Test fun anObjectThatNeverFitsCostsOneSessionNowAndThen() {
+    @Test fun anObjectThatNeverFitsCostsTwoSessionsNowAndThen() {
         val large = ObjectKey(OPAQUE_TYPE, "large")
         val c = App("c", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(3 shl 19) })
         val received = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.noMemoryFrom = 1 shl 20 }
@@ -396,10 +403,61 @@ class SyncCoordinatorTest {
         repeat(2) { round ->
             advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
             c.put("change $round")
-            repeat(3) { advance(10_000) }
-            assertEquals(4 + round, received.ranOut)
+            repeat(6) { advance(10_000) }
+            assertEquals("8 and 2 MiB", 5 + 2 * round, received.ranOut)
             assertEquals(setOf("change $round"), d.lines)
         }
+    }
+
+    @Test fun afterAShortageOfMemoryTheFullLimitIsBackAtOnce() {
+        val large = ObjectKey(OPAQUE_TYPE, "large")
+        val c = App("c", newer = FakeType(FakeRepository(), OPAQUE_TYPE).also { it.repository.objects[large] = ByteArray(6 shl 20) })
+        val received = FakeType(FakeRepository(), OPAQUE_TYPE)
+        val d = App("d", newer = received)
+        c.knows(device("d"))
+        d.knows(device("c"))
+        c.put("small")
+        for (type in listOf(d.type, received)) type.noMemoryFrom = 0
+        c.coordinator.setVisible(true)
+        settle()
+        repeat(5) { advance(40_000) }
+        assertTrue(d.type.ranOut + received.ranOut >= 3)
+        for (type in listOf(d.type, received)) type.noMemoryFrom = Int.MAX_VALUE
+        repeat(2) { advance(600_000) }
+        assertNull("still left out", received.repository.objects[large])
+        advance(SyncCoordinator.OBJECT_LIMIT_MILLIS)
+        c.put("small", "more")
+        advance(4_000)
+        assertEquals(6 shl 20, received.repository.objects[large]?.size)
+    }
+
+    @Test fun aChangeLateInTheMinuteAfterLeavingIsSent() {
+        val (a, b) = pair()
+        a.coordinator.setVisible(true)
+        settle()
+        a.coordinator.setVisible(false)
+        advance(40_000)
+        a.put("late")
+        advance(4_000)
+        assertEquals(setOf("late"), b.lines)
+        advance(SyncCoordinator.LEAVING_MILLIS)
+        assertFalse(a.held)
+    }
+
+    @Test fun losingTheTransportAfterLeavingDoesNotGiveItUp() {
+        val (a, b) = pair()
+        a.coordinator.setVisible(true)
+        settle()
+        a.put("one")
+        a.reachable = false
+        a.disconnect(TransportState.UNREACHABLE)
+        a.coordinator.setVisible(false)
+        advance(5_000)
+        assertTrue("so that it is tried again", a.held)
+        a.reachable = true
+        a.connect()
+        settle()
+        assertEquals(setOf("one"), b.lines)
     }
 
     /** a is left while a session of b has the slot, which [end] ends 15 s later. */

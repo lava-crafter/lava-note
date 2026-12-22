@@ -78,11 +78,14 @@ internal class SyncCoordinator(
     private class Running(val deviceId: String, val runner: StreamSyncRunner)
 
     /**
-     * Session thread only. Smaller after a session ran out of memory, so that one object cannot stop them
-     * all. The memory may have been needed elsewhere, so it grows again one step at a time: an object
-     * that never fits then costs one failed session per step and not one per halving.
+     * Session thread only. Smaller for a while after a session ran out of memory, so that one object
+     * cannot stop them all. The memory may have been needed elsewhere, so the full limit is tried again
+     * later; if that fails, the next session goes straight to [fallbackLimit] and not down by halves.
      */
     private var objectLimit = maxObjectBytes
+
+    /** Twice the limit that worked before the full one was tried again, or [objectLimit] until then. */
+    private var fallbackLimit = maxObjectBytes
     private var objectLimitUntil = 0L
 
     private class Change(val hash: ContentHash?, val size: Long, val atMillis: Long)
@@ -203,16 +206,24 @@ internal class SyncCoordinator(
         slot.cancel(deviceId)
     }
 
-    /** Opens the next session if one is due, or sets the timer for it. */
+    /**
+     * Opens the next session if one is due, or sets the timer for it. While sessions may be opened the
+     * transport stays wanted, also with nothing to send: without it no device is ready when that changes.
+     */
     private fun update() {
-        val due = scheduler.next()?.takeIf { visible || maxOf(it.at, control.now()) < openUntil }
-        transport.setWanted(visible || slot.isBusy || due != null)
         timer?.cancel()
         timer = null
+        val now = control.now()
+        val isLeaving = !visible && now < openUntil
+        transport.setWanted(visible || isLeaving || slot.isBusy)
+        if (slot.isBusy) return
         val local = localDeviceId
-        if (local == null || slot.isBusy || due == null) return
-        val delay = due.at - control.now()
-        if (delay > 0) timer = control.schedule(delay) { update() } else open(due.deviceId, local)
+        val due = if (local != null && (visible || isLeaving)) scheduler.next() else null
+        when {
+            local != null && due != null && due.at <= now -> open(due.deviceId, local)
+            due != null && (visible || due.at < openUntil) -> timer = control.schedule(due.at - now) { update() }
+            isLeaving -> timer = control.schedule(openUntil - now) { update() }
+        }
     }
 
     private fun open(deviceId: String, localDeviceId: String) {
@@ -407,8 +418,8 @@ internal class SyncCoordinator(
         val state = state()
         val index = SyncIndex(state, localDeviceId, clock)
         if (objectLimit < maxObjectBytes && startedAt >= objectLimitUntil) {
-            objectLimit = minOf(objectLimit * 2, maxObjectBytes)
-            objectLimitUntil = startedAt + OBJECT_LIMIT_MILLIS
+            fallbackLimit = minOf(fallbackLimit * 2, maxObjectBytes)
+            objectLimit = maxObjectBytes
         }
         val config = SyncConfig().let { it.copy(maxObjectBytes = objectLimit, maxBytesInFlight = minOf(it.maxBytesInFlight, objectLimit)) }
         val session = SyncSession(localDeviceId, state, index, types, config, claim.deviceId)
@@ -419,7 +430,8 @@ internal class SyncCoordinator(
         } catch (e: Throwable) {
             stopRunning(keep = true)
             if (e is OutOfMemoryError) {
-                objectLimit = maxOf(objectLimit / 2, MIN_OBJECT_LIMIT_BYTES)
+                objectLimit = if (objectLimit > fallbackLimit) fallbackLimit else maxOf(objectLimit / 2, MIN_OBJECT_LIMIT_BYTES)
+                fallbackLimit = objectLimit
                 objectLimitUntil = control.now() + OBJECT_LIMIT_MILLIS
             }
             throw e
