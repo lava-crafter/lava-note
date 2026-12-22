@@ -37,6 +37,7 @@ import com.lavacrafter.notes.math.MathDerivedValue
 import com.lavacrafter.notes.math.MathEditorOperation
 import com.lavacrafter.notes.math.MathExactRecipe
 import com.lavacrafter.notes.math.MathObjectMetadata
+import com.lavacrafter.notes.math.MathPagePlacement
 import com.lavacrafter.notes.math.MathScalarInput
 import com.lavacrafter.notes.math.MathSolutionInfo
 import com.lavacrafter.notes.math.MathSolutionStatus
@@ -57,6 +58,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -86,6 +88,7 @@ class NoteObjectContentTest {
     private fun widget(id: Long, vararg shapes: GeoObject) = MathWidget(
         id = id, geoObjects = shapes.toList(), bounds = RectF(1f, 2f, 30f, 40f), storageRole = MathWidgetStorageRole.NOTE_PAGE,
         notePageId = 4, pageIndex = 1, dependency = dependency, rotationDegrees = 15f,
+        pagePlacement = MathPagePlacement(0f, 0f, RectF(1f, 2f, 30f, 40f)),
     )
     private val embed = widget(9, point).copy(
         storageRole = MathWidgetStorageRole.EMBED, interactionMode = MathWidgetInteractionMode.EMBED, contentViewport = RectF(0f, 0f, 5f, 5f),
@@ -179,6 +182,46 @@ class NoteObjectContentTest {
         assertEquals(exact("x", 1, revision = 0), zero.exactValue("x"))
         assertEquals(listOf(exact("0", 0, revision = 0)), zero.metadata!!.solution!!.excluded)
         assertEquals(2, zero.metadata!!.solution!!.count)
+    }
+
+    /** The first exact value gives a shape metadata, with another ID on every device. */
+    @Test
+    fun anObjectIdAloneIsNotContentOnAPage() {
+        val line = GeoObject.LineSegment(0.0, 0.0, 3.0, 4.0)
+        fun computed(id: Long) = line.copy(metadata = MathObjectMetadata(UUID(2, id).toString(),
+            derivedValues = mapOf("length" to MathDerivedValue.of(5.0, exact("length", 5)))))
+        val expected = math(widget(6, line)).single()
+        for (id in 1L..2L) assertArrayEquals(expected, math(widget(6, computed(id))).single())
+        assertNull(sent(widget(6, computed(1))).metadata)
+    }
+
+    @Test
+    fun exactCoordinatesFromARecipeAreNotContent() {
+        val solution = MathSolutionInfo(MathSolutionStatus.COMPLETE)
+        val mirrored = GeoObject.Point(x = -1.0, y = 0.0, metadata = MathObjectMetadata(UUID(3, 1).toString(), solution = solution,
+            exactRecipes = listOf(MathExactRecipe("MIRROR_LINE", listOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0), listOf("x", "y")))))
+        val computed = mirrored.copy(metadata = mirrored.metadata!!.copy(derivedValues = mapOf(
+            "x" to MathDerivedValue.of(-1.0, exact("x", -1)), "y" to MathDerivedValue.of(0.0, exact("y", 0)))))
+        assertArrayEquals(math(widget(6, mirrored)).single(), math(widget(6, computed)).single())
+    }
+
+    @Test
+    fun aVerticalFunctionTangentKeepsItsExactPoint() {
+        fun tangent(vararg values: Pair<String, MathDerivedValue>) = GeoObject.LineSegment(1.0, 2.0, 1.0, 3.0,
+            metadata = MathObjectMetadata(UUID(4, 1).toString(), derivedValues = mapOf(*values, FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue(Double.NaN, ""))))
+        val x = "startX" to MathDerivedValue.of(1.0, exact("x", 1))
+        val y = "startY" to MathDerivedValue.of(2.0, exact("y", 2))
+        val line = sent(widget(6, tangent(x, y))) as GeoObject.LineSegment
+        assertTrue(line.isFunctionTangent)
+        assertEquals(exact("x", 1, revision = 0), line.exactValue("startX"))
+        assertEquals(exact("y", 2, revision = 0), line.exactValue("startY"))
+        // Loading finds a typed position again, so alone it is not content.
+        assertArrayEquals(math(widget(6, tangent())).single(), math(widget(6, tangent(y))).single())
+    }
+
+    @Test
+    fun mathWithoutAPlaceOnItsPageIsNotSent() {
+        assertThrows(IllegalArgumentException::class.java) { math(widget(6, point).copy(pagePlacement = null)) }
     }
 
     @Test

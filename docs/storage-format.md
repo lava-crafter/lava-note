@@ -289,7 +289,7 @@ file is there, it does not read it, until a merge needs the content.
 A `page-hashes` file is a gzip-compressed protobuf like the note snapshots. For each branch and page it
 has the page's fingerprint (what the page depends on, see
 [sync-objects.md](./sync-objects.md#finding-changes)) and the SHA-256 and size of the object the page
-encodes to. A file that is missing, damaged or made by other encoding rules only means that the note's
+encodes to, and it names the quarantined math workspaces that a new one has followed. A file that is missing, damaged or made by other encoding rules only means that the note's
 pages are read again. Nothing in the app writes these files yet.
 
 The whole directory may be deleted at any time: the next open starts over with a new instance ID and

@@ -130,17 +130,17 @@ internal class NoteObjectScanner(
         scanned[noteId]?.takeIf { it.noteUuid == noteUuid && it.generation == lock.writeGeneration(noteId) }?.let { return@withLock it.scan }
         scanned.remove(noteId)
 
-        val head = lock.read(noteId) { readHead(noteId) }
+        val before = cache.read(noteUuid)
+        val head = lock.read(noteId) { readHead(noteId, before) }
         val branches = head.branches.getOrElse { return@withLock NoteObjectScan.unreadable(noteUuid, it.describe()) }
         val result = NoteObjectScan.Builder(noteUuid)
         result.addEncoded(NoteObjectKey.Meta(noteUuid), head.meta)
         result.addEncoded(NoteObjectKey.Math(noteUuid), head.math)
 
-        val before = cache.read(noteUuid)
         val hashes = branches.mapNotNull { branch ->
             scanBranch(noteId, noteUuid, branch.branchId, before.branches.firstOrNull { it.branchId == branch.branchId }, result)
         }
-        val after = PageHashes(branches = hashes)
+        val after = PageHashes(PageHashes.RULES, hashes, head.replacedMath)
         if (after != before) cache.write(noteUuid, after)
 
         val scan = result.build(changedMeanwhile = lock.writeGeneration(noteId) != head.generation)
@@ -153,7 +153,7 @@ internal class NoteObjectScanner(
     suspend fun read(noteId: Long, key: NoteObjectKey): ByteArray? = lock.read(noteId) {
         when (key) {
             is NoteObjectKey.Meta -> readMeta(noteId, readBranches(noteId))
-            is NoteObjectKey.Math -> readMath(noteId)
+            is NoteObjectKey.Math -> readMath(noteId, cache.read(key.noteUuid).replacedMath)
             is NoteObjectKey.PageList -> readState(noteId, key.branchId)?.let { encodePageList(it) }
             is NoteObjectKey.Page -> readState(noteId, key.branchId)
                 ?.takeIf { state -> state.manifest.pages.any { it.pageId == key.pageId } }
@@ -173,16 +173,19 @@ internal class NoteObjectScanner(
         val meta: Result<() -> ByteArray>,
         /** Null: the note has no math workspace of its own. */
         val math: Result<(() -> ByteArray)?>,
+        val replacedMath: Set<String>,
     )
 
-    private suspend fun readHead(noteId: Long): Head {
+    private suspend fun readHead(noteId: Long, before: PageHashes): Head {
         val generation = lock.writeGeneration(noteId)
         val branches = reading { readBranches(noteId) }
+        val math = reading { readMath(noteId, before.replacedMath) }
         return Head(
             generation,
             branches,
             meta = reading { readMeta(noteId, branches.getOrThrow()) },
-            math = reading { readMath(noteId) },
+            math = math,
+            replacedMath = if (math.getOrNull() == null) before.replacedMath else mathSetAside(noteId),
         )
     }
 
@@ -195,11 +198,14 @@ internal class NoteObjectScanner(
         return { NoteObjectCodec.encode(meta) }
     }
 
-    private fun readMath(noteId: Long): (() -> ByteArray)? {
+    private fun mathSetAside(noteId: Long): Set<String> = quarantine.entries(noteId, SharedNoteContentStore.UNREADABLE_MATH_SOURCE)
+
+    /** [replaced]: the workspaces set aside that a new one has followed. */
+    private fun readMath(noteId: Long, replaced: Set<String>): (() -> ByteArray)? {
         val math = noteMathObject(mathSource.read(fileStore.mathSnapshotFile(noteId)))
         if (math != null) return { NoteObjectCodec.encode(math) }
         // Opening a note moves a damaged workspace out of the way; the user did not delete it.
-        if (quarantine.hasEntry(noteId, SharedNoteContentStore.UNREADABLE_MATH_SOURCE)) throw IOException("math workspace was unreadable and set aside")
+        if (!replaced.containsAll(mathSetAside(noteId))) throw IOException("math workspace was unreadable and set aside")
         return null
     }
 

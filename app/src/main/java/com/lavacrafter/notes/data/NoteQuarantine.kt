@@ -70,10 +70,10 @@ internal class NoteQuarantine(
         return entry
     }
 
-    /** Whether anything of the note was ever set aside for [reason]. */
-    fun hasEntry(noteId: Long, reason: String): Boolean {
+    /** The names of what was ever set aside of the note for [reason]. */
+    fun entries(noteId: Long, reason: String): Set<String> {
         val name = Regex("[0-9]+-${Regex.escape(reason.sanitize())}(-[0-9]+)?")
-        return fileStore.quarantineDir(noteId).list().orEmpty().any(name::matches)
+        return fileStore.quarantineDir(noteId).list().orEmpty().filterTo(sortedSetOf(), name::matches)
     }
 
     /** Streams [source] into [entry] as [name]; a missing source is recorded, not an error. */

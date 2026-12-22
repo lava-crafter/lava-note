@@ -62,7 +62,16 @@ internal class PageHashCache(private val directory: File) {
 }
 
 @Serializable
-internal data class PageHashes(val rules: Int = RULES, val branches: List<BranchPageHashes> = emptyList()) {
+internal data class PageHashes(
+    /** No default but 0: a field equal to its default is not written, and would later read as a newer [RULES]. */
+    val rules: Int = 0,
+    val branches: List<BranchPageHashes> = emptyList(),
+    /**
+     * Quarantined math workspaces ([com.lavacrafter.notes.data.NoteQuarantine]) after which the note was seen
+     * with a new one: when that is gone, the user deleted it. Without this it only stays unknown.
+     */
+    val replacedMath: Set<String> = emptySet(),
+) {
     companion object {
         /** Raise it with any change to how a page is normalized or encoded, or to what a fingerprint covers. */
         const val RULES = 1

@@ -602,9 +602,14 @@ internal class BranchPageStore(
         return PageStoreAssetSources(manifest.pages, images)
     }
 
-    /** What [probePage] and [readPageForScan] need of the branch; reads no page, repairs nothing. */
+    /**
+     * What [probePage] and [readPageForScan] need of the branch; repairs nothing. Reads the pages' logs, but
+     * only once for a commit log this store did not write: reading a page checks its own log alone, and
+     * not that of a page that counts as unwritten because its commit was lost.
+     */
     fun readScanState(noteId: Long, branchId: String, nowMillis: Long): PageStoreScanState {
         val manifest = readManifest(noteId, branchId)
+        requireNoCommitsLost(noteId, branchId, manifest)
         val lastCommits = hashMapOf<Long, CommitStamp>()
         commitLogState(noteId, branchId).commits.sortedBy(PageStoreCommit::sequence).forEach { commit ->
             commit.pageIds.forEach { lastCommits[it] = CommitStamp(commit.sequence, commit.nonce) }

@@ -19,6 +19,7 @@ import com.lavacrafter.notes.data.sync.NoteObjectScan
 import com.lavacrafter.notes.data.sync.NoteObjectScanner
 import com.lavacrafter.notes.data.sync.NoteReadLock
 import com.lavacrafter.notes.data.sync.PageHashCache
+import com.lavacrafter.notes.data.sync.PageHashes
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_ID
 import com.lavacrafter.notes.math.DEFAULT_MATH_WORKSPACE_PAGE_ID
@@ -32,9 +33,11 @@ import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
 import java.io.File
 import java.util.Collections
 import java.util.UUID
+import java.util.zip.GZIPInputStream
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -354,6 +357,63 @@ class NoteObjectScannerTest {
         commits.writeBytes(old)
         commits.setLastModified(time)
         assertEquals(before.objects, scan().objects)
+    }
+
+    /** The page still counts as unwritten, or the note as without strokes across pages: neither log is read for its content. */
+    @Test
+    fun strokesOfAPageThatCountsAsEmptyAreNotTakenForDeleted() {
+        for (first in listOf(AddStrokes(1, listOf(1)), AddStrokes(0, listOf(1), global = true))) {
+            apply(AddPage(null))
+            val commits = lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId)
+            val old = commits.takeIf(File::isFile)?.readBytes() ?: ByteArray(0)
+            apply(first, AddStrokes(0, listOf(2)), AddStrokes(0, listOf(3)))
+            val before = scan()
+            assertTrue(before.complete)
+            commits.writeBytes(old)
+            val after = scan()
+            assertTrue(before.objects.keys.filter { it != metaKey }.none(after::covers))
+            tearDown()
+            setUp()
+        }
+    }
+
+    @Test
+    fun aDeletedMathWorkspaceIsDeletedAlthoughAnEarlierOneWasSetAside() = runBlocking {
+        repository.createMathWorkspace(lab.noteId, "Second")
+        val math = lab.fileStore.mathSnapshotFile(lab.noteId)
+        math.writeText("damaged")
+        repository = lab.newRepository()
+        repository.ensureDefaultMathWorkspacePage(lab.noteId)
+        val empty = math.readBytes()
+        assertFalse(scan().covers(mathKey))
+
+        repository.createMathWorkspace(lab.noteId, "Third")
+        assertTrue(scan().objects.containsKey(mathKey))
+        math.writeBytes(empty)
+        val deleted = scan()
+        assertTrue(deleted.covers(mathKey))
+        assertFalse(deleted.objects.containsKey(mathKey))
+        assertNull(scanner().read(lab.noteId, NoteObjectKey.Math(uuid)))
+        assertTrue("still known by the scan after", scan().covers(mathKey))
+        assertFalse("only a cache", scanWithoutCache().covers(mathKey))
+
+        // Another one is set aside: again not the user's doing.
+        repository.createMathWorkspace(lab.noteId, "Fourth")
+        math.writeText("damaged")
+        repository = lab.newRepository()
+        repository.ensureDefaultMathWorkspacePage(lab.noteId)
+        assertFalse(scan().covers(mathKey))
+    }
+
+    @Serializable
+    private data class StoredRules(val rules: Int? = null)
+
+    /** Left out as a default, it would read as the version of whichever app reads it. */
+    @Test
+    fun theCacheSaysWhichRulesMadeIt() {
+        scan()
+        val bytes = GZIPInputStream(cacheDirectory.listFiles()!!.single().inputStream()).use { it.readBytes() }
+        assertEquals(PageHashes.RULES, ProtoBuf.decodeFromByteArray(StoredRules.serializer(), bytes).rules)
     }
 
     @Test

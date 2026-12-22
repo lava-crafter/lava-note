@@ -66,7 +66,14 @@ are fixed by that format. Floats keep their bits, `-0.0` included. Before encodi
 Loading computes exact values from other exact values, but not the ones it starts from. These stay, or
 another device would show rounded numbers: the calculation of a typed value; the slope of a tangent to a
 function, which also marks the line as one, and its exact point of tangency; the solution set of a zero,
-extremum or crossing point with its exact coordinates.
+extremum or crossing point with its exact coordinates, unless a recipe gives them, as for a mirrored copy.
+
+Computing them gives a shape without metadata an object ID, a random one. A shape on a page whose metadata
+holds nothing but an ID is therefore encoded without metadata.
+
+Bounds of a widget on a page are relative to the page. Math files older than v13 hold them in document
+coordinates, which depend on the device's page gap and on the pages before it. A page with such a widget has
+no object and is reported as unreadable until its math is saved again.
 
 A workspace equal to the one a note starts with after this has no object.
 
@@ -94,11 +101,14 @@ nothing about what the index holds, so losing it, or a crash between writing it 
   its time changing. Such a page is not cached.
 - A page beside whose files an interrupted write left a new version is always read, since reading
   completes that write.
+- A commit log that lost commits makes the whole branch unreadable: a page whose first commit was lost
+  would otherwise look empty.
 - A note not written since its last scan in the same process is not looked at again.
 
 What cannot be read is not deleted. A page, branch or note that is damaged or unreadable is left out
 of the part the scan covers, and the index keeps its entries. So is a math workspace that opening the
-note found unreadable and moved to quarantine, until there is a new one. A page store repaired with
+note found unreadable and moved to quarantine, until a scan has found a new one; the cache remembers
+that, and without the cache the workspace is only unknown again. A page store repaired with
 losses is not told apart from an edit yet. A scan repairs nothing. It holds the
 note's lock for reading, for at most 16 pages or about 20 ms at a time, and encodes and hashes
 without the lock. Pages written during a scan may be listed as they were before; the scan says so, covers

@@ -39,6 +39,7 @@ import com.lavacrafter.notes.math.MathSolutionStatus
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.hasExplicitEmbedSource
+import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.isWorkspaceWidgetForMathPage
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.model.PressureResponse
@@ -243,8 +244,29 @@ private fun ImagePayload.toStored(id: Long, pageId: Long, pageIndex: Int) = Imag
     crop = ImageCropRect(cropLeft, cropTop, cropRight, cropBottom),
 )
 
-private fun MathWidget.toPageMathPayload(): ByteArray =
-    proto.encodeToByteArray(MathWidgetData.serializer(), toNormalizedData().copy(id = 0L, pageIndex = 0, notePageId = null))
+private fun MathWidget.toPageMathPayload(): ByteArray {
+    // Document coordinates hold only for this device's page gap and the page's place in the note.
+    require(!isRenderableOnMainNote() || pagePlacement != null) { "math widget $id has no place on its page: saved by an older version" }
+    val data = toNormalizedData()
+    return proto.encodeToByteArray(
+        MathWidgetData.serializer(),
+        data.copy(id = 0L, pageIndex = 0, notePageId = null, preciseGeoObjects = data.preciseGeoObjects.map { it.withoutBareMetadata() }),
+    )
+}
+
+/**
+ * A shape on a page gets metadata with a random ID when its first exact value is computed, on every
+ * device another one. Without anything else in it, it is as good as none.
+ */
+private fun PreciseMathGeoObjectData.withoutBareMetadata(): PreciseMathGeoObjectData = when (this) {
+    is PreciseMathGeoObjectData.Point -> copy(metadata = metadata?.unlessBare())
+    is PreciseMathGeoObjectData.LineSegment -> copy(metadata = metadata?.unlessBare())
+    is PreciseMathGeoObjectData.Circle -> copy(metadata = metadata?.unlessBare())
+    is PreciseMathGeoObjectData.FunctionGraph -> copy(metadata = metadata?.unlessBare())
+    is PreciseMathGeoObjectData.Curve -> copy(metadata = metadata?.unlessBare())
+}
+
+private fun MathObjectMetadata.unlessBare(): MathObjectMetadata? = takeIf { it != MathObjectMetadata(it.id) }
 
 /**
  * What the user made of this widget: no legacy copies, nothing that loading computes again, nothing that
@@ -284,18 +306,24 @@ private fun PreciseMathGeoObjectData.normalized(): PreciseMathGeoObjectData = wh
 
 /**
  * The exact values that come with the solution set of a zero, extremum or crossing point. Only a
- * change of the function computes them again, so another device would not have them.
+ * change of the function computes them again, so another device would not have them. The coordinates
+ * of a rotated or mirrored copy do come from a recipe, which loading computes.
  */
 private fun MathObjectMetadata.solutionValues(): Map<String, MathDerivedValue> =
-    if (solution == null || solution.status == MathSolutionStatus.NUMERIC) emptyMap() else canonicalValues("x", "y")
+    if (solution == null || solution.status == MathSolutionStatus.NUMERIC) emptyMap()
+    else canonicalValues("x", "y") - exactRecipes.flatMap { it.outputKeys }.toSet()
 
 /** Likewise the slope of a tangent to a function, which also marks the line as one, and its point of tangency. */
 private fun PreciseMathGeoObjectData.LineSegment.tangentValues(metadata: MathObjectMetadata): Map<String, MathDerivedValue> {
     if (FUNCTION_TANGENT_SLOPE_KEY !in metadata.derivedValues) return emptyMap()
     val slope = if (endX == startX) Double.NaN else (endY - startY) / (endX - startX)
     val exact = metadata.canonicalValues(FUNCTION_TANGENT_SLOPE_KEY).filterValues { it.projection.toBits() == slope.toBits() }
-    if (exact.isEmpty()) return mapOf(FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue(slope, ""))
-    return metadata.canonicalValues("startX", "startY") + exact
+    if (exact.isNotEmpty()) return metadata.canonicalValues("startX", "startY") + exact
+    // A vertical line has no exact slope, but its point can be exact. Loading may find one coordinate, not both.
+    val point = metadata.canonicalValues("startX", "startY").takeIf {
+        endX == startX && it["startX"]?.projection?.toBits() == startX.toBits() && it["startY"]?.projection?.toBits() == startY.toBits()
+    }
+    return point.orEmpty() + (FUNCTION_TANGENT_SLOPE_KEY to MathDerivedValue(slope, ""))
 }
 
 private fun MathObjectMetadata.canonicalValues(vararg keys: String): Map<String, MathDerivedValue> = buildMap {
