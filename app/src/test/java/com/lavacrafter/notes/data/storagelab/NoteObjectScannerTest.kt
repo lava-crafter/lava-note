@@ -13,6 +13,7 @@ import com.lavacrafter.notes.data.NoteLockMode
 import com.lavacrafter.notes.data.NoteLockProbe
 import com.lavacrafter.notes.data.OpType
 import com.lavacrafter.notes.data.PageMetadataStore
+import com.lavacrafter.notes.data.StorageCorruptionException
 import com.lavacrafter.notes.data.StorageWriteKind
 import com.lavacrafter.notes.data.StorageWritePhase
 import com.lavacrafter.notes.data.sync.NoteObjectScan
@@ -44,6 +45,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -205,7 +207,7 @@ class NoteObjectScannerTest {
 
     @Test
     fun compactionAndANewGenerationKeepEveryHash() {
-        apply(AddPage(null), AddStrokes(0, listOf(1, 2, 3)), RemoveStrokes(listOf(1)), AddStrokes(0, listOf(1)), AddStrokes(1, listOf(4), global = true))
+        apply(AddPage(null), AddStrokes(0, listOf(1, 2, 3)), RemoveStrokes(listOf(1)), AddStrokes(0, listOf(1)), AddStrokes(1, listOf(4)))
         val before = scan()
         val key = NoteObjectKey.Page(uuid, lab.branchId, state.pageAt(0))
         val strokes = NoteObjectCodec.decodePage(runBlocking { repository.readNoteObject(lab.noteId, key) }!!).strokes.map { it.id }
@@ -227,7 +229,7 @@ class NoteObjectScannerTest {
         apply(AddPage(null), AddStrokes(0, listOf(1, 2)))
         val syncState = InMemorySyncStateStore(1, 2)
         val index = SyncIndex(syncState, "device-a")
-        fun record(scan: NoteObjectScan) = index.scan(scan.objects, scan::covers)
+        fun record(scan: NoteObjectScan) = index.scan(scan.objects, scan.changedAt, scan::covers)
         fun deleted() = syncState.localRecordsAfter(0).filter { it.deleted }.map { it.key }.toSet()
         val other = ObjectKey("tasks", "library")
         index.recordLocalChange(other, byteArrayOf(1))
@@ -260,7 +262,8 @@ class NoteObjectScannerTest {
             for (op in randomScript(Random(seed), length = 15).ops) {
                 apply(op)
                 val scan = scan()
-                assertTrue("seed $seed after ${op.label}: ${scan.problems}", scan.complete)
+                // Of pages with a stroke across pages, which have no object.
+                assertTrue("seed $seed after ${op.label}: ${scan.problems}", scan.problems.all { "in document coordinates" in it })
                 assertSameAsWithoutCache("seed $seed after ${op.label}", scan)
             }
         }
@@ -368,7 +371,7 @@ class NoteObjectScannerTest {
             val old = commits.takeIf(File::isFile)?.readBytes() ?: ByteArray(0)
             apply(first, AddStrokes(0, listOf(2)), AddStrokes(0, listOf(3)))
             val before = scan()
-            assertTrue(before.complete)
+            assertTrue(before.covers(listKey()))
             commits.writeBytes(old)
             val after = scan()
             assertTrue(before.objects.keys.filter { it != metaKey }.none(after::covers))
@@ -403,6 +406,41 @@ class NoteObjectScannerTest {
         repository = lab.newRepository()
         repository.ensureDefaultMathWorkspacePage(lab.noteId)
         assertFalse(scan().covers(mathKey))
+    }
+
+    /** Short enough for a pen save to wait for, and no part twice. */
+    @Test
+    fun theLogsAreComparedInParts() {
+        apply(AddPage(null), AddPage(null), AddStrokes(0, listOf(1)), AddStrokes(1, listOf(2)), AddStrokes(2, listOf(3)))
+        val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        // Three pages and the shard of strokes across pages, one each time.
+        assertEquals(listOf(false, false, false, true, true), List(5) { store.compareLogs(lab.noteId, lab.branchId) { false } })
+
+        val commits = lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId)
+        commits.delete()
+        val again = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
+        assertThrows(StorageCorruptionException::class.java) { while (!again.compareLogs(lab.noteId, lab.branchId) { false }) Unit }
+    }
+
+    @Test
+    fun aChangeIsAsOldAsTheLastWriteToItsBranchOrFiles() {
+        apply(AddPage(null), AddStrokes(0, listOf(1)), ImportImage(1))
+        runBlocking { repository.createMathWorkspace(lab.noteId, "Second") }
+        val monday = 1_700_000_000_000L
+        lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday) }
+        val scan = scan()
+        assertEquals(scan.objects.keys, scan.changedAt.keys)
+        assertEquals(setOf(monday), scan.changedAt.values.toSet())
+
+        // As after a crash before the manifest was written.
+        File(lab.pageDir(state.pageAt(1)), "objects.bin").setLastModified(monday + 5_000)
+        assertEquals(mapOf(pageKey(state.pageAt(1)) to monday + 5_000), scan().changedAt.filterValues { it != monday })
+        lab.fileStore.branchPageManifestFile(lab.noteId, lab.branchId).setLastModified(monday + 9_000)
+        val later = scan().changedAt.filterValues { it == monday + 9_000 }.keys
+        assertEquals(setOf(listKey(), pageKey(state.pageAt(0)), pageKey(state.pageAt(1))), later)
+
+        lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday + 86_400_000) }
+        assertEquals("a clock that went back", setOf(monday), scan(now = { monday }).changedAt.values.toSet())
     }
 
     @Serializable
@@ -452,7 +490,7 @@ class NoteObjectScannerTest {
     fun anIndexBehindTheCacheCatchesUp() {
         val syncState = InMemorySyncStateStore(1, 2)
         val index = SyncIndex(syncState, "device-a")
-        fun record(scan: NoteObjectScan) = index.scan(scan.objects, scan::covers)
+        fun record(scan: NoteObjectScan) = index.scan(scan.objects, scan.changedAt, scan::covers)
         fun hashes() = syncState.localRecordsAfter(0).filter { !it.deleted }.associate { it.key to it.hash }
         apply(AddStrokes(0, listOf(1)))
         record(scan())

@@ -73,7 +73,8 @@ holds nothing but an ID is therefore encoded without metadata.
 
 Bounds of a widget on a page are relative to the page. Math files older than v13 hold them in document
 coordinates, which depend on the device's page gap and on the pages before it. A page with such a widget has
-no object and is reported as unreadable until its math is saved again.
+no object and is reported as unreadable until the canvas opens the branch, which rewrites them. The same holds for
+a page with a stroke in document coordinates, which only old versions drew; nothing rewrites those yet.
 
 A workspace equal to the one a note starts with after this has no object.
 
@@ -103,6 +104,8 @@ nothing about what the index holds, so losing it, or a crash between writing it 
   completes that write.
 - A commit log that lost commits makes the whole branch unreadable: a page whose first commit was lost
   would otherwise look empty.
+- An object's change time, which decides conflicts, is that of the last write to its files or its branch: at
+  times later than the change, never earlier. A deletion has none and counts as made when it is found.
 - A note not written since its last scan in the same process is not looked at again.
 
 What cannot be read is not deleted. A page, branch or note that is damaged or unreadable is left out

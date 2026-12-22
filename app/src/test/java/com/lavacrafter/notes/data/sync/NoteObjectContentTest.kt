@@ -12,6 +12,7 @@ import com.lavacrafter.notes.data.ImageCropRect
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.MathSnapshot
 import com.lavacrafter.notes.data.MathSourceSnapshotStore
+import com.lavacrafter.notes.data.MathWidgetData
 import com.lavacrafter.notes.data.MathWorkspaceData
 import com.lavacrafter.notes.data.MathWorkspacePageData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -48,7 +49,10 @@ import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.exactValue
 import com.lavacrafter.notes.math.isFunctionTangent
 import com.lavacrafter.notes.model.StrokeCoordinateSpace
+import com.lavacrafter.notes.sync.note.NoteMathObject
 import com.lavacrafter.notes.sync.note.NoteObjectCodec
+import com.lavacrafter.notes.sync.note.NoteObjectFormatException
+import com.lavacrafter.notes.sync.note.PageElement
 import com.lavacrafter.notes.sync.note.StrokeColumns
 import java.io.File
 import java.util.UUID
@@ -105,7 +109,7 @@ class NoteObjectContentTest {
         id = id, points = listOf(PointData(-0f, 1.5f, 0.5f, 10, tilt), PointData(3f, 4f, 1f, 18)), color = -1, width = 4f, toolType = 1,
         pageIndex = 0, pageId = 4, coordinateSpace = space,
     )
-    private val strokes = listOf(stroke(8), stroke(2, tilt = 0.3f), stroke(5, StrokeCoordinateSpace.DocumentGlobal))
+    private val strokes = listOf(stroke(8), stroke(2, tilt = 0.3f), stroke(5))
     private val images = listOf(ImageObjectData(2, 0, 4, "images/a.png", 1f, 2f, 3f, 4f, 30, 40, 90f, ImageCropRect(0.1f, 0f, 1f, 0.9f)), ImageObjectData(1, 0, 4, "images/b.png", 1f, 2f, 3f, 4f))
 
     private fun read(store: BranchPageStore, noteId: Long, pageId: Long) =
@@ -220,6 +224,31 @@ class NoteObjectContentTest {
     }
 
     @Test
+    fun strokesInDocumentCoordinatesAreNotSent() {
+        val old = PageStoreReadPage(1, "main", page, listOf(stroke(1, StrokeCoordinateSpace.DocumentGlobal)), emptyList(), emptyList())
+        assertThrows(IllegalArgumentException::class.java) { old.toPageObject() }
+    }
+
+    /** Stored, it would encode to other bytes and go back to the device it came from as a change. */
+    @Test
+    fun mathThatIsNotCanonicalIsRefused() {
+        val sent = PageStoreReadPage(1, "main", page, emptyList(), listOf(widget(6, point)), emptyList()).toPageObject()
+        val payload = sent.math.single().payload
+        sent.toPageContent(4, 0)
+        val data = ProtoBuf.decodeFromByteArray(MathWidgetData.serializer(), payload)
+        val unknownField = byteArrayOf(0xF8.toByte(), 0x7F, 1)
+        for (other in listOf(payload + unknownField, ProtoBuf.encodeToByteArray(MathWidgetData.serializer(), data.copy(id = 6)), byteArrayOf(1))) {
+            assertThrows(NoteObjectFormatException::class.java) { sent.copy(math = listOf(PageElement(6, other))).toPageContent(4, 0) }
+        }
+
+        val workspace = noteMathObject(MathSnapshot(sourceId = UUID.randomUUID().toString(), workspaces = listOf(MathWorkspaceData(2, "Second", 1, 2, 0))))!!
+        val snapshot = workspace.toMathSnapshot()
+        assertThrows(NoteObjectFormatException::class.java) { NoteMathObject(payload = workspace.payload + unknownField).toMathSnapshot() }
+        val dated = snapshot.copy(workspaces = snapshot.workspaces.map { it.copy(createdAt = 5) })
+        assertThrows(NoteObjectFormatException::class.java) { NoteMathObject(payload = ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), dated)).toMathSnapshot() }
+    }
+
+    @Test
     fun mathWithoutAPlaceOnItsPageIsNotSent() {
         assertThrows(IllegalArgumentException::class.java) { math(widget(6, point).copy(pagePlacement = null)) }
     }
@@ -227,7 +256,7 @@ class NoteObjectContentTest {
     @Test
     fun theMathPageSavedLastDoesNotMatter() {
         fun on(id: Long, mathPage: Long) = widget(id, curve).copy(storageRole = MathWidgetStorageRole.WORKSPACE, notePageId = null, pageIndex = 0, workspaceId = 1, workspacePageId = mathPage).toSnapshot()
-        fun encoded(vararg widgets: com.lavacrafter.notes.data.MathWidgetData) =
+        fun encoded(vararg widgets: MathWidgetData) =
             NoteObjectCodec.encode(noteMathObject(MathSnapshot(sourceId = UUID.randomUUID().toString(), widgets = widgets.toList()))!!).toList()
         val stored = encoded(on(5, 1), on(3, 1), on(4, 2))
         assertEquals(stored, encoded(on(4, 2), on(5, 1), on(3, 1)))

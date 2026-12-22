@@ -42,10 +42,15 @@ internal interface NoteReadLock {
 
 /**
  * The content objects of some notes with their hashes, for
- * `SyncIndex.scan(scan.objects, scan::covers)`.
+ * `SyncIndex.scan(scan.objects, scan.changedAt, scan::covers)`.
  */
 internal class NoteObjectScan private constructor(
     val objects: Map<ObjectKey, Pair<ContentHash, Long>>,
+    /**
+     * When each of [objects] was last changed, or somewhat later: the last write to its files or its
+     * branch. Never earlier than the change, or an older one from another device could win.
+     */
+    val changedAt: Map<ObjectKey, Long>,
     /** Notes whose branches are known. */
     private val notes: Set<String>,
     /** A key stands for itself; a page list's also for the pages of its branch. */
@@ -70,10 +75,12 @@ internal class NoteObjectScan private constructor(
 
     class Builder(private val noteUuid: String) {
         private val objects = LinkedHashMap<ObjectKey, Pair<ContentHash, Long>>()
+        private val changedAt = HashMap<ObjectKey, Long>()
         private val unknown = LinkedHashMap<ObjectKey, String>()
 
-        fun add(key: NoteObjectKey, hash: ContentHash, size: Long) {
+        fun add(key: NoteObjectKey, hash: ContentHash, size: Long, changedAtMillis: Long) {
             objects[key.toObjectKey()] = hash to size
+            changedAt[key.toObjectKey()] = changedAtMillis
         }
 
         fun unknown(key: NoteObjectKey, why: String) {
@@ -81,16 +88,17 @@ internal class NoteObjectScan private constructor(
         }
 
         fun build(changedMeanwhile: Boolean) = NoteObjectScan(
-            objects, setOf(noteUuid), unknown, if (changedMeanwhile) setOf(noteUuid) else emptySet(), unknown.values.toList(),
+            objects, changedAt, setOf(noteUuid), unknown, if (changedMeanwhile) setOf(noteUuid) else emptySet(), unknown.values.toList(),
         )
     }
 
     companion object {
         /** Nothing about the note is known, not even its branches. */
-        fun unreadable(noteUuid: String, why: String) = NoteObjectScan(emptyMap(), emptySet(), emptyMap(), emptySet(), listOf("note $noteUuid: $why"))
+        fun unreadable(noteUuid: String, why: String) = NoteObjectScan(emptyMap(), emptyMap(), emptySet(), emptyMap(), emptySet(), listOf("note $noteUuid: $why"))
 
         fun of(scans: List<NoteObjectScan>) = NoteObjectScan(
             objects = LinkedHashMap<ObjectKey, Pair<ContentHash, Long>>().apply { scans.forEach { putAll(it.objects) } },
+            changedAt = HashMap<ObjectKey, Long>().apply { scans.forEach { putAll(it.changedAt) } },
             notes = scans.flatMapTo(hashSetOf()) { it.notes },
             unknown = LinkedHashMap<ObjectKey, String>().apply { scans.forEach { putAll(it.unknown) } },
             changedMeanwhile = scans.flatMapTo(hashSetOf()) { it.changedMeanwhile },
@@ -134,8 +142,8 @@ internal class NoteObjectScanner(
         val head = lock.read(noteId) { readHead(noteId, before) }
         val branches = head.branches.getOrElse { return@withLock NoteObjectScan.unreadable(noteUuid, it.describe()) }
         val result = NoteObjectScan.Builder(noteUuid)
-        result.addEncoded(NoteObjectKey.Meta(noteUuid), head.meta)
-        result.addEncoded(NoteObjectKey.Math(noteUuid), head.math)
+        result.addEncoded(NoteObjectKey.Meta(noteUuid), head.meta, head.metaChangedAt)
+        result.addEncoded(NoteObjectKey.Math(noteUuid), head.math, head.mathChangedAt)
 
         val hashes = branches.mapNotNull { branch ->
             scanBranch(noteId, noteUuid, branch.branchId, before.branches.firstOrNull { it.branchId == branch.branchId }, result)
@@ -150,16 +158,34 @@ internal class NoteObjectScanner(
     }
 
     /** The bytes of one object as it is now; null when it does not exist. Throws when it cannot be read. */
-    suspend fun read(noteId: Long, key: NoteObjectKey): ByteArray? = lock.read(noteId) {
+    suspend fun read(noteId: Long, key: NoteObjectKey): ByteArray? {
         when (key) {
-            is NoteObjectKey.Meta -> readMeta(noteId, readBranches(noteId))
-            is NoteObjectKey.Math -> readMath(noteId, cache.read(key.noteUuid).replacedMath)
-            is NoteObjectKey.PageList -> readState(noteId, key.branchId)?.let { encodePageList(it) }
-            is NoteObjectKey.Page -> readState(noteId, key.branchId)
-                ?.takeIf { state -> state.manifest.pages.any { it.pageId == key.pageId } }
-                ?.let { state -> encodePage(pageStore.readPageForScan(noteId, key.branchId, state, key.pageId)) }
+            is NoteObjectKey.PageList -> compareLogs(noteId, key.branchId)
+            is NoteObjectKey.Page -> compareLogs(noteId, key.branchId)
+            else -> Unit
         }
-    }?.invoke()
+        return lock.read(noteId) {
+            when (key) {
+                is NoteObjectKey.Meta -> readMeta(noteId, readBranches(noteId))
+                is NoteObjectKey.Math -> readMath(noteId, cache.read(key.noteUuid).replacedMath)
+                is NoteObjectKey.PageList -> readState(noteId, key.branchId)?.let { encodePageList(it) }
+                is NoteObjectKey.Page -> readState(noteId, key.branchId)
+                    ?.takeIf { state -> state.manifest.pages.any { it.pageId == key.pageId } }
+                    ?.let { state -> encodePage(pageStore.readPageForScan(noteId, key.branchId, state, key.pageId)) }
+            }
+        }?.invoke()
+    }
+
+    /** What [BranchPageStore.readScanState] would else do in one go, under the lock for a short time each. */
+    private suspend fun compareLogs(noteId: Long, branchId: String) {
+        do {
+            currentCoroutineContext().ensureActive()
+            val done = lock.read(noteId) {
+                val until = System.nanoTime() + BATCH_NANOS
+                readBranches(noteId).none { it.branchId == branchId } || pageStore.compareLogs(noteId, branchId) { System.nanoTime() < until }
+            }
+        } while (!done)
+    }
 
     /** Forgets everything about notes not in [noteUuids], which must be all notes there are. */
     suspend fun retainOnly(noteUuids: Set<String>) = oneAtATime.withLock {
@@ -174,6 +200,8 @@ internal class NoteObjectScanner(
         /** Null: the note has no math workspace of its own. */
         val math: Result<(() -> ByteArray)?>,
         val replacedMath: Set<String>,
+        val metaChangedAt: Long,
+        val mathChangedAt: Long,
     )
 
     private suspend fun readHead(noteId: Long, before: PageHashes): Head {
@@ -186,8 +214,13 @@ internal class NoteObjectScanner(
             meta = reading { readMeta(noteId, branches.getOrThrow()) },
             math = math,
             replacedMath = if (math.getOrNull() == null) before.replacedMath else mathSetAside(noteId),
+            metaChangedAt = notInFuture(maxOf(fileStore.branchesFile(noteId).lastModified(), fileStore.pageDefaultsFile(noteId).lastModified())),
+            mathChangedAt = notInFuture(fileStore.mathSnapshotFile(noteId).lastModified()),
         )
     }
+
+    /** A file time as the time of a change; from a clock that has gone back since, now is the closest. */
+    private fun notInFuture(modifiedMillis: Long): Long = clock().let { now -> if (modifiedMillis in 1..now) modifiedMillis else now }
 
     /** Throws for a registry that is missing or that opening the note would first put in order. */
     private suspend fun readBranches(noteId: Long): List<NoteBranchMeta> =
@@ -237,6 +270,7 @@ internal class NoteObjectScanner(
         var state: PageStoreScanState? = null
         var generation = 0L
         try {
+            compareLogs(noteId, branchId)
             do {
                 currentCoroutineContext().ensureActive()
                 val batch = lock.read(noteId) {
@@ -267,7 +301,7 @@ internal class NoteObjectScanner(
         }
         val last = checkNotNull(state)
         val list = encodePageList(last)()
-        result.add(NoteObjectKey.PageList(noteUuid, branchId), ContentHash.of(list), list.size.toLong())
+        result.add(NoteObjectKey.PageList(noteUuid, branchId), ContentHash.of(list), list.size.toLong(), notInFuture(last.writtenAt))
         val settled = mutableListOf<PageHashEntry>()
         for (page in last.manifest.pages) {
             val key = NoteObjectKey.Page(noteUuid, branchId, page.pageId)
@@ -275,7 +309,8 @@ internal class NoteObjectScanner(
                 result.unknown(key, failed.getValue(page.pageId))
                 continue
             }
-            result.add(key, entry.contentHash(), entry.size)
+            val files = entry.fingerprint.files + entry.fingerprint.global?.files.orEmpty()
+            result.add(key, entry.contentHash(), entry.size, notInFuture(maxOf(last.writtenAt, files.maxOfOrNull { it.modifiedMillis } ?: 0L)))
             if (keep) settled += entry
         }
         return BranchPageHashes(branchId, settled)
@@ -317,9 +352,9 @@ internal class NoteObjectScanner(
         return PageHashEntry(taken.page.pageId, taken.probe.fingerprint, taken.meta, ContentHash.of(bytes).toHex(), bytes.size.toLong())
     }
 
-    private fun NoteObjectScan.Builder.addEncoded(key: NoteObjectKey, encode: Result<(() -> ByteArray)?>) {
+    private fun NoteObjectScan.Builder.addEncoded(key: NoteObjectKey, encode: Result<(() -> ByteArray)?>, changedAtMillis: Long) {
         val bytes = encode.mapCatching { it?.invoke() }.getOrElse { return unknown(key, it.describe()) } ?: return
-        add(key, ContentHash.of(bytes), bytes.size.toLong())
+        add(key, ContentHash.of(bytes), bytes.size.toLong(), changedAtMillis)
     }
 
     private inline fun <T> reading(block: () -> T): Result<T> = try {

@@ -51,6 +51,7 @@ import com.lavacrafter.notes.sync.note.ImagePayload
 import com.lavacrafter.notes.sync.note.NoteMathObject
 import com.lavacrafter.notes.sync.note.NoteMetaObject
 import com.lavacrafter.notes.sync.note.NoteObjectCodec
+import com.lavacrafter.notes.sync.note.NoteObjectFormatException
 import com.lavacrafter.notes.sync.note.PageBackground
 import com.lavacrafter.notes.sync.note.PageElement
 import com.lavacrafter.notes.sync.note.PageKind
@@ -122,6 +123,7 @@ internal class NotePageContent(
     val math: List<MathWidget>,
 )
 
+/** Throws [NoteObjectFormatException] for content that this app would not have encoded like this. */
 internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int) = NotePageContent(
     page = PageContentData(
         pageId = pageId,
@@ -137,7 +139,7 @@ internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int) = NotePageCo
     strokes = strokes.map { NoteObjectCodec.decodeStroke(it.payload).toStored(Math.toIntExact(it.id), pageId, pageIndex) },
     images = images.map { NoteObjectCodec.decodeImage(it.payload).toStored(it.id, pageId, pageIndex) },
     math = math.map { element ->
-        proto.decodeFromByteArray(MathWidgetData.serializer(), element.payload).copy(id = element.id).toMathWidget()
+        decodeMath(element.payload, { proto.decodeFromByteArray(MathWidgetData.serializer(), it).copy(id = element.id).toMathWidget() }) { it.toPageMathPayload() }
             .copy(notePageId = pageId, pageIndex = notePageIndexToStoredMathPageIndex(pageIndex))
     },
 )
@@ -145,8 +147,24 @@ internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int) = NotePageCo
 internal fun NoteMetaObject.toPageDefaults() =
     NotePageDefaults(PageSizeData(defaultWidth, defaultHeight), defaultBackground.toStored())
 
-/** For a math source store to write, which gives it the note's own source identity. */
-internal fun NoteMathObject.toMathSnapshot(): MathSnapshot = proto.decodeFromByteArray(MathSnapshot.serializer(), payload)
+/**
+ * For a math source store to write, which gives it the note's own source identity. Throws
+ * [NoteObjectFormatException] as [toPageContent] does.
+ */
+internal fun NoteMathObject.toMathSnapshot(): MathSnapshot =
+    decodeMath(payload, { proto.decodeFromByteArray(MathSnapshot.serializer(), it) }) { noteMathObject(it)?.payload }
+
+/** The codec checks everything but math payloads, whose form only the app knows. */
+private fun <T> decodeMath(payload: ByteArray, read: (ByteArray) -> T, encode: (T) -> ByteArray?): T {
+    val (value, again) = try {
+        read(payload).let { it to encode(it) }
+    } catch (e: IllegalArgumentException) {
+        // SerializationException is one too.
+        throw NoteObjectFormatException("malformed math: ${e.message}", e)
+    }
+    if (!payload.contentEquals(again)) throw NoteObjectFormatException("math not in the canonical encoding")
+    return value
+}
 
 private fun PageBackgroundData.toObject(): PageBackground = withLegacyCornellAsBlank().run {
     PageBackground(
@@ -195,7 +213,8 @@ private fun StrokeData.toPayload() = StrokePayload(
         epsilon = epsilon,
         unitLengthCm = strokeUnitLengthCm,
         space = when (coordinateSpace) {
-            StrokeCoordinateSpace.DocumentGlobal -> StrokeSpace.DOCUMENT
+            // As for math: they hold only for this device's page gap and the page's place in the note.
+            StrokeCoordinateSpace.DocumentGlobal -> throw IllegalArgumentException("stroke $id is in document coordinates: drawn by an older version")
             StrokeCoordinateSpace.PageLocal -> StrokeSpace.PAGE
         },
         minPressure = pressureResponse.minPressure,
@@ -226,7 +245,7 @@ private fun StrokePayload.toStored(id: Int, pageId: Long, pageIndex: Int) = Stro
     pageIndex = pageIndex,
     pageId = pageId,
     coordinateSpace = when (style.space) {
-        StrokeSpace.DOCUMENT -> StrokeCoordinateSpace.DocumentGlobal
+        StrokeSpace.DOCUMENT -> throw NoteObjectFormatException("stroke $id is in document coordinates")
         StrokeSpace.PAGE -> StrokeCoordinateSpace.PageLocal
     },
     pressureResponse = PressureResponse(style.minPressure, style.maxPressure, style.minWidthRatio),
