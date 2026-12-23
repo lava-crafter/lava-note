@@ -11,7 +11,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.protobuf.ProtoBuf
 
 /** Bytes that are not the canonical encoding of the object they should be. */
@@ -95,9 +94,10 @@ object NoteObjectCodec {
     private fun <T> decodeObject(bytes: ByteArray, serializer: KSerializer<T>, encode: (T) -> ByteArray): T {
         val format = try {
             proto.decodeFromByteArray(ObjectFormat.serializer(), bytes).format
-        } catch (e: SerializationException) {
-            throw NoteObjectFormatException("not a note object", e)
         } catch (e: IllegalArgumentException) {
+            // SerializationException is one too.
+            throw NoteObjectFormatException("not a note object", e)
+        } catch (e: IndexOutOfBoundsException) {
             throw NoteObjectFormatException("not a note object", e)
         }
         if (format > FORMAT) throw NewerNoteObjectFormatException(format)
@@ -111,6 +111,9 @@ object NoteObjectCodec {
             value to encode(value)
         } catch (e: BufferUnderflowException) {
             throw NoteObjectFormatException("a column is cut short", e)
+        } catch (e: IndexOutOfBoundsException) {
+            // The library does not check the length of a string.
+            throw NoteObjectFormatException("a string is cut short", e)
         } catch (e: IllegalArgumentException) {
             // SerializationException is one too.
             throw NoteObjectFormatException("malformed note object: ${e.message}", e)

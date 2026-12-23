@@ -105,7 +105,9 @@ nothing about what the index holds, so losing it, or a crash between writing it 
 - A commit log that lost commits makes the whole branch unreadable: a page whose first commit was lost
   would otherwise look empty.
 - An object's change time, which decides conflicts, is that of the last write to its files or its branch: at
-  times later than the change, never earlier. A deletion has none and counts as made when it is found.
+  times later than the change, never earlier. A deletion has none and counts as made when it is found, and
+  so does the content of a page beside whose files an interrupted write left something. Restoring a backup
+  writes every file anew: what it restores counts as changed then, not when it was written.
 - A note not written since its last scan in the same process is not looked at again.
 
 What cannot be read is not deleted. A page, branch or note that is damaged or unreadable is left out
@@ -113,6 +115,6 @@ of the part the scan covers, and the index keeps its entries. So is a math works
 note found unreadable and moved to quarantine, until a scan has found a new one; the cache remembers
 that, and without the cache the workspace is only unknown again. A page store repaired with
 losses is not told apart from an edit yet. A scan repairs nothing. It holds the
-note's lock for reading, for at most 16 pages or about 20 ms at a time, and encodes and hashes
+note's lock for reading, for at most 16 pages or about 20 ms at a time after reading the branch's manifest, and encodes and hashes
 without the lock. Pages written during a scan may be listed as they were before; the scan says so, covers
 only the objects it lists, so that a new one is not taken for deleted, and the next one corrects it.

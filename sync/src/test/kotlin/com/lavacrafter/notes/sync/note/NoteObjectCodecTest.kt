@@ -171,6 +171,16 @@ class NoteObjectCodecTest {
         assertThrows(NoteObjectFormatException::class.java) { codec.decodePage(start + image1 + image1) }
     }
 
+    /** Wherever it is cut: inside a string, the library itself does not notice. */
+    @Test
+    fun aCutObjectIsRefused() {
+        val meta = codec.encode(NoteMetaObject(defaultWidth = 1f, defaultHeight = 1f, defaultBackground = PageBackground(templateId = "template"), branches = listOf(BranchInfo("main", "Main", 1))))
+        val bytes = codec.encode(image)
+        assertThrows(NoteObjectFormatException::class.java) { codec.decodeImage(bytes.copyOf(5)) }
+        for (length in 1 until bytes.size) try { codec.decodeImage(bytes.copyOf(length)) } catch (_: NoteObjectFormatException) {}
+        for (length in 1 until meta.size) try { codec.decodeNoteMeta(meta.copyOf(length)) } catch (_: NoteObjectFormatException) {}
+    }
+
     @Test
     fun repeatedIdsAreRefused() {
         val twice = listOf(PageElement(1, byteArrayOf(1)), PageElement(1, byteArrayOf(2)))

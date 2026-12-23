@@ -58,7 +58,8 @@ internal class ShardStamp(val files: List<FileStamp>, val settled: Boolean) {
         fun of(directory: File, names: List<String>, nowMillis: Long): ShardStamp {
             val stamps = names.map { File(directory, it) }.map { FileStamp(it.length(), it.lastModified()) }
             // Left by an interrupted write; the next read installs or deletes them.
-            val pending = directory.list().orEmpty().any { it.endsWith(".new") || it.endsWith(".bak") || it.endsWith(".tmp") }
+            val present = directory.list() ?: if (directory.exists()) return ShardStamp(stamps, settled = false) else emptyArray()
+            val pending = present.any { it.endsWith(".new") || it.endsWith(".bak") || it.endsWith(".tmp") }
             return ShardStamp(stamps, !pending && stamps.all { it.modifiedMillis <= nowMillis - SETTLING_MILLIS })
         }
     }

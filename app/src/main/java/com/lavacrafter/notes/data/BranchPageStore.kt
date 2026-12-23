@@ -1430,11 +1430,9 @@ internal class BranchPageStore(
     /**
      * [requireNoCommitsLost] in parts, for a caller that cannot hold the note's lock that long: stops after
      * the first shard at which [goOn] is false, and goes on from there when called again. True when all are done.
+     * [manifest] stays good until the next write to the branch.
      */
-    fun compareLogs(noteId: Long, branchId: String, goOn: () -> Boolean): Boolean =
-        compareLogs(noteId, branchId, readManifest(noteId, branchId), goOn)
-
-    private fun compareLogs(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, goOn: () -> Boolean): Boolean {
+    fun compareLogs(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, goOn: () -> Boolean): Boolean {
         val state = commitLogState(noteId, branchId)
         if (state.checkedForLostCommits) return true
         if (manifest.compactedThroughSequence != PageStoreManifestSnapshot.UNKNOWN_SEQUENCE) {

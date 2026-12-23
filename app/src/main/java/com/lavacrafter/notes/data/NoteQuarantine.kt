@@ -73,7 +73,10 @@ internal class NoteQuarantine(
     /** The names of what was ever set aside of the note for [reason]. */
     fun entries(noteId: Long, reason: String): Set<String> {
         val name = Regex("[0-9]+-${Regex.escape(reason.sanitize())}(-[0-9]+)?")
-        return fileStore.quarantineDir(noteId).list().orEmpty().filterTo(sortedSetOf(), name::matches)
+        val root = fileStore.quarantineDir(noteId)
+        // Null for a directory that is there means that it cannot be read, not that it is empty.
+        val present = root.list() ?: if (root.exists()) throw IOException("Unable to list ${root.path}") else emptyArray()
+        return present.filterTo(sortedSetOf(), name::matches)
     }
 
     /** Streams [source] into [entry] as [name]; a missing source is recorded, not an error. */

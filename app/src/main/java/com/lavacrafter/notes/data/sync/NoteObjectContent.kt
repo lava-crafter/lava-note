@@ -124,7 +124,9 @@ internal class NotePageContent(
 )
 
 /** Throws [NoteObjectFormatException] for content that this app would not have encoded like this. */
-internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int) = NotePageContent(
+internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int): NotePageContent = asStored { toContent(pageId, pageIndex) }
+
+private fun PageObject.toContent(pageId: Long, pageIndex: Int) = NotePageContent(
     page = PageContentData(
         pageId = pageId,
         pageIndex = pageIndex,
@@ -144,8 +146,18 @@ internal fun PageObject.toPageContent(pageId: Long, pageIndex: Int) = NotePageCo
     },
 )
 
-internal fun NoteMetaObject.toPageDefaults() =
-    NotePageDefaults(PageSizeData(defaultWidth, defaultHeight), defaultBackground.toStored())
+/** Throws [NoteObjectFormatException] for defaults that a note cannot have. */
+internal fun NoteMetaObject.toPageDefaults(): NotePageDefaults =
+    asStored { NotePageDefaults(PageSizeData(defaultWidth, defaultHeight), defaultBackground.toStored()) }
+
+/** The codec knows the form of an object, the stored classes which values it may have. */
+private inline fun <T> asStored(convert: () -> T): T = try {
+    convert()
+} catch (e: IllegalArgumentException) {
+    throw NoteObjectFormatException("not storable: ${e.message}", e)
+} catch (e: ArithmeticException) {
+    throw NoteObjectFormatException("an ID out of range", e)
+}
 
 /**
  * For a math source store to write, which gives it the note's own source identity. Throws
@@ -161,6 +173,8 @@ private fun <T> decodeMath(payload: ByteArray, read: (ByteArray) -> T, encode: (
     } catch (e: IllegalArgumentException) {
         // SerializationException is one too.
         throw NoteObjectFormatException("malformed math: ${e.message}", e)
+    } catch (e: IndexOutOfBoundsException) {
+        throw NoteObjectFormatException("math is cut short", e)
     }
     if (!payload.contentEquals(again)) throw NoteObjectFormatException("math not in the canonical encoding")
     return value

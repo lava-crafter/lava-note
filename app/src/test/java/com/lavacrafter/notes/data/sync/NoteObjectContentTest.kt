@@ -16,6 +16,7 @@ import com.lavacrafter.notes.data.MathWidgetData
 import com.lavacrafter.notes.data.MathWorkspaceData
 import com.lavacrafter.notes.data.MathWorkspacePageData
 import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePageKind
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
@@ -246,6 +247,30 @@ class NoteObjectContentTest {
         assertThrows(NoteObjectFormatException::class.java) { NoteMathObject(payload = workspace.payload + unknownField).toMathSnapshot() }
         val dated = snapshot.copy(workspaces = snapshot.workspaces.map { it.copy(createdAt = 5) })
         assertThrows(NoteObjectFormatException::class.java) { NoteMathObject(payload = ProtoBuf.encodeToByteArray(MathSnapshot.serializer(), dated)).toMathSnapshot() }
+    }
+
+    /** The codec takes these: they are in the canonical encoding. */
+    @Test
+    fun valuesThatCannotBeStoredAreRefused() {
+        val sent = PageStoreReadPage(1, "main", page, listOf(stroke(1)), listOf(widget(6, point)), images).toPageObject()
+        val style = NoteObjectCodec.decodeStroke(sent.strokes.single().payload).let { it.copy(style = it.style.copy(maxPressure = 0f)) }
+        val payload = sent.math.single().payload
+        var refused = 0
+        for (other in listOf(
+            sent.copy(meta = sent.meta.copy(width = 0f)),
+            sent.copy(strokes = listOf(PageElement(1L shl 40, sent.strokes.single().payload))),
+            sent.copy(strokes = listOf(PageElement(1, NoteObjectCodec.encode(style)))),
+        )) {
+            val received = NoteObjectCodec.decodePage(NoteObjectCodec.encode(other))
+            assertThrows(NoteObjectFormatException::class.java) { received.toPageContent(4, 0) }
+        }
+        for (length in 1 until payload.size) {
+            // Cut between two optional fields it is a widget too; whatever is refused is refused like this.
+            try { sent.copy(math = listOf(PageElement(6, payload.copyOf(length)))).toPageContent(4, 0) } catch (expected: NoteObjectFormatException) { refused++ }
+        }
+        assertTrue(refused > payload.size / 2)
+        val meta = noteMetaObject(NotePageDefaults(), emptyList())
+        assertThrows(NoteObjectFormatException::class.java) { meta.copy(defaultHeight = 0f).toPageDefaults() }
     }
 
     @Test

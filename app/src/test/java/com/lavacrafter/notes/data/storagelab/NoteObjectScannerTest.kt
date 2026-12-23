@@ -92,6 +92,7 @@ class NoteObjectScannerTest {
 
     /** Page files the last [scan] read, as `<page ID>/<file>`; `global` for the global shard. */
     private val pageFilesRead = mutableListOf<String>()
+    private var manifestsRead = 0
 
     /** A scanner as a new process has it, with a clock an hour ahead so that every file counts as settled. */
     private fun scanner(
@@ -101,12 +102,14 @@ class NoteObjectScannerTest {
             override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = block()
             override fun writeGeneration(noteId: Long): Long = 0L
         },
+        batchNanos: Long = 20_000_000L,
     ): NoteObjectScanner {
         val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, onFileRead = { file ->
             val shard = file.parentFile!!.parentFile!!
+            if (file.name == "manifest.bin") manifestsRead++
             if (file.parentFile!!.name.startsWith("g")) pageFilesRead += "${shard.name}/${file.name}"
         })
-        return NoteObjectScanner(lab.fileStore, NoteBranchStore(lab.fileStore, ProtoBuf), PageMetadataStore(lab.fileStore), store, PageHashCache(directory), lock, now)
+        return NoteObjectScanner(lab.fileStore, NoteBranchStore(lab.fileStore, ProtoBuf), PageMetadataStore(lab.fileStore), store, PageHashCache(directory), lock, now, batchNanos)
     }
 
     private fun scan(directory: File = cacheDirectory, now: () -> Long = { System.currentTimeMillis() + 3_600_000L }): NoteObjectScan {
@@ -414,12 +417,14 @@ class NoteObjectScannerTest {
         apply(AddPage(null), AddPage(null), AddStrokes(0, listOf(1)), AddStrokes(1, listOf(2)), AddStrokes(2, listOf(3)))
         val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
         // Three pages and the shard of strokes across pages, one each time.
-        assertEquals(listOf(false, false, false, true, true), List(5) { store.compareLogs(lab.noteId, lab.branchId) { false } })
+        assertEquals(listOf(false, false, false, true, true), List(5) { store.compareLogs(lab.noteId, lab.branchId, store.readManifest(lab.noteId, lab.branchId)) { false } })
 
         val commits = lab.fileStore.branchPageCommitLogFile(lab.noteId, lab.branchId)
         commits.delete()
         val again = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf)
-        assertThrows(StorageCorruptionException::class.java) { while (!again.compareLogs(lab.noteId, lab.branchId) { false }) Unit }
+        assertThrows(StorageCorruptionException::class.java) {
+            while (!again.compareLogs(lab.noteId, lab.branchId, again.readManifest(lab.noteId, lab.branchId)) { false }) Unit
+        }
     }
 
     @Test
@@ -441,6 +446,63 @@ class NoteObjectScannerTest {
 
         lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday + 86_400_000) }
         assertEquals("a clock that went back", setOf(monday), scan(now = { monday }).changedAt.values.toSet())
+    }
+
+    /** Reading it installs the new file, which has not the time the page had before. */
+    @Test
+    fun whatAnInterruptedWriteLeftIsNotOlderThanItIs() {
+        apply(ImportImage(0))
+        val monday = 1_700_000_000_000L
+        lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday) }
+        val images = File(lab.pageDir(state.pageAt(0)), "objects.bin")
+        val pending = File(images.path + ".new")
+        images.renameTo(pending)
+        pending.setLastModified(monday + 86_400_000)
+        val changedAt = scan().changedAt.getValue(pageKey(state.pageAt(0)))
+        assertTrue("$changedAt", changedAt >= monday + 86_400_000)
+    }
+
+    /** The library deletes without the note's lock and without telling the repository. */
+    @Test
+    fun aNoteDeletedDuringAScanHasNoDeletedObjects() = runBlocking {
+        apply(AddPage(null), AddStrokes(0, listOf(1)))
+        repository.createMathWorkspace(lab.noteId, "Second")
+        val before = scan()
+        var holds = 0
+        val lock = object : NoteReadLock {
+            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T {
+                // Between two of its reads, or before the first of them.
+                if (holds++ == 1) lab.fileStore.deleteNoteFiles(noteId)
+                return block()
+            }
+            override fun writeGeneration(noteId: Long): Long = 0L
+        }
+        val scan = scanner(lock = lock).scan(lab.noteId, uuid)
+        assertTrue(before.objects.keys.none(scan::covers))
+        assertEquals(emptyMap<ObjectKey, Any>(), scan.objects)
+    }
+
+    @Test
+    fun aQuarantineThatCannotBeListedIsNotEmpty() {
+        val directory = lab.fileStore.quarantineDir(lab.noteId)
+        directory.deleteRecursively()
+        assertTrue(scan().covers(mathKey))
+        directory.writeText("not a directory")
+        assertFalse(scan().covers(mathKey))
+    }
+
+    /** One that takes longer to read than a hold may last must not be read again for every page. */
+    @Test
+    fun comparingTheLogsReadsTheManifestOnce() {
+        apply(*Array(11) { AddPage(null) })
+        apply(*Array(12) { AddStrokes(it, listOf(it + 1)) })
+        fun manifestReads(batchNanos: Long): Int {
+            manifestsRead = 0
+            cacheDirectory.deleteRecursively()
+            assertTrue(runBlocking { scanner(batchNanos = batchNanos).scan(lab.noteId, uuid) }.complete)
+            return manifestsRead
+        }
+        assertEquals(manifestReads(Long.MAX_VALUE / 4), manifestReads(0))
     }
 
     @Serializable

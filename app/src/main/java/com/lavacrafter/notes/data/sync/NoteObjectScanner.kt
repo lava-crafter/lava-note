@@ -15,6 +15,7 @@ import com.lavacrafter.notes.data.NoteQuarantine
 import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.data.PageMetadataStore
 import com.lavacrafter.notes.data.PageProbe
+import com.lavacrafter.notes.data.PageStoreManifestSnapshot
 import com.lavacrafter.notes.data.PageStoreReadPage
 import com.lavacrafter.notes.data.PageStoreScanState
 import com.lavacrafter.notes.data.SharedNoteContentStore
@@ -121,6 +122,8 @@ internal class NoteObjectScanner(
     private val cache: PageHashCache,
     private val lock: NoteReadLock,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** How long the lock is held at a time, after what every hold has to read. */
+    private val batchNanos: Long = 20_000_000L,
 ) {
     private class Scanned(val noteUuid: String, val generation: Long, val scan: NoteObjectScan)
 
@@ -151,6 +154,8 @@ internal class NoteObjectScanner(
         val after = PageHashes(PageHashes.RULES, hashes, head.replacedMath)
         if (after != before) cache.write(noteUuid, after)
 
+        // The library deletes a note's files without its lock, the registry first.
+        if (!lock.read(noteId) { fileStore.branchesFile(noteId).exists() }) return@withLock NoteObjectScan.unreadable(noteUuid, "deleted during the scan")
         val scan = result.build(changedMeanwhile = lock.writeGeneration(noteId) != head.generation)
         scan.problems.forEach { Log.w(TAG, "scan noteId=$noteId left out $it") }
         if (scan.complete) scanned[noteId] = Scanned(noteUuid, head.generation, scan)
@@ -172,17 +177,28 @@ internal class NoteObjectScanner(
                 is NoteObjectKey.Page -> readState(noteId, key.branchId)
                     ?.takeIf { state -> state.manifest.pages.any { it.pageId == key.pageId } }
                     ?.let { state -> encodePage(pageStore.readPageForScan(noteId, key.branchId, state, key.pageId)) }
-            }
+            }.also { if (!fileStore.branchesFile(noteId).exists()) throw IOException("note $noteId is being deleted") }
         }?.invoke()
     }
 
     /** What [BranchPageStore.readScanState] would else do in one go, under the lock for a short time each. */
     private suspend fun compareLogs(noteId: Long, branchId: String) {
+        var manifest: PageStoreManifestSnapshot? = null
+        var generation = 0L
         do {
             currentCoroutineContext().ensureActive()
             val done = lock.read(noteId) {
-                val until = System.nanoTime() + BATCH_NANOS
-                readBranches(noteId).none { it.branchId == branchId } || pageStore.compareLogs(noteId, branchId) { System.nanoTime() < until }
+                val now = lock.writeGeneration(noteId)
+                val current = manifest?.takeIf { now == generation } ?: run {
+                    if (readBranches(noteId).none { it.branchId == branchId }) return@read true
+                    pageStore.readManifest(noteId, branchId).also {
+                        manifest = it
+                        generation = now
+                    }
+                }
+                // Decoding the manifest of a note with much ink can take longer than this.
+                val until = System.nanoTime() + batchNanos
+                pageStore.compareLogs(noteId, branchId, current) { System.nanoTime() < until }
             }
         } while (!done)
     }
@@ -213,7 +229,7 @@ internal class NoteObjectScanner(
             branches,
             meta = reading { readMeta(noteId, branches.getOrThrow()) },
             math = math,
-            replacedMath = if (math.getOrNull() == null) before.replacedMath else mathSetAside(noteId),
+            replacedMath = if (math.getOrNull() == null) before.replacedMath else reading { mathSetAside(noteId) }.getOrDefault(before.replacedMath),
             metaChangedAt = notInFuture(maxOf(fileStore.branchesFile(noteId).lastModified(), fileStore.pageDefaultsFile(noteId).lastModified())),
             mathChangedAt = notInFuture(fileStore.mathSnapshotFile(noteId).lastModified()),
         )
@@ -310,7 +326,9 @@ internal class NoteObjectScanner(
                 continue
             }
             val files = entry.fingerprint.files + entry.fingerprint.global?.files.orEmpty()
-            result.add(key, entry.contentHash(), entry.size, notInFuture(maxOf(last.writtenAt, files.maxOfOrNull { it.modifiedMillis } ?: 0L)))
+            // Reading an unsettled page may have installed a newer file than the fingerprint names.
+            val changedAt = if (keep) notInFuture(maxOf(last.writtenAt, files.maxOfOrNull { it.modifiedMillis } ?: 0L)) else clock()
+            result.add(key, entry.contentHash(), entry.size, changedAt)
             if (keep) settled += entry
         }
         return BranchPageHashes(branchId, settled)
@@ -326,7 +344,7 @@ internal class NoteObjectScanner(
         wanted: (Long) -> Boolean,
     ): List<Taken> {
         val batch = mutableListOf<Taken>()
-        val until = System.nanoTime() + BATCH_NANOS
+        val until = System.nanoTime() + batchNanos
         var read = 0
         for (page in state.manifest.pages) {
             if (!wanted(page.pageId)) continue
@@ -369,7 +387,6 @@ internal class NoteObjectScanner(
 
     companion object {
         const val BATCH_PAGES = 16
-        private const val BATCH_NANOS = 20_000_000L
 
         /** A quarter of what a session fetches at most. */
         private const val LARGE_OBJECT_BYTES = 16 shl 20
