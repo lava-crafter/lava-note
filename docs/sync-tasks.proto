@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Lava Note's task library as a sync object, format 1. The rules are in sync-tasks.md. The Kotlin classes in
+// sync/src/main/kotlin/com/lavacrafter/notes/sync/task/TaskLibraryObject.kt encode exactly this schema;
+// TaskLibraryCodecTest checks that the two agree.
+
+syntax = "proto3";
+
+package lavanote.tasks.v1;
+
+// Object type "task-library", ID "main".
+message TaskLibraryObject {
+  // The oldest format version that can represent this content.
+  int32 format = 1;
+  Roles roles = 2;
+  repeated TagGroup groups = 3;
+  repeated Task tasks = 4;
+  repeated Board boards = 5;
+}
+
+message Roles {
+  string status_group_id = 1;
+  string completed_tag_id = 2;
+  // The tag new tasks get.
+  string default_tag_id = 3;
+  // The board of all tasks.
+  string global_board_id = 4;
+}
+
+message TagGroup {
+  string id = 1;
+  string name = 2;
+  // A task may have several tags of the group.
+  bool multiple = 3;
+  repeated Tag tags = 4;
+}
+
+message Tag {
+  string id = 1;
+  string name = 2;
+  bool disabled = 3;
+  optional string color = 4;
+}
+
+// Times are milliseconds since 1970 in UTC.
+message Task {
+  string id = 1;
+  string title = 2;
+  int64 created_at = 3;
+  int64 updated_at = 4;
+  // Markdown.
+  string description = 5;
+  string materials = 6;
+  bool materials_markdown = 7;
+  bool materials_enabled = 8;
+  optional int64 due_at = 9;
+  bool due_date_only = 10;
+  // -1: no due reminder. Absent: as the device's setting says.
+  optional int32 due_reminder_lead_minutes = 11;
+  // When it was put in the trash.
+  optional int64 deleted_at = 12;
+  // Completing it recorded the status before; no previous_status_tag_id then means that it had none.
+  bool completion_history = 13;
+  optional string previous_status_tag_id = 14;
+  repeated string tag_ids = 15;
+  repeated Link links = 16;
+  repeated Reminder reminders = 17;
+  // Without the board of all tasks.
+  repeated string board_ids = 18;
+}
+
+message Link {
+  string id = 1;
+  // "description" (at most one per task) or "material".
+  string role = 2;
+  // "note.v2" or "folder.v2", with the UUID of the note or folder.
+  string target_kind = 3;
+  string target_id = 4;
+}
+
+message Reminder {
+  string id = 1;
+  int64 at = 2;
+  string message = 3;
+}
+
+message Board {
+  string id = 1;
+  string name = 2;
+  // The scope of the layout it shows.
+  string active_scope = 3;
+  BoardSort sort = 4;
+  repeated BoardLayout layouts = 5;
+}
+
+enum BoardSort {
+  MANUAL = 0;
+  DUE = 1;
+  CREATED = 2;
+  MODIFIED = 3;
+  TITLE = 4;
+}
+
+message BoardLayout {
+  // "dates" or "tags:<group ID>".
+  string scope = 1;
+  optional string default_column_key = 2;
+  // In display order.
+  repeated Column columns = 3;
+  repeated ColumnOrder orders = 4;
+}
+
+message Column {
+  string tag_id = 1;
+  optional string display_name = 2;
+}
+
+// The manual order of the tasks in one column.
+message ColumnOrder {
+  // "tag:<tag ID>", "date:<ISO date>", "undated" or "fallback".
+  string column_key = 1;
+  repeated string task_ids = 2;
+}
