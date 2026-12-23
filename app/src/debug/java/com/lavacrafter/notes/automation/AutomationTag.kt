@@ -22,7 +22,6 @@ internal object AutomationTags {
     const val homeAllNotes = "home-scope-all-notes"
     const val homeToggleSidebar = "home-action-toggle-sidebar"
     const val homeNewNote = "home-action-new-note"
-    const val homeNewFolder = "home-action-new-folder"
     const val homeFolderList = "home-folder-list"
     const val settingsRoot = "settings-root"
     const val settingsBack = "settings-action-back"

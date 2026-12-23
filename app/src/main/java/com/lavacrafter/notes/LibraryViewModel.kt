@@ -13,6 +13,7 @@ import com.lavacrafter.notes.data.LibraryLocationKey
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
+import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
@@ -27,6 +28,7 @@ import com.lavacrafter.notes.library.toFolderRootScope
 import com.lavacrafter.notes.library.toHomeRootSelectionId
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -77,6 +79,13 @@ class LibraryViewModel internal constructor(
     val showAllNotes: StateFlow<Boolean> = combine(appPreferences.showAllNotes, _sessionLanding) { show, landing ->
         show || landing == HomeLanding.ALL_NOTES
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    /** The folders the tree shows expanded. Remembered, and shared by every library screen. */
+    val expandedFolderIds: StateFlow<Set<Long>> = combine(folders, appPreferences.expandedFolderUuids) { folders, expanded ->
+        folders.filter { it.uuid in expanded }.mapTo(hashSetOf()) { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    /** Whether a wide window shows the folder pane; null until it is read, so that a hidden pane does not flash. */
+    val folderPaneShown: StateFlow<Boolean?> = appPreferences.folderPaneShown
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _folderRootScope = MutableStateFlow(FolderRootScope.HOME_FOLDER)
     private val _trashFolderId = MutableStateFlow<Long?>(null)
     val trashFolderId: StateFlow<Long?> = _trashFolderId.asStateFlow()
@@ -150,6 +159,19 @@ class LibraryViewModel internal constructor(
             }
         }
         if (root != LibraryRoot.Recent) viewModelScope.launch {
+            // Only when another folder opens, so the user can still collapse a folder above the open one.
+            _selectedFolderId.collectLatest { selected ->
+                if (selected == null || selected < 0L) return@collectLatest
+                try {
+                    val hierarchy = FolderHierarchy(repository.folders.first { all -> all.any { it.id == selected } })
+                    setFoldersExpanded(hierarchy.ancestors(selected).map { it.id }, expanded = true)
+                } catch (failure: Throwable) {
+                    if (failure is kotlinx.coroutines.CancellationException) throw failure
+                    _operationErrors.send(failure)
+                }
+            }
+        }
+        if (root != LibraryRoot.Recent) viewModelScope.launch {
             try {
                 val landing = appPreferences.homeLanding.first()
                 if (!hasExplicitSelection) {
@@ -207,6 +229,26 @@ class LibraryViewModel internal constructor(
         }
     }
 
+    fun setFolderExpanded(folderId: Long, expanded: Boolean) {
+        launchOperation { setFoldersExpanded(listOf(folderId), expanded) }
+    }
+
+    private suspend fun setFoldersExpanded(folderIds: Collection<Long>, expanded: Boolean) {
+        if (folderIds.isEmpty()) return
+        // Read here rather than from the state, which can still be empty: this also forgets deleted folders.
+        val uuids = repository.folders.first().associate { it.id to it.uuid }
+        val changed = folderIds.mapNotNullTo(hashSetOf()) { uuids[it] }
+        val existing = uuids.values.toHashSet()
+        appPreferences.updateExpandedFolderUuids { current ->
+            val kept = current intersect existing
+            if (expanded) kept + changed else kept - changed
+        }
+    }
+
+    fun setFolderPaneShown(shown: Boolean) {
+        launchOperation { appPreferences.setFolderPaneShown(shown) }
+    }
+
     fun setContentMode(mode: LibraryContentMode) {
         val location = _selectedFolderId.value.toLibraryLocationKey()
         launchOperation { appPreferences.setLibraryContentMode(location, mode) }
@@ -219,6 +261,14 @@ class LibraryViewModel internal constructor(
         iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
     ) {
         launchOperation { repository.addFolder(name, parentId, iconName, iconColor) }
+    }
+
+    /** Also expands [parentId], so the new folder shows in the tree. */
+    fun addSubfolder(name: String, parentId: Long) {
+        launchOperation {
+            repository.addFolder(name, parentId, DEFAULT_FOLDER_ICON_NAME, DEFAULT_FOLDER_ICON_COLOR)
+            setFoldersExpanded(listOf(parentId), expanded = true)
+        }
     }
 
     fun renameFolder(folderId: Long, name: String) {

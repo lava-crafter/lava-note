@@ -43,7 +43,10 @@ class FolderPaneInsetsRobolectricTest {
                     selectedFolderId = HOME_FOLDER_ID,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     onFolderSelected = {},
-                    onAddFolder = { _, _, _, _ -> },
+                    expandedFolderIds = emptySet(),
+                    onFolderExpandedChange = { _, _ -> },
+                    paneShown = true,
+                    onPaneShownChange = {},
                     onFolderLongClick = {},
                 ) {}
             }

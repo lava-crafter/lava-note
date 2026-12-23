@@ -94,7 +94,7 @@ fun LibraryTopBar(
     sort: LibrarySort,
     onSortChange: (LibrarySort) -> Unit,
     windowWidthClass: LavaWindowWidthClass,
-    /** Opens the folder pane; null where there is none, as on recent and with a permanent pane. */
+    /** Opens or hides the folder pane; null where there is none, as on recent. */
     onToggleSidebar: (() -> Unit)? = {},
     onSearch: (String) -> Unit = {},
     onSelectNotes: (() -> Unit)? = null,
@@ -114,7 +114,7 @@ fun LibraryTopBar(
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().testTag("library-top-bar")) {
         val presentation = resolveLibraryToolbarPresentation(maxWidth)
         val isCompact = presentation == LibraryToolbarPresentation.COMPACT
-        val toggleSidebar = onToggleSidebar.takeIf { windowWidthClass != LavaWindowWidthClass.EXPANDED }
+        val toggleSidebar = onToggleSidebar
         var showSort by remember { mutableStateOf(false) }
         var showCompactActions by remember { mutableStateOf(false) }
         LaunchedEffect(isCompact) {

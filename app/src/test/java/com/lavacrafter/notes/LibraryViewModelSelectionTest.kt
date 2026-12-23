@@ -122,6 +122,40 @@ class LibraryViewModelSelectionTest {
     }
 
     @Test
+    fun openingAFolderExpandsTheFoldersAboveItAndTheTreeIsRemembered() = runBlocking {
+        val dao = database.noteDao()
+        val root = dao.insertFolder(FolderEntity(name = "Root"))
+        val child = dao.insertFolder(FolderEntity(name = "Child", parentId = root))
+        val leaf = dao.insertFolder(FolderEntity(name = "Leaf", parentId = child))
+        suspend fun awaitExpanded(viewModel: LibraryViewModel, expected: Set<Long>) = coroutineScope {
+            val job = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.expandedFolderIds.collect {} }
+            awaitMain { viewModel.expandedFolderIds.value == expected }
+            job.cancel()
+        }
+        val viewModel = createViewModel()
+        awaitNavigation(viewModel, LibraryBackNavigation.Exit)
+        viewModel.selectFolder(leaf)
+        awaitExpanded(viewModel, setOf(root, child))
+
+        // The open folder does not expand it again.
+        viewModel.setFolderExpanded(root, false)
+        awaitExpanded(viewModel, setOf(child))
+        settleMain()
+        awaitExpanded(createViewModel(), setOf(child))
+    }
+
+    @Test
+    fun aDeletedFolderIsForgottenByTheTree() = runBlocking {
+        val dao = database.noteDao()
+        val kept = dao.insertFolder(FolderEntity(name = "Kept"))
+        preferences.updateExpandedFolderUuids { setOf("gone") }
+        val viewModel = createViewModel()
+        viewModel.setFolderExpanded(kept, true)
+        val uuid = dao.getAllFolders().first().single().uuid
+        withTimeout(5_000) { while (preferences.expandedFolderUuids.first() != setOf(uuid)) { settleMain(); delay(10) } }
+    }
+
+    @Test
     fun rootFolderBackReturnsToAllNotesInsteadOfSessionLanding() = runBlocking {
         preferences.setHomeLanding(HomeLanding.HOME_FOLDER)
         val rootFolderId = database.noteDao().insertFolder(FolderEntity(name = "Root"))

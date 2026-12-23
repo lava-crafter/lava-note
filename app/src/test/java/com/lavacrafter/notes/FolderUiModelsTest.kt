@@ -5,10 +5,12 @@ package com.lavacrafter.notes
 
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.SUPPORTED_FOLDER_ICON_NAMES
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.lavacrafter.notes.ui.design.lavaColorScheme
+import com.lavacrafter.notes.data.ColorFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,7 +44,7 @@ class FolderUiModelsTest {
 
     @Test
     fun sidebarTreeRetainsHierarchyForIndentationAndExpansion() {
-        val tree = buildSidebarFolderTree(folders)
+        val tree = buildSidebarFolderTree(folders, expandedFolderIds = setOf(1L, 2L))
         val rootA = tree.single { it.folder.id == 1L }
         val childA = tree.single { it.folder.id == 2L }
         val grandchild = tree.single { it.folder.id == 5L }
@@ -61,21 +63,30 @@ class FolderUiModelsTest {
     }
 
     @Test
-    fun folderTreeGuideUsesFixedIndentationAndOnlyVerticalLevelIndicators() {
-        assertEquals(
-            FolderTreeGuideLayout(width = 28.dp, verticalLineX = null),
-            folderTreeGuideLayout(0),
-        )
-        assertEquals(
-            FolderTreeGuideLayout(width = 44.dp, verticalLineX = 8.dp),
-            folderTreeGuideLayout(1),
-        )
-        assertEquals(
-            FolderTreeGuideLayout(width = 60.dp, verticalLineX = 24.dp),
-            folderTreeGuideLayout(2),
-        )
+    fun rowsStopIndentingAtTheSixthLevel() {
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 5, 5, 5, 5), (0..9).map(::folderTreeIndentLevels))
+        assertEquals(12f, (folderTreeGuideX(1) - folderTreeGuideX(0)).value, 0.01f)
+    }
 
-        assertNull(folderTreeGuideLayout(0).verticalLineX)
+    @Test
+    fun onlyTheGuidesLeadingToTheOpenFolderAreMarked() {
+        val tree = buildSidebarFolderTree(folders, expandedFolderIds = setOf(1L, 2L))
+        // Root A, Child A, Grandchild, Child B, Root B
+        fun marked(selected: Int) = tree.indices.map { selectedGuideLevels(tree, it, selected) }
+        assertEquals(listOf(0, 1, 2, 0, 0), marked(2))
+        assertEquals(listOf(0, 1, 1, 1, 0), marked(3))
+        assertEquals(listOf(0, 0, 0, 0, 0), marked(-1))
+    }
+
+    @Test
+    fun namesStayReadableOnTheOpenFoldersColour() {
+        listOf(false, true).flatMap { dark -> ColorFamily.entries.map { "$it dark=$dark" to lavaColorScheme(dark, it) } }.forEach { (name, scheme) ->
+            FolderIconColors.forEach { color ->
+                val row = selectedFolderRowColor(Color(color.removePrefix("#").toLong(16) or 0xFF000000), scheme.surfaceContainerLow)
+                val (lighter, darker) = listOf(row.luminance(), scheme.onSurface.luminance()).sortedDescending()
+                assertTrue("$name $color", (lighter + 0.05f) / (darker + 0.05f) >= 4.5f)
+            }
+        }
     }
 
     @Test
@@ -103,19 +114,12 @@ class FolderUiModelsTest {
     }
 
     @Test
-    fun collapsedFolderOnlyHidesItsOwnDescendants() {
-        assertEquals(
-            listOf(1L, 2L, 3L, 4L),
-            buildSidebarFolderTree(folders, collapsedFolderIds = setOf(2L)).map { it.folder.id },
-        )
-        assertEquals(
-            listOf(1L, 4L),
-            buildSidebarFolderTree(folders, collapsedFolderIds = setOf(1L)).map { it.folder.id },
-        )
-        assertEquals(
-            listOf(1L, 2L, 5L, 3L, 4L),
-            buildSidebarFolderTree(folders, collapsedFolderIds = setOf(999L)).map { it.folder.id },
-        )
+    fun aFolderIsListedWhenEveryFolderAboveItIsExpanded() {
+        fun listed(vararg expanded: Long) = buildSidebarFolderTree(folders, expanded.toSet()).map { it.folder.id }
+        assertEquals(listOf(1L, 4L), listed())
+        assertEquals(listOf(1L, 2L, 3L, 4L), listed(1L))
+        assertEquals("the parent is collapsed", listOf(1L, 4L), listed(2L))
+        assertEquals(listOf(1L, 2L, 5L, 3L, 4L), listed(1L, 2L, 999L))
     }
 
     private fun folder(id: Long, name: String, parentId: Long? = null): FolderEntity {

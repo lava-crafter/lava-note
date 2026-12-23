@@ -92,10 +92,9 @@ class FolderDialogsComposeUiTest {
                     FolderPane(
                         folders = basicFolders,
                         selectedFolderId = null,
-                        collapsedFolderIds = emptySet(),
-                        onCollapsedFolderIdsChange = {},
+                        expandedFolderIds = emptySet(),
+                        onFolderExpandedChange = { _, _ -> },
                         onFolderSelected = {},
-                        onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = { folderForOptions = it },
                     )
                     folderForOptions?.let { folder ->
@@ -245,67 +244,6 @@ class FolderDialogsComposeUiTest {
             .performClick()
 
         composeRule.runOnIdle { assertTrue(deleted) }
-    }
-
-    @Test
-    fun compactAddFolderDialogScrollsToAppearanceControlsAndCreatesFolder() {
-        var addedName: String? = null
-        var addedParentId: Long? = null
-        var addedIconName: String? = null
-        var addedIconColor: String? = null
-
-        composeRule.setContent {
-            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
-                screenHeightDp = 332
-            }
-            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
-                LavaNoteTheme(SettingsUiState()) {
-                    Box(
-                        modifier = Modifier
-                            .width(320.dp)
-                            .height(332.dp),
-                    ) {
-                        FolderPane(
-                            folders = emptyList(),
-                            selectedFolderId = null,
-                            collapsedFolderIds = emptySet(),
-                            onCollapsedFolderIdsChange = {},
-                            onFolderSelected = {},
-                            onAddFolder = { name, parentId, iconName, iconColor ->
-                                addedName = name
-                                addedParentId = parentId
-                                addedIconName = iconName
-                                addedIconColor = iconColor
-                            },
-                            onFolderLongClick = {},
-                        )
-                    }
-                }
-            }
-        }
-
-        // The compact folder pane owns a LazyColumn; its header is not composed
-        // until that list scrolls. performScrollTo() cannot discover an absent lazy item.
-        val addFolder = composeRule.activity.getString(R.string.home_add_folder)
-        composeRule.onNodeWithTag(com.lavacrafter.notes.automation.AutomationTags.homeFolderList)
-            .performScrollToNode(hasContentDescription(addFolder))
-        composeRule.onNodeWithContentDescription(addFolder).performClick()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.home_folder_color_description, "#7B1FA2"),
-        ).performScrollTo().performClick()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folder_name))
-            .performScrollTo()
-            .performTextInput("Added")
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_create))
-            .assertIsDisplayed()
-            .performClick()
-
-        composeRule.runOnIdle {
-            assertEquals("Added", addedName)
-            assertEquals(null, addedParentId)
-            assertEquals("folder", addedIconName)
-            assertEquals("#7B1FA2", addedIconColor)
-        }
     }
 
     @Test
