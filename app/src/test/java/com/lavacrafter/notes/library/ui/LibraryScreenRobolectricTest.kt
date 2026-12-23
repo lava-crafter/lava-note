@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.library.ui
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -52,6 +53,7 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -157,6 +159,26 @@ class LibraryScreenRobolectricTest {
         fun ratio(i: Int) = (sheets[i].right - sheets[i].left) / (sheets[i].bottom - sheets[i].top)
         assertEquals(210f / 297f, ratio(0), 0.02f)
         assertEquals(297f / 210f, ratio(1), 0.02f)
+    }
+
+    @Test
+    fun onlyANoteWithoutAPreviewHasAnIconOnItsSheet() {
+        val file = File.createTempFile("preview", ".png")
+        try {
+            val picture = Bitmap.createBitmap(21, 30, Bitmap.Config.ARGB_8888)
+            file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            fun withPreview(id: Long, path: String) = note(id).let { it.copy(note = it.note?.copy(previewPath = path, previewRevision = 1)) }
+            showContent(listOf(note(1), withPreview(2, file.path), withPreview(3, file.path + ".missing")))
+            fun icons(id: Int) = compose.onAllNodesWithTag("library-note-no-preview:note:$id", useUnmergedTree = true).fetchSemanticsNodes().size
+            listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+                compose.runOnIdle { mode = shown }
+                compose.waitUntil(5_000L) { icons(3) == 1 }
+                assertEquals(1, icons(1))
+                assertEquals(0, icons(2))
+            }
+        } finally {
+            file.delete()
+        }
     }
 
     @Test

@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -363,18 +365,22 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
 }
 
 /**
- * The note's first page as a sheet of its own proportions inside [modifier]'s frame. A note without a
- * preview, because nothing is on that page or it is still being read, shows the empty sheet.
+ * The note's first page as a sheet of its own proportions inside [modifier]'s frame. Without a preview it
+ * is a sheet with an icon: the page can be empty, but also one whose preview could not be made or read.
  */
 @Composable
 private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment: Alignment) {
     val note = entry.note
     val previewPath = note?.previewPath
     val previewRevision = note?.previewRevision
-    val preview = produceState(previewPath?.let { NotePreviewCache.get(it, previewRevision) }, previewPath, previewRevision) {
-        value = previewPath?.let { path -> withContext(Dispatchers.IO) { NotePreviewCache.load(path, previewRevision) } }
+    // With whether it was looked for, so that the icon does not flash before the picture.
+    val preview = produceState(
+        previewPath?.let { NotePreviewCache.get(it, previewRevision) }.let { it to (it != null || previewPath == null) },
+        previewPath, previewRevision,
+    ) {
+        value = previewPath?.let { path -> withContext(Dispatchers.IO) { NotePreviewCache.load(path, previewRevision) } } to true
     }
-    val image = preview.value
+    val (image, lookedFor) = preview.value
     val ratio = if (image != null) libraryPageRatio(image.width.toFloat(), image.height.toFloat())
     else libraryPageRatio(note?.canvasWidth, note?.canvasPageHeight)
     Box(modifier = modifier, contentAlignment = alignment) {
@@ -385,12 +391,19 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
                 .background(Color.White)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.extraSmall)
                 .testTag("library-note-sheet:${entry.id}"),
+            contentAlignment = Alignment.Center,
         ) {
             if (image != null) androidx.compose.foundation.Image(
                 bitmap = image.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
+            ) else if (lookedFor) Icon(
+                Icons.Default.Description,
+                contentDescription = null,
+                // The sheet is white in the dark theme too.
+                tint = Color.Black.copy(alpha = 0.38f),
+                modifier = Modifier.fillMaxWidth(0.4f).aspectRatio(1f).testTag("library-note-no-preview:${entry.id}"),
             )
         }
     }
