@@ -35,7 +35,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -73,6 +76,9 @@ class LibraryViewModel internal constructor(
         },
     )
     val selectedFolderId: StateFlow<Long?> = _selectedFolderId.asStateFlow()
+    private val _folderOpening = MutableStateFlow(0)
+    /** Goes up each time a folder is opened, also when it is the open one. */
+    val folderOpening: StateFlow<Int> = _folderOpening.asStateFlow()
     private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
     /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
@@ -159,12 +165,14 @@ class LibraryViewModel internal constructor(
             }
         }
         if (root != LibraryRoot.Recent) viewModelScope.launch {
-            // Only when another folder opens, so the user can still collapse a folder above the open one.
-            _selectedFolderId.collectLatest { selected ->
+            // Only when a folder is opened or moves, from whichever screen: the user can still collapse a folder above it.
+            combine(_selectedFolderId, _folderOpening, ::Pair).collectLatest { (selected, _) ->
                 if (selected == null || selected < 0L) return@collectLatest
                 try {
-                    val hierarchy = FolderHierarchy(repository.folders.first { all -> all.any { it.id == selected } })
-                    setFoldersExpanded(hierarchy.ancestors(selected).map { it.id }, expanded = true)
+                    repository.folders.filter { all -> all.any { it.id == selected } }
+                        .map { all -> FolderHierarchy(all).ancestors(selected).mapTo(hashSetOf()) { it.id } }
+                        .distinctUntilChanged()
+                        .collect { setFoldersExpanded(it, expanded = true) }
                 } catch (failure: Throwable) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     _operationErrors.send(failure)
@@ -197,6 +205,7 @@ class LibraryViewModel internal constructor(
             null -> _folderRootScope.value = FolderRootScope.ALL_NOTES
         }
         _selectedFolderId.value = if (trashFolders.value.any { it.id == folderId }) _folderRootScope.value.selectionId else folderId
+        _folderOpening.value++
         _trashFolderId.value = null
     }
 
@@ -277,16 +286,8 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    /** The open folder stays in the tree when it, or a folder above it, moves under a collapsed one. */
     fun moveFolder(folderId: Long, targetParentId: Long?) {
-        launchOperation {
-            repository.moveFolder(folderId, targetParentId)
-            val open = _selectedFolderId.value ?: return@launchOperation
-            val hierarchy = FolderHierarchy(repository.folders.first())
-            if (open == folderId || hierarchy.ancestors(open).any { it.id == folderId }) {
-                setFoldersExpanded(hierarchy.ancestors(folderId).map { it.id }, expanded = true)
-            }
-        }
+        launchOperation { repository.moveFolder(folderId, targetParentId) }
     }
 
     fun duplicateFolder(folderId: Long) {

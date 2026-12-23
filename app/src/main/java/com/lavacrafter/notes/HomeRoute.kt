@@ -126,6 +126,7 @@ fun HomeRoute(
     val contentLoaded by viewModel.contentLoaded.collectAsState()
     val showAllNotes by viewModel.showAllNotes.collectAsState()
     val expandedFolderIds by viewModel.expandedFolderIds.collectAsState()
+    val folderOpening by viewModel.folderOpening.collectAsState()
     val folderPaneShown by viewModel.folderPaneShown.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
@@ -495,6 +496,7 @@ fun HomeRoute(
             onFolderSelected = viewModel::selectFolder,
             onFolderLongClick = { folderForOptions = it },
             showAllNotes = showAllNotes,
+            opening = folderOpening,
             content = screen,
         )
     } else {

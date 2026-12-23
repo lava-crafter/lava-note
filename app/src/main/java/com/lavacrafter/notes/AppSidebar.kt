@@ -6,6 +6,7 @@ package com.lavacrafter.notes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -41,10 +43,15 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +59,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -63,6 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
@@ -236,6 +248,46 @@ private val FolderTreeRowPadding = 12.dp
 private val FolderTreeIndent = 12.dp
 private val FolderTreeGuideStrokeWidth = 1.dp
 
+/** Where the folder tree is scrolled to, and for which open folder. Only the pane's effects use it, so it is no state. */
+@Stable
+internal class FolderTreePosition(val list: LazyListState) {
+    private var folderId: Long? = null
+    private var opening = 0
+    var window = ""
+    var listHasPlaces = false
+
+    fun isFor(folderId: Long?, opening: Int) = folderId != null && this.folderId == folderId && this.opening == opening
+
+    fun set(folderId: Long?, opening: Int, window: String) {
+        this.folderId = folderId
+        this.opening = opening
+        this.window = window
+    }
+
+    fun forget() = set(null, 0, "")
+
+    companion object {
+        fun saver(list: LazyListState) = listSaver<FolderTreePosition, Any?>(
+            save = { listOf(it.folderId, it.opening, it.window, it.listHasPlaces) },
+            restore = {
+                FolderTreePosition(list).apply {
+                    set(it[0] as Long?, it[1] as Int, it[2] as String)
+                    listHasPlaces = it[3] as Boolean
+                }
+            },
+        )
+    }
+}
+
+/** [foldersRead]: whether the expanded folders are; before that the list is short, and a restored place in it is lost. */
+@Composable
+internal fun rememberFolderTreePosition(foldersRead: Boolean): FolderTreePosition {
+    val list = rememberLazyListState()
+    val position = rememberSaveable(list, saver = FolderTreePosition.saver(list)) { FolderTreePosition(list) }
+    SideEffect { if (!foldersRead) position.forget() }
+    return position
+}
+
 /**
  * The home library's second level: Home (and All Notes if it is turned on), the folder tree, and
  * Trash. The same pane goes in the drawer, the floating card and the pane beside the library. In a
@@ -243,7 +295,8 @@ private val FolderTreeGuideStrokeWidth = 1.dp
  *
  * Choosing a folder opens it and lists its subfolders; choosing the open folder again only hides or
  * lists them, and does not call [onFolderSelected] unless it has none. A folder opened from anywhere is
- * scrolled into view. [expandedFolderIds] is null until they are read.
+ * scrolled into view, once for each [opening] and size of the window. A caller that takes the pane away and
+ * brings it back keeps its [position]. [expandedFolderIds] is null until they are read.
  */
 @Composable
 internal fun FolderPane(
@@ -255,6 +308,8 @@ internal fun FolderPane(
     onFolderLongClick: (FolderEntity) -> Unit,
     modifier: Modifier = Modifier,
     showAllNotes: Boolean = false,
+    opening: Int = 0,
+    position: FolderTreePosition = rememberFolderTreePosition(expandedFolderIds != null),
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -269,18 +324,50 @@ internal fun FolderPane(
     ) {
         val isCompactHeight = maxHeight < CompactSidebarHeight
         val folderTree = remember(folders, expandedFolderIds) { buildSidebarFolderTree(folders, expandedFolderIds.orEmpty()) }
+        val listState = position.list
         val selectedIndex = folderTree.indexOfFirst { it.folder.id == selectedFolderId }
         val selectedGuideColor = folderTree.getOrNull(selectedIndex)?.let { folderIconColor(it.folder.iconColor) } ?: Color.Unspecified
-        val listState = rememberLazyListState()
         // Its place is only known once the expanded folders are, and those above it may still have to be expanded.
         val selectedItem by rememberUpdatedState(if (selectedIndex < 0 || expandedFolderIds == null) -1 else selectedIndex + if (isCompactHeight) 1 else 0)
-        LaunchedEffect(selectedFolderId, listState) {
+        val foldersRead = expandedFolderIds != null
+        // Not the size of the pane, which the keyboard and hidden system bars change too.
+        val window = "${LocalWindowInfo.current.containerSize} ${LocalDensity.current.density} ${LocalDensity.current.fontScale}"
+        // The list keeps its first row in place; at its top the places that a short pane puts there come first instead.
+        SideEffect {
+            if (isCompactHeight && !position.listHasPlaces && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
+            }
+            position.listHasPlaces = isCompactHeight
+        }
+        LaunchedEffect(selectedFolderId, opening, foldersRead, window, position) {
+            if (position.isFor(selectedFolderId, opening)) {
+                if (position.window == window) return@LaunchedEffect
+                // Another window shows other rows. A folder above it that was collapsed since stays so.
+                if (selectedItem < 0) {
+                    position.window = window
+                    return@LaunchedEffect
+                }
+            }
+            snapshotFlow { selectedItem }.first { it >= 0 }
+            // The layout seen before the next frame can be that of the rows, or of the pane, before this one.
+            withFrameNanos { }
             val item = snapshotFlow { selectedItem }.first { it >= 0 }
-            val layout = snapshotFlow { listState.layoutInfo }.first { it.totalItemsCount > item }
+            val layout = listState.layoutInfo
             val shown = layout.visibleItemsInfo.firstOrNull { it.index == item }
-            val inView = shown != null && shown.offset >= layout.viewportStartOffset &&
-                shown.offset + shown.size <= layout.viewportEndOffset
-            if (!inView) listState.animateScrollToItem(item)
+            try {
+                if (shown == null) {
+                    listState.animateScrollToItem(item)
+                } else {
+                    // A row cut off at an edge, which may just have been tapped, moves only as far as it has to.
+                    val above = shown.offset - layout.viewportStartOffset
+                    val below = shown.offset + shown.size - layout.viewportEndOffset
+                    if (above < 0) listState.animateScrollBy(above.toFloat()) else if (below > 0) listState.animateScrollBy(below.toFloat())
+                }
+            } catch (_: CancellationException) {
+                // The user's own scroll ends this one for good. A pane that goes away does not: it scrolls when it is back.
+                currentCoroutineContext().ensureActive()
+            }
+            position.set(selectedFolderId, opening, window)
         }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isCompactHeight) {

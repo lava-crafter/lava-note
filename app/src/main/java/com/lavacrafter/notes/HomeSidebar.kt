@@ -67,8 +67,13 @@ fun HomeSidebar(
     onFolderSelected: (Long?) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     showAllNotes: Boolean = false,
+    /** Another number each time a folder is opened, also when it is the open one. */
+    opening: Int = 0,
     content: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
 ) {
+    // The pane comes and goes; where it was scrolled to stays.
+    val position = rememberFolderTreePosition(expandedFolderIds != null)
+
     @Composable
     fun Pane(onSelected: (Long?) -> Unit, onLongClick: (FolderEntity) -> Unit, modifier: Modifier = Modifier) = FolderPane(
         folders = folders,
@@ -79,6 +84,8 @@ fun HomeSidebar(
         onFolderLongClick = onLongClick,
         modifier = modifier,
         showAllNotes = showAllNotes,
+        opening = opening,
+        position = position,
     )
 
     when (windowClass.navigation) {

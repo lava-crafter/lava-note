@@ -35,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -163,12 +164,36 @@ class LibraryViewModelSelectionTest {
         viewModel.moveFolder(open, target)
         awaitExpanded(open, inside, target)
 
+        // Moved from another screen, which has its own view model and another folder open.
+        val further = dao.insertFolder(FolderEntity(name = "Further"))
+        createViewModel().moveFolder(target, further)
+        awaitExpanded(open, inside, target, further)
+
         // A folder that is not open leaves the tree as it is.
         val elsewhere = dao.insertFolder(FolderEntity(name = "Elsewhere"))
         viewModel.moveFolder(other, elsewhere)
         withTimeout(5_000) { while (dao.getAllFolders().first().single { it.id == other }.parentId != elsewhere) { settleMain(); delay(10) } }
         settleMain()
-        awaitExpanded(open, inside, target)
+        awaitExpanded(open, inside, target, further)
+    }
+
+    @Test
+    fun openingTheOpenFolderAgainShowsItInTheTree() = runBlocking {
+        val dao = database.noteDao()
+        val parent = dao.insertFolder(FolderEntity(name = "Parent"))
+        val child = dao.insertFolder(FolderEntity(name = "Child", parentId = parent))
+        val uuid = dao.getAllFolders().first().single { it.id == parent }.uuid
+        suspend fun awaitExpanded(uuids: Set<String>) =
+            withTimeout(5_000) { while (preferences.expandedFolderUuids.first() != uuids) { settleMain(); delay(10) } }
+        val viewModel = createViewModel()
+        viewModel.selectFolder(child)
+        awaitExpanded(setOf(uuid))
+        viewModel.setFolderExpanded(parent, false)
+        awaitExpanded(emptySet())
+        val opening = viewModel.folderOpening.value
+        viewModel.selectFolder(child)
+        awaitExpanded(setOf(uuid))
+        assertTrue(viewModel.folderOpening.value > opening)
     }
 
     @Test
