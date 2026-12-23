@@ -71,10 +71,10 @@ extremum or crossing point with its exact coordinates, unless a recipe gives the
 Computing them gives a shape without metadata an object ID, a random one. A shape on a page whose metadata
 holds nothing but an ID is therefore encoded without metadata.
 
-Bounds of a widget on a page are relative to the page. Math files older than v13 hold them in document
-coordinates, which depend on the device's page gap and on the pages before it. A page with such a widget has
-no object and is reported as unreadable until the canvas opens the branch, which rewrites them. The same holds for
-a page with a stroke in document coordinates, which only old versions drew; nothing rewrites those yet.
+Bounds of a widget on a page and points of a stroke are relative to the page. Old versions also stored them in
+document coordinates, which depend on the device's page gap and on the pages before it. No such content is
+expected any more; a page that has some has no object and is reported as unreadable, rather than sent
+to be shown in the wrong place.
 
 A workspace equal to the one a note starts with after this has no object.
 
