@@ -160,6 +160,7 @@ internal object CanvasRouteLayerStateFactory {
         pageDefaults: NotePageDefaults,
         noteContentFileStore: NoteContentFileStore?,
         loadedPageIds: Set<Long>,
+        isPageLoaded: (Long) -> Boolean,
         pageReader: com.lavacrafter.notes.data.NoteDocumentReader?,
         mathRefreshToken: Long,
     ): CanvasOverlayUiState {
@@ -195,6 +196,7 @@ internal object CanvasRouteLayerStateFactory {
             pageDefaults = pageDefaults,
             noteContentFileStore = noteContentFileStore,
             loadedPageIds = loadedPageIds,
+            isPageLoaded = isPageLoaded,
             pageReader = pageReader,
             mathRefreshToken = mathRefreshToken,
         )

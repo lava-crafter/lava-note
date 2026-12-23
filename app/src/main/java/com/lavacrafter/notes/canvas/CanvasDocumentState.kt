@@ -382,6 +382,8 @@ internal class CanvasDocumentState(initialActiveBranchId: String = DEFAULT_NOTE_
 
     fun materializedPageIds(): Set<Long> = loadedPageIds.toSet()
 
+    fun isPageMaterialized(pageId: Long): Boolean = pageId in loadedPageIds
+
     /**
      * The session could not read its manifest. None of the visible [pageIds] that is not
      * loaded yet can be read: they get the placeholder like Failed pages. No page can be saved

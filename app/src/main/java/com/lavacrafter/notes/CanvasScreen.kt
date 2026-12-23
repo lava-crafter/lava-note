@@ -3272,6 +3272,7 @@ internal fun CanvasScreen(
                     pageDefaults = pageDefaultsState.defaults,
                     noteContentFileStore = noteContentFileStore,
                     loadedPageIds = documentState.materializedPageIds(),
+                    isPageLoaded = documentState::isPageMaterialized,
                     pageReader = contentRepository,
                     mathRefreshToken = mathRefreshToken,
                 ),

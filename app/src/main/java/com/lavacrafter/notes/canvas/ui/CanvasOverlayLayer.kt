@@ -135,6 +135,8 @@ internal data class CanvasOverlayUiState(
     val noteContentFileStore: NoteContentFileStore?,
     /** Pages whose content [drawingData], [imageObjects] and [mathWidgets] hold. */
     val loadedPageIds: Set<Long>,
+    /** Asked when needed, where [loadedPageIds] is from the last composition. */
+    val isPageLoaded: (Long) -> Boolean,
     /** Reads the pages that are not loaded, for their thumbnails. */
     val pageReader: NoteDocumentReader?,
     val mathRefreshToken: Long,
@@ -172,6 +174,7 @@ internal data class CanvasOverlayUiState(
             pageDefaults: NotePageDefaults,
             noteContentFileStore: NoteContentFileStore?,
             loadedPageIds: Set<Long>,
+            isPageLoaded: (Long) -> Boolean,
             pageReader: NoteDocumentReader?,
             mathRefreshToken: Long,
         ): CanvasOverlayUiState {
@@ -209,6 +212,7 @@ internal data class CanvasOverlayUiState(
                 pageDefaults = pageDefaults,
                 noteContentFileStore = noteContentFileStore,
                 loadedPageIds = loadedPageIds,
+                isPageLoaded = isPageLoaded,
                 pageReader = pageReader,
                 mathRefreshToken = mathRefreshToken,
             )
@@ -680,6 +684,7 @@ internal fun CanvasSidebarLayer(
                             pageLayout = pageLayout,
                             pageContents = state.pageContents,
                             loadedPageIds = state.loadedPageIds,
+                            isStillLoaded = state.isPageLoaded,
                             drawingData = state.drawingData,
                             imageObjects = state.imageObjects,
                             mathWidgets = state.mathWidgets,

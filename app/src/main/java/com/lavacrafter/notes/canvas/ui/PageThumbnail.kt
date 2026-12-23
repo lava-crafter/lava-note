@@ -29,6 +29,7 @@ import com.lavacrafter.notes.data.StoredPage
 import com.lavacrafter.notes.data.StoredPageVersion
 import com.lavacrafter.notes.data.toSnapshot
 import com.lavacrafter.notes.ink.pdf.internal.PdfiumDocumentHandle
+import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
@@ -59,6 +60,8 @@ internal class PageThumbnailSource(
     val reader: NoteDocumentReader?,
     /** Changes when pages that are not loaded may have changed in storage. */
     val storageRefreshKey: Any? = null,
+    /** Whether the editor still has a page now: it may have let go of one of [loadedPageIds] since. */
+    val isStillLoaded: (Long) -> Boolean = { it in loadedPageIds },
 )
 
 /** The picture of [spec]'s page, [widthPx] wide, as last drawn; null until there is one. */
@@ -104,7 +107,12 @@ internal interface PageThumbnailPage {
 
     /** For a loaded page: changes with what is on it, not with what is on other pages. */
     fun loadedMark(): Long
-    fun loadedContent(): DocumentPageSnapshot
+
+    /** Null when the editor has let go of the page since [isLoaded] was read. */
+    fun loadedContent(): DocumentPageSnapshot?
+
+    /** The same for the same [content] however often it is loaded, unlike [loadedMark]. */
+    fun contentMark(content: DocumentPageSnapshot): Long
 
     /** See [NoteDocumentReader.storedWriteGeneration]. */
     fun writeGeneration(): Long?
@@ -149,23 +157,26 @@ internal class PageThumbnail(
         val mark = page.loadedMark()
         if (drawn != null) {
             if (drawn.loadedMark == mark) return true
-            // Just loaded, and storage still holds what was drawn.
-            if (before == false && drawn.storedVersion != null && isStillStored(page, drawn.storedVersion)) {
+            // Just loaded, and storage still holds what was drawn. The editor may show more: an embed that
+            // overhangs from another page, or an edit it has not saved.
+            val content = if (before == false) page.loadedContent() else null
+            if (content != null && page.contentMark(content) == drawn.contentMark && storedVersionIfSame(page, drawn) != null) {
                 cache[key] = drawn.copy(loadedMark = mark)
                 return true
             }
         }
         delay(SETTLE_MILLIS)
+        val content = page.loadedContent() ?: return false
         val drawnMark = page.loadedMark()
-        val content = page.loadedContent()
-        show(DrawnPageThumbnail(page.draw(content), page.look, loadedMark = drawnMark))
+        val contentMark = page.contentMark(content)
+        show(DrawnPageThumbnail(page.draw(content), page.look, contentMark, loadedMark = drawnMark))
         return true
     }
 
     private suspend fun updateStored(page: PageThumbnailPage, drawn: DrawnPageThumbnail?, before: Boolean?): Boolean {
         if (drawn != null) {
-            if (drawn.storedVersion != null && isStillStored(page, drawn.storedVersion)) {
-                page.writeGeneration()?.let { cache[key] = drawn.copy(storedVersion = drawn.storedVersion.copy(writeGeneration = it)) }
+            storedVersionIfSame(page, drawn)?.let {
+                cache[key] = drawn.copy(storedVersion = it)
                 return true
             }
             // Just let go: the editor saves a page before that, so storage holds what was drawn.
@@ -179,13 +190,17 @@ internal class PageThumbnail(
         delay(SETTLE_MILLIS)
         return oneStoredPageAtATime.withLock {
             val stored = page.readStored() ?: return@withLock false
-            show(DrawnPageThumbnail(page.draw(stored.content), page.look, storedVersion = stored.version))
+            show(DrawnPageThumbnail(page.draw(stored.content), page.look, page.contentMark(stored.content), storedVersion = stored.version))
             true
         }
     }
 
-    private suspend fun isStillStored(page: PageThumbnailPage, version: StoredPageVersion): Boolean =
-        page.writeGeneration() == version.writeGeneration || page.storedVersion()?.stamp == version.stamp
+    /** The present version of the page if storage still holds what was [drawn]. Its generation and stamp were read together. */
+    private suspend fun storedVersionIfSame(page: PageThumbnailPage, drawn: DrawnPageThumbnail): StoredPageVersion? {
+        val version = drawn.storedVersion ?: return null
+        if (page.writeGeneration() == version.writeGeneration) return version
+        return page.storedVersion()?.takeIf { it.stamp == version.stamp }
+    }
 
     private fun show(drawn: DrawnPageThumbnail) {
         cache[key] = drawn
@@ -207,6 +222,8 @@ internal class PageThumbnail(
 internal data class DrawnPageThumbnail(
     val bitmap: Bitmap,
     val look: PageThumbnailLook,
+    /** See [PageThumbnailPage.contentMark]. */
+    val contentMark: Long,
     val loadedMark: Long? = null,
     val storedVersion: StoredPageVersion? = null,
 )
@@ -235,7 +252,7 @@ internal class PageThumbnailCache(maxBytes: Int) {
     }
 }
 
-private class SourcePage(
+internal class SourcePage(
     private val context: Context,
     private val source: PageThumbnailSource,
     private val spec: PageSpec,
@@ -256,25 +273,36 @@ private class SourcePage(
     private fun images() = source.imageObjects.filter { if (it.pageId > 0L) it.pageId == spec.pageId else it.pageIndex == spec.index }
 
     /** Also what overhangs the page from others. */
-    private fun math(): List<MathWidget> =
-        resolveRenderableMathWidgetsForPage(source.mathWidgets.toList(), spec.pageId, spec.index, source.pageLayout.pageRect(spec), source.pageLayout)
+    private fun math(widgets: List<MathWidget> = source.mathWidgets.toList()): List<MathWidget> =
+        resolveRenderableMathWidgetsForPage(widgets, spec.pageId, spec.index, source.pageLayout.pageRect(spec), source.pageLayout)
 
-    override fun loadedMark(): Long {
+    // Any change to the ink makes a new native stroke, and comparing points would cost far more.
+    override fun loadedMark(): Long = mark(strokes(), images(), math()) { System.identityHashCode(it.inkStroke) }
+
+    // A stroke loaded again is a new native one. Changed points with the same id are left to the stored version.
+    override fun contentMark(content: DocumentPageSnapshot): Long =
+        mark(content.strokes, content.imageObjects, math(content.mathWidgets)) { 0 }
+
+    private fun mark(strokes: List<Stroke>, images: List<ImageObjectData>, math: List<MathWidget>, ink: (Stroke) -> Int): Long {
         var mark = 17L
         fun add(value: Any?) {
             mark = mark * 1_000_003L + value.hashCode()
         }
-        strokes().forEach { stroke ->
-            // Any change to the ink makes a new native stroke, and comparing points would cost far more.
+        strokes.forEach { stroke ->
             add(stroke.id)
-            add(System.identityHashCode(stroke.inkStroke))
+            add(ink(stroke))
             add(stroke.brush)
             if (stroke.coordinateSpace == StrokeCoordinateSpace.DocumentGlobal) add(spec.topPx)
         }
-        images().forEach { add(it.copy(pageIndex = 0)) }
+        images.forEach { add(it.copy(pageIndex = 0)) }
         val pageRect = source.pageLayout.pageRect(spec)
-        math().forEach { widget ->
+        math.forEach { widget ->
             add(widget.copy(pageIndex = 0).toSnapshot())
+            // Drawn, but not saved with the widget: what an embed shows of its source page.
+            add(widget.embedDisplaySources)
+            add(widget.embedCoordinates)
+            add(widget.embedSourceMissing)
+            add(widget.outdated)
             val bounds = widget.documentBounds()
             add(bounds.left - pageRect.left)
             add(bounds.top - pageRect.top)
@@ -282,13 +310,16 @@ private class SourcePage(
         return mark
     }
 
-    override fun loadedContent() = DocumentPageSnapshot(
-        pageIndex = spec.index,
-        pageId = spec.pageId,
-        strokes = strokes(),
-        mathWidgets = math(),
-        imageObjects = images(),
-    )
+    override fun loadedContent(): DocumentPageSnapshot? {
+        if (!source.isStillLoaded(spec.pageId)) return null
+        return DocumentPageSnapshot(
+            pageIndex = spec.index,
+            pageId = spec.pageId,
+            strokes = strokes(),
+            mathWidgets = math(),
+            imageObjects = images(),
+        )
+    }
 
     override fun writeGeneration(): Long? = source.reader?.storedWriteGeneration(source.noteId)
 
@@ -298,7 +329,8 @@ private class SourcePage(
     override suspend fun readStored(): StoredPage? = source.reader?.readStoredPage(source.noteId, source.branchId, spec.pageId)
 
     override suspend fun draw(content: DocumentPageSnapshot): Bitmap {
-        val pageContents = source.pageContents.toList()
+        // Not the live list: after a page was inserted or moved, spec.index is another page's there.
+        val pageContents = listOfNotNull(look.page?.copy(pageIndex = spec.index))
         return withContext(Dispatchers.Default) {
             val drawing = DrawingData()
             // The page may have moved since it was read, and it is drawn by its place in this layout.

@@ -125,6 +125,48 @@ class PageThumbnailTest {
     }
 
     @Test
+    fun aPageLetGoWhileItsRowWaitsIsDrawnFromStorageAndNotAsABlankPage() = runTest {
+        val thumbnail = PageThumbnail(key, cache)
+        val waiting = launch { thumbnail.update(page) }
+        runCurrent()
+        page.isStillLoaded = false
+        waiting.join()
+        assertEquals(emptyList<String>(), page.drawn)
+
+        page.isLoaded = false
+        thumbnail.update(page)
+        assertEquals(listOf("stored"), page.drawn)
+    }
+
+    @Test
+    fun aPageThatShowsMoreOnceLoadedIsDrawnAgain() = runTest {
+        page.isLoaded = false
+        val thumbnail = PageThumbnail(key, cache)
+        thumbnail.update(page)
+
+        // An embed of the next page overhangs this one; the page's own files are the same.
+        page.isLoaded = true
+        page.contentMark++
+        thumbnail.update(page)
+        assertEquals(listOf("stored", "loaded"), page.drawn)
+    }
+
+    @Test
+    fun aWriteRightAfterTheVersionWasReadIsNotTakenForIt() = runTest {
+        page.isLoaded = false
+        val thumbnail = PageThumbnail(key, cache)
+        thumbnail.update(page)
+        page.generation++
+        page.afterVersionRead = {
+            page.afterVersionRead = {}
+            page.write()
+        }
+        thumbnail.update(page)
+        thumbnail.update(page)
+        assertEquals(listOf("stored", "stored"), page.drawn)
+    }
+
+    @Test
     fun aPageShownAgainStartsWithItsLastPicture() = runTest {
         PageThumbnail(key, cache).update(page)
         val again = PageThumbnail(key, cache)
@@ -177,7 +219,7 @@ class PageThumbnailTest {
     @Test
     fun theCacheIsBoundedAndLetsGoWhenMemoryIsShort() {
         val small = PageThumbnailCache(3 * 400)
-        for (id in 1L..5L) small[key.copy(pageId = id)] = DrawnPageThumbnail(bitmap(), page.look)
+        for (id in 1L..5L) small[key.copy(pageId = id)] = DrawnPageThumbnail(bitmap(), page.look, contentMark = 0L)
         assertEquals(listOf(3L, 4L, 5L), (1L..5L).filter { small[key.copy(pageId = it)] != null })
         small.trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertNotNull(small[key.copy(pageId = 5L)])
@@ -206,9 +248,18 @@ class PageThumbnailTest {
         private fun version() = StoredPageVersion(generation, "writes $writes")
 
         override fun loadedMark() = mark
-        override fun loadedContent() = DocumentPageSnapshot(pageIndex = LOADED)
+        /** False once the editor let go of the page, before the row hears of it. */
+        var isStillLoaded = true
+        var contentMark = 1L
+        override fun loadedContent() = if (isStillLoaded) DocumentPageSnapshot(pageIndex = LOADED) else null
+        override fun contentMark(content: DocumentPageSnapshot) = if (content.pageIndex == LOADED) contentMark else 1L
         override fun writeGeneration() = generation
-        override suspend fun storedVersion() = version().also { versionReads++ }
+        /** Runs after the version was read, as another writer could. */
+        var afterVersionRead: () -> Unit = {}
+        override suspend fun storedVersion() = version().also {
+            versionReads++
+            afterVersionRead()
+        }
         override suspend fun readStored(): StoredPage {
             reads++
             failure?.let { throw it }
