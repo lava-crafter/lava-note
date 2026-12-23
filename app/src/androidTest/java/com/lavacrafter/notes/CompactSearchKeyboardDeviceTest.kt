@@ -81,7 +81,7 @@ class CompactSearchKeyboardDeviceTest {
     }
 
     private fun openKeyboard() {
-        compose.onNodeWithTag("library-search-input").performClick()
+        compose.onNodeWithTag("library-action-search").performClick()
         compose.waitUntil(5_000) { keyboardVisible() }
         compose.onNodeWithTag("library-search-input").performTextInput("Result")
         compose.waitForIdle()

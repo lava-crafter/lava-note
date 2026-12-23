@@ -22,12 +22,6 @@
     <string name="home_library_search_empty_title">没有匹配的内容</string>
     <string name="home_library_search_empty_description">请尝试其他搜索词。</string>
     <string name="home_entry_actions_for">“%1$s”的更多操作</string>
-    <string name="home_entry_type_note">笔记</string>
-    <string name="home_details_name">名称</string>
-    <string name="home_details_type">类型</string>
-    <string name="home_details_created">创建时间</string>
-    <string name="home_details_actions">操作</string>
-    <string name="home_details_unknown">—</string>
     <string name="home_details_separator">&#160;·&#160;</string>
     <string name="home_add_folder">添加文件夹</string>
     <string name="home_add_subfolder">向 %1$s 添加子文件夹</string>
@@ -42,6 +36,10 @@
     <string name="home_create_menu_expanded">创建菜单已展开</string>
     <string name="home_create_menu_collapsed">创建菜单已收起</string>
     <string name="home_search_library">搜索资料库</string>
+    <string name="home_close_search">关闭搜索</string>
+    <plurals name="home_more_folders">
+        <item quantity="other">还有 %1$d 个</item>
+    </plurals>
     <string name="home_search_notes">搜索笔记</string>
     <string name="home_search_home_folder">搜索根目录</string>
     <string name="home_search_in_folder">在 %1$s 中搜索</string>

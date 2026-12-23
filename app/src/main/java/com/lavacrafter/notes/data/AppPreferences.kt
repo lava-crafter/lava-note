@@ -170,6 +170,17 @@ enum class LibraryContentMode {
     }
 }
 
+/** [RECENTLY_OPENED] is the order notes were last opened in. */
+enum class LibrarySort {
+    NAME,
+    CREATED,
+    RECENTLY_OPENED;
+
+    companion object {
+        fun fromStored(value: String?): LibrarySort = entries.firstOrNull { it.name == value } ?: NAME
+    }
+}
+
 enum class PaperStyle(val storageId: String, val displayName: String) {
     Blank("blank", "Blank"),
     Lined("lined", "Lined"),
@@ -243,6 +254,7 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val READING_KEEP_SCREEN_ON_ENABLED = booleanPreferencesKey("reading_keep_screen_on_enabled")
         val READING_SCREEN_ON_TIMEOUT_MINUTES = intPreferencesKey("reading_screen_on_timeout_minutes")
         val TASK_DUE_REMINDER_LEAD_MINUTES = intPreferencesKey("task_due_reminder_lead_minutes")
+        private val LIBRARY_SORT = stringPreferencesKey("library_sort")
         private const val LIBRARY_VIEW_MODE_PREFIX = "library_view_mode:"
     }
 
@@ -356,6 +368,16 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         .map { preferences ->
             LibraryContentMode.fromStored(preferences[libraryViewModeKey(location)])
         }
+
+    /** The order of every place on home. Recent has its own, which is not stored. */
+    val librarySort: Flow<LibrarySort> = preferencesStore.data
+        .map { preferences -> LibrarySort.fromStored(preferences[LIBRARY_SORT]) }
+
+    suspend fun setLibrarySort(sort: LibrarySort) {
+        preferencesStore.edit { preferences ->
+            preferences[LIBRARY_SORT] = sort.name
+        }
+    }
 
     suspend fun setStylusOnly(enabled: Boolean) {
         preferencesStore.edit { preferences ->

@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberSearchBarWithGapState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -18,8 +21,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.UiShapeProfile
-import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.ui.design.LavaTheme
 import com.lavacrafter.notes.ui.design.lavaColorScheme
 import com.lavacrafter.notes.ui.design.lavaThemeProfile
@@ -33,13 +36,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * A narrow window types in the top bar itself. Material's collapsed search bar never asks for the
+ * The title bar is typed in itself. Material's collapsed search bar never asks for the
  * keyboard, because it leaves that to an expanded one.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w384dp-h832dp-xxhdpi")
-class LibraryTopBarKeyboardTest {
+class LibraryTitleBarKeyboardTest {
     @get:Rule
     val compose = createComposeRule()
 
@@ -57,16 +60,18 @@ class LibraryTopBarKeyboardTest {
                     },
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                        LibraryTopBar(
+                        var searching by remember { mutableStateOf(false) }
+                        LibraryTitleBar(
+                            title = "Home",
                             queryState = queryState,
-                            searchBarState = rememberSearchBarWithGapState(),
+                            searching = searching,
+                            onSearchingChange = { searching = it },
                             searchPlaceholder = "Search notes",
                             onQueryChange = { query = it },
                             mode = LibraryContentMode.GRID,
                             onModeChange = {},
                             sort = LibrarySort.NAME,
                             onSortChange = {},
-                            windowWidthClass = LavaWindowWidthClass.COMPACT,
                             onToggleSidebar = onToggleSidebar,
                             onOpenSettings = {},
                         )
@@ -77,7 +82,7 @@ class LibraryTopBarKeyboardTest {
     }
 
     private fun tapAndType() {
-        compose.onNodeWithTag("library-search-input").performClick()
+        compose.onNodeWithTag("library-action-search").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("library-search-input").assertIsFocused()
         assertTrue("the keyboard was not asked for", keyboardRequests > 0)

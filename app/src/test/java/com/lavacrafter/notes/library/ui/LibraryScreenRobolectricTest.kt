@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.library.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.SettingsUiState
+import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.LibrarySort
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The library's title bar and its entries, in the widths of a phone and a tablet. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w1200dp-h900dp-mdpi")
+class LibraryScreenRobolectricTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private var width by mutableStateOf(384.dp)
+    private var searching by mutableStateOf(false)
+    private var collapsed by mutableStateOf(false)
+    private var mode by mutableStateOf(LibraryContentMode.GRID)
+    private var sort by mutableStateOf(LibrarySort.NAME)
+    private lateinit var inputMode: InputModeManager
+    private val query = TextFieldState()
+    private val events = mutableListOf<String>()
+    private val shownFolder = FolderEntity(id = 7, name = "Linear algebra with a long name for a phone", iconColor = "#D32F2F")
+
+    @Test
+    fun theNameKeepsRoomAndSortAndViewMoveIntoTheMenuInANarrowWindow() {
+        showBar()
+        listOf(320, 384, 599, 600, 1000).forEach { dp ->
+            compose.runOnIdle { width = dp.dp }
+            compose.waitForIdle()
+            val inline = if (dp >= 600) 1 else 0
+            listOf("library-action-sort", "library-action-grid", "library-action-details").forEach {
+                compose.onAllNodesWithTag(it).assertCountEquals(inline)
+            }
+            val title = compose.onNodeWithTag("library-scope-title").getUnclippedBoundsInRoot()
+            val search = compose.onNodeWithTag("library-action-search").getUnclippedBoundsInRoot()
+            assertTrue("title $title at $dp", title.right - title.left >= 80.dp && title.right <= search.left)
+            assertTrue(compose.onNodeWithTag("library-action-more").getUnclippedBoundsInRoot().right <= dp.dp)
+        }
+    }
+
+    @Test
+    fun theMenuOfANarrowWindowHasEveryChoice() {
+        showBar()
+        fun choose(item: String) {
+            compose.onNodeWithTag("library-action-more").performClick()
+            compose.onNodeWithTag("lava-menu-item:$item").performClick()
+            compose.onAllNodesWithTag("library-menu-more").assertCountEquals(0)
+        }
+        choose("sort-created")
+        choose("view-details")
+        choose("select-notes")
+        choose("rename")
+        compose.runOnIdle {
+            assertEquals(LibrarySort.CREATED, sort)
+            assertEquals(LibraryContentMode.DETAILS, mode)
+            assertEquals(listOf("select", "rename"), events)
+        }
+        compose.onNodeWithTag("library-action-more").performClick()
+        compose.onNodeWithTag("lava-menu-item:sort-created").assertIsSelected()
+        compose.onNodeWithTag("lava-menu-item:sort-name").assertIsNotSelected()
+    }
+
+    @Test
+    fun theBarShowsTheWayUpAndGetsLowerWhenScrolled() {
+        showBar()
+        compose.onNodeWithText("Home").performClick()
+        compose.runOnIdle { assertEquals(listOf("path"), events) }
+        val high = compose.onNodeWithTag("library-top-bar").getUnclippedBoundsInRoot().bottom
+        compose.runOnIdle { collapsed = true }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("library-path").assertCountEquals(0)
+        compose.onNodeWithTag("library-scope-title").assertIsDisplayed()
+        assertTrue(compose.onNodeWithTag("library-top-bar").getUnclippedBoundsInRoot().bottom < high)
+    }
+
+    @Test
+    fun searchingTakesThePlaceOfTheNameUntilItIsClosed() {
+        showBar()
+        compose.onNodeWithTag("library-action-search").performClick()
+        compose.onNodeWithTag("library-search-input").assertIsFocused().performTextInput("plan")
+        compose.runOnIdle { assertEquals("plan", query.text.toString()) }
+        compose.onAllNodesWithTag("library-scope-title").assertCountEquals(0)
+        compose.onNodeWithTag("library-search-close").performClick()
+        compose.onNodeWithTag("library-scope-title").assertIsDisplayed()
+    }
+
+    @Test
+    fun sheetsOfAllProportionsStandOnOneLine() {
+        val pages = listOf(note(1, 210f, 297f), note(2, 297f, 210f), note(3, 100f, 1000f), note(4, null, null))
+        width = 1000.dp
+        showContent(pages)
+        val sheets = pages.map { compose.onNodeWithTag("library-note-sheet:${it.id}", useUnmergedTree = true).getUnclippedBoundsInRoot() }
+        val frames = pages.map { compose.onNodeWithTag("library-note-preview:${it.id}", useUnmergedTree = true).getUnclippedBoundsInRoot() }
+        sheets.zip(frames).forEach { (sheet, frame) ->
+            assertEquals(sheets[0].bottom.value, sheet.bottom.value, 1f)
+            assertTrue("$sheet in $frame", sheet.left >= frame.left - 1.dp && sheet.right <= frame.right + 1.dp && sheet.top >= frame.top - 1.dp)
+        }
+        fun ratio(i: Int) = (sheets[i].right - sheets[i].left) / (sheets[i].bottom - sheets[i].top)
+        assertEquals(210f / 297f, ratio(0), 0.02f)
+        assertEquals(297f / 210f, ratio(1), 0.02f)
+    }
+
+    @Test
+    fun aPhoneHasTwoColumns() {
+        showContent(listOf(note(1), note(2)))
+        val (first, second) = listOf(1, 2).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
+        assertEquals(first.top, second.top)
+        assertTrue(second.left > first.right)
+    }
+
+    @Test
+    fun moreThanTwoRowsOfFoldersOpenOnRequest() {
+        showContent((1L..6L).map(::folder) + note(1))
+        compose.onNodeWithTag("library-entry:folder:3").assertIsDisplayed()
+        compose.onAllNodesWithTag("library-entry:folder:4").assertCountEquals(0)
+        val tile = compose.onNodeWithTag("library-entry:folder:1").getUnclippedBoundsInRoot()
+        assertEquals(56f, (tile.bottom - tile.top).value, 1f)
+        compose.onNodeWithTag("library-more-folders").performClick()
+        compose.onNodeWithTag("library-entry:folder:6").assertIsDisplayed()
+        compose.onAllNodesWithTag("library-more-folders").assertCountEquals(0)
+    }
+
+    @Test
+    fun theActionsOpenByLongPressRightClickAndMenuKeyWithoutOpeningTheEntry() {
+        showContent(listOf(folder(1), note(1)))
+        fun assertMenuThenClose(entry: String) {
+            compose.onNodeWithTag("lava-menu-item:rename", useUnmergedTree = true).performClick()
+            compose.waitForIdle()
+            assertEquals(entry, listOf("rename"), events)
+            events.clear()
+        }
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown }
+            compose.waitForIdle()
+            listOf("library-entry:folder:1", "library-entry:note:1").forEach { entry ->
+                compose.onNodeWithTag(entry).performTouchInput { longClick() }
+                assertMenuThenClose(entry)
+                compose.onNodeWithTag(entry).performMouseInput { rightClick() }
+                assertMenuThenClose(entry)
+            }
+        }
+        val action = compose.onNode(hasLongClickLabel("More actions for Note 1"), useUnmergedTree = true)
+        // Entries take the focus only while a keyboard is used.
+        compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+        action.requestFocus()
+        action.performKeyInput { pressKey(Key.Menu) }
+        assertMenuThenClose("menu key")
+        compose.onNodeWithTag("library-entry:note:1").performClick()
+        assertEquals(listOf("open note:1"), events)
+    }
+
+    @Test
+    fun scrollingIsReportedAndAnotherPlaceStartsAtTheTop() {
+        var place by mutableStateOf(1)
+        var scrolled = false
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, (1L..80L).map { note(it) }, Modifier.width(width).height(600.dp), location = place, onScrolledChange = { scrolled = it }) {
+                    Text("Header")
+                }
+            }
+        }
+        compose.onNodeWithText("Header").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(30)
+        compose.runOnIdle { assertTrue(scrolled); place = 2 }
+        compose.waitForIdle()
+        compose.onNodeWithText("Header").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(scrolled) }
+    }
+
+    private fun hasLongClickLabel(label: String) = SemanticsMatcher("long click: $label") {
+        it.config.getOrNull(SemanticsActions.OnLongClick)?.label == label
+    }
+
+    private fun rename() = LavaContextAction("rename", "Rename", { events += "rename" })
+
+    private fun note(id: Long, pageWidth: Float? = null, pageHeight: Float? = null) = LibraryEntryUiModel(
+        id = "note:$id", kind = LibraryEntryKind.NOTE, title = "Note $id", createdAt = id, secondaryInfo = null,
+        note = NoteEntity(id = id, title = "Note $id", folderId = null, canvasWidth = pageWidth, canvasPageHeight = pageHeight),
+        contextActions = listOf(rename()), onOpen = { events += "open note:$id" },
+    )
+
+    private fun folder(id: Long) = LibraryEntryUiModel(
+        id = "folder:$id", kind = LibraryEntryKind.FOLDER, title = "Folder $id", createdAt = null, secondaryInfo = null,
+        folder = FolderEntity(id = id, name = "Folder $id"), contextActions = listOf(rename()), onOpen = { events += "open folder:$id" },
+    )
+
+    private fun showContent(entries: List<LibraryEntryUiModel>) = compose.setContent {
+        inputMode = LocalInputModeManager.current
+        LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, entries, Modifier.width(width).height(800.dp)) }
+    }
+
+    private fun showBar() = compose.setContent {
+        LavaNoteTheme(SettingsUiState()) {
+            Box(Modifier.width(width)) {
+                LibraryTitleBar(
+                    title = shownFolder.name, queryState = query, searching = searching, onSearchingChange = { searching = it },
+                    searchPlaceholder = "Search", onQueryChange = {}, mode = mode, onModeChange = { mode = it }, sort = sort, onSortChange = { sort = it },
+                    path = listOf(LibraryPathItem("Home") { events += "path" }, LibraryPathItem("Math") {}), folder = shownFolder, collapsed = collapsed,
+                    onToggleSidebar = {}, onSelectNotes = { events += "select" }, folderActions = listOf(rename()), onOpenSettings = {},
+                )
+            }
+        }
+    }
+}

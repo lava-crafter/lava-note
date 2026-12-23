@@ -77,7 +77,7 @@ class MainActivityRecentNotesE2eTest {
 
     private fun openSortMenu() {
         val inline = composeRule.onAllNodesWithTag("library-action-sort").fetchSemanticsNodes().isNotEmpty()
-        composeRule.onNodeWithTag(if (inline) "library-action-sort" else "library-action-compact").performClick()
+        composeRule.onNodeWithTag(if (inline) "library-action-sort" else "library-action-more").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:sort-recent-opened").fetchSemanticsNodes().isNotEmpty()
         }

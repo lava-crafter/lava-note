@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.library.ui
 
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.NaturalNameOrder
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
@@ -25,21 +26,25 @@ data class LibraryEntryUiModel(
     val selectionEnabled: Boolean = true,
 )
 
-/** [RECENTLY_OPENED] keeps the input order, so it is only offered where the caller supplies open order (Recent). */
-enum class LibrarySort { NAME, CREATED, RECENTLY_OPENED }
-
+/**
+ * [openedOrder] maps a note id to its place among the opened notes, latest first; notes that were never
+ * opened follow, newest first. Null keeps the input order, for a list that is already in open order.
+ */
 internal fun List<LibraryEntryUiModel>.filteredAndSorted(
     query: String,
     sort: LibrarySort,
+    openedOrder: Map<Long, Int>? = null,
 ): List<LibraryEntryUiModel> {
     val matching = filter { it.title.contains(query.trim(), ignoreCase = true) }
+    val foldersFirst = compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
+    // Stable sorts: entries that tie keep the repository order.
     return when (sort) {
-        LibrarySort.NAME -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
-            // Stable sort: only identical titles tie, and those keep the repository order.
-            .thenBy(NaturalNameOrder) { it.title })
-        LibrarySort.CREATED -> matching.sortedWith(compareBy<LibraryEntryUiModel> { it.kind != LibraryEntryKind.FOLDER }
-            .thenByDescending { it.createdAt ?: Long.MIN_VALUE })
-        // sortedWith is stable: folders first, notes stay in the order the repository delivered.
-        LibrarySort.RECENTLY_OPENED -> matching.sortedWith(compareBy { it.kind != LibraryEntryKind.FOLDER })
+        LibrarySort.NAME -> matching.sortedWith(foldersFirst.thenBy(NaturalNameOrder) { it.title })
+        LibrarySort.CREATED -> matching.sortedWith(foldersFirst.thenByDescending { it.createdAt ?: Long.MIN_VALUE })
+        LibrarySort.RECENTLY_OPENED -> matching.sortedWith(
+            if (openedOrder == null) foldersFirst
+            else foldersFirst.thenBy { entry -> entry.note?.let { openedOrder[it.id] } ?: Int.MAX_VALUE }
+                .thenByDescending { it.createdAt ?: Long.MIN_VALUE },
+        )
     }
 }
