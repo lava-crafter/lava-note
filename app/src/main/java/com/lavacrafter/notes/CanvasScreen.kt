@@ -3271,6 +3271,9 @@ internal fun CanvasScreen(
                     pageActionInFlight = pageActions.inFlight,
                     pageDefaults = pageDefaultsState.defaults,
                     noteContentFileStore = noteContentFileStore,
+                    loadedPageIds = documentState.materializedPageIds(),
+                    pageReader = contentRepository,
+                    mathRefreshToken = mathRefreshToken,
                 ),
                 pasteMenuState = pasteMenuState,
                 onPasteFromContextMenu = {

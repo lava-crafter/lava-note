@@ -17,6 +17,15 @@ data class DocumentPageSnapshot(
     val imageObjects: List<ImageObjectData> = emptyList(),
 )
 
+/**
+ * Tells whether a page's stored content may have changed. While [writeGeneration] is the note's, nothing
+ * was written to the note; after that, an equal [stamp] still means that this page was not.
+ */
+data class StoredPageVersion(val writeGeneration: Long, val stamp: String)
+
+/** A page as stored, with the strokes on their way to disk. */
+class StoredPage(val content: DocumentPageSnapshot, val version: StoredPageVersion)
+
 interface NoteDocumentReader {
     suspend fun loadNote(noteId: Long): NoteLoadResult
 
@@ -32,6 +41,18 @@ interface NoteDocumentReader {
 
     suspend fun loadPages(noteId: Long, branchId: String, pageIndices: IntRange): List<DocumentPageSnapshot> =
         pageIndices.map { pageIndex -> loadPage(noteId, branchId, pageIndex) }
+
+    /**
+     * One page for a picture of it, next to an open canvas: it writes nothing, so that sessions keep the
+     * manifest they read, and leaves the session's pages alone. Null when this reader cannot.
+     */
+    suspend fun readStoredPage(noteId: Long, branchId: String, pageId: Long): StoredPage? = null
+
+    /** The version [readStoredPage] would return now, without reading the page. */
+    suspend fun storedPageVersion(noteId: Long, branchId: String, pageId: Long): StoredPageVersion? = null
+
+    /** The note's present [StoredPageVersion.writeGeneration]; cheap enough for the main thread. */
+    fun storedWriteGeneration(noteId: Long): Long? = null
 
     /**
      * Opens the page-demand path used by Canvas. Legacy implementations may return null and keep

@@ -504,6 +504,21 @@ internal class BranchPageStore(
         return PageStoreReadPage(noteId, branchId, page, strokes, widgets, images)
     }
 
+    /**
+     * Differs after any write to what [readPageData] reads for [pageId], and not after writes to other
+     * pages: name, length and time of the page's files and the global shard's. A compaction changes it too.
+     */
+    fun pageFilesStamp(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageId: Long): String {
+        val unwritten = pageId in manifest.unwrittenPageIds
+        val shards = if (unwritten) listOf(GLOBAL_PAGE_ID) else listOf(pageId, GLOBAL_PAGE_ID)
+        return shards.joinToString("|", prefix = "g${manifest.storageGeneration}:e${manifest.clearEpoch}:") { shard ->
+            shardDir(noteId, branchId, shard, manifest.storageGeneration).listFiles().orEmpty()
+                .filterNot { it.name.endsWith(PREVIOUS_FILE_SUFFIX) }
+                .sortedBy(File::getName)
+                .joinToString(",", prefix = "$shard:") { "${it.name}:${it.length()}:${it.lastModified()}" }
+        }
+    }
+
     /** Builds [data]'s native ink; reads nothing, so it needs no lock. */
     fun buildPage(
         data: PageStoreReadPage,
