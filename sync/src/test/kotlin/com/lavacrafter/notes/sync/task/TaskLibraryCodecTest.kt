@@ -70,6 +70,20 @@ class TaskLibraryCodecTest {
     }
 
     @Test
+    fun damagedBytesAreRefused() {
+        val bytes = TaskLibraryCodec.encode(STARTER.with(SyncTask("t", "a longer title", 1, 2, tagIds = listOf("ideas"))))
+        val random = Random(1)
+        repeat(20_000) {
+            val damaged = bytes.copyOf(if (random.nextBoolean()) bytes.size else random.nextInt(bytes.size))
+            if (damaged.isNotEmpty()) repeat(random.nextInt(3)) { damaged[random.nextInt(damaged.size)] = random.nextInt().toByte() }
+            try {
+                TaskLibraryCodec.decode(damaged)
+            } catch (_: TaskLibraryFormatException) {
+            }
+        }
+    }
+
+    @Test
     fun publishedSchemaMatchesTheObjectClasses() {
         val generated = ProtoBufSchemaGenerator.generateSchemaText(TaskLibraryObject.serializer().descriptor, "lavanote.tasks.v1")
         val path = System.getProperty("lava.sync.taskSchema") ?: error("lava.sync.taskSchema is not set")

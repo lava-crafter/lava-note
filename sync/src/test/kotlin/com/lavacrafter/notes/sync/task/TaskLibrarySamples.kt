@@ -32,10 +32,10 @@ internal fun TaskLibraryObject.editTag(id: String, change: (SyncTag) -> SyncTag)
     copy(groups = groups.map { group -> group.copy(tags = group.tags.map { if (it.id == id) change(it) else it }) })
 internal fun TaskLibraryObject.editBoard(id: String, change: (SyncBoard) -> SyncBoard) = copy(boards = boards.map { if (it.id == id) change(it) else it })
 
-/** As the app does it: the uses go with the record, and tasks that lose a tag count as modified. */
-internal fun TaskLibraryObject.deleteTag(id: String, now: Long) = copy(
+/** As the app does it: the uses go with the record. */
+internal fun TaskLibraryObject.deleteTag(id: String) = copy(
     groups = groups.map { group -> group.copy(tags = group.tags.filter { it.id != id }) },
-    tasks = tasks.map { if (id in it.tagIds) it.copy(tagIds = it.tagIds - id, updatedAt = now) else it },
+    tasks = tasks.map { it.copy(tagIds = it.tagIds - id) },
     boards = boards.map { board ->
         board.copy(layouts = board.layouts.map { layout ->
             layout.copy(
@@ -46,13 +46,19 @@ internal fun TaskLibraryObject.deleteTag(id: String, now: Long) = copy(
     },
 )
 
-internal fun TaskLibraryObject.deleteGroup(id: String, now: Long): TaskLibraryObject =
-    groups.single { it.id == id }.tags.fold(this) { library, tag -> library.deleteTag(tag.id, now) }.let { library ->
+internal fun TaskLibraryObject.deleteGroup(id: String): TaskLibraryObject =
+    groups.single { it.id == id }.tags.fold(this) { library, tag -> library.deleteTag(tag.id) }.let { library ->
         library.copy(
             groups = library.groups.filter { it.id != id },
             boards = library.boards.map { board -> board.copy(layouts = board.layouts.filter { it.scope != "tags:$id" }) },
         )
     }
+
+/** As the app does it: completed tasks get the new tag. */
+internal fun TaskLibraryObject.replaceCompleted(id: String) = copy(
+    roles = roles.copy(completedTagId = id),
+    tasks = tasks.map { if (roles.completedTagId in it.tagIds) it.copy(tagIds = (it.tagIds - roles.completedTagId + id).distinct()) else it },
+)
 
 internal fun TaskLibraryObject.deleteTask(id: String) = copy(
     tasks = tasks.filter { it.id != id },
@@ -101,7 +107,13 @@ internal fun assertValid(library: TaskLibraryObject) {
 }
 
 /** Random changes a user could make, keeping the library valid. [prefix] makes new IDs differ between devices. */
-internal class TaskLibraryEditor(private val random: Random, private val prefix: String, private val removals: Boolean = true) {
+internal class TaskLibraryEditor(
+    private val random: Random,
+    private val prefix: String,
+    private val removals: Boolean = true,
+    /** The kinds of change it makes; null for all. */
+    private val only: List<Int>? = null,
+) {
     private var next = 0
     private fun id() = "$prefix${next++}"
 
@@ -114,7 +126,7 @@ internal class TaskLibraryEditor(private val random: Random, private val prefix:
         val names = listOf("math", "Art", "art ", "status", "done", "sport", "home", "work")
         val task = library.tasks.randomOrNull(random) ?: return create(library, now)
         fun edited(change: (SyncTask) -> SyncTask) = library.editTask(task.id) { change(it).copy(updatedAt = now) }
-        return when (random.nextInt(if (removals) 26 else 19)) {
+        return when (only?.random(random) ?: random.nextInt(if (removals) 26 else 19)) {
             0, 1, 2 -> create(library, now)
             3 -> edited { it.copy(title = "title $now") }
             4 -> edited { it.copy(description = "text $now") }
@@ -141,15 +153,22 @@ internal class TaskLibraryEditor(private val random: Random, private val prefix:
             18 -> reorder(library, board)
             19 -> edited { it.copy(deletedAt = if (it.deletedAt == null) now else null) }
             20 -> library.tasks.firstOrNull { it.deletedAt != null }?.let { library.deleteTask(it.id) } ?: library
-            21 -> group.tags.filter { it.id != roles.completedTagId && it.id != roles.defaultTagId }.randomOrNull(random)?.let { library.deleteTag(it.id, now) } ?: library
-            22 -> if (group.id == roles.statusGroupId || library.boards.any { it.activeScope == "tags:${group.id}" }) library else library.deleteGroup(group.id, now)
+            21 -> group.tags.filter { it.id != roles.completedTagId && it.id != roles.defaultTagId }.randomOrNull(random)?.let { library.deleteTag(it.id) } ?: library
+            22 -> if (group.id == roles.statusGroupId || library.boards.any { it.activeScope == "tags:${group.id}" }) library else library.deleteGroup(group.id)
             23 -> if (board.id == roles.globalBoardId) library else library.deleteBoard(board.id)
             24 -> library.editBoard(board.id) { b ->
                 val scope = "tags:${group.id}"
                 b.copy(activeScope = scope, layouts = if (b.layouts.any { it.scope == scope }) b.layouts else b.layouts + SyncBoardLayout(scope, columns = group.tags.map { SyncColumn(it.id) }))
             }
-            else -> replaceCompleted(library, now)
+            else -> replaceCompleted(library)
         }
+    }
+
+    companion object {
+        /** Changes of tasks alone. */
+        val TASKS = listOf(3, 4, 5, 6, 7, 8, 9, 10, 11, 19)
+        /** Changes of tags, groups, boards and roles, which may take something from tasks. */
+        val STRUCTURE = listOf(12, 13, 14, 15, 16, 18, 21, 21, 22, 23, 24, 25, 25)
     }
 
     private fun newName(names: List<String>, used: List<String>) =
@@ -178,13 +197,10 @@ internal class TaskLibraryEditor(private val random: Random, private val prefix:
         return layout.copy(orders = layout.orders.filter { it.columnKey != key } + SyncColumnOrder(key, change(old).distinct()))
     }
 
-    private fun replaceCompleted(library: TaskLibraryObject, now: Long): TaskLibraryObject {
-        val old = library.roles.completedTagId
+    private fun replaceCompleted(library: TaskLibraryObject): TaskLibraryObject {
         val status = library.groups.single { it.id == library.roles.statusGroupId }
-        val tag = status.tags.filter { !it.disabled && it.id != old && it.id != library.roles.defaultTagId }.randomOrNull(random) ?: return library
-        return library.copy(
-            roles = library.roles.copy(completedTagId = tag.id),
-            tasks = library.tasks.map { if (old in it.tagIds) it.copy(tagIds = it.tagIds - old + tag.id, updatedAt = now) else it },
-        )
+        val tag = status.tags.filter { !it.disabled && it.id != library.roles.completedTagId && it.id != library.roles.defaultTagId }
+            .randomOrNull(random) ?: return library
+        return library.replaceCompleted(tag.id)
     }
 }

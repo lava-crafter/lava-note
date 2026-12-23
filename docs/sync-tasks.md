@@ -40,18 +40,23 @@ and the other never used is deleted.
 
 - Records merge by ID and field. For a field both sides changed, the newer side wins. For a task that is the one with
   the later `updated_at`, for anything else the library that was changed last.
-- A record one side deleted stays if the other side changed it or started to use it, with its uses there. Losing a
-  tag that was deleted does not count as a change of a task or a board.
+- A record one side deleted stays if the other side changed it or started to use it, with its uses there. What happens
+  to a task or board because something else changed is no change of it: losing a tag or board that was deleted, or
+  getting another completed tag. The app does not move `updated_at` for these either.
 - A task one side put in the trash stays out of it if the other side changed the task.
 - Due time and "date only" are one field, as are materials and their format. The status of a task, its completion
   history and the status before are one field too, and being completed counts as such: it follows a change of the
-  completed tag.
+  completed tag, also for a task only one side has.
+- The completed and the default tag merge on their own, unless that made one tag both: then the newer library decides.
+  The tags they name stay.
 - In a group that allows several tags per task, the tags both sides added stay. In others the group is one field.
 - A task has one description link, and one link per role and target.
 - Columns and column orders merge as ordered lists.
+- A tag is in one group. If one side moved it by joining groups, it is in the group it was moved to.
 - Groups with the same name (ignoring case and surrounding spaces) become one, and so do tags of one group. The one the
   ancestor had stays, else the one with the smallest ID. Nothing is merged into the status group or the completed tag:
-  the other one gets a number after its name.
+  the other one gets a number after its name. If the joined group allows one tag per task, a task keeps that of the
+  side where the task is newer.
 - A library restored from a backup has its own IDs for the status group, the completed tag and the board of all tasks.
   If neither side has the other's, they count as the same.
 
@@ -61,4 +66,11 @@ The texts that lose (titles, descriptions, materials, names, reminder messages) 
 
 `TaskLibrarySyncType` writes a library in one transaction, and only if the tables still hold what the engine expects.
 The result must pass `TaskRepository.validate` and encode to the same bytes again; otherwise nothing is written and
-the object waits for a later session. The library always exists, so a deletion is never applied.
+the object waits for a later session. So it does if one of the versions to merge contradicts itself. The library
+always exists, so a deletion is never applied.
+
+A write can give the board of all tasks another ID; `onGlobalBoardReplaced` reports it, for the view settings of that
+board. A task draft made for a board or tag that is gone creates its task on the board of all tasks, without that tag.
+
+A link can name a note or folder this device does not have. A backup archives it as broken, since an import refuses
+links to what is not in the archive.

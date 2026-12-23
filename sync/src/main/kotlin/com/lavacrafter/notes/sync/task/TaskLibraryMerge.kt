@@ -47,8 +47,9 @@ fun mergeTaskLibraries(
     if (l == r || r == b) return TaskLibraryMergeResult(l, emptyList())
     if (l == b) return TaskLibraryMergeResult(r, emptyList())
     val sides = unifyRoles(Sides(b, l, r))
-    val merge = LibraryMerge(Sides(withoutRevived(sides), sides.local, sides.remote), preferLocal)
-    val merged = repaired(merge.merge(), sides.base)
+    val roles = mergeRoles(sides, preferLocal)
+    val merge = LibraryMerge(sides, withoutRevived(sides, roles), roles, preferLocal)
+    val merged = repaired(merge.merge(), sides.base, merge.preferredTags)
     return TaskLibraryMergeResult(
         TaskLibraryCodec.normalized(merged),
         merge.conflicts.sortedWith(compareBy({ it.record }, { it.id }, { it.field })),
@@ -115,7 +116,75 @@ private fun unifyRoles(sides: Sides): Sides {
     val group = rename(SyncRoles::statusGroupId) { it.groupIds() }
     val tag = rename(SyncRoles::completedTagId) { it.tagIds() }
     val board = rename(SyncRoles::globalBoardId) { it.boardIds() }
-    return sides.map { it.withIds(group, tag, board) }
+    // Other IDs sort differently, and the rest compares lists.
+    return sides.map { TaskLibraryCodec.normalized(it.withIds(group, tag, board)) }
+}
+
+/** The merged roles. A tag they name stays, also if one side deleted it. */
+private fun mergeRoles(sides: Sides, preferLocal: Boolean): SyncRoles {
+    val (base, local, remote) = sides.all.map(TaskLibraryObject::roles)
+    fun <V> merged(role: (SyncRoles) -> V): V = mergeValue(role(base), role(local), role(remote), preferLocal).value
+    val globalBoardId = merged(SyncRoles::globalBoardId)
+    val roles = SyncRoles(merged(SyncRoles::statusGroupId), merged(SyncRoles::completedTagId), merged(SyncRoles::defaultTagId), globalBoardId)
+    // New tasks would be completed if one side made a tag the default and the other made it the completed one.
+    val clash = roles.completedTagId == roles.defaultTagId && listOf(local, remote).none { it.completedTagId == it.defaultTagId }
+    // The tags of the roles are in the status group, so they cannot come from different ones.
+    val oneGroup = local.statusGroupId == remote.statusGroupId
+    return if (oneGroup && !clash) roles else (if (preferLocal) local else remote).copy(globalBoardId = globalBoardId)
+}
+
+/** The state of a task in the status group. Being completed is a state of its own, whichever tag stands for it. */
+private data class Status(val completed: Boolean, val tagIds: Set<String>, val history: Boolean, val previousTagId: String?)
+
+/** What a [library] says about its own tasks. */
+private class TaskView(val library: TaskLibraryObject) {
+    val tasks = library.tasks.associateBy(SyncTask::id)
+    val tagIds = library.tagIds()
+    private val boardIds = library.boardIds()
+    private val statusTags = library.groups.first { it.id == library.roles.statusGroupId }.tags.mapTo(HashSet(), SyncTag::id)
+
+    fun status(task: SyncTask): Status {
+        val completed = library.roles.completedTagId in task.tagIds
+        val tags = if (completed) emptySet() else task.tagIds.filterTo(LinkedHashSet()) { it in statusTags }
+        return Status(completed, tags, task.completionHistory, task.previousStatusTagId)
+    }
+
+    /**
+     * Whether [after], a task of this library, has another status than it had [before] in [origin]. That a tag was
+     * deleted, or that another one stands for completed tasks now, is no change of the task.
+     */
+    fun changedStatus(origin: TaskView, before: SyncTask, after: SyncTask): Boolean {
+        val old = aliveStatus(origin, before)
+        val new = status(after)
+        // The tag it had all along became the completed tag.
+        val sameTag = old.tagIds == setOf(library.roles.completedTagId) && completedByRoles(old, new)
+        return new != old && !sameTag
+    }
+
+    /** Whether it was the user who changed the status: replacing the completed tag can complete tasks too. */
+    fun choseStatus(origin: TaskView, before: SyncTask, after: SyncTask): Boolean =
+        changedStatus(origin, before, after) && !completedByRoles(aliveStatus(origin, before), status(after))
+
+    private fun aliveStatus(origin: TaskView, before: SyncTask): Status =
+        origin.status(before).let { it.copy(tagIds = it.tagIds.filterTo(HashSet()) { tag -> tag in tagIds }) }
+
+    /** Completing a task records that it was. */
+    private fun completedByRoles(old: Status, new: Status) =
+        !old.completed && new.completed && new.history == old.history && new.previousTagId == old.previousTagId
+
+    /** Whether the user changed the task, apart from trashing it. Losing a tag or board that was deleted is no change. */
+    fun edited(origin: TaskView, before: SyncTask, after: SyncTask): Boolean {
+        fun content(task: SyncTask, view: TaskView) = task.copy(
+            updatedAt = 0,
+            deletedAt = null,
+            completionHistory = false,
+            previousStatusTagId = null,
+            tagIds = task.tagIds.filter { it in tagIds && it !in view.statusTags },
+            boardIds = task.boardIds.filter { it in boardIds },
+        )
+        return content(before, origin) != content(after, this) || choseStatus(origin, before, after) ||
+            (before.deletedAt != null && after.deletedAt == null)
+    }
 }
 
 /**
@@ -123,16 +192,16 @@ private fun unifyRoles(sides: Sides): Sides {
  * and without the uses of them. For the merge they are then new on the side that still has them, so they stay
  * with all their uses there.
  */
-private fun withoutRevived(sides: Sides): TaskLibraryObject {
+private fun withoutRevived(sides: Sides, roles: SyncRoles): TaskLibraryObject {
     var base = sides.base
+    val origin = TaskView(sides.base)
     fun eachSide(find: (side: TaskLibraryObject, other: TaskLibraryObject) -> Set<String>): Set<String> =
         find(sides.local, sides.remote) + find(sides.remote, sides.local)
 
     val tasks = eachSide { side, other ->
-        val before = base.tasks.associateBy(SyncTask::id)
-        val gone = before.keys - other.taskIds()
-        val tags = side.tagIds()
-        side.tasks.filter { it.id in gone && edited(before.getValue(it.id), it, tags) }.mapTo(HashSet(), SyncTask::id)
+        val gone = origin.tasks.keys - other.taskIds()
+        val view = TaskView(side)
+        side.tasks.filter { it.id in gone && view.edited(origin, origin.tasks.getValue(it.id), it) }.mapTo(HashSet(), SyncTask::id)
     }
     base = base.copy(
         tasks = base.tasks.filter { it.id !in tasks },
@@ -165,6 +234,7 @@ private fun withoutRevived(sides: Sides): TaskLibraryObject {
         usedTags -= side.roles.completedTagId
         if (side.roles.completedTagId != base.roles.completedTagId) usedTags += side.roles.completedTagId
         if (side.roles.defaultTagId != base.roles.defaultTagId) usedTags += side.roles.defaultTagId
+        usedTags += listOf(roles.completedTagId, roles.defaultTagId)
         val usedGroups = HashSet<String>()
         val layoutsBefore = base.boards.associate { board -> board.id to board.layouts.associateBy(SyncBoardLayout::scope) }
         val boardsBefore = base.boards.associateBy(SyncBoard::id)
@@ -178,22 +248,31 @@ private fun withoutRevived(sides: Sides): TaskLibraryObject {
             }
         }
         for (group in side.groups) {
-            val old = before[group.id] ?: continue
             val revived = group.tags.filter { it.id in goneTags && (it.id in usedTags || it != tagsBefore[it.id]) }
+            tags += revived.map(SyncTag::id)
+            // Not in the ancestor: the merge keeps the group anyway.
+            val old = before[group.id] ?: continue
             val alive = group.tags.mapTo(HashSet(), SyncTag::id)
-            if (group.id !in goneGroups) {
-                tags += revived.map(SyncTag::id)
-            } else if (revived.isNotEmpty() || group.id in usedGroups || group != old.copy(tags = old.tags.filter { it.id in alive })) {
+            if (group.id in goneGroups &&
+                (revived.isNotEmpty() || group.id in usedGroups || group != old.copy(tags = old.tags.filter { it.id in alive }))
+            ) {
                 groups += group.id
                 tags += alive + old.tags.map(SyncTag::id)
             }
         }
     }
+    fun columnExists(key: String) = BoardKeys.tagOf(key) !in tags
     return base.copy(
         groups = base.groups.filter { it.id !in groups }.map { group -> group.copy(tags = group.tags.filter { it.id !in tags }) },
         tasks = base.tasks.map { task -> task.copy(tagIds = task.tagIds.filter { it !in tags }) },
         boards = base.boards.map { board -> board.copy(layouts = board.layouts.filter { BoardKeys.groupOf(it.scope) !in groups }) }
-            .mapLayouts { layout -> layout.copy(columns = layout.columns.filter { it.tagId !in tags }) },
+            .mapLayouts { layout ->
+                layout.copy(
+                    defaultColumnKey = layout.defaultColumnKey?.takeIf(::columnExists),
+                    columns = layout.columns.filter { it.tagId !in tags },
+                    orders = layout.orders.filter { columnExists(it.columnKey) },
+                )
+            },
     )
 }
 
@@ -204,12 +283,6 @@ private fun List<SyncBoard>.mapLayouts(change: (SyncBoardLayout) -> SyncBoardLay
 private fun newUses(base: TaskLibraryObject, side: TaskLibraryObject, uses: (SyncTask) -> List<String>): Set<String> {
     val before = base.tasks.associateBy(SyncTask::id)
     return side.tasks.flatMapTo(HashSet()) { task -> uses(task) - before[task.id]?.let(uses).orEmpty().toSet() }
-}
-
-/** Whether the user changed the task, apart from trashing it. Losing a tag because the tag was deleted is no change. */
-private fun edited(before: SyncTask, after: SyncTask, tagsAfter: Set<String>): Boolean {
-    fun content(task: SyncTask) = task.copy(updatedAt = 0, deletedAt = null, tagIds = task.tagIds.filter { it in tagsAfter })
-    return content(before) != content(after) || (before.deletedAt != null && after.deletedAt == null)
 }
 
 /** The board without tasks, tags and groups that [library] does not have. */
@@ -230,17 +303,28 @@ private fun alive(board: SyncBoard, library: TaskLibraryObject): SyncBoard {
     )
 }
 
-/** The state of a task in the status group. Being completed is a state of its own, whichever tag stands for it. */
-private data class Status(val completed: Boolean, val tagIds: Set<String>, val history: Boolean, val previousTagId: String?)
-
-private class LibraryMerge(private val sides: Sides, private val preferLocal: Boolean) {
+/** [base] is [origin]'s ancestor without what is revived, see [withoutRevived]. */
+private class LibraryMerge(origin: Sides, private val base: TaskLibraryObject, private val roles: SyncRoles, private val preferLocal: Boolean) {
     val conflicts = ArrayList<TaskLibraryConflict>()
 
-    /** The group of every tag there is or was; a tag never changes its group. */
+    /** For tasks both sides have, the tags on the side whose changes win. */
+    val preferredTags = HashMap<String, Set<String>>()
+    private val local = origin.local
+    private val remote = origin.remote
+    private val before = TaskView(origin.base)
+    private val mine = TaskView(origin.local)
+    private val theirs = TaskView(origin.remote)
+
+    /** The group of every tag there is or was. Joining two groups with one name moves the tags of one. */
     private val groupOfTag = HashMap<String, String>().apply {
-        for (library in sides.all) for (group in library.groups) for (tag in group.tags) put(tag.id, group.id)
+        val (b, l, r) = origin.all.map { library -> library.groups.flatMap { group -> group.tags.map { it.id to group.id } }.toMap() }
+        for (tag in b.keys + l.keys + r.keys) {
+            val mine = l[tag]
+            val theirs = r[tag]
+            put(tag, if (mine != null && theirs != null) mergeValue(b[tag], mine, theirs, preferLocal).value!! else mine ?: theirs ?: b.getValue(tag))
+        }
     }
-    private val multipleGroups = sides.all.flatMap(TaskLibraryObject::groups).filter(SyncTagGroup::multiple).mapTo(HashSet(), SyncTagGroup::id)
+    private val multipleGroups = origin.all.flatMap(TaskLibraryObject::groups).filter(SyncTagGroup::multiple).mapTo(HashSet(), SyncTagGroup::id)
 
     private fun report(record: TaskLibraryConflict.Record, id: String, found: List<Conflict<*>>, texts: Set<String>) {
         for (conflict in found) if (conflict.field in texts) {
@@ -249,24 +333,32 @@ private class LibraryMerge(private val sides: Sides, private val preferLocal: Bo
     }
 
     fun merge(): TaskLibraryObject {
-        val (base, local, remote) = sides.all
-        val tagRoles = value(base.roles, local.roles, remote.roles, preferLocal) { it.completedTagId to it.defaultTagId }
-        val roles = SyncRoles(
-            statusGroupId = value(base.roles, local.roles, remote.roles, preferLocal) { it.statusGroupId },
-            completedTagId = tagRoles.first,
-            defaultTagId = tagRoles.second,
-            globalBoardId = value(base.roles, local.roles, remote.roles, preferLocal) { it.globalBoardId },
-        )
+        val groups = oneGroupForEachTag(records(base.groups, local.groups, remote.groups, SyncTagGroup::id, ::mergeGroup))
+        for (group in groups) for (tag in group.tags) groupOfTag[tag.id] = group.id
+        // A task only one side has is completed by the merged completed tag too.
+        fun own(view: TaskView) = { task: SyncTask ->
+            if (view.status(task).completed) task.copy(tagIds = task.tagIds - view.library.roles.completedTagId + roles.completedTagId) else task
+        }
+        fun tasks(view: TaskView) = view.library.tasks.map { if (it.id in mine.tasks && it.id in theirs.tasks) it else own(view)(it) }
         return TaskLibraryObject(
             roles = roles,
-            groups = records({ it.groups }, SyncTagGroup::id, ::mergeGroup),
-            tasks = records({ it.tasks }, SyncTask::id) { b, l, r -> mergeTask(b, l, r, roles) },
-            boards = records({ it.boards }, SyncBoard::id, ::mergeBoard),
+            groups = groups,
+            tasks = records(base.tasks, tasks(mine), tasks(theirs), SyncTask::id, ::mergeTask),
+            boards = records(base.boards, local.boards, remote.boards, SyncBoard::id, ::mergeBoard),
         )
     }
 
-    private fun <T : Any> records(list: (TaskLibraryObject) -> List<T>, id: (T) -> String, merge: (T?, T, T) -> T): List<T> =
-        records(list(sides.base), list(sides.local), list(sides.remote), id, merge)
+    /** A tag the sides have in different groups, or that one side moved and the other deleted, would be there twice or again. */
+    private fun oneGroupForEachTag(groups: List<SyncTagGroup>): List<SyncTagGroup> {
+        val found = groups.flatMap { group -> group.tags.map { it.id to group.id } }.groupBy({ it.first }, { it.second })
+        val ancestors = base.tagIds()
+        fun belongs(tag: String, group: String): Boolean {
+            if (tag in ancestors && (tag !in mine.tagIds || tag !in theirs.tagIds)) return false
+            val candidates = found.getValue(tag)
+            return group == (groupOfTag[tag].takeIf { it in candidates } ?: candidates.minWith(TaskLibraryCodec.ID_ORDER))
+        }
+        return groups.map { group -> group.copy(tags = group.tags.filter { belongs(it.id, group.id) }) }
+    }
 
     /** A record one side deleted is gone: those the other side changed are no longer in the base. */
     private fun <T : Any> records(base: List<T>, local: List<T>, remote: List<T>, id: (T) -> String, merge: (T?, T, T) -> T): List<T> {
@@ -294,32 +386,41 @@ private class LibraryMerge(private val sides: Sides, private val preferLocal: Bo
         })
     }
 
-    private fun mergeTask(base: SyncTask?, local: SyncTask, remote: SyncTask, roles: SyncRoles): SyncTask {
+    private fun mergeTask(base: SyncTask?, local: SyncTask, remote: SyncTask): SyncTask {
         // The library's own time is that of its last change, which may be another task's.
         val prefer = if (local.updatedAt != remote.updatedAt) local.updatedAt > remote.updatedAt else preferLocal
         val fields = TASK.merge(base, local, remote, prefer)
         report(TaskLibraryConflict.Record.TASK, local.id, fields.conflicts, TASK_TEXTS)
 
-        val statusBefore = base?.let { status(it, sides.base) }
-        val status = value(statusBefore, status(local, sides.local), status(remote, sides.remote), prefer) { it }
-        val statusTags = if (status.completed) setOf(roles.completedTagId) else status.tagIds
-        val tags = LinkedHashSet<String>(statusTags)
-        fun others(task: SyncTask?, side: TaskLibraryObject) =
-            task?.tagIds.orEmpty().filter { groupOfTag.getValue(it) != side.roles.statusGroupId }.groupBy(groupOfTag::getValue)
-        val before = others(base, sides.base)
-        val mine = others(local, sides.local)
-        val theirs = others(remote, sides.remote)
-        for (group in mine.keys + theirs.keys) {
-            val b = before[group].orEmpty().toSet()
-            val l = mine[group].orEmpty().toSet()
-            val r = theirs[group].orEmpty().toSet()
+        // Compared with the task as it was: without what is revived, a side that did nothing seems to have added it.
+        val old = before.tasks[local.id]
+        val localStatus = mine.status(local)
+        val remoteStatus = theirs.status(remote)
+        val status = if (old == null) mergeValueWithoutBase(localStatus, remoteStatus, prefer).value else {
+            val chosen = mine.choseStatus(before, old, local) || theirs.choseStatus(before, old, remote)
+            fun changed(view: TaskView, task: SyncTask) = if (chosen) view.choseStatus(before, old, task) else view.changedStatus(before, old, task)
+            choose(before.status(old), localStatus, changed(mine, local), remoteStatus, changed(theirs, remote), prefer)
+        }
+        val tags = LinkedHashSet<String>(if (status.completed) setOf(roles.completedTagId) else status.tagIds)
+        fun others(task: SyncTask?) =
+            task?.tagIds.orEmpty().groupBy(groupOfTag::getValue).filterKeys { it != roles.statusGroupId }.mapValues { it.value.toSet() }
+        val beforeOthers = others(base)
+        val oldOthers = others(old)
+        val localOthers = others(local)
+        val remoteOthers = others(remote)
+        for (group in oldOthers.keys + localOthers.keys + remoteOthers.keys) {
+            val o = oldOthers[group].orEmpty()
+            val l = localOthers[group].orEmpty()
+            val r = remoteOthers[group].orEmpty()
             tags += when {
-                group in multipleGroups -> mergeSet(b, l, r)
+                group in multipleGroups -> mergeSet(beforeOthers[group].orEmpty(), l, r)
                 // Without an ancestor no tag is not a choice against one.
-                base == null -> if (l.isEmpty() || (r.isNotEmpty() && !prefer)) r else l
-                else -> mergeValue(b, l, r, prefer).value
+                old == null -> if (l.isEmpty() || (r.isNotEmpty() && !prefer)) r else l
+                // A deleted tag that is not revived goes in the end.
+                else -> choose(o, l, l != o intersect mine.tagIds, r, r != o intersect theirs.tagIds, prefer)
             }
         }
+        preferredTags[local.id] = (if (prefer) local else remote).tagIds.toSet()
 
         val links = mergeMap(base?.links.byId(SyncLink::id), local.links.byId(SyncLink::id), remote.links.byId(SyncLink::id)) { _, b, l, r ->
             value(b, l, r, prefer) { it }
@@ -345,7 +446,7 @@ private class LibraryMerge(private val sides: Sides, private val preferLocal: Bo
                 remote.updatedAt -> local.updatedAt
                 else -> maxOf(local.updatedAt, remote.updatedAt)
             },
-            deletedAt = mergeTrash(base, local, remote, prefer),
+            deletedAt = mergeTrash(old, local, remote, prefer),
             completionHistory = status.history,
             previousStatusTagId = status.previousTagId,
             tagIds = tags.toList(),
@@ -359,16 +460,17 @@ private class LibraryMerge(private val sides: Sides, private val preferLocal: Bo
     private fun mergeTrash(base: SyncTask?, local: SyncTask, remote: SyncTask, prefer: Boolean): Long? {
         if (base == null) return if (local.deletedAt == null || remote.deletedAt == null) null else maxOf(local.deletedAt, remote.deletedAt)
         if (base.deletedAt == null && (local.deletedAt == null) != (remote.deletedAt == null)) {
-            val (kept, side) = if (local.deletedAt == null) local to sides.local else remote to sides.remote
-            if (edited(base, kept, side.tagIds())) return null
+            if (if (local.deletedAt == null) mine.edited(before, base, local) else theirs.edited(before, base, remote)) return null
         }
         return mergeValue(base.deletedAt, local.deletedAt, remote.deletedAt, prefer).value
     }
 
-    private fun status(task: SyncTask, side: TaskLibraryObject): Status {
-        val tags = task.tagIds.filterTo(LinkedHashSet()) { groupOfTag.getValue(it) == side.roles.statusGroupId }
-        val completed = side.roles.completedTagId in tags
-        return Status(completed, if (completed) emptySet() else tags, task.completionHistory, task.previousStatusTagId)
+    /** The value of the side that changed it; if neither did, what it was. */
+    private fun <V> choose(old: V, local: V, localChanged: Boolean, remote: V, remoteChanged: Boolean, prefer: Boolean): V = when {
+        localChanged && remoteChanged -> if (prefer) local else remote
+        localChanged -> local
+        remoteChanged -> remote
+        else -> old
     }
 
     private fun mergeBoard(base: SyncBoard?, local: SyncBoard, remote: SyncBoard): SyncBoard {
@@ -461,8 +563,11 @@ private data class Materials(val text: String, val markdown: Boolean) {
     override fun toString() = text
 }
 
-/** Puts right what merging the records one by one can leave: equal names, and uses of what is gone. */
-private fun repaired(merged: TaskLibraryObject, base: TaskLibraryObject): TaskLibraryObject {
+/**
+ * Puts right what merging the records one by one can leave: equal names, and uses of what is gone. Of several tags in a
+ * group that allows one, a task keeps one of its [preferredTags].
+ */
+private fun repaired(merged: TaskLibraryObject, base: TaskLibraryObject, preferredTags: Map<String, Set<String>>): TaskLibraryObject {
     var library = TaskLibraryCodec.normalized(merged)
     val protected = setOf(library.roles.completedTagId, library.roles.defaultTagId)
 
@@ -504,7 +609,10 @@ private fun repaired(merged: TaskLibraryObject, base: TaskLibraryObject): TaskLi
                 when {
                     group.multiple -> own
                     library.roles.completedTagId in own -> listOf(library.roles.completedTagId)
-                    else -> listOf(own.minWith(TaskLibraryCodec.ID_ORDER))
+                    else -> {
+                        val preferred = preferredTags[task.id].orEmpty().mapTo(HashSet(), ::kept)
+                        listOf(own.filter { it in preferred }.ifEmpty { own }.minWith(TaskLibraryCodec.ID_ORDER))
+                    }
                 }
             }
             task.copy(tagIds = tags, boardIds = task.boardIds.filter { it in boards && it != library.roles.globalBoardId })

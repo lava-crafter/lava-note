@@ -9,6 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.data.tasks.TaskSchema
+import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.references.ObjectKinds
 import com.lavacrafter.notes.references.ResolvedTarget
@@ -64,7 +65,7 @@ class TaskLibrarySyncTypeTest {
 
     /** One device: a database, the app's repository on it, and its sync state. */
     private inner class Replica(val id: String, number: Long) {
-        private val database = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
+        val database = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onCreate(db: SupportSQLiteDatabase) = TaskSchema.initialize(db)
@@ -80,7 +81,8 @@ class TaskLibrarySyncTypeTest {
             override suspend fun resolve(identity: ObjectIdentity) = ResolvedTarget(identity, "note", TargetAvailability.ACTIVE)
         })))
         val conflicts = ArrayList<TaskLibraryConflict>()
-        val type = TaskLibrarySyncType(store) { conflicts += it }
+        val replacedBoards = ArrayList<Pair<String, String>>()
+        val type = TaskLibrarySyncType(store, { from, to -> replacedBoards += from to to }) { conflicts += it }
         val state = InMemorySyncStateStore(number, number + 100)
         val index = SyncIndex(state, id) { now++ }
 
@@ -218,6 +220,66 @@ class TaskLibrarySyncTypeTest {
         assertEquals(WriteResult.STALE, a.type.write(TaskLibraryObject.KEY, ContentHash.of(mine), (outcome as MergeOutcome.Merged).content))
         assertTrue(a.conflicts.isEmpty())
         assertEquals("task", a.snapshot().tasks.getValue(id).title)
+    }
+
+    /** Another device could have edited the task meanwhile, and the newer change wins. */
+    @Test
+    fun aTaskIsNotNewerBecauseSomethingItUsesChanged() = runBlocking {
+        val a = Replica("a", 1)
+        val b = Replica("b", 2)
+        val notes = listOf("n1", "n2").map { ObjectIdentity(ObjectKinds.NOTE, it) }
+        a.edit { create(NewTask("task", tagIds = setOf("category-0"), links = notes.map { TaskLinkInput(it, TaskLinkRoles.MATERIAL) })) }
+        val id = a.snapshot().tasks.keys.single()
+        a.edit { complete(id) }
+        sync(a, b)
+        b.edit { updateTitle(id, "older") }
+        a.edit { updateTitle(id, "newer") }
+        val edited = b.snapshot().tasks.getValue(id).updatedAtUtcMillis
+        b.edit { deleteTag("category-0") }
+        b.edit { invalidate(notes[0]) }
+        TaskTargetLifecycle(b.database).invalidate(notes[1])
+        b.edit { replaceRoles("status-1", "status-0", deleteTagIds = setOf("status-3")) }
+        assertEquals(edited, b.snapshot().tasks.getValue(id).updatedAtUtcMillis)
+        assertTrue(b.snapshot().references.all { it.invalidated })
+        sync(a, b)
+        for (replica in listOf(a, b)) {
+            assertEquals("newer", replica.snapshot().tasks.getValue(id).title)
+            assertTrue(replica.snapshot().isCompleted(id))
+        }
+    }
+
+    @Test
+    fun aLibraryThatContradictsItselfIsLeftForLater() {
+        val a = Replica("a", 1)
+        a.edit { create(NewTask("task")) }
+        val base = a.content()
+        val library = a.snapshot().toSyncObject()
+        val mine = TaskLibraryCodec.encode(library.copy(tasks = library.tasks.map { it.copy(title = "mine") }))
+        val invalid = listOf(
+            library.copy(tasks = library.tasks.map { it.copy(tagIds = listOf("missing")) }),
+            library.copy(groups = library.groups.drop(1)),
+            library.copy(groups = emptyList()),
+            library.copy(boards = emptyList()),
+        ).map(TaskLibraryCodec::encode) + byteArrayOf(8, 1, 18, 100, 10, 100)
+        for ((i, theirs) in invalid.withIndex()) {
+            fun merge(ancestor: ByteArray, remote: ByteArray) =
+                a.type.merge(MergeRequest(TaskLibraryObject.KEY, true, ancestor, MergeSide(mine, 1, "a"), MergeSide(remote, 2, "b"), false))
+            assertEquals("$i", MergeOutcome.Deferred, merge(base, theirs))
+            assertEquals("$i as ancestor", MergeOutcome.Deferred, merge(theirs, base))
+        }
+    }
+
+    @Test
+    fun aNewIdOfTheBoardOfAllTasksIsReported() {
+        val a = Replica("a", 1)
+        fun write(library: TaskLibraryObject) =
+            assertEquals(WriteResult.WRITTEN, a.type.write(TaskLibraryObject.KEY, ContentHash.of(a.content()), TaskLibraryCodec.encode(library)))
+        val library = a.snapshot().toSyncObject()
+        write(library.copy(roles = library.roles.copy(globalBoardId = "other"), boards = library.boards.map { if (it.id == "global") it.copy(id = "other") else it }))
+        assertEquals(listOf("global" to "other"), a.replacedBoards)
+        a.edit { create(NewTask("task")) }
+        write(a.snapshot().toSyncObject().let { l -> l.copy(tasks = l.tasks.map { it.copy(title = "x") }) })
+        assertEquals(1, a.replacedBoards.size)
     }
 
     @Test

@@ -69,6 +69,9 @@ object TaskLibraryCodec {
         } catch (e: IllegalArgumentException) {
             // SerializationException is one too.
             throw TaskLibraryFormatException("malformed task library: ${e.message}", e)
+        } catch (e: IndexOutOfBoundsException) {
+            // The protobuf library does not check lengths.
+            throw TaskLibraryFormatException("cut off task library: ${e.message}", e)
         }
     }
 

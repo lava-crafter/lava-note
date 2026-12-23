@@ -26,10 +26,12 @@ import kotlinx.coroutines.runBlocking
  * applied. Whatever does not pass the app's own rules is left for a later session.
  *
  * [onConflicts] gets the texts that lost in a merge, once its result is in place. A session that ends right
- * after can merge the same versions again and report them again.
+ * after can merge the same versions again and report them again. [onGlobalBoardReplaced] gets the old and the new ID
+ * when a write gave the board of all tasks another one, for what this device keeps about it elsewhere.
  */
 class TaskLibrarySyncType(
     private val store: TaskStore,
+    private val onGlobalBoardReplaced: (from: String, to: String) -> Unit = { _, _ -> },
     private val onConflicts: (List<TaskLibraryConflict>) -> Unit = {},
 ) : SyncObjectType {
     override val type: String = TaskLibraryObject.TYPE
@@ -50,13 +52,16 @@ class TaskLibrarySyncType(
     override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
         if (!supports(key) || content == null) return WriteResult.DEFERRED
         val library = decode(content) ?: return WriteResult.DEFERRED
+        var globalBoard: Pair<String, String>? = null
         val result = runBlocking {
             store.transaction { before ->
                 if (expected == null || !expected.matches(content(before))) return@transaction before to WriteResult.STALE
                 val after = checked(library, before, content) ?: return@transaction before to WriteResult.DEFERRED
+                globalBoard = before.roles.globalBoardId to after.roles.globalBoardId
                 after to WriteResult.WRITTEN
             }
         }
+        globalBoard?.let { (from, to) -> if (result == WriteResult.WRITTEN && from != to) onGlobalBoardReplaced(from, to) }
         val merged = pending
         pending = null
         if (result == WriteResult.WRITTEN && merged != null && merged.first.matches(content)) report(merged.second)
@@ -65,12 +70,12 @@ class TaskLibrarySyncType(
 
     override fun merge(request: MergeRequest): MergeOutcome {
         pending = null
-        val local = request.local.content?.let(::decode)
-        val remote = request.remote.content?.let(::decode)
+        val local = request.local.content?.let(::valid)
+        val remote = request.remote.content?.let(::valid)
         if (local == null || remote == null) return MergeOutcome.Deferred
         val ancestor = request.ancestor
         // Devices that never met have at least what every installation starts with in common.
-        val base = if (ancestor == null) TaskDefaults.snapshot().toSyncObject() else decode(ancestor) ?: return MergeOutcome.Deferred
+        val base = if (ancestor == null) TaskDefaults.snapshot().toSyncObject() else valid(ancestor) ?: return MergeOutcome.Deferred
         val result = mergeTaskLibraries(base, local, remote, request.preferLocal)
         val content = TaskLibraryCodec.encode(result.library)
         // write() checks again, with what this device has then.
@@ -92,6 +97,10 @@ class TaskLibrarySyncType(
         Log.w(TAG, "task library not taken: ${e.message}")
         null
     }
+
+    /** The merge expects libraries without contradictions, and what comes from another device can have some. */
+    private fun valid(content: ByteArray): TaskLibraryObject? =
+        decode(content)?.takeIf { checked(it, TaskDefaults.snapshot(), content) != null }
 
     /**
      * [library] as this app stores it, or null if the app would not accept it or would encode it differently:
