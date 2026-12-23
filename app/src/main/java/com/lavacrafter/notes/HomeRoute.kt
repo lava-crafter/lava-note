@@ -319,7 +319,7 @@ fun HomeRoute(
                     title = homeScopeTitle(selectedFolderId, folders),
                     path = shownFolder?.let { homePath(it, folders, viewModel::selectFolder) }.orEmpty(),
                     folder = shownFolder,
-                    collapsed = contentScrolled,
+                    collapsed = { contentScrolled },
                     queryState = searchTextFieldState,
                     searching = searching,
                     onSearchingChange = { if (it) searching = true else closeSearch() },
@@ -428,6 +428,7 @@ fun HomeRoute(
                         loading = !contentLoaded,
                         isSearchResult = searchQuery.isNotBlank(),
                         location = selectedFolderId to trashFolderId,
+                        query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {

@@ -110,6 +110,7 @@ class HomeNoteSelectionDeviceTest {
             assertEquals(0, opened)
         } finally {
             withContext(Dispatchers.Main) { store.clear() }
+            container.appPreferences.setLibrarySort(LibrarySort.NAME)
             container.noteDao.deleteNotesByIds(ids)
             container.noteDao.deleteFoldersByIds(listOf(source, destination))
         }

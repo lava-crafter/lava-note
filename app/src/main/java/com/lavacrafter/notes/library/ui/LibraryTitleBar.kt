@@ -3,7 +3,6 @@
 
 package com.lavacrafter.notes.library.ui
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -79,7 +78,6 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.folderIconOption
-import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaMenuSection
@@ -119,7 +117,7 @@ fun LibraryTitleBar(
     path: List<LibraryPathItem> = emptyList(),
     /** The folder shown, for its icon and colour; null at the places that are not folders. */
     folder: FolderEntity? = null,
-    collapsed: Boolean = false,
+    collapsed: () -> Boolean = { false },
     /** Opens or hides the folder pane; null where there is none, as on recent. */
     onToggleSidebar: (() -> Unit)? = null,
     onSelectNotes: (() -> Unit)? = null,
@@ -132,11 +130,10 @@ fun LibraryTitleBar(
     LaunchedEffect(queryState) {
         snapshotFlow { queryState.text.toString() }.collect(onQueryChange)
     }
-    val height by animateDpAsState(
-        if (collapsed) CollapsedTitleBarHeight else TitleBarHeight,
-        LocalLavaMotion.current.defaultCalmSpatial(),
-        label = "libraryTitleBarHeight",
-    )
+    // Read here, so that scrolling does not recompose the caller. Not animated: every step would lay out the
+    // content below again, in the middle of the scroll that caused it.
+    val isCollapsed = collapsed()
+    val height = if (isCollapsed) CollapsedTitleBarHeight else TitleBarHeight
     Surface(modifier = modifier.fillMaxWidth().testTag("library-top-bar"), color = MaterialTheme.colorScheme.surface) {
         BoxWithConstraints(
             Modifier.windowInsetsPadding(
@@ -173,7 +170,7 @@ fun LibraryTitleBar(
                         modifier = Modifier.weight(1f).padding(vertical = 4.dp),
                     )
                 } else {
-                    LibraryTitle(title, path, folder.takeIf { showIcon }, collapsed, Modifier.weight(1f).padding(horizontal = 4.dp))
+                    LibraryTitle(title, path, folder.takeIf { showIcon }, isCollapsed, Modifier.weight(1f).padding(horizontal = 4.dp))
                     TitleBarButton(Icons.Default.Search, stringResource(R.string.home_search_library), Modifier.testTag("library-action-search")) {
                         focusSearch = true
                         onSearchingChange(true)
@@ -192,7 +189,7 @@ private fun LibraryTitle(title: String, path: List<LibraryPathItem>, folder: Fol
         if (path.isNotEmpty() && !collapsed) {
             Row(
                 // A long path shows its end, the folders nearest to this one.
-                modifier = Modifier.horizontalScroll(rememberScrollState(Int.MAX_VALUE)).testTag("library-path"),
+                modifier = Modifier.horizontalScroll(rememberScrollState(), reverseScrolling = true).testTag("library-path"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 path.forEachIndexed { index, item ->

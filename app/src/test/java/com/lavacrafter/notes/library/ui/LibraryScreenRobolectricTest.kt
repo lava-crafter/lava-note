@@ -23,6 +23,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -224,6 +225,36 @@ class LibraryScreenRobolectricTest {
         compose.runOnIdle { assertFalse(scrolled) }
     }
 
+    @Test
+    fun aLongPathShowsItsEnd() {
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.width(384.dp)) {
+                    LibraryTitleBar(
+                        title = "Here", queryState = query, searching = false, onSearchingChange = {}, searchPlaceholder = "", onQueryChange = {},
+                        mode = mode, onModeChange = {}, sort = sort, onSortChange = {}, path = (1..9).map { LibraryPathItem("Folder level $it") {} },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Folder level 9").assertIsDisplayed()
+        compose.onNodeWithText("Folder level 1").assertIsNotDisplayed()
+    }
+
+    @Test
+    fun theResultsOfASearchStartAtTheTop() {
+        var typed by mutableStateOf("")
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, (1L..80L).map { note(it) }.filter { typed in it.title }, Modifier.width(width).height(600.dp), query = typed)
+            }
+        }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(60)
+        compose.runOnIdle { typed = "1" }
+        compose.waitForIdle()
+        compose.onNodeWithTag("library-entry:note:1").assertIsDisplayed()
+    }
+
     private fun hasLongClickLabel(label: String) = SemanticsMatcher("long click: $label") {
         it.config.getOrNull(SemanticsActions.OnLongClick)?.label == label
     }
@@ -252,7 +283,7 @@ class LibraryScreenRobolectricTest {
                 LibraryTitleBar(
                     title = shownFolder.name, queryState = query, searching = searching, onSearchingChange = { searching = it },
                     searchPlaceholder = "Search", onQueryChange = {}, mode = mode, onModeChange = { mode = it }, sort = sort, onSortChange = { sort = it },
-                    path = listOf(LibraryPathItem("Home") { events += "path" }, LibraryPathItem("Math") {}), folder = shownFolder, collapsed = collapsed,
+                    path = listOf(LibraryPathItem("Home") { events += "path" }, LibraryPathItem("Math") {}), folder = shownFolder, collapsed = { collapsed },
                     onToggleSidebar = {}, onSelectNotes = { events += "select" }, folderActions = listOf(rename()), onOpenSettings = {},
                 )
             }

@@ -124,7 +124,8 @@ private val ContentPadding = 16.dp
 private val CellSpacing = 12.dp
 
 /**
- * The entries of one place in the library. [header] scrolls with them. A new [location] starts at the top.
+ * The entries of one place in the library. [header] scrolls with them. A new [location] starts at the top,
+ * and so do the results of a new [query].
  */
 @Composable
 fun LibraryContent(
@@ -136,6 +137,7 @@ fun LibraryContent(
     emptyActionLabel: String? = null,
     onEmptyAction: (() -> Unit)? = null,
     location: Any? = null,
+    query: String = "",
     onScrolledChange: (Boolean) -> Unit = {},
     header: (@Composable () -> Unit)? = null,
 ) {
@@ -174,7 +176,7 @@ fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, header, onScrolledChange.takeIf { currentMode == mode })
+                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode })
             }
         }
     }
@@ -186,12 +188,18 @@ private fun LibraryEntries(
     folders: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     columns: Int,
+    query: String,
     header: (@Composable () -> Unit)?,
     onScrolledChange: ((Boolean) -> Unit)?,
 ) {
     var showAllFolders by rememberSaveable { mutableStateOf(false) }
     val shownFolders = shownFolderCount(folders.size, columns, showAllFolders)
     val state = rememberLazyGridState()
+    var shownQuery by rememberSaveable { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (shownQuery != query) state.scrollToItem(0)
+        shownQuery = query
+    }
     if (onScrolledChange != null) ReportScrolled(state, onScrolledChange)
     val wholeRow: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     LazyVerticalGrid(
