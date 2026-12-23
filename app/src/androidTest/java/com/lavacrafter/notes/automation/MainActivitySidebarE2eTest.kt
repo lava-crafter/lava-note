@@ -11,8 +11,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -29,6 +31,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -170,6 +173,64 @@ class MainActivitySidebarE2eTest {
         assertTrue("the sidebar stays open", sidebarShown())
         val saved = kotlinx.coroutines.runBlocking { fixture.database.noteDao().getNoteById(noteId) }
         assertEquals("Sidebar new name", saved?.title)
+    }
+
+    @Test
+    fun theBranchMenuCreatesSwitchesRenamesAndDeletes() {
+        val noteId = seed("SIDEBAR-BRANCH-01") { fixture.seedMultiPageNote(TestRun.runId, it, "Sidebar branch note", pageCount = 3) }
+        openNote(noteId)
+        openSidebar()
+        waitForPages(3)
+
+        chooseInBranchMenu("new-branch")
+        composeRule.onNodeWithText(text(R.string.home_create)).performClick()
+        waitForPages(1)
+
+        chooseInBranchMenu("branch-$DEFAULT_NOTE_BRANCH_ID")
+        waitForPages(3)
+        val created = branches(noteId).single { it.branchId != DEFAULT_NOTE_BRANCH_ID }
+        chooseInBranchMenu("branch-${created.branchId}")
+        waitForPages(1)
+
+        chooseInBranchMenu("rename-branch")
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("Draft")
+        composeRule.onNodeWithText(text(R.string.home_rename)).performClick()
+        waitForBranch("Draft")
+        assertEquals("Draft", branches(noteId).single { it.branchId == created.branchId }.displayName)
+
+        chooseInBranchMenu("delete-branch")
+        composeRule.onNodeWithText(text(R.string.canvas_delete)).performClick()
+        waitForPages(3)
+        assertEquals(listOf(DEFAULT_NOTE_BRANCH_ID), branches(noteId).map { it.branchId })
+        assertTrue("the sidebar stays open", sidebarShown())
+    }
+
+    private fun chooseInBranchMenu(id: String) {
+        // Items are off while the action before is still running.
+        composeRule.waitUntil(15_000L) {
+            if (composeRule.onAllNodesWithTag("lava-menu-item:$id").fetchSemanticsNodes().isEmpty()) {
+                composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).performClick()
+                composeRule.waitForIdle()
+            }
+            composeRule.onAllNodes(hasTestTag("lava-menu-item:$id") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("lava-menu-item:$id").performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun waitForPages(count: Int) = composeRule.waitUntil(15_000L) {
+        composeRule.onAllNodesWithText("1 / $count").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun waitForBranch(name: String) {
+        val description = composeRule.activity.getString(R.string.canvas_sidebar_branch_row, name)
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun branches(noteId: Long) = kotlinx.coroutines.runBlocking {
+        com.lavacrafter.notes.data.NoteContentRepository(composeRule.activity, com.lavacrafter.notes.manager.StrokeManager()).loadNoteBranches(noteId)
     }
 
     private fun seed(testId: String, note: (String) -> Long): Long {

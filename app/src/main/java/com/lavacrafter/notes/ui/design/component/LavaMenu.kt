@@ -219,7 +219,7 @@ private fun LavaMenuActionItem(
                 text = {
                     Text(
                         text = action.label,
-                        color = if (action.destructive) {
+                        color = if (action.destructive && action.enabled) {
                             MaterialTheme.colorScheme.error
                         } else {
                             Color.Unspecified
@@ -331,7 +331,7 @@ private fun SelectableLavaMenuItem(
         text = {
             Text(
                 text = action.label,
-                color = if (action.destructive) {
+                color = if (action.destructive && action.enabled) {
                     MaterialTheme.colorScheme.error
                 } else {
                     Color.Unspecified
@@ -369,7 +369,7 @@ private fun LavaMenuChildItem(
         text = {
             Text(
                 text = action.label,
-                color = if (action.destructive) {
+                color = if (action.destructive && action.enabled) {
                     MaterialTheme.colorScheme.error
                 } else {
                     Color.Unspecified

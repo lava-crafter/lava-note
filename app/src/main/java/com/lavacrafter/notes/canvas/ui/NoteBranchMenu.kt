@@ -4,7 +4,9 @@
 package com.lavacrafter.notes.canvas.ui
 
 import android.content.Context
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -26,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
@@ -146,6 +150,7 @@ internal fun NoteBranchMenu(
 ) {
     val active = note.active ?: return
     val enabled = !note.actionInFlight
+    val canDelete = enabled && note.branches.size > 1
     LavaMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
@@ -161,10 +166,9 @@ internal fun NoteBranchMenu(
                         enabled = enabled,
                         selectable = true,
                         selected = selected,
-                        leadingIcon = if (selected) {
-                            { Icon(Icons.Default.Check, contentDescription = null) }
-                        } else {
-                            null
+                        leadingIcon = {
+                            // Its space is kept, so that the names line up.
+                            if (selected) Icon(Icons.Default.Check, contentDescription = null) else Spacer(Modifier.size(24.dp))
                         },
                     )
                 },
@@ -190,9 +194,12 @@ internal fun NoteBranchMenu(
                         id = "delete-branch",
                         label = stringResource(R.string.canvas_delete),
                         onClick = { dialogs.delete(active.branchId) },
-                        enabled = enabled && note.branches.size > 1,
+                        enabled = canDelete,
                         destructive = true,
-                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            val tint = if (canDelete) MaterialTheme.colorScheme.error else LocalContentColor.current
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = tint)
+                        },
                     ),
                 ),
             ),
