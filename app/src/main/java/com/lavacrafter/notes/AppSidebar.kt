@@ -158,8 +158,8 @@ internal fun FolderTreeRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .clip(MaterialTheme.shapes.large)
-            .background(rowBackground)
+            .background(rowBackground, MaterialTheme.shapes.large)
+            // Before the clip, whose corners would break the lines between two rows.
             .drawBehind {
                 repeat(folderTreeIndentLevels(node.depth)) { level ->
                     val fromStart = folderTreeGuideX(level).toPx()
@@ -172,6 +172,7 @@ internal fun FolderTreeRow(
                     )
                 }
             }
+            .clip(MaterialTheme.shapes.large)
             .automationTag(AutomationTags.folderItem(node.folder.id))
             .lavaFocusIndicator()
             .semantics {
