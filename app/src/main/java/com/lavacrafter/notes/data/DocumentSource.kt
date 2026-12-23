@@ -19,7 +19,8 @@ data class DocumentPageSnapshot(
 
 /**
  * Tells whether a page's stored content may have changed. While [writeGeneration] is the note's, nothing
- * was written to the note; after that, an equal [stamp] still means that this page was not.
+ * was written to the note and no stroke is new on its way there; after that, an equal [stamp] still means
+ * that this page has not changed.
  */
 data class StoredPageVersion(val writeGeneration: Long, val stamp: String)
 

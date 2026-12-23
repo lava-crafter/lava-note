@@ -22,6 +22,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -119,6 +120,34 @@ class FailedStrokeSaveTest {
         repository.retryUnsavedStrokes(lab.noteId)
         assertFalse(lab.fileStore.noteDir(lab.noteId).exists())
         assertFalse(repository.hasUnsavedStrokes(lab.noteId))
+    }
+
+    @Test
+    fun strokesThatAreNotSavedChangeTheVersionOfTheirPage() = runBlocking {
+        repository.addStandardPage(lab.noteId, lab.branchId)
+        val other = repository.loadPageContents(lab.noteId, lab.branchId).map { it.pageId }.single { it != pageId }
+        suspend fun version(page: Long) = repository.storedPageVersion(lab.noteId, lab.branchId, page)
+        suspend fun saveFails(mutation: BranchNoteMutation) = try {
+            repository.saveStrokes(lab.noteId, listOf(mutation))
+            fail("the save must fail")
+        } catch (_: UnsavedStrokesException) {
+        }
+        failSaving()
+        saveFails(add(3))
+        val first = version(pageId)
+        val otherFirst = version(other)
+        saveFails(add(4))
+        val second = version(pageId)
+        assertNotEquals(first.writeGeneration, repository.storedWriteGeneration(lab.noteId))
+        assertNotEquals(first.stamp, second.stamp)
+        assertEquals(otherFirst.stamp, version(other).stamp)
+        assertEquals("nothing happened", second, version(pageId))
+
+        // Saved, the page is the same, but its files are others.
+        StorageWriteProbe.observer = null
+        repository.retryUnsavedStrokes(lab.noteId)
+        assertNotEquals(second.writeGeneration, repository.storedWriteGeneration(lab.noteId))
+        assertTrue(version(pageId).stamp.endsWith("|unsaved:"))
     }
 
     private fun failSaving(branchId: String = lab.branchId) {

@@ -421,7 +421,7 @@ class NoteContentRepository internal constructor(
                 val lock = mutexFor(noteId)
                 val build: () -> StoredPage = lock.readLocked {
                     // Read first: setting aside a damaged file moves it on even here.
-                    val generation = lock.writeGeneration
+                    val generation = storedWriteGeneration(noteId)
                     withPageStoreRecoveryLocked(noteId, branchId) {
                         val manifest = branchPageStore.readManifest(noteId, branchId)
                         val data = readResolvedPageLocked(noteId, branchId, manifest, pageId)
@@ -436,17 +436,21 @@ class NoteContentRepository internal constructor(
     override suspend fun storedPageVersion(noteId: Long, branchId: String, pageId: Long): StoredPageVersion = withContext(Dispatchers.IO) {
         val lock = mutexFor(noteId)
         lock.readLocked {
+            // Read first: a stroke added meanwhile then counts as later.
+            val generation = storedWriteGeneration(noteId)
             val manifest = branchPageStore.readManifest(noteId, branchId)
-            StoredPageVersion(lock.writeGeneration, storedPageStampLocked(noteId, branchId, manifest, pageId))
+            StoredPageVersion(generation, storedPageStampLocked(noteId, branchId, manifest, pageId))
         }
     }
 
-    override fun storedWriteGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration
+    /** Both only go up, so the sum is the same only while neither changed. */
+    override fun storedWriteGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration + unsavedStrokes.revision(noteId)
 
-    /** The page's own files, and the note's math, which its embeds show. */
+    /** The page's own files, its strokes on their way there, and the note's math, which its embeds show. */
     private fun storedPageStampLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageId: Long): String {
         val math = fileStore.mathSnapshotFile(noteId)
-        return branchPageStore.pageFilesStamp(noteId, branchId, manifest, pageId) + "|math:${math.length()}:${math.lastModified()}"
+        return branchPageStore.pageFilesStamp(noteId, branchId, manifest, pageId) + "|math:${math.length()}:${math.lastModified()}" +
+            "|unsaved:${unsavedStrokes.pageStamp(noteId, branchId, pageId)}"
     }
 
     override fun openDocumentSession(noteId: Long, branchId: String): DocumentSession =
