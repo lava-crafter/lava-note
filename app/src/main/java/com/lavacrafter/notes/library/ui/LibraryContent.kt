@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,8 +80,8 @@ import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Narrow phones keep two columns, which 180dp does not leave room for. */
-internal fun resolveLibraryGridMinCellWidth(maxWidth: Dp): Dp = if (maxWidth < 600.dp) 160.dp else 180.dp
+/** Phones keep two columns from 320dp on. */
+internal fun resolveLibraryGridMinCellWidth(maxWidth: Dp): Dp = if (maxWidth < 600.dp) 136.dp else 180.dp
 
 internal data class LibraryGridCellLayout(
     val columns: Int,
@@ -200,6 +201,15 @@ private fun LibraryEntries(
         if (shownQuery != query) state.scrollToItem(0)
         shownQuery = query
     }
+    // The grid keeps its first entry in place when others come before it; a list at its top stays there instead.
+    val firstKey = if (header != null) "header" else (folders.firstOrNull() ?: notes.firstOrNull())?.id
+    val shownFirstKey = remember { arrayOf(firstKey) }
+    SideEffect {
+        if (shownFirstKey[0] != firstKey && state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) {
+            state.requestScrollToItem(0)
+        }
+        shownFirstKey[0] = firstKey
+    }
     if (onScrolledChange != null) ReportScrolled(state, onScrolledChange)
     val wholeRow: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     LazyVerticalGrid(
@@ -252,7 +262,8 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel) {
         actions = entry.contextActions,
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
-        showOverflow = false,
+        // A tap goes into a deleted folder, so its actions need a button of their own.
+        showOverflow = entry.deleted,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
@@ -308,6 +319,7 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
         showOverflow = false,
+        openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
             .testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {
@@ -378,6 +390,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel) {
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         onClick = entry.onOpen,
         showOverflow = false,
+        openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
             .testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {

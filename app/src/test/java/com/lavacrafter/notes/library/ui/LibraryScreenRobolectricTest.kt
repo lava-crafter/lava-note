@@ -31,6 +31,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -160,9 +161,13 @@ class LibraryScreenRobolectricTest {
     @Test
     fun aPhoneHasTwoColumns() {
         showContent(listOf(note(1), note(2)))
-        val (first, second) = listOf(1, 2).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
-        assertEquals(first.top, second.top)
-        assertTrue(second.left > first.right)
+        listOf(320, 360, 384).forEach { dp ->
+            compose.runOnIdle { width = dp.dp }
+            compose.waitForIdle()
+            val (first, second) = listOf(1, 2).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
+            assertEquals("$dp", first.top, second.top)
+            assertTrue("$dp", second.left > first.right)
+        }
     }
 
     @Test
@@ -253,6 +258,55 @@ class LibraryScreenRobolectricTest {
         compose.runOnIdle { typed = "1" }
         compose.waitForIdle()
         compose.onNodeWithTag("library-entry:note:1").assertIsDisplayed()
+    }
+
+    @Test
+    fun aListAtItsTopStaysThereWhenItsFirstEntryChanges() {
+        var reversed by mutableStateOf(false)
+        var header by mutableStateOf(false)
+        var scrolled = false
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(
+                    mode, (1L..80L).map { note(it) }.let { if (reversed) it.reversed() else it }, Modifier.width(width).height(600.dp),
+                    onScrolledChange = { scrolled = it }, header = if (header) ({ Text("Header", Modifier.height(80.dp)) }) else null,
+                )
+            }
+        }
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown; reversed = false }
+            compose.waitForIdle()
+            compose.runOnIdle { reversed = true }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:80").assertIsDisplayed()
+            compose.runOnIdle { header = true }
+            compose.waitForIdle()
+            compose.onNodeWithText("Header").assertIsDisplayed()
+            compose.runOnIdle { assertFalse(scrolled); header = false }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:80").assertIsDisplayed()
+        }
+        // Further down, the notes on the screen stay.
+        compose.runOnIdle { reversed = false }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.runOnIdle { header = true }
+        compose.waitForIdle()
+        compose.onNodeWithTag("library-entry:note:41").assertIsDisplayed()
+    }
+
+    @Test
+    fun aDeletedNoteOffersItsActionsOnATapAndADeletedFolderHasAButton() {
+        showContent(listOf(folder(1).copy(deleted = true), note(1).copy(deleted = true)))
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown; events.clear() }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:1").performClick()
+            compose.onNodeWithTag("lava-menu-item:rename", useUnmergedTree = true).performClick()
+            compose.onNodeWithContentDescription("More actions for Folder 1").performClick()
+            compose.onNodeWithTag("lava-menu-item:rename", useUnmergedTree = true).performClick()
+            compose.onNodeWithText("Folder 1").performClick()
+            compose.runOnIdle { assertEquals(listOf("rename", "rename", "open folder:1"), events) }
+        }
     }
 
     private fun hasLongClickLabel(label: String) = SemanticsMatcher("long click: $label") {

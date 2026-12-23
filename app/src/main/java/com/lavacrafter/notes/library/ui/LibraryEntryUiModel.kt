@@ -24,6 +24,8 @@ data class LibraryEntryUiModel(
     val onOpen: () -> Unit,
     val selected: Boolean? = null,
     val selectionEnabled: Boolean = true,
+    /** In Trash: a note does not open there, so a tap offers its actions. */
+    val deleted: Boolean = false,
 )
 
 /**

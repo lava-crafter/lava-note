@@ -46,7 +46,8 @@ private enum class LavaContextMenuSource {
  * [actions] list. Without the button the menu also opens with a right click or the keyboard's menu key.
  *
  * Callers provide the normal item action through [onClick]. The context menu itself is identical
- * regardless of whether it was opened from the overflow button or a long click.
+ * regardless of whether it was opened from the overflow button or a long click. With [openOnClick] a
+ * click opens it too, in place of [onClick], for an item that has no action of its own.
  */
 @Composable
 fun LavaContextActions(
@@ -57,6 +58,7 @@ fun LavaContextActions(
     actionSlotWidth: Dp = 48.dp,
     overflowModifier: Modifier = Modifier,
     showOverflow: Boolean = true,
+    openOnClick: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
@@ -83,7 +85,7 @@ fun LavaContextActions(
                     else Modifier.opensContextMenu { menuSource = LavaContextMenuSource.LONG_PRESS },
                 )
                 .combinedClickable(
-                    onClick = { onClick() },
+                    onClick = { if (openOnClick && actions.isNotEmpty()) menuSource = LavaContextMenuSource.LONG_PRESS else onClick() },
                     onLongClickLabel = resolvedOverflowContentDescription.takeIf { actions.isNotEmpty() },
                     onLongClick = { menuSource = LavaContextMenuSource.LONG_PRESS }.takeIf { actions.isNotEmpty() },
                 )

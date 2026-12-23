@@ -166,8 +166,9 @@ fun HomeRoute(
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
     val searchTextFieldState = rememberTextFieldState()
+    // Starts with a restored search, whose results then keep their place.
+    var searchQuery by remember { mutableStateOf(searchTextFieldState.text.toString()) }
     var searching by rememberSaveable { mutableStateOf(false) }
     val closeSearch = {
         searching = false
@@ -398,6 +399,7 @@ fun HomeRoute(
                             LibraryEntryUiModel(
                                 id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
                                 createdAt = null, secondaryInfo = null, folder = folder,
+                                deleted = selectedFolderId == TRASH_FOLDER_ID,
                                 contextActions = if (selectedFolderId == TRASH_FOLDER_ID) listOf(
                                     LavaContextAction("restore", stringResource(R.string.home_restore), { restoreFolder = folder }),
                                     LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolder = folder; showRestorePicker = true }),
@@ -418,6 +420,7 @@ fun HomeRoute(
                                 },
                                 selected = if (selectingNotes) note.id in noteSelection.noteIds else null,
                                 selectionEnabled = !batchBusy,
+                                deleted = selectedFolderId == TRASH_FOLDER_ID,
                             )
                         }
                     ).filteredAndSorted(searchQuery, sort, openedOrder.takeUnless { inRecent })
