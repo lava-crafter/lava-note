@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
@@ -80,6 +81,11 @@ fun HomeSidebar(
         LavaNavigationLayout.MODAL -> {
             val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
             val scope = rememberCoroutineScope()
+            val focusManager = LocalFocusManager.current
+            // Also when it is swiped in: the keyboard would stay over the lower folders.
+            LaunchedEffect(drawerState.targetValue) {
+                if (drawerState.targetValue == DrawerValue.Open) focusManager.clearFocus()
+            }
             val drawerWidth = (LocalConfiguration.current.screenWidthDp.dp * 0.9f).coerceAtMost(320.dp)
             ModalNavigationDrawer(
                 drawerState = drawerState,
