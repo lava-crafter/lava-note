@@ -17,8 +17,9 @@ The project currently ships as one Android `:app` module. A second module, `:syn
 plain Kotlin/JVM library with the sync protocol and engine ([sync-protocol.md](./sync-protocol.md));
 `:app` depends on it and implements its state store (`data/sync/`, stored as described in
 [storage-format.md](./storage-format.md#sync-state)), its connection to other devices
-([Sync transport](#sync-transport)) and the conversion of notes to sync objects
-([sync-objects.md](./sync-objects.md)). No object type is registered yet, so nothing syncs. `MainActivity` hosts the
+([Sync transport](#sync-transport)), the conversion of notes to sync objects
+([sync-objects.md](./sync-objects.md)) and the encoding, merging and writing of the task library
+([sync-tasks.md](./sync-tasks.md)). No object type is registered yet, so nothing syncs. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed.
 
 Navigation has four top-level destinations, recent, home, tasks and settings, and two destinations
