@@ -189,9 +189,6 @@ class WorkspaceSidebarFrameRobolectricTest {
                             onModeChange = {},
                             notesContent = {},
                             pagesContent = {},
-                            branchesContent = {},
-                            showingBranches = false,
-                            onShowingBranchesChange = {},
                             toggle = if (state.holdsToggle) {
                                 {
                                     CanvasSidebarToggle(
@@ -256,24 +253,6 @@ class WorkspaceSidebarFrameRobolectricTest {
         composeRule.runOnIdle { assertTrue(state.visible && !state.holdsToggle) }
         composeRule.onNodeWithTag(toggle).assertIsSelected().performClick()
         composeRule.runOnIdle { assertFalse(state.visible) }
-    }
-
-    @Test
-    fun backInTheBranchListClosesTheWholeSidebar() {
-        val state = CanvasSidebarHostState()
-        setHost(state)
-        composeRule.runOnIdle {
-            state.open()
-            state.showingBranches = true
-        }
-        composeRule.waitForIdle()
-        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
-        composeRule.runOnIdle { assertFalse(state.visible) }
-        // Opened again, it shows the page list.
-        composeRule.runOnIdle {
-            state.open()
-            assertFalse(state.showingBranches)
-        }
     }
 
     @Test
@@ -356,9 +335,6 @@ class WorkspaceSidebarFrameRobolectricTest {
                 onModeChange = {},
                 notesContent = {},
                 pagesContent = {},
-                branchesContent = {},
-                showingBranches = false,
-                onShowingBranchesChange = {},
                 header = { compact -> androidx.compose.runtime.SideEffect { compactSeen += compact } },
             )
         }
@@ -416,9 +392,6 @@ class WorkspaceSidebarFrameRobolectricTest {
                     onModeChange = {},
                     notesContent = {},
                     pagesContent = {},
-                    branchesContent = {},
-                    showingBranches = false,
-                    onShowingBranchesChange = {},
                 )
             }
         }

@@ -78,7 +78,6 @@ internal object AutomationTags {
     inline val canvasSidebarNoteTitle: String? get() = null
     inline val canvasSidebarFolderColor: String? get() = null
     inline val canvasSidebarShowBranches: String? get() = null
-    inline val canvasSidebarBackToPages: String? get() = null
     inline val canvasActionApplyPageDefaults: String? get() = null
     inline val workspaceActionCollapseTabs: String? get() = null
     inline val workspaceActionExpandTabs: String? get() = null

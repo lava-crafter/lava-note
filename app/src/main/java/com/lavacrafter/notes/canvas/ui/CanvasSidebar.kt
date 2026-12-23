@@ -16,13 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Note
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -31,7 +28,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -40,10 +36,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.takeOrElse
 import com.lavacrafter.notes.R
-import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
-import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaSegment
 import com.lavacrafter.notes.ui.design.component.LavaSegmentedSelector
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
@@ -85,9 +79,6 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     var keepComposed by mutableStateOf(false)
     var mode by mutableStateOf(initialMode)
 
-    /** The branch list, opened from the row above the page list, in its place. */
-    var showingBranches by mutableStateOf(false)
-
     /** Only for the bottom sheet: it opens at half height. */
     var sheetHeight by mutableStateOf(SidebarSheetHeight.Half)
 
@@ -104,7 +95,6 @@ internal class CanvasSidebarHostState(initialMode: CanvasSidebarMode = CanvasSid
     fun open() {
         if (visible) return
         closedWithoutAnimation = false
-        showingBranches = false
         sheetHeight = SidebarSheetHeight.Half
         visible = true
     }
@@ -165,9 +155,6 @@ internal fun CanvasSidebar(
     onModeChange: (CanvasSidebarMode) -> Unit,
     notesContent: @Composable () -> Unit,
     pagesContent: @Composable () -> Unit,
-    branchesContent: @Composable () -> Unit,
-    showingBranches: Boolean,
-    onShowingBranchesChange: (Boolean) -> Unit,
     tasksContent: @Composable () -> Unit = {},
     /** Above the tabs; asked to be compact where the sidebar is low. */
     header: @Composable (compact: Boolean) -> Unit = {},
@@ -231,55 +218,15 @@ internal fun CanvasSidebar(
             ) { shownMode ->
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (shownMode) {
-                        CanvasSidebarMode.Pages -> PagesTab(
-                            pageRow = { if (!compactHeader) pageRow() },
-                            pagesContent = pagesContent,
-                            branchesContent = branchesContent,
-                            showingBranches = showingBranches,
-                            onShowingBranchesChange = onShowingBranchesChange,
-                        )
+                        CanvasSidebarMode.Pages -> Column(Modifier.fillMaxSize()) {
+                            if (!compactHeader) pageRow()
+                            Box(Modifier.fillMaxSize()) { pagesContent() }
+                        }
                         CanvasSidebarMode.Notes -> notesContent()
                         CanvasSidebarMode.Tasks -> tasksContent()
                     }
                 }
             }
-        }
-    }
-}
-
-/** The page list, or the note's branches in its place with a way back. */
-@Composable
-private fun PagesTab(
-    pageRow: @Composable () -> Unit,
-    pagesContent: @Composable () -> Unit,
-    branchesContent: @Composable () -> Unit,
-    showingBranches: Boolean,
-    onShowingBranchesChange: (Boolean) -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        if (showingBranches) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LavaIconButton(
-                    onClick = { onShowingBranchesChange(false) },
-                    contentDescription = stringResource(R.string.canvas_sidebar_back_to_pages),
-                    modifier = Modifier.automationTag(AutomationTags.canvasSidebarBackToPages),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                }
-                Text(
-                    text = stringResource(R.string.canvas_sidebar_pages),
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(Modifier.fillMaxSize()) { branchesContent() }
-        } else {
-            pageRow()
-            Box(Modifier.fillMaxSize()) { pagesContent() }
         }
     }
 }

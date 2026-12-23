@@ -250,7 +250,6 @@ internal fun BoxScope.CanvasOverlayLayer(
     onRenameNoteBranch: (branchId: String, name: String) -> Unit,
     onDuplicateNoteBranch: (branchId: String, name: String) -> Unit,
     onDeleteNoteBranch: (branchId: String) -> Unit,
-    onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
     notesContent: (@Composable () -> Unit)? = null,
     tasksContent: (@Composable () -> Unit)? = null,
@@ -306,8 +305,6 @@ internal fun BoxScope.CanvasOverlayLayer(
                 sidebarVisible = workspaceSidebarState.visible,
                 sidebarMode = workspaceSidebarState.mode,
                 onSidebarModeChange = { mode -> workspaceSidebarState.mode = mode },
-                showingBranches = workspaceSidebarState.showingBranches,
-                onShowingBranchesChange = { workspaceSidebarState.showingBranches = it },
                 notesContent = notesContent,
                 tasksContent = tasksContent,
                 onPageSelected = onPageSelected,
@@ -320,7 +317,6 @@ internal fun BoxScope.CanvasOverlayLayer(
                 onRenameNoteBranch = onRenameNoteBranch,
                 onDuplicateNoteBranch = onDuplicateNoteBranch,
                 onDeleteNoteBranch = onDeleteNoteBranch,
-                onCreateNoteBranchFromCurrent = onCreateNoteBranchFromCurrent,
                 onCreateEmptyNoteBranch = onCreateEmptyNoteBranch,
             )
         }
@@ -622,8 +618,6 @@ internal fun CanvasSidebarLayer(
     sidebarVisible: Boolean,
     sidebarMode: CanvasSidebarMode,
     onSidebarModeChange: (CanvasSidebarMode) -> Unit,
-    showingBranches: Boolean,
-    onShowingBranchesChange: (Boolean) -> Unit,
     notesContent: (@Composable () -> Unit)?,
     tasksContent: (@Composable () -> Unit)?,
     onPageSelected: (Int) -> Unit,
@@ -636,15 +630,21 @@ internal fun CanvasSidebarLayer(
     onRenameNoteBranch: (branchId: String, name: String) -> Unit,
     onDuplicateNoteBranch: (branchId: String, name: String) -> Unit,
     onDeleteNoteBranch: (branchId: String) -> Unit,
-    onCreateNoteBranchFromCurrent: (String) -> Unit,
     onCreateEmptyNoteBranch: (String) -> Unit,
 ) {
     val pageNumber = currentPage?.let { it.index + 1 }
-    val branchName = state.noteBranches.firstOrNull { it.branchId == state.activeNoteBranchId }?.displayName
-    val showBranches = {
-        onSidebarModeChange(CanvasSidebarMode.Pages)
-        onShowingBranchesChange(true)
-    }
+    val branches = CanvasNoteBranches(
+        branches = state.noteBranches,
+        activeBranchId = state.activeNoteBranchId,
+        actionInFlight = state.branchActionInFlight,
+        onSwitch = onSwitchNoteBranch,
+        onRename = onRenameNoteBranch,
+        onDuplicate = onDuplicateNoteBranch,
+        onCreateEmpty = onCreateEmptyNoteBranch,
+        onDelete = onDeleteNoteBranch,
+    )
+    val branchDialogs = remember { NoteBranchDialogState() }
+    branchDialogs.Content(branches)
     CanvasSidebar(
         mode = sidebarMode,
         onModeChange = onSidebarModeChange,
@@ -654,8 +654,8 @@ internal fun CanvasSidebarLayer(
                     note = note,
                     currentPageNumber = pageNumber,
                     pageCount = state.pageCount,
-                    branchName = branchName,
-                    onShowBranches = showBranches,
+                    branches = branches,
+                    branchDialogs = branchDialogs,
                     actions = noteActions,
                     onCloseSidebar = onCloseSidebar,
                     compact = compact,
@@ -663,7 +663,7 @@ internal fun CanvasSidebarLayer(
                 )
             }
         },
-        pageRow = { if (note != null) CanvasSidebarPageRow(pageNumber, state.pageCount, branchName, showBranches) },
+        pageRow = { if (note != null) CanvasSidebarPageRow(pageNumber, state.pageCount, branches, branchDialogs) },
         toggle = if (holdsToggle) {
             {
                 CanvasSidebarToggle(
@@ -678,8 +678,6 @@ internal fun CanvasSidebarLayer(
         } else {
             null
         },
-        showingBranches = showingBranches,
-        onShowingBranchesChange = onShowingBranchesChange,
         notesContent = notesContent ?: {},
         tasksContent = tasksContent ?: {},
         pagesContent = {
@@ -706,19 +704,6 @@ internal fun CanvasSidebarLayer(
                     onUpdatePageDefaults = onUpdatePageDefaults,
                 )
             }
-        },
-        branchesContent = {
-            NoteBranchSidebar(
-                branches = state.noteBranches,
-                activeBranchId = state.activeNoteBranchId,
-                branchActionInFlight = state.branchActionInFlight,
-                onSwitchBranch = onSwitchNoteBranch,
-                onRenameBranch = onRenameNoteBranch,
-                onDuplicateBranch = onDuplicateNoteBranch,
-                onDeleteBranch = onDeleteNoteBranch,
-                onCreateFromCurrent = onCreateNoteBranchFromCurrent,
-                onCreateEmpty = onCreateEmptyNoteBranch,
-            )
         },
     )
 }

@@ -46,14 +46,6 @@ internal class NoteBranchController(
 ) {
     private val switchMutex = Mutex()
 
-    suspend fun createAndSwitchTo(name: String): NoteBranchSwitchResult {
-        return switchMutex.withLock {
-            persistenceController.flushForBranchMutation()
-            val created = contentRepository.createNoteBranch(noteId, name)
-            loadAndApply(created.branchId)
-        }
-    }
-
     suspend fun createEmptyAndSwitchTo(name: String): NoteBranchSwitchResult {
         return switchMutex.withLock {
             persistenceController.flushForBranchMutation()

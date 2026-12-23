@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -23,6 +24,8 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
@@ -43,6 +46,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.NoteBranchMeta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,7 +73,9 @@ class CanvasSidebarHeaderRobolectricTest {
     private var actions by mutableStateOf(recordingActions())
     private var withToggle by mutableStateOf(false)
     private var pageCount by mutableStateOf(24)
-    private var branchName by mutableStateOf("Main")
+    private var branches by mutableStateOf(listOf(branch("main", "Main")))
+    private var activeBranchId by mutableStateOf("main")
+    private var branchActionInFlight by mutableStateOf(false)
     private val sidebar = CanvasSidebarHostState()
 
     @Test
@@ -102,15 +108,8 @@ class CanvasSidebarHeaderRobolectricTest {
         )
         assertEquals(order.sorted().distinct(), order)
 
-        composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).performClick()
-        composeRule.onNodeWithText("branches-content").assertIsDisplayed()
-        composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarShowBranches).assertCountEquals(0)
-
         for (tab in listOf(CanvasSidebarMode.Notes, CanvasSidebarMode.Tasks)) {
-            composeRule.runOnIdle {
-                sidebar.mode = tab
-                sidebar.showingBranches = false
-            }
+            composeRule.runOnIdle { sidebar.mode = tab }
             composeRule.waitForIdle()
             composeRule.onAllNodesWithTag(AutomationTags.canvasSidebarShowBranches).assertCountEquals(0)
         }
@@ -118,18 +117,95 @@ class CanvasSidebarHeaderRobolectricTest {
 
     /** One row holds everything there, on every tab. */
     @Test
-    fun theBranchInTheCompactHeaderOpensTheBranchListFromEveryTab() {
+    fun theBranchInTheCompactHeaderSwitchesOnEveryTabAndStaysThere() {
+        branches = twoBranches
         size = phoneSideways
         setSidebar()
         for (tab in CanvasSidebarMode.entries) {
             composeRule.runOnIdle {
                 sidebar.mode = tab
-                sidebar.showingBranches = false
+                activeBranchId = "main"
+                calls.clear()
             }
-            composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).performClick()
-            composeRule.onNodeWithText("branches-content").assertIsDisplayed()
-            composeRule.runOnIdle { assertEquals("$tab", CanvasSidebarMode.Pages, sidebar.mode) }
+            chooseInBranchMenu("branch-second")
+            composeRule.runOnIdle {
+                assertEquals("$tab", listOf("switch:second"), calls)
+                assertEquals(tab, sidebar.mode)
+            }
         }
+    }
+
+    @Test
+    fun oneTapSwitchesTheBranchAndTheOpenOneOnlyClosesTheMenu() {
+        branches = twoBranches
+        setSidebar()
+        openBranchMenu()
+        composeRule.onNodeWithTag("lava-menu-item:branch-main").assertIsSelected()
+        composeRule.onNodeWithTag("lava-menu-item:branch-second").assertIsNotSelected().performClick()
+        composeRule.runOnIdle { assertEquals(listOf("switch:second"), calls) }
+        composeRule.onNodeWithContentDescription("Branch: Second").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("lava-menu-item:branch-main").assertCountEquals(0)
+
+        chooseInBranchMenu("branch-second")
+        composeRule.runOnIdle { assertEquals(listOf("switch:second"), calls) }
+    }
+
+    @Test
+    fun theMenuRenamesDuplicatesAndDeletesTheOpenBranchAndCreatesAnother() {
+        branches = twoBranches
+        activeBranchId = "second"
+        setSidebar()
+
+        chooseInBranchMenu("rename-branch")
+        val rename = composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename))
+        rename.assertIsNotEnabled()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("  ")
+        rename.assertIsNotEnabled()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(" Draft ")
+        rename.performClick()
+
+        chooseInBranchMenu("duplicate-branch")
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_duplicate)).performClick()
+
+        chooseInBranchMenu("new-branch")
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_create)).performClick()
+
+        chooseInBranchMenu("delete-branch")
+        composeRule.runOnIdle { assertEquals("asks first", 3, calls.size) }
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_delete)).performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(listOf("rename:second:Draft", "duplicate:second:Second Copy", "create:Branch 3", "delete:second"), calls)
+        }
+        composeRule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+    }
+
+    @Test
+    fun theOnlyBranchCannotBeDeletedAndNothingStartsWhileAnActionRuns() {
+        setSidebar()
+        openBranchMenu()
+        composeRule.onNodeWithTag("lava-menu-item:delete-branch").assertIsNotEnabled()
+        composeRule.onNodeWithTag("lava-menu-item:rename-branch").assertIsEnabled()
+
+        composeRule.runOnIdle {
+            branches = twoBranches
+            branchActionInFlight = true
+        }
+        for (id in listOf("branch-second", "rename-branch", "duplicate-branch", "delete-branch", "new-branch")) {
+            composeRule.onNodeWithTag("lava-menu-item:$id").assertIsNotEnabled()
+        }
+    }
+
+    /** As when the keyboard of the dialog takes the height the page row needs. */
+    @Test
+    fun aBranchDialogStaysWhenTheHeaderBecomesOneRow() {
+        setSidebar()
+        chooseInBranchMenu("rename-branch")
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("Draft")
+        composeRule.runOnIdle { size = phoneSideways }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).performClick()
+        composeRule.runOnIdle { assertEquals(listOf("rename:main:Draft"), calls) }
     }
 
     @Test
@@ -241,7 +317,7 @@ class CanvasSidebarHeaderRobolectricTest {
         setSidebar()
         for (branch in listOf("Main", "Worked solutions, second attempt")) for (scale in listOf(1f, 1.8f)) {
             composeRule.runOnIdle {
-                branchName = branch
+                branches = listOf(branch("main", branch))
                 fontScale = scale
             }
             composeRule.waitForIdle()
@@ -255,6 +331,31 @@ class CanvasSidebarHeaderRobolectricTest {
             composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).assertIsDisplayed()
         }
     }
+
+    private fun openBranchMenu() {
+        composeRule.onNodeWithTag(AutomationTags.canvasSidebarShowBranches).performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun chooseInBranchMenu(id: String) {
+        openBranchMenu()
+        composeRule.onNodeWithTag("lava-menu-item:$id").performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun recordingBranches() = CanvasNoteBranches(
+        branches = branches,
+        activeBranchId = activeBranchId,
+        actionInFlight = branchActionInFlight,
+        onSwitch = { id ->
+            calls += "switch:$id"
+            activeBranchId = id
+        },
+        onRename = { id, name -> calls += "rename:$id:$name" },
+        onDuplicate = { id, name -> calls += "duplicate:$id:$name" },
+        onCreateEmpty = { name -> calls += "create:$name" },
+        onDelete = { id -> calls += "delete:$id" },
+    )
 
     private fun openMenu() {
         composeRule.onNodeWithTag(AutomationTags.canvasActionMore).performClick()
@@ -280,32 +381,29 @@ class CanvasSidebarHeaderRobolectricTest {
                     LocalDensity provides Density(LocalDensity.current.density, fontScale),
                     LocalLayoutDirection provides direction,
                 ) {
+                    val noteBranches = recordingBranches()
+                    val branchDialogs = remember { NoteBranchDialogState() }
+                    branchDialogs.Content(noteBranches)
                     Box(Modifier.size(size).testTag("host")) {
                         CanvasSidebar(
                             mode = sidebar.mode,
                             onModeChange = { sidebar.mode = it },
                             notesContent = { Text("notes-content") },
                             pagesContent = { Text("pages-content") },
-                            branchesContent = { Text("branches-content") },
-                            showingBranches = sidebar.showingBranches,
-                            onShowingBranchesChange = { sidebar.showingBranches = it },
                             header = { compact ->
                                 CanvasSidebarHeader(
                                     note = note,
                                     currentPageNumber = pageNumber,
                                     pageCount = pageCount,
-                                    branchName = branchName,
-                                    onShowBranches = {
-                                        sidebar.mode = CanvasSidebarMode.Pages
-                                        sidebar.showingBranches = true
-                                    },
+                                    branches = noteBranches,
+                                    branchDialogs = branchDialogs,
                                     actions = actions,
                                     onCloseSidebar = { calls += "close" },
                                     compact = compact,
                                     besideToggle = withToggle,
                                 )
                             },
-                            pageRow = { CanvasSidebarPageRow(pageNumber, pageCount, branchName, onShowBranches = { sidebar.showingBranches = true }) },
+                            pageRow = { CanvasSidebarPageRow(pageNumber, pageCount, noteBranches, branchDialogs) },
                             toggle = if (withToggle) {
                                 { CanvasSidebarToggle(sidebarVisible = true, onSidebarVisibleChange = {}, embedded = true) }
                             } else {
@@ -320,6 +418,9 @@ class CanvasSidebarHeaderRobolectricTest {
     }
 
     private companion object {
+        fun branch(id: String, name: String) = NoteBranchMeta(branchId = id, displayName = name, createdAt = 0L, updatedAt = 0L)
+        val twoBranches = listOf(branch("main", "Main"), branch("second", "Second"))
+
         val tablet = DpSize(320.dp, 690.dp)
         val phoneSheet = DpSize(384.dp, 748.dp)
         val phoneHalfSheet = DpSize(384.dp, 363.dp)

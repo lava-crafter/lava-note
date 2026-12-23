@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,8 +79,8 @@ internal fun CanvasSidebarHeader(
     /** One-based; null while the note has no pages to count. */
     currentPageNumber: Int?,
     pageCount: Int,
-    branchName: String?,
-    onShowBranches: () -> Unit,
+    branches: CanvasNoteBranches,
+    branchDialogs: NoteBranchDialogState,
     actions: CanvasNoteActions,
     onCloseSidebar: () -> Unit,
     compact: Boolean,
@@ -113,7 +112,7 @@ internal fun CanvasSidebarHeader(
             if (compact) {
                 Row(Modifier.leavingWidth(MIN_NAME_WIDTH + MENU_BUTTON_WIDTH), verticalAlignment = Alignment.CenterVertically) {
                     PagePosition(currentPageNumber, pageCount, Modifier.weight(1f, fill = false).hiddenWhenCut())
-                    BranchButton(branchName, onShowBranches, Modifier.widthIn(max = 112.dp))
+                    BranchButton(branches, branchDialogs, Modifier.widthIn(max = 112.dp))
                 }
             }
             NoteMenu(actions, onRename = { renaming = true }, onCloseSidebar = onCloseSidebar)
@@ -161,12 +160,12 @@ internal fun CanvasSidebarPageRow(
     /** One-based; null while the note has no pages to count. */
     currentPageNumber: Int?,
     pageCount: Int,
-    branchName: String?,
-    onShowBranches: () -> Unit,
+    branches: CanvasNoteBranches,
+    branchDialogs: NoteBranchDialogState,
 ) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         PagePosition(currentPageNumber, pageCount)
-        BranchButton(branchName, onShowBranches, Modifier.weight(1f, fill = false))
+        BranchButton(branches, branchDialogs, Modifier.weight(1f, fill = false))
     }
 }
 
@@ -185,18 +184,22 @@ private fun PagePosition(currentPageNumber: Int?, pageCount: Int, modifier: Modi
 }
 
 @Composable
-private fun RowScope.BranchButton(branchName: String?, onClick: () -> Unit, modifier: Modifier) {
-    if (branchName == null) return
+private fun BranchButton(branches: CanvasNoteBranches, dialogs: NoteBranchDialogState, modifier: Modifier) {
+    val branchName = branches.active?.displayName ?: return
+    var expanded by remember { mutableStateOf(false) }
     val description = stringResource(R.string.canvas_sidebar_branch_row, branchName)
-    LavaButton(
-        onClick = onClick,
-        style = LavaButtonStyle.Text,
-        modifier = modifier
-            .automationTag(AutomationTags.canvasSidebarShowBranches)
-            .semantics { contentDescription = description },
-    ) {
-        Text(branchName, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+    Box(modifier) {
+        LavaButton(
+            onClick = { expanded = true },
+            style = LavaButtonStyle.Text,
+            modifier = Modifier
+                .automationTag(AutomationTags.canvasSidebarShowBranches)
+                .semantics { contentDescription = description },
+        ) {
+            Text(branchName, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        NoteBranchMenu(expanded, onDismissRequest = { expanded = false }, note = branches, dialogs = dialogs)
     }
 }
 

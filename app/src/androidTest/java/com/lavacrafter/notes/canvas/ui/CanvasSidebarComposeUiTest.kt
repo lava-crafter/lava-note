@@ -9,12 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.material3.Text
-import org.junit.Assert.assertFalse
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import com.lavacrafter.notes.R
@@ -38,29 +34,11 @@ class CanvasSidebarComposeUiTest {
         composeRule.onNodeWithText("notes-content").assertExists()
         composeRule.onNodeWithText(composeRule.activity.getString(R.string.canvas_sidebar_tasks)).performClick().assertIsSelected()
         composeRule.onNodeWithText("tasks-content").assertExists()
-        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.canvas_sidebar_branches)).assertCountEquals(0)
-    }
-
-    @Test
-    fun branchesTakeThePageListsPlaceAndGoBack() {
-        var showingBranches by mutableStateOf(false)
-        setSidebar(showingBranches = { showingBranches }, onShowingBranchesChange = { showingBranches = it })
-
-        composeRule.runOnIdle { showingBranches = true }
-        composeRule.onNodeWithText("branches-content").assertExists()
-        composeRule.onAllNodesWithText("pages-content").assertCountEquals(0)
-
-        composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.canvas_sidebar_back_to_pages))
-            .performClick()
-        composeRule.onNodeWithText("pages-content").assertExists()
-        composeRule.runOnIdle { assertFalse(showingBranches) }
     }
 
     private fun setSidebar(
         mode: () -> CanvasSidebarMode = { CanvasSidebarMode.Pages },
         onModeChange: (CanvasSidebarMode) -> Unit = {},
-        showingBranches: () -> Boolean = { false },
-        onShowingBranchesChange: (Boolean) -> Unit = {},
     ) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -70,9 +48,6 @@ class CanvasSidebarComposeUiTest {
                         onModeChange = onModeChange,
                         notesContent = { Text("notes-content") },
                         pagesContent = { Text("pages-content") },
-                        branchesContent = { Text("branches-content") },
-                        showingBranches = showingBranches(),
-                        onShowingBranchesChange = onShowingBranchesChange,
                         tasksContent = { Text("tasks-content") },
                     )
                 }

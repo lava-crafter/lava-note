@@ -77,7 +77,6 @@ internal object AutomationTags {
     const val canvasSidebarNoteTitle = "canvas-sidebar-note-title"
     const val canvasSidebarFolderColor = "canvas-sidebar-folder-color"
     const val canvasSidebarShowBranches = "canvas-sidebar-action-show-branches"
-    const val canvasSidebarBackToPages = "canvas-sidebar-action-back-to-pages"
     const val canvasActionApplyPageDefaults = "canvas-action-apply-page-defaults"
     const val workspaceActionCollapseTabs = "workspace-action-collapse-tabs"
     const val workspaceActionExpandTabs = "workspace-action-expand-tabs"

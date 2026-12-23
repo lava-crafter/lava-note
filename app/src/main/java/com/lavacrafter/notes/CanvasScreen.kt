@@ -3452,17 +3452,6 @@ internal fun CanvasScreen(
                         }
                     }
                 },
-                onCreateNoteBranchFromCurrent = { name ->
-                    launchBranchAction {
-                        selectionUiController.clearSelectionUi()
-                        resetLassoState()
-                        session.noteBranchController.createAndSwitchTo(name)
-                        selectionMenuVisible = false
-                        selectedImageObjectId = null
-                        clearFinishedStrokeHandoff()
-                        loadVersion += 1
-                    }
-                },
                 onCreateEmptyNoteBranch = { name ->
                     launchBranchAction {
                         selectionUiController.clearSelectionUi()

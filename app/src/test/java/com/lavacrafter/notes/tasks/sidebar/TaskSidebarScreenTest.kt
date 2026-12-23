@@ -91,9 +91,6 @@ class TaskSidebarScreenTest {
                         onModeChange = { mode = it },
                         notesContent = { androidx.compose.material3.Text("Notes content") },
                         pagesContent = { androidx.compose.material3.Text("Pages content") },
-                        branchesContent = { androidx.compose.material3.Text("Branches content") },
-                        showingBranches = false,
-                        onShowingBranchesChange = {},
                         tasksContent = { androidx.compose.material3.Text("Tasks content") },
                     )
                 }
