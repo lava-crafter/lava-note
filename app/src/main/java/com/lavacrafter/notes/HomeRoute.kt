@@ -658,7 +658,7 @@ fun HomeRoute(
         NewFolderNameDialog(
             onDismiss = { folderForSubfolder = null },
             onConfirm = { name ->
-                viewModel.addSubfolder(name, parent.id)
+                viewModel.addFolder(name, parent.id)
                 folderForSubfolder = null
             },
         )

@@ -48,7 +48,7 @@ class FolderPaneRobolectricTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private var selected by mutableStateOf<Long?>(HOME_FOLDER_ID)
-    private var expanded by mutableStateOf(emptySet<Long>())
+    private var expanded by mutableStateOf<Set<Long>?>(emptySet())
     private val opened = mutableListOf<Long?>()
     private val longPressed = mutableListOf<Long>()
     private val tree = listOf(
@@ -111,6 +111,45 @@ class FolderPaneRobolectricTest {
     }
 
     @Test
+    fun theOpenFolderIsScrolledIntoViewOnlyWhenTheExpandedFoldersAreRead() {
+        expanded = null
+        selected = 50
+        showPane(
+            listOf(FolderEntity(id = 1, name = "A")) + (2L..40L).map { FolderEntity(id = it, name = "Sub ${100 + it}", parentId = 1) } +
+                FolderEntity(id = 50, name = "B"),
+        )
+        compose.waitForIdle()
+        compose.runOnIdle { expanded = setOf(1) }
+        compose.waitForIdle()
+        row(50).assertIsDisplayed()
+    }
+
+    @Test
+    fun aTapOnTheOpenFolderWithoutSubfoldersIsReportedSoTheDrawerCanClose() {
+        selected = 3
+        showPane(tree)
+        row(3).performClick()
+        compose.runOnIdle { assertEquals(listOf<Long?>(3L), opened) }
+    }
+
+    @Test
+    fun theMenuButtonShowsThePaneBeforeItsSettingIsRead() {
+        val asked = mutableListOf<Boolean>()
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                HomeSidebar(
+                    folders = tree, selectedFolderId = HOME_FOLDER_ID, windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
+                    expandedFolderIds = null, onFolderExpandedChange = { _, _ -> },
+                    paneShown = null, onPaneShownChange = { asked += it },
+                    onFolderSelected = {}, onFolderLongClick = {},
+                ) { toggle -> Button(onClick = { toggle?.invoke() }) { Text("Toggle") } }
+            }
+        }
+        compose.onNodeWithText("Toggle").performClick()
+        compose.runOnIdle { assertEquals(listOf(true), asked) }
+    }
+
+    @Test
     fun aWideWindowHidesAndShowsThePane() {
         var shown by mutableStateOf<Boolean?>(null)
         compose.setContent {
@@ -148,7 +187,7 @@ class FolderPaneRobolectricTest {
                     folders = folders,
                     selectedFolderId = selected,
                     expandedFolderIds = expanded,
-                    onFolderExpandedChange = { id, open -> expanded = if (open) expanded + id else expanded - id },
+                    onFolderExpandedChange = { id, open -> expanded = expanded.orEmpty().let { if (open) it + id else it - id } },
                     onFolderSelected = { opened += it; selected = it },
                     onFolderLongClick = { longPressed += it.id },
                     modifier = Modifier.width(260.dp).height(600.dp),

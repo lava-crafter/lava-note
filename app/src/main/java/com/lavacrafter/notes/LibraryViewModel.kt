@@ -79,10 +79,10 @@ class LibraryViewModel internal constructor(
     val showAllNotes: StateFlow<Boolean> = combine(appPreferences.showAllNotes, _sessionLanding) { show, landing ->
         show || landing == HomeLanding.ALL_NOTES
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-    /** The folders the tree shows expanded. Remembered, and shared by every library screen. */
-    val expandedFolderIds: StateFlow<Set<Long>> = combine(folders, appPreferences.expandedFolderUuids) { folders, expanded ->
+    /** The folders the tree shows expanded, null until they are read. Remembered, and shared by every library screen. */
+    val expandedFolderIds: StateFlow<Set<Long>?> = combine(repository.folders, appPreferences.expandedFolderUuids) { folders, expanded ->
         folders.filter { it.uuid in expanded }.mapTo(hashSetOf()) { it.id }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     /** Whether a wide window shows the folder pane; null until it is read, so that a hidden pane does not flash. */
     val folderPaneShown: StateFlow<Boolean?> = appPreferences.folderPaneShown
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -254,20 +254,16 @@ class LibraryViewModel internal constructor(
         launchOperation { appPreferences.setLibraryContentMode(location, mode) }
     }
 
+    /** Also expands the parent, so the new folder shows in the tree. */
     fun addFolder(
         name: String,
         parentId: Long? = null,
         iconName: String = DEFAULT_FOLDER_ICON_NAME,
         iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
     ) {
-        launchOperation { repository.addFolder(name, parentId, iconName, iconColor) }
-    }
-
-    /** Also expands [parentId], so the new folder shows in the tree. */
-    fun addSubfolder(name: String, parentId: Long) {
         launchOperation {
-            repository.addFolder(name, parentId, DEFAULT_FOLDER_ICON_NAME, DEFAULT_FOLDER_ICON_COLOR)
-            setFoldersExpanded(listOf(parentId), expanded = true)
+            repository.addFolder(name, parentId, iconName, iconColor)
+            setFoldersExpanded(listOfNotNull(parentId), expanded = true)
         }
     }
 
@@ -281,8 +277,16 @@ class LibraryViewModel internal constructor(
         }
     }
 
+    /** The open folder stays in the tree when it, or a folder above it, moves under a collapsed one. */
     fun moveFolder(folderId: Long, targetParentId: Long?) {
-        launchOperation { repository.moveFolder(folderId, targetParentId) }
+        launchOperation {
+            repository.moveFolder(folderId, targetParentId)
+            val open = _selectedFolderId.value ?: return@launchOperation
+            val hierarchy = FolderHierarchy(repository.folders.first())
+            if (open == folderId || hierarchy.ancestors(open).any { it.id == folderId }) {
+                setFoldersExpanded(hierarchy.ancestors(folderId).map { it.id }, expanded = true)
+            }
+        }
     }
 
     fun duplicateFolder(folderId: Long) {

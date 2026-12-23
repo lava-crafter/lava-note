@@ -145,6 +145,33 @@ class LibraryViewModelSelectionTest {
     }
 
     @Test
+    fun aNewFolderAndTheMovedOpenFolderShowInTheTree() = runBlocking {
+        val dao = database.noteDao()
+        val open = dao.insertFolder(FolderEntity(name = "Open"))
+        val inside = dao.insertFolder(FolderEntity(name = "Inside", parentId = open))
+        val target = dao.insertFolder(FolderEntity(name = "Target"))
+        val other = dao.insertFolder(FolderEntity(name = "Other"))
+        val viewModel = createViewModel()
+        suspend fun awaitExpanded(vararg ids: Long) {
+            val uuids = dao.getAllFolders().first().filter { it.id in ids }.mapTo(hashSetOf()) { it.uuid }
+            withTimeout(5_000) { while (preferences.expandedFolderUuids.first() != uuids) { settleMain(); delay(10) } }
+        }
+        viewModel.selectFolder(inside)
+        awaitExpanded(open)
+        viewModel.addFolder("New", inside)
+        awaitExpanded(open, inside)
+        viewModel.moveFolder(open, target)
+        awaitExpanded(open, inside, target)
+
+        // A folder that is not open leaves the tree as it is.
+        val elsewhere = dao.insertFolder(FolderEntity(name = "Elsewhere"))
+        viewModel.moveFolder(other, elsewhere)
+        withTimeout(5_000) { while (dao.getAllFolders().first().single { it.id == other }.parentId != elsewhere) { settleMain(); delay(10) } }
+        settleMain()
+        awaitExpanded(open, inside, target)
+    }
+
+    @Test
     fun aDeletedFolderIsForgottenByTheTree() = runBlocking {
         val dao = database.noteDao()
         val kept = dao.insertFolder(FolderEntity(name = "Kept"))

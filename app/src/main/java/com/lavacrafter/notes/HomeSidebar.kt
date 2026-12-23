@@ -60,7 +60,7 @@ fun HomeSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
     windowClass: LavaWindowClass,
-    expandedFolderIds: Set<Long>,
+    expandedFolderIds: Set<Long>?,
     onFolderExpandedChange: (Long, Boolean) -> Unit,
     paneShown: Boolean?,
     onPaneShownChange: (Boolean) -> Unit,
@@ -164,7 +164,7 @@ fun HomeSidebar(
                     .weight(1f)
                     .fillMaxHeight(),
             ) {
-                content { onPaneShownChange(paneShown == false) }
+                content { onPaneShownChange(paneShown != true) }
             }
         }
     }

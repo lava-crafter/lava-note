@@ -242,13 +242,14 @@ private val FolderTreeGuideStrokeWidth = 1.dp
  * short window everything scrolls together, so the tree keeps some room.
  *
  * Choosing a folder opens it and lists its subfolders; choosing the open folder again only hides or
- * lists them, and does not call [onFolderSelected]. A folder opened from anywhere is scrolled into view.
+ * lists them, and does not call [onFolderSelected] unless it has none. A folder opened from anywhere is
+ * scrolled into view. [expandedFolderIds] is null until they are read.
  */
 @Composable
 internal fun FolderPane(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
-    expandedFolderIds: Set<Long>,
+    expandedFolderIds: Set<Long>?,
     onFolderExpandedChange: (Long, Boolean) -> Unit,
     onFolderSelected: (Long?) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
@@ -267,12 +268,12 @@ internal fun FolderPane(
             .padding(vertical = 16.dp),
     ) {
         val isCompactHeight = maxHeight < CompactSidebarHeight
-        val folderTree = remember(folders, expandedFolderIds) { buildSidebarFolderTree(folders, expandedFolderIds) }
+        val folderTree = remember(folders, expandedFolderIds) { buildSidebarFolderTree(folders, expandedFolderIds.orEmpty()) }
         val selectedIndex = folderTree.indexOfFirst { it.folder.id == selectedFolderId }
         val selectedGuideColor = folderTree.getOrNull(selectedIndex)?.let { folderIconColor(it.folder.iconColor) } ?: Color.Unspecified
         val listState = rememberLazyListState()
-        // The folders above it may still have to be expanded, so its row can come later.
-        val selectedItem by rememberUpdatedState(if (selectedIndex < 0) -1 else selectedIndex + if (isCompactHeight) 1 else 0)
+        // Its place is only known once the expanded folders are, and those above it may still have to be expanded.
+        val selectedItem by rememberUpdatedState(if (selectedIndex < 0 || expandedFolderIds == null) -1 else selectedIndex + if (isCompactHeight) 1 else 0)
         LaunchedEffect(selectedFolderId, listState) {
             val item = snapshotFlow { selectedItem }.first { it >= 0 }
             val layout = snapshotFlow { listState.layoutInfo }.first { it.totalItemsCount > item }
@@ -300,7 +301,7 @@ internal fun FolderPane(
                 }
                 itemsIndexed(folderTree, key = { _, node -> node.folder.id }) { index, node ->
                     val id = node.folder.id
-                    val isExpanded = id in expandedFolderIds
+                    val isExpanded = id in expandedFolderIds.orEmpty()
                     FolderTreeRow(
                         node = node,
                         isExpanded = isExpanded,
@@ -312,6 +313,8 @@ internal fun FolderPane(
                                 if (node.hasChildren && !isExpanded) onFolderExpandedChange(id, true)
                             } else if (node.hasChildren) {
                                 onFolderExpandedChange(id, !isExpanded)
+                            } else {
+                                onFolderSelected(id)
                             }
                         },
                         onLongClick = { onFolderLongClick(node.folder) },
