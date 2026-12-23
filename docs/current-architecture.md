@@ -16,8 +16,9 @@ the PoC entry or its API dependency.
 The project currently ships as one Android `:app` module. A second module, `:sync`, is a
 plain Kotlin/JVM library with the sync protocol and engine ([sync-protocol.md](./sync-protocol.md));
 `:app` depends on it and implements its state store (`data/sync/`, stored as described in
-[storage-format.md](./storage-format.md#sync-state)) and its connection to other devices
-([Sync transport](#sync-transport)). No object type is registered yet, so nothing syncs. `MainActivity` hosts the
+[storage-format.md](./storage-format.md#sync-state)), its connection to other devices
+([Sync transport](#sync-transport)) and the conversion of notes to sync objects
+([sync-objects.md](./sync-objects.md)). No object type is registered yet, so nothing syncs. `MainActivity` hosts the
 Compose application; canvas sessions create the AndroidX Ink backend when needed.
 
 Navigation has four top-level destinations, recent, home, tasks and settings, and two destinations
@@ -251,9 +252,6 @@ Note-page math is stored relative to its page. `CanvasDocumentState` keeps it in
 document coordinates of the current page layout (`MathWidget.pagePlacement`
 records the page origin it was placed at) and moves it with its page whenever
 the layout changes; PDF export and previews place it on their own layout.
-Math an older version saved in document coordinates is rewritten for the whole
-branch when the canvas opens it (`placeMathOnPages`), not page by page as pages
-load, because pages that load after a layout change would be placed wrongly.
 
 `NoteBranchService` coordinates complete branch creation, duplication, loading,
 renaming, deletion, active selection, page-ID remapping, and branch-directory

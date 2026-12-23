@@ -30,6 +30,7 @@ import com.lavacrafter.notes.data.writesFile
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.manager.StrokePoint
+import com.lavacrafter.notes.math.MathPagePlacement
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.MathWidgetStorageRole
 import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
@@ -577,6 +578,7 @@ internal class StorageLab(private val context: Context, val noteId: Long) {
             storageRole = MathWidgetStorageRole.NOTE_PAGE,
             notePageId = pageId,
             pageIndex = notePageIndexToStoredMathPageIndex(pageIndex),
+            pagePlacement = MathPagePlacement(0f, 0f, RectF(10f, 10f, 90f, 60f)),
         )
 
         fun stroke(id: Int, pageId: Long, pageIndex: Int, space: StrokeCoordinateSpace = StrokeCoordinateSpace.PageLocal): Stroke =

@@ -215,6 +215,17 @@ internal class PageStoreRepair(
     val contentMayBeMissing: Boolean,
 )
 
+/** A branch as [BranchPageStore.readScanState] found it; good until the next write to its page store. */
+internal class PageStoreScanState(
+    val manifest: PageStoreManifestSnapshot,
+    /** By page; 0 is the global shard. */
+    val lastCommits: Map<Long, CommitStamp>,
+    /** Null when it has no strokes. */
+    val global: ShardStamp?,
+    /** When the manifest or commit log was last written, which every change of the branch does. */
+    val writtenAt: Long,
+)
+
 /** What [BranchPageStore.compact] could not fold; their logs and the commit log are kept. */
 internal data class PageStoreCompaction(val skipped: List<StorageCorruptionException>)
 
@@ -253,6 +264,8 @@ internal class BranchPageStore(
         const val MANIFEST_VERSION = 2
         val READABLE_MANIFEST_VERSIONS = setOf(MANIFEST_VERSION)
         const val COMMIT_LOG_CACHE_LIMIT = 64
+        val STROKE_FILES = listOf("strokes.snapshot", "strokes.ops")
+        val PAGE_FILES = STROKE_FILES + listOf("objects.bin", "math.bin")
         val NOTHING_COMMITTED = OperationLog.CommittedEnds(emptyMap())
     }
 
@@ -263,6 +276,8 @@ internal class BranchPageStore(
         val commits: List<PageStoreCommit>,
         /** [requireNoCommitsLost] has compared the shard logs with it; what this store appends or resets keeps that true. */
         @Volatile var checkedForLostCommits: Boolean = false,
+        /** The shards [compareLogs] has done while not all are. */
+        val comparedShards: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet(),
     ) {
         val nonces: Map<Long, Long> = commits.associate { it.sequence to it.nonce }
         private val committedEnds: Map<Long, OperationLog.CommittedEnds> by lazy {
@@ -494,13 +509,15 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        /** False skips the global shard, for a caller that knows it has no stroke ([readScanState]). */
+        withGlobalStrokes: Boolean = true,
     ): PageStoreReadPage {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         // Missing or damaged math and images fail the page before any ink is built.
         val widgets = readPageMathWidgets(noteId, branchId, manifest, pageId)
         val images = readPageImages(noteId, branchId, manifest, pageId)
-        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId)
+        val strokes = readPageStrokeData(noteId, branchId, manifest, pageId, withGlobalStrokes)
         return PageStoreReadPage(noteId, branchId, page, strokes, widgets, images)
     }
 
@@ -589,6 +606,48 @@ internal class BranchPageStore(
         return PageStoreAssetSources(manifest.pages, images)
     }
 
+    /**
+     * What [probePage] and [readPageForScan] need of the branch; repairs nothing. Reads the pages' logs
+     * unless [compareLogs] has: reading a page checks its own log alone, and
+     * not that of a page that counts as unwritten because its commit was lost.
+     */
+    fun readScanState(noteId: Long, branchId: String, nowMillis: Long): PageStoreScanState {
+        val manifest = readManifest(noteId, branchId)
+        requireNoCommitsLost(noteId, branchId, manifest)
+        val lastCommits = hashMapOf<Long, CommitStamp>()
+        commitLogState(noteId, branchId).commits.sortedBy(PageStoreCommit::sequence).forEach { commit ->
+            commit.pageIds.forEach { lastCommits[it] = CommitStamp(commit.sequence, commit.nonce) }
+        }
+        val global = if (GLOBAL_PAGE_ID !in manifest.strokePageIndex.values) null
+        else ShardStamp.of(globalGenerationDir(noteId, branchId, manifest.storageGeneration), STROKE_FILES, nowMillis)
+        val writtenAt = listOf(fileStore.branchPageManifestFile(noteId, branchId), fileStore.branchPageCommitLogFile(noteId, branchId))
+            .maxOf(File::lastModified)
+        return PageStoreScanState(manifest, lastCommits, global, writtenAt)
+    }
+
+    /** [page]'s fingerprint; four file times and a directory listing. */
+    fun probePage(noteId: Long, branchId: String, state: PageStoreScanState, page: PageContentData, nowMillis: Long): PageProbe {
+        val manifest = state.manifest
+        val unwritten = page.pageId in manifest.unwrittenPageIds
+        val own = if (unwritten) ShardStamp(emptyList(), settled = true)
+        else ShardStamp.of(pageGenerationDir(noteId, branchId, page.pageId, manifest.storageGeneration), PAGE_FILES, nowMillis)
+        return PageProbe(
+            PageFingerprint(
+                generation = manifest.storageGeneration,
+                clearEpoch = manifest.clearEpoch,
+                unwritten = unwritten,
+                lastCommit = state.lastCommits[page.pageId],
+                files = own.files,
+                global = state.global?.let { GlobalStamp(page.pageIndex, state.lastCommits[GLOBAL_PAGE_ID], it.files) },
+            ),
+            settled = own.settled && state.global?.settled != false,
+        )
+    }
+
+    /** [readPageData] without looking into a global shard that has no strokes. */
+    fun readPageForScan(noteId: Long, branchId: String, state: PageStoreScanState, pageId: Long): PageStoreReadPage =
+        readPageData(noteId, branchId, state.manifest, pageId, withGlobalStrokes = state.global != null)
+
     internal fun readPageStrokeData(noteId: Long, branchId: String, pageId: Long): List<StrokeData> =
         readPageStrokeData(noteId, branchId, readManifest(noteId, branchId), pageId)
 
@@ -598,11 +657,12 @@ internal class BranchPageStore(
         branchId: String,
         manifest: PageStoreManifestSnapshot,
         pageId: Long,
+        withGlobalStrokes: Boolean = true,
     ): List<StrokeData> {
         val page = manifest.pages.firstOrNull { it.pageId == pageId }
             ?: throw IOException("Unknown pageId=$pageId noteId=$noteId branchId=$branchId")
         val localData = if (pageId in manifest.unwrittenPageIds) emptyList() else readMergedStrokeData(noteId, branchId, pageId, manifest)
-        val globalData = readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
+        val globalData = if (!withGlobalStrokes) emptyList() else readMergedStrokeData(noteId, branchId, GLOBAL_PAGE_ID, manifest).filter { stroke -> stroke.pageId == pageId || (stroke.pageId <= 0L && stroke.pageIndex == page.pageIndex) }
         return (localData + globalData).map { it.copy(pageId = pageId, pageIndex = page.pageIndex) }
     }
 
@@ -1364,28 +1424,40 @@ internal class BranchPageStore(
      * write itself. A damaged shard log shows nothing here and fails its page alone.
      */
     private fun requireNoCommitsLost(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot) {
+        compareLogs(noteId, branchId, manifest) { true }
+    }
+
+    /**
+     * [requireNoCommitsLost] in parts, for a caller that cannot hold the note's lock that long: stops after
+     * the first shard at which [goOn] is false, and goes on from there when called again. True when all are done.
+     * [manifest] stays good until the next write to the branch.
+     */
+    fun compareLogs(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, goOn: () -> Boolean): Boolean {
         val state = commitLogState(noteId, branchId)
-        if (state.checkedForLostCommits) return
+        if (state.checkedForLostCommits) return true
         if (manifest.compactedThroughSequence != PageStoreManifestSnapshot.UNKNOWN_SEQUENCE) {
             // Unwritten pages too: the commit that made one written may be among the lost.
-            val sequences = (manifest.pages.map(PageContentData::pageId) + GLOBAL_PAGE_ID).flatMap { pageId ->
+            val remaining = (manifest.pages.map(PageContentData::pageId) + GLOBAL_PAGE_ID).filter { it !in state.comparedShards }
+            for ((index, pageId) in remaining.withIndex()) {
                 val file = operationFile(noteId, branchId, manifest.storageGeneration, pageId)
-                if (file.length() == 0L) return@flatMap emptyList()
-                try {
+                val sequences = if (file.length() == 0L) emptyList() else try {
                     operationHeaderLog.read(file, state.committedEnds(pageId)).records.map(PageStrokeOperationHeader::transactionSequence)
                 } catch (damaged: StorageCorruptionException) {
                     Log.w(TAG, "not checked for lost commits: ${damaged.message}")
                     emptyList()
                 }
-            }
-            if (commitsLost(false, state.nonces.keys, manifest.compactedThroughSequence, manifest.nextTransactionSequence, sequences)) {
-                throw StorageCorruptionException(
-                    fileStore.branchPageCommitLogFile(noteId, branchId),
-                    "Commit log lacks commits of shard records noteId=$noteId branchId=$branchId",
-                )
+                if (commitsLost(false, state.nonces.keys, manifest.compactedThroughSequence, manifest.nextTransactionSequence, sequences)) {
+                    throw StorageCorruptionException(
+                        fileStore.branchPageCommitLogFile(noteId, branchId),
+                        "Commit log lacks commits of shard records noteId=$noteId branchId=$branchId",
+                    )
+                }
+                state.comparedShards += pageId
+                if (index < remaining.lastIndex && !goOn()) return false
             }
         }
         state.checkedForLostCommits = true
+        return true
     }
 
     /** [read] of [file], else of its `.prev` (noted in [losses]), else null (noted too). */
@@ -1619,7 +1691,7 @@ internal class BranchPageStore(
             throw failure
         }
         // A torn tail the append cut held no commit this store read: reads stop before it.
-        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), before.commits + commits, before.checkedForLostCommits)
+        commitLogs[file.absolutePath] = CommitLogState(file.length(), file.lastModified(), before.commits + commits, before.checkedForLostCommits, before.comparedShards)
         // The append's fsync covered the whole file.
         syncedCommitLogLengths[file.absolutePath] = file.length()
     }

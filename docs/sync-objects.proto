@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Lava Note's content objects for sync, format 1. The rules, normalization among them, are in
+// sync-objects.md. The Kotlin classes in
+// sync/src/main/kotlin/com/lavacrafter/notes/sync/note/NoteObjects.kt encode exactly this schema;
+// NoteObjectSchemaTest checks that the two agree.
+
+syntax = "proto3";
+
+package lavanote.objects.v1;
+
+// Object type "page": one page and everything on it.
+message PageObject {
+  // The oldest format version that can represent this content.
+  int32 format = 1;
+  PageMeta meta = 2;
+  // In drawing order, the bottom one first. Payload: StrokePayload.
+  repeated Element strokes = 3;
+  // In increasing ID order. Payload: ImagePayload.
+  repeated Element images = 4;
+  // In drawing order. Payload: the app's math widget encoding, see sync-objects.md.
+  repeated Element math = 5;
+}
+
+message Element {
+  // Unique among the strokes, images or math of the page.
+  int64 id = 1;
+  // Everything else about the element, in its own canonical encoding. Always written, even when empty.
+  bytes payload = 2;
+}
+
+message PageMeta {
+  PageKind kind = 1;
+  // In canvas pixels.
+  float width = 2;
+  float height = 3;
+  Background background = 4;
+  int64 created_at = 5;
+}
+
+enum PageKind {
+  STANDARD = 0;
+  PDF = 1;
+}
+
+message Background {
+  BackgroundKind kind = 1;
+  optional string template_id = 2;
+  // Sorted by the UTF-8 bytes of the name; each name once.
+  repeated BackgroundParam params = 3;
+  // Relative to the note's directory.
+  optional string asset_path = 4;
+  optional int32 pdf_page_index = 5;
+  optional float pdf_width = 6;
+  optional float pdf_height = 7;
+  // 1: the PDF sizes were read from the PDF itself.
+  int32 pdf_metrics_version = 8;
+}
+
+enum BackgroundKind {
+  BLANK = 0;
+  LINED = 1;
+  GRID = 2;
+  DOT = 3;
+  CUSTOM_IMAGE = 4;
+  PDF_PAGE = 5;
+}
+
+message BackgroundParam {
+  string name = 1;
+  string value = 2;
+}
+
+message StrokePayload {
+  StrokeStyle style = 1;
+  // One value per point in each column; a stroke without points has no columns.
+  // Little-endian 32-bit floats.
+  optional bytes x = 2;
+  optional bytes y = 3;
+  optional bytes pressure = 4;
+  // Milliseconds as zigzag varints: the first time, then each difference to the time before.
+  optional bytes time = 5;
+  // Radians, as x; -1 where the pen reported none. Left out when that is every point.
+  optional bytes tilt = 6;
+  optional bytes orientation = 7;
+}
+
+message StrokeStyle {
+  // ARGB.
+  fixed32 color = 1;
+  float width = 2;
+  int32 tool_type = 3;
+  int32 pen_mode = 4;
+  float epsilon = 5;
+  // Centimetres per canvas unit; 0 when unknown.
+  float unit_length_cm = 6;
+  StrokeSpace space = 7;
+  float min_pressure = 8;
+  float max_pressure = 9;
+  float min_width_ratio = 10;
+}
+
+enum StrokeSpace {
+  DOCUMENT = 0;
+  PAGE = 1;
+}
+
+message ImagePayload {
+  // Relative to the note's directory.
+  string source_path = 1;
+  // On the page, in canvas pixels.
+  float x = 2;
+  float y = 3;
+  float width = 4;
+  float height = 5;
+  int32 intrinsic_width = 6;
+  int32 intrinsic_height = 7;
+  float rotation_degrees = 8;
+  // Fractions of the source image.
+  float crop_left = 9;
+  float crop_top = 10;
+  float crop_right = 11;
+  float crop_bottom = 12;
+}
+
+// Object type "page-list": the page order of one branch.
+message PageListObject {
+  // As PageObject.format.
+  int32 format = 1;
+  repeated PageListEntry pages = 2;
+}
+
+message PageListEntry {
+  int64 page_id = 1;
+  // The page's PageMeta.created_at.
+  int64 created_at = 2;
+}
+
+// Object type "note-meta".
+message NoteMetaObject {
+  // As PageObject.format.
+  int32 format = 1;
+  // Of new pages.
+  float default_width = 2;
+  float default_height = 3;
+  Background default_background = 4;
+  // In the order shown.
+  repeated Branch branches = 5;
+}
+
+message Branch {
+  string branch_id = 1;
+  string display_name = 2;
+  int64 created_at = 3;
+  optional string source_branch_id = 4;
+  optional string icon = 5;
+  optional string color = 6;
+}
+
+// Object type "note-math": the math workspace as one value, see sync-objects.md.
+message NoteMathObject {
+  // As PageObject.format.
+  int32 format = 1;
+  // Always written.
+  bytes payload = 2;
+}

@@ -31,11 +31,14 @@ dependencies {
     testFixturesImplementation("junit:junit:4.13.2")
 }
 
-// The wire-format document carries the .proto schema; a test checks it against the message classes.
-val wireSchema = rootProject.layout.projectDirectory.file("docs/sync-protocol.proto")
+// The format documents carry .proto schemas; tests check them against the message classes.
+val schemas = mapOf("wireSchema" to "docs/sync-protocol.proto", "objectSchema" to "docs/sync-objects.proto")
 tasks.withType<Test>().configureEach {
-    inputs.file(wireSchema).withPropertyName("wireSchema").withPathSensitivity(PathSensitivity.RELATIVE)
-    systemProperty("lava.sync.wireSchema", wireSchema.asFile.absolutePath)
+    for ((name, path) in schemas) {
+        val schema = rootProject.layout.projectDirectory.file(path)
+        inputs.file(schema).withPropertyName(name).withPathSensitivity(PathSensitivity.RELATIVE)
+        systemProperty("lava.sync.$name", schema.asFile.absolutePath)
+    }
 }
 
 tasks.register("verifyFast") {
