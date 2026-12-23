@@ -183,6 +183,17 @@ fun LibraryContent(
     }
 }
 
+/** Calls [onChange] when [place] is another one than before, also before the screen was restored; never while it is not [known]. */
+@Composable
+internal fun OnPlaceChange(place: Pair<Long?, Long?>, known: Boolean, onChange: () -> Unit) {
+    var last by rememberSaveable { mutableStateOf(place) }
+    LaunchedEffect(place, known) {
+        if (!known) return@LaunchedEffect
+        if (last != place) onChange()
+        last = place
+    }
+}
+
 @Composable
 private fun LibraryEntries(
     mode: LibraryContentMode,
@@ -194,7 +205,9 @@ private fun LibraryEntries(
     onScrolledChange: ((Boolean) -> Unit)?,
 ) {
     var showAllFolders by rememberSaveable { mutableStateOf(false) }
-    val shownFolders = shownFolderCount(folders.size, columns, showAllFolders)
+    // The button of a deleted folder would leave its name no room in a single column.
+    val folderSpan = if (folders.any { it.deleted }) minOf(2, columns) else 1
+    val shownFolders = shownFolderCount(folders.size, columns / folderSpan, showAllFolders)
     val state = rememberLazyGridState()
     var shownQuery by rememberSaveable { mutableStateOf(query) }
     LaunchedEffect(query) {
@@ -221,8 +234,8 @@ private fun LibraryEntries(
         modifier = Modifier.fillMaxSize(),
     ) {
         header?.let { item(key = "header", span = wholeRow) { Box(Modifier.outsidePadding(ContentPadding)) { it() } } }
-        items(folders.take(shownFolders), key = LibraryEntryUiModel::id) { entry -> LibraryFolderTile(entry) }
-        if (shownFolders < folders.size) item(key = "more-folders") {
+        items(folders.take(shownFolders), key = LibraryEntryUiModel::id, span = { GridItemSpan(folderSpan) }) { entry -> LibraryFolderTile(entry) }
+        if (shownFolders < folders.size) item(key = "more-folders", span = { GridItemSpan(folderSpan) }) {
             MoreFoldersTile(folders.size - shownFolders) { showAllFolders = true }
         }
         if (folders.isNotEmpty() && notes.isNotEmpty()) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }

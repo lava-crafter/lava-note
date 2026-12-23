@@ -28,6 +28,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -307,6 +308,41 @@ class LibraryScreenRobolectricTest {
             compose.onNodeWithText("Folder 1").performClick()
             compose.runOnIdle { assertEquals(listOf("rename", "rename", "open folder:1"), events) }
         }
+    }
+
+    @Test
+    fun aDeletedFolderHasRoomForItsName() {
+        showContent((1L..3L).map { folder(it).copy(deleted = true) } + note(1).copy(deleted = true))
+        listOf(320, 360, 384, 600, 1000).forEach { dp ->
+            compose.runOnIdle { width = dp.dp }
+            compose.waitForIdle()
+            val title = compose.onNodeWithTag("library-folder-title:folder:1", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val more = compose.onNodeWithContentDescription("More actions for Folder 1").getUnclippedBoundsInRoot()
+            assertTrue("$dp: $title, $more", more.left - title.left >= 150.dp)
+        }
+    }
+
+    @Test
+    fun aPlaceChangeIsOnlyReportedOnceThePlaceIsKnown() {
+        var place by mutableStateOf<Pair<Long?, Long?>>(-1L to null)
+        var known by mutableStateOf(false)
+        var changes = 0
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { OnPlaceChange(place, known) { changes++ } }
+        fun move(to: Pair<Long?, Long?>, isKnown: Boolean = true): Int {
+            compose.runOnIdle { place = to; known = isKnown }
+            compose.waitForIdle()
+            return changes
+        }
+        assertEquals("landing on All Notes", 1, move(null to null))
+        // The process ends: the library starts at home again until its landing place is read.
+        compose.runOnIdle { place = -1L to null; known = false }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals("restored", 1, move(null to null))
+        assertEquals("Trash", 2, move(-2L to null))
+        assertEquals("a folder in Trash", 3, move(-2L to 5L))
+        assertEquals("still there", 3, move(-2L to 5L))
     }
 
     private fun hasLongClickLabel(label: String) = SemanticsMatcher("long click: $label") {

@@ -71,6 +71,7 @@ import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportViewModel
@@ -83,6 +84,7 @@ import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibraryPathItem
 import com.lavacrafter.notes.library.ui.LibraryTitleBar
+import com.lavacrafter.notes.library.ui.OnPlaceChange
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
@@ -175,12 +177,8 @@ fun HomeRoute(
         searchTextFieldState.clearText()
         searchQuery = ""
     }
-    // A search belongs to the place it was made in.
-    var searchedFolderId by rememberSaveable { mutableStateOf(selectedFolderId) }
-    LaunchedEffect(selectedFolderId) {
-        if (searchedFolderId != selectedFolderId) closeSearch()
-        searchedFolderId = selectedFolderId
-    }
+    // A search belongs to the place it was made in. Until the landing place is read, home is not where the user is.
+    OnPlaceChange(selectedFolderId to trashFolderId, known = homeBackNavigation != LibraryBackNavigation.Pending, closeSearch)
     var contentScrolled by remember { mutableStateOf(false) }
     // Recent keeps its own sort so it always opens in open order without changing the folders' choice.
     val librarySort by viewModel.sort.collectAsState()
