@@ -217,6 +217,18 @@ class PageThumbnailTest {
     }
 
     @Test
+    fun aPageLetGoBeforeItsRowLooksIsNotTakenForItsEmptyPicture() = runTest {
+        PageThumbnail(key, cache).update(page)
+        // Let go, its mark is that of the empty page drawn before.
+        page.isStillLoaded = false
+        val row = PageThumbnail(key, cache)
+        row.update(page)
+        page.isLoaded = false
+        row.update(page)
+        assertEquals(listOf("loaded", "stored"), page.drawn)
+    }
+
+    @Test
     fun theCacheIsBoundedAndLetsGoWhenMemoryIsShort() {
         val small = PageThumbnailCache(3 * 400)
         for (id in 1L..5L) small[key.copy(pageId = id)] = DrawnPageThumbnail(bitmap(), page.look, contentMark = 0L)

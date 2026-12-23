@@ -156,7 +156,8 @@ internal class PageThumbnail(
     private suspend fun updateLoaded(page: PageThumbnailPage, drawn: DrawnPageThumbnail?, before: Boolean?): Boolean {
         val mark = page.loadedMark()
         if (drawn != null) {
-            if (drawn.loadedMark == mark) return true
+            // A page let go meanwhile has the mark of an empty one.
+            if (drawn.loadedMark == mark) return page.loadedContent() != null
             // Just loaded, and storage still holds what was drawn. The editor may show more: an embed that
             // overhangs from another page, or an edit it has not saved.
             val content = if (before == false) page.loadedContent() else null
