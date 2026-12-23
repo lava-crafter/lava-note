@@ -40,7 +40,7 @@ class RetentionCleanupTest {
         var cutoff: Long? = null
         var live: Set<String>? = null
         override suspend fun load(sessionId: String): TaskEditorSession? = null
-        override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?, columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
+        override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?, columnKey: String?, excluding: Set<String>, library: TaskSnapshot?): TaskEditorSession? = null
         override suspend fun save(session: TaskEditorSession) = Unit
         override suspend fun clear(sessionId: String, throughRevision: Long) = Unit
         override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>): Int { cutoff = cutoffMillis; live = liveSessions(); failure?.let { throw it }; return 0 }

@@ -84,9 +84,9 @@ class TaskEditorViewModel(
     private suspend fun load(recover: Boolean = true) {
         val loadingSessionId = sessionId
         val prefill = handle.get<String>("prefillTargetKind")?.let { kind -> handle.get<String>("prefillTargetId")?.let { ObjectIdentity(kind, it) } }
-        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
-            handle["columnKey"], excluding = liveSessionIds())?.takeIf { own(it.sessionId) } else null
         val snapshot = repository.snapshot()
+        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
+            handle["columnKey"], excluding = liveSessionIds(), library = snapshot)?.takeIf { own(it.sessionId) } else null
         val creationId = handle.get<String>("editor.creationId") ?: initialCreationId
         val taskId = handle.get<String>("taskId") ?: creationId.takeIf { it in snapshot.tasks }
         val recovered = restored?.let {

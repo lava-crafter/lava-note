@@ -25,6 +25,16 @@ class DataStoreTaskViewPreferences(context: Context) : TaskViewPreferenceStore {
     override val values = store.data.map { prefs -> prefs[key]?.let { json.decodeFromString<TaskViewPreferences>(it) } ?: TaskViewPreferences() }
     override suspend fun selectBoard(boardId: String) { update { it.copy(selectedBoardId = boardId) } }
     override suspend fun setView(boardId: String, value: TaskViewPreference) { update { it.copy(boards = it.boards + (boardId to value)) } }
+    /** Sync can give the board of all tasks another ID ([from] becomes [to]); how it is shown here stays. */
+    suspend fun replaceBoard(from: String, to: String) {
+        update { old ->
+            val view = old.boards[from]
+            old.copy(
+                selectedBoardId = if (old.selectedBoardId == from) to else old.selectedBoardId,
+                boards = if (view == null) old.boards else old.boards - from + (to to view),
+            )
+        }
+    }
     private suspend fun update(block: (TaskViewPreferences) -> TaskViewPreferences) {
         store.edit { prefs ->
             val before = prefs[key]?.let { json.decodeFromString<TaskViewPreferences>(it) } ?: TaskViewPreferences()

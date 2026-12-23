@@ -244,4 +244,19 @@ class TasksViewModelTest {
             assertEquals("global", vm.state.value.session.boardId)
         } finally { owner.clear() }
     }
+
+    @Test fun theViewOfABoardFollowsItsNewId() = runBlocking {
+        val prefs = DataStoreTaskViewPreferences(RuntimeEnvironment.getApplication())
+        val (from, to) = "from-${UUID.randomUUID()}" to "to-${UUID.randomUUID()}"
+        val view = TaskViewPreference(TaskViewMode.GROUPED, "category")
+        prefs.setView(from, view)
+        prefs.selectBoard(from)
+        prefs.replaceBoard(from, to)
+        val after = prefs.values.first()
+        assertEquals(to, after.selectedBoardId)
+        assertEquals(view, after.boards[to])
+        assertTrue(from !in after.boards)
+        prefs.replaceBoard("never shown", from)
+        assertEquals(after, prefs.values.first())
+    }
 }

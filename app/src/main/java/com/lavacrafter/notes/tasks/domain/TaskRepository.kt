@@ -58,7 +58,8 @@ class TaskRepository(
     suspend fun editorSeed(boardId: String? = null, columnKey: String? = null): TaskEditValues {
         val snapshot = store.snapshot()
         val preview = Mutation(snapshot, time.now())
-        val id = preview.createTask(NewTask("Editor seed"), boardId, columnKey)
+        val (board, column) = snapshot.editorPlace(boardId, columnKey)
+        val id = preview.createTask(NewTask("Editor seed"), board, column)
         return TaskEditValues.from(preview.state, id).copy(title = "")
     }
 
@@ -96,10 +97,12 @@ class TaskRepository(
             if (merged.conflicts.isNotEmpty()) return@write EditorCommit.Conflict(merged.conflicts)
             merged.value
         } else draft
-        checkSelection(desired.tagIds)
+        val (boardId, columnKey) = state.editorPlace(session.boardId, session.columnKey)
+        val tagIds = existingTags(desired.tagIds, id)
+        checkSelection(tagIds)
         if (session.baseline == null) {
             // Column/default initialization occurs first; the explicit form values, including an empty status, win.
-            createTask(NewTask(desired.title), session.boardId, session.columnKey, id)
+            createTask(NewTask(desired.title), boardId, columnKey, id)
         }
         val task = active(id)
         put(task.copy(title = desired.title, description = desired.description, descriptionFormat = TextFormat.MARKDOWN,
@@ -109,18 +112,28 @@ class TaskRepository(
         replaceReminders(id, desired.reminders)
         val beforeTags = state.tagsFor(id).map { it.id }.toSet()
         // Add single-select tags before removal so completion retains the previous status correctly.
-        (desired.tagIds - beforeTags).forEach { addTag(id, it) }
-        (beforeTags - desired.tagIds).forEach { removeTag(id, it) }
+        (tagIds - beforeTags).forEach { addTag(id, it) }
+        (beforeTags - tagIds).forEach { removeTag(id, it) }
         val reconnects = desired.links.filter { it.id == null && !it.invalidated }
         val oldPlaceholders = state.references.filter { old -> old.source == source(id) && old.invalidated &&
             reconnects.any { it.target == old.target && it.role == old.role } }.toSet()
         state = state.copy(references = state.references - oldPlaceholders)
         replaceLinks(id, desired.links.map { TaskLinkInput(it.target, it.role) })
         if (session.baseline == null) {
-            appendInProjectedColumns(id, board(session.boardId ?: state.roles.globalBoardId))
-            if (session.boardId != null && session.boardId != state.roles.globalBoardId) appendInProjectedColumns(id, board(state.roles.globalBoardId))
+            appendInProjectedColumns(id, board(boardId ?: state.roles.globalBoardId))
+            if (boardId != null && boardId != state.roles.globalBoardId) appendInProjectedColumns(id, board(state.roles.globalBoardId))
         }
         EditorCommit.Saved(id, TaskEditValues.from(state, id))
+    }
+
+    /** A draft can be older than a sync that deleted a tag or gave it another ID. Without its status the task keeps the one it has. */
+    private fun Mutation.existingTags(tagIds: Set<String>, taskId: String): Set<String> {
+        val existing = tagIds.filterTo(linkedSetOf()) { it in state.tags }
+        val statusGroup = state.roles.statusGroupId
+        if (existing.size < tagIds.size && existing.none { tag(it).groupId == statusGroup }) {
+            existing += if (taskId in state.tasks) state.tagsFor(taskId).filter { it.groupId == statusGroup }.map { it.id } else listOf(state.roles.defaultTagId)
+        }
+        return existing
     }
 
     suspend fun copy(taskId: String, boardId: String, columnKey: String? = null): String {
@@ -172,7 +185,6 @@ class TaskRepository(
     override suspend fun invalidate(target: ObjectIdentity) = write {
         val changed = state.references.filter { it.target == target && !it.invalidated }
         state = state.copy(references = state.references - changed.toSet() + changed.map { it.copy(invalidated = true) })
-        changed.map { it.source }.filter { it.kind == ObjectKinds.TASK }.map { it.id }.distinct().forEach { touch(it) }
     }
 
     suspend fun batch(taskIds: Set<String>, operations: List<TaskBatchOperation>) = write {
@@ -287,7 +299,6 @@ class TaskRepository(
         if (old != completedTagId) completedIds.forEach { id ->
             val others = state.assignments.filter { it.taskId == id && state.tags[it.tagId]?.groupId == state.roles.statusGroupId }.toSet()
             state = state.copy(assignments = state.assignments - others + TaskTagAssignment(id, completedTagId))
-            touch(id)
         }
         deleteTagIds.forEach { deleteTag(it) }
         disableTagIds.forEach { id -> protectRole(id); state = state.copy(tags = state.tags + (id to tag(id).copy(enabled = false))) }
@@ -398,6 +409,10 @@ class TaskRepository(
         fun put(task: TaskRecord) {
             if (task != state.tasks[task.id]) state = state.copy(tasks = state.tasks + (task.id to task.copy(updatedAtUtcMillis = now)))
         }
+        /**
+         * For changes of the task itself. What happens to it because a tag, a role or a linked object changed is none: sync
+         * lets the newer change of a task win, and would drop an edit made meanwhile on another device.
+         */
         fun touch(id: String) { val task = state.tasks[id] ?: return; state = state.copy(tasks = state.tasks + (id to task.copy(updatedAtUtcMillis = now))) }
         fun addMember(id: String, boardId: String) { board(boardId); state = state.copy(memberships = state.memberships + BoardMembership(boardId, id)) }
         fun removeMember(id: String, boardId: String) {
@@ -439,7 +454,6 @@ class TaskRepository(
         fun protectRole(id: String) { require(id != state.roles.defaultTagId && id != state.roles.completedTagId) { "Replace protected role before disabling/deleting tag" } }
         fun deleteTag(id: String) {
             tag(id); protectRole(id)
-            state.assignments.filter { it.tagId == id }.map { it.taskId }.forEach(::touch)
             state = state.copy(tags = state.tags - id,
                 assignments = state.assignments.filterNot { it.tagId == id }.toSet(),
                 columns = state.columns.filterNot { it.tagId == id }.toSet(),
