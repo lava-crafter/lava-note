@@ -38,6 +38,7 @@ import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -59,7 +60,6 @@ class HomeSidebarComposeUiTest {
                     selectedFolderId = selectedFolderId,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     onFolderSelected = { selectedFolderId = it },
-                    onFolderLongClick = {},
                 ) {
                     Text("Library content")
                 }
@@ -88,7 +88,6 @@ class HomeSidebarComposeUiTest {
                     selectedFolderId = HOME_FOLDER_ID,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     onFolderSelected = { selectedFolderId = it },
-                    onFolderLongClick = {},
                 ) {
                     Text("Library content")
                 }
@@ -119,7 +118,6 @@ class HomeSidebarComposeUiTest {
                         selectedFolderId = null,
                         windowClass = LavaWindowClass(LavaWindowWidthClass.MEDIUM),
                     onFolderSelected = { selectedFolderId = it },
-                        onFolderLongClick = {},
                     ) { onToggleFolderPane ->
                         Button(onClick = { onToggleFolderPane?.invoke() }) {
                             Text("Toggle folders")
@@ -163,7 +161,6 @@ class HomeSidebarComposeUiTest {
                     selectedFolderId = selectedFolderId,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
                     onFolderSelected = { selectedFolderId = it },
-                    onFolderLongClick = {},
                 ) { onOpenNavigation ->
                     Button(onClick = { onOpenNavigation?.invoke() }) {
                         Text("Open navigation")
@@ -198,7 +195,7 @@ class HomeSidebarComposeUiTest {
                         selectedFolderId = null,
                         windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
                         onFolderSelected = {},
-                        onFolderLongClick = { longPressedFolderId = it.id },
+                        folderActions = { folder -> listOf(LavaContextAction("rename", "Rename", { longPressedFolderId = folder.id })) },
                     ) { onOpenNavigation ->
                         Button(onClick = { onOpenNavigation?.invoke() }) {
                             Text("Open navigation")
@@ -215,6 +212,7 @@ class HomeSidebarComposeUiTest {
         composeRule.onNodeWithTag(AutomationTags.folderItem(8L))
             .assertIsDisplayed()
             .performTouchInput { longClick() }
+        composeRule.onNodeWithTag("lava-menu-item:rename").performClick()
 
         composeRule.runOnIdle { assertEquals(8L, longPressedFolderId) }
     }
@@ -226,7 +224,7 @@ class HomeSidebarComposeUiTest {
         selectedFolderId: Long?,
         windowClass: LavaWindowClass,
         onFolderSelected: (Long?) -> Unit,
-        onFolderLongClick: (FolderEntity) -> Unit,
+        folderActions: @androidx.compose.runtime.Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
         content: @androidx.compose.runtime.Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
     ) {
         val expanded = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(setOf(7L)) }
@@ -240,7 +238,7 @@ class HomeSidebarComposeUiTest {
             paneShown = shown.value,
             onPaneShownChange = { shown.value = it },
             onFolderSelected = onFolderSelected,
-            onFolderLongClick = onFolderLongClick,
+            folderActions = folderActions,
             content = content,
         )
     }

@@ -100,13 +100,11 @@ class HomeNoteSelectionDeviceTest {
             enterSelection()
             compose.onNodeWithTag("home-select-all").performClick()
             compose.onNodeWithTag("home-selection-delete").performClick()
-            compose.onNodeWithText(compose.activity.resources.getQuantityString(R.plurals.home_notes_trash_confirm, 2, 2)).assertIsDisplayed()
-            compose.onNode(hasText(compose.activity.getString(R.string.common_cancel)) and hasAnyAncestor(isDialog())).performClick()
-            assertSelected(ids)
-            compose.onNodeWithTag("home-selection-delete").performClick()
-            compose.onNode(hasText(compose.activity.getString(R.string.home_move_to_trash)) and hasClickAction()).performClick()
             compose.waitUntil(10_000) { runBlocking { ids.all { container.noteDao.getNoteById(it)?.deletedAt != null } } }
             assertTrue(ids.all { container.noteDao.getNoteById(it) != null })
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(compose.activity.getString(R.string.home_undo)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(compose.activity.getString(R.string.home_undo)).performClick()
+            compose.waitUntil(10_000) { runBlocking { ids.all { container.noteDao.getNoteById(it)?.let { note -> note.deletedAt == null && note.folderId == destination } == true } } }
             assertEquals(0, opened)
         } finally {
             withContext(Dispatchers.Main) { store.clear() }

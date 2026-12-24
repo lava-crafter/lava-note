@@ -47,7 +47,6 @@ class FolderPaneInsetsRobolectricTest {
                     onFolderExpandedChange = { _, _ -> },
                     paneShown = true,
                     onPaneShownChange = {},
-                    onFolderLongClick = {},
                 ) {}
             }
         }

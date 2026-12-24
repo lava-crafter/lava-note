@@ -25,6 +25,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -365,6 +366,35 @@ class LibraryScreenRobolectricTest {
         assertEquals("Trash", 2, move(-2L to null))
         assertEquals("a folder in Trash", 3, move(-2L to 5L))
         assertEquals("still there", 3, move(-2L to 5L))
+    }
+
+    @Test
+    fun theSelectionBarFitsAPhoneAndOffersOnlyWhatIsPossible() {
+        var count by mutableStateOf(0)
+        val pressed = mutableListOf<String>()
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                Box(Modifier.width(336.dp)) {
+                    HomeNoteSelectionBar(
+                        count = count, allSelected = count == 120, busy = false, error = null,
+                        onSelectAll = { pressed += "all" }, onClear = { pressed += "none" }, onMove = { pressed += "move" },
+                        onDelete = { pressed += "delete" }, onClose = { pressed += "close" },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("home-selection-move").assertIsNotEnabled()
+        compose.onNodeWithTag("home-selection-delete").assertIsNotEnabled()
+        compose.onNodeWithTag("home-select-all").performClick()
+        count = 120
+        compose.onNodeWithText("120 selected").assertIsDisplayed()
+        val bar = compose.onNodeWithTag("home-note-selection").getUnclippedBoundsInRoot()
+        listOf("home-select-none", "home-selection-move", "home-selection-delete", "home-selection-close").forEach { tag ->
+            val button = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+            assertTrue("$tag $button in $bar", button.right <= bar.right && button.right - button.left >= 48.dp)
+            compose.onNodeWithTag(tag).performClick()
+        }
+        assertEquals(listOf("all", "none", "move", "delete", "close"), pressed)
     }
 
     private fun hasLongClickLabel(label: String) = SemanticsMatcher("long click: $label") {

@@ -60,6 +60,7 @@ fun LavaContextActions(
     overflowModifier: Modifier = Modifier,
     showOverflow: Boolean = true,
     openOnClick: Boolean = false,
+    menuHeader: LavaMenuHeader? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
@@ -106,6 +107,7 @@ fun LavaContextActions(
                     onDismissRequest = { menuSource = null },
                     actions = actions,
                     modifier = Modifier.testTag("lava-context-menu-long-press"),
+                    header = menuHeader,
                 )
             }
         }
@@ -136,6 +138,7 @@ fun LavaContextActions(
                     onDismissRequest = { menuSource = null },
                     actions = actions,
                     modifier = Modifier.testTag("lava-context-menu-overflow"),
+                    header = menuHeader,
                 )
             }
         }
