@@ -90,7 +90,8 @@ class PageThumbnailNavigationDeviceTest {
         compose.waitForIdle(); centered(1100)
         compose.runOnIdle { order.value = ids.filter { it != 1100L }.toMutableList().apply { add(170, 1100L) } }
         compose.waitForIdle()
-        compose.onNodeWithTag("test-page:1100").assertDoesNotExist()
+        // Its cell can still be there below the edge, where its way out of sight ended.
+        assertFalse(compose.onNodeWithTag("test-page:1100").isDisplayed())
         compose.onNodeWithTag("test-page:1101").assertIsDisplayed()
         compose.runOnIdle { shown.value = false; current.value = 1050 }
         compose.runOnIdle { shown.value = true }

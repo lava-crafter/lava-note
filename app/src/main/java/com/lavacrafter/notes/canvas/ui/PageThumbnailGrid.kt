@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -54,6 +55,11 @@ private class PageDrag(val pageId: Long, val grabbedAt: Offset, val size: IntSiz
     var position by mutableStateOf(position)
     var order by mutableStateOf(order)
 }
+
+/** The cell at [index] of the pages, and the quarter of it that the finger is in. */
+private data class DropPlace(val index: Int, val right: Boolean, val lower: Boolean)
+
+private val AFTER_THE_LAST = DropPlace(Int.MAX_VALUE, right = false, lower = false)
 
 /**
  * The pages of a note in a grid, with [header] above them and [footer] in the cell after the last.
@@ -96,6 +102,10 @@ internal fun PageThumbnailGrid(
         val item = info.visibleItemsInfo.first { it.key == id }
         state.scrollBy(item.offset.y + item.size.height / 2f - (info.viewportStartOffset + info.viewportEndOffset) / 2f)
     }
+    // Read before the new pages are laid out, as they can push the footer out of sight.
+    val footerWasShown = remember(pageIds) {
+        Snapshot.withoutReadObservation { state.layoutInfo.visibleItemsInfo.any { it.key == FOOTER_KEY } }
+    }
     // Pages that came, went or moved meanwhile leave no place that the drag could mean.
     val previousPageIds = remember { arrayOf(pageIds) }
     LaunchedEffect(pageIds) {
@@ -104,9 +114,8 @@ internal fun PageThumbnailGrid(
         val previous = previousPageIds[0]
         previousPageIds[0] = pageIds
         // A page added with the footer took its cell; the footer went on, maybe out of sight.
-        val footerWasShown = state.layoutInfo.visibleItemsInfo.any { it.key == FOOTER_KEY }
         if (footerWasShown && previous.isNotEmpty() && pageIds.size == previous.size + 1 && pageIds.last() !in previous) {
-            state.animateScrollToItem(pageIds.size)
+            state.animateScrollToItem(FIRST_PAGE_ITEM + pageIds.size)
         }
     }
     LaunchedEffect(droppedOrder) {
@@ -127,18 +136,36 @@ internal fun PageThumbnailGrid(
         }
     }
 
-    /** The dragged page takes the place of the one under the finger. Between pages it keeps its place. */
-    fun updateTarget(dragged: PageDrag) {
+    fun placeAt(position: Offset): DropPlace? {
         val layout = state.layoutInfo
-        val last = layout.visibleItemsInfo.lastOrNull()
-        val belowAll = last != null && last.index == layout.totalItemsCount - 1 &&
-            dragged.position.y + layout.viewportStartOffset > last.offset.y + last.size.height
-        val overFooter = last?.key == FOOTER_KEY && last.let { item ->
-            val y = dragged.position.y + layout.viewportStartOffset
-            dragged.position.x >= item.offset.x && dragged.position.x < item.offset.x + item.size.width && y >= item.offset.y
+        val y = position.y + layout.viewportStartOffset
+        pageAt(position)?.let { item ->
+            return DropPlace(
+                index = item.index - FIRST_PAGE_ITEM,
+                right = position.x >= item.offset.x + item.size.width / 2f,
+                lower = y >= item.offset.y + item.size.height / 2f,
+            )
         }
+        // No page is there, so this cannot be the lower part of one beside a shorter footer.
+        val last = layout.visibleItemsInfo.lastOrNull() ?: return null
+        val belowAll = last.index == layout.totalItemsCount - 1 && y > last.offset.y + last.size.height
+        val overFooter = last.key == FOOTER_KEY && position.x >= last.offset.x && position.x < last.offset.x + last.size.width && y >= last.offset.y
+        return if (belowAll || overFooter) AFTER_THE_LAST else null
+    }
+
+    /** Beyond the upper or lower edge the outermost row counts, which is what scrolls past there. */
+    fun inView(position: Offset) = position.copy(y = position.y.coerceIn(0f, (state.layoutInfo.viewportSize.height - 1f).coerceAtLeast(0f)))
+
+    /**
+     * The dragged page takes the place of the one under the finger. Between pages it keeps its place.
+     * Another order can change the height of the rows, and so what is under the finger. That alone must not
+     * move the page again, or it would jump to and fro: the finger has to get somewhere else [from] where it was.
+     */
+    fun updateTarget(dragged: PageDrag, from: Offset) {
+        val place = placeAt(inView(dragged.position)) ?: return
+        if (place == placeAt(from)) return
         // By cell, not by the page in it: that is from before a change of order that is not laid out yet.
-        val target = if (belowAll || overFooter) dragged.order.lastIndex else (pageAt(dragged.position) ?: return).index - FIRST_PAGE_ITEM
+        val target = place.index.coerceAtMost(dragged.order.lastIndex)
         if (target !in dragged.order.indices || dragged.order[target] == dragged.pageId) return
         dragged.order = pageOrderWith(dragged.order, dragged.pageId, target)
         // The grid would follow its first page to wherever that went.
@@ -157,7 +184,8 @@ internal fun PageThumbnailGrid(
             var last = withFrameNanos { it }
             while (true) {
                 val now = withFrameNanos { it }
-                if (state.scrollBy(speed() * (now - last) / 1_000_000_000f) != 0f) updateTarget(dragged)
+                val scrolled = state.scrollBy(speed() * (now - last) / 1_000_000_000f)
+                if (scrolled != 0f) updateTarget(dragged, from = inView(dragged.position) - Offset(0f, scrolled))
                 last = now
             }
         }
@@ -171,6 +199,7 @@ internal fun PageThumbnailGrid(
         Row(Modifier.fillMaxSize()) {
             Box(
                 Modifier.weight(1f).fillMaxHeight().longPressMenuOrDrag(
+                    canPress = { !state.isScrollInProgress },
                     onLongPress = { position ->
                         pressedPageId = if (actionsEnabled && !moveInFlight && droppedOrder == null) pageAt(position)?.key as Long? else null
                         pressedPageId != null
@@ -185,8 +214,9 @@ internal fun PageThumbnailGrid(
                     },
                     onDrag = { position ->
                         drag?.let {
+                            val from = inView(it.position)
                             it.position = position
-                            updateTarget(it)
+                            updateTarget(it, from)
                         }
                     },
                     onDragEnd = {
