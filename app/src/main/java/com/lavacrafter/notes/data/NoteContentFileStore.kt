@@ -143,16 +143,8 @@ class NoteContentFileStore(
     fun lastModifiedUnder(noteId: Long): Long =
         noteDir(noteId).walkTopDown().maxOfOrNull { it.lastModified() } ?: 0L
 
-    /**
-     * The branch registry goes first: whoever reads the note without its lock, and finds something missing
-     * but the registry there, can rely on it not being this deletion.
-     */
     fun deleteNoteFiles(noteId: Long) {
         val directory = noteDir(noteId)
-        for (suffix in listOf(".new", ".bak", ".tmp", "")) {
-            val registry = File(branchesFile(noteId).path + suffix)
-            if (registry.exists() && !registry.delete()) throw IOException("Unable to remove note files: ${registry.absolutePath}")
-        }
         if (directory.exists() && !directory.deleteRecursively()) {
             throw IOException("Unable to remove note files: ${directory.absolutePath}")
         }

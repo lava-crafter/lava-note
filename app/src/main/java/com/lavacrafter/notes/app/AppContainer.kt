@@ -72,6 +72,7 @@ class AppContainer(context: Context) {
     /** The only instance in the process: its per-note locks are what backups and copies wait for. */
     val noteContentRepository = NoteContentRepository(
         applicationContext, strokeManager, pdfSourceInspector = null, localActiveBranches = localActiveBranches,
+        noteUuid = noteDao::getNoteUuid,
     )
     private val backupService = NoteLibraryBackupService(
         context = applicationContext,

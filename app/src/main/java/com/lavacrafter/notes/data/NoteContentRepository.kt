@@ -50,6 +50,8 @@ class NoteContentRepository internal constructor(
     maxPageCommitBytes: Int = OperationLog.MAX_RECORD_BYTES,
     /** The app's record of each note's active branch; null uses the one in `branches.bin`. */
     localActiveBranches: LocalActiveBranches? = null,
+    /** The UUID of the note with a local ID, null once it is deleted; tests without a library leave it out. */
+    noteUuid: (suspend (Long) -> String?)? = null,
     /** Null draws previews with the real painter; host tests pass their own. */
     previewGeneratorFactory: ((NoteContentFileStore) -> NotePreviewGenerator)? = null,
 ) : DocumentSource, NoteFileSnapshots {
@@ -142,6 +144,7 @@ class NoteContentRepository internal constructor(
         pageMetadataStore = pageMetadataStore,
         pageStore = branchPageStore,
         cache = PageHashCache(NoteObjectScanner.cacheDirectory(context.noBackupFilesDir)),
+        isInLibrary = { noteId, uuid -> noteUuid == null || noteUuid(noteId) == uuid },
         lock = object : NoteReadLock {
             override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = mutexFor(noteId).readLocked { block() }
             override fun writeGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration

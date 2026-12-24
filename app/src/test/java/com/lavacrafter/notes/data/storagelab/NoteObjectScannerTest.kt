@@ -103,13 +103,14 @@ class NoteObjectScannerTest {
             override fun writeGeneration(noteId: Long): Long = 0L
         },
         batchNanos: Long = 20_000_000L,
+        isInLibrary: () -> Boolean = { true },
     ): NoteObjectScanner {
         val store = BranchPageStore(lab.fileStore, StrokeManager(), ProtoBuf, onFileRead = { file ->
             val shard = file.parentFile!!.parentFile!!
             if (file.name == "manifest.bin") manifestsRead++
             if (file.parentFile!!.name.startsWith("g")) pageFilesRead += "${shard.name}/${file.name}"
         })
-        return NoteObjectScanner(lab.fileStore, NoteBranchStore(lab.fileStore, ProtoBuf), PageMetadataStore(lab.fileStore), store, PageHashCache(directory), lock, now, batchNanos)
+        return NoteObjectScanner(lab.fileStore, NoteBranchStore(lab.fileStore, ProtoBuf), PageMetadataStore(lab.fileStore), store, PageHashCache(directory), lock, { _, _ -> isInLibrary() }, now, batchNanos)
     }
 
     private fun scan(directory: File = cacheDirectory, now: () -> Long = { System.currentTimeMillis() + 3_600_000L }): NoteObjectScan {
@@ -431,7 +432,7 @@ class NoteObjectScannerTest {
     fun aChangeIsAsOldAsTheLastWriteToItsBranchOrFiles() {
         apply(AddPage(null), AddStrokes(0, listOf(1)), ImportImage(1))
         runBlocking { repository.createMathWorkspace(lab.noteId, "Second") }
-        val monday = 1_700_000_000_000L
+        val monday = 1_700_000_000_123L
         lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday) }
         val scan = scan()
         assertEquals(scan.objects.keys, scan.changedAt.keys)
@@ -452,7 +453,7 @@ class NoteObjectScannerTest {
     @Test
     fun whatAnInterruptedWriteLeftIsNotOlderThanItIs() {
         apply(ImportImage(0))
-        val monday = 1_700_000_000_000L
+        val monday = 1_700_000_000_123L
         lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday) }
         val images = File(lab.pageDir(state.pageAt(0)), "objects.bin")
         val pending = File(images.path + ".new")
@@ -477,9 +478,43 @@ class NoteObjectScannerTest {
             }
             override fun writeGeneration(noteId: Long): Long = 0L
         }
-        val scan = scanner(lock = lock).scan(lab.noteId, uuid)
+        val scan = scanner(lock = lock, isInLibrary = { holds <= 1 }).scan(lab.noteId, uuid)
         assertTrue(before.objects.keys.none(scan::covers))
         assertEquals(emptyMap<ObjectKey, Any>(), scan.objects)
+    }
+
+    /** Whoever still has the note open writes a missing registry again while its files are being deleted. */
+    @Test
+    fun aNoteWhoseRegistryCameBackDuringItsDeletionHasNoDeletedObjects() = runBlocking {
+        apply(AddPage(null))
+        repository.createMathWorkspace(lab.noteId, "Second")
+        assertTrue(scan().objects.containsKey(mathKey))
+        lab.fileStore.branchesFile(lab.noteId).delete()
+        lab.fileStore.mathSnapshotFile(lab.noteId).delete()
+        NoteBranchStore(lab.fileStore, ProtoBuf).ensureBranches(lab.noteId)
+        assertFalse(scanner(isInLibrary = { false }).scan(lab.noteId, uuid).covers(mathKey))
+        assertThrows(java.io.IOException::class.java) {
+            runBlocking { scanner(isInLibrary = { false }).read(lab.noteId, NoteObjectKey.Math(uuid)) }
+        }
+        Unit
+    }
+
+    /** The scan of a large note can take long, and another device can change the page meanwhile. */
+    @Test
+    fun aPageJustSavedIsAsOldAsItsFiles() {
+        apply(AddPage(null), AddStrokes(0, listOf(1)))
+        val monday = 1_700_000_000_123L
+        lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(monday) }
+        var now = monday + 1_000
+        val scan = scan(now = { now.also { now += 1 } })
+        assertEquals(monday, scan.changedAt.getValue(pageKey(state.pageAt(0))))
+        assertTrue("not cached", pagesRead().isNotEmpty())
+
+        // Whole seconds only: it can be up to a second later, but not later than now.
+        val second = monday - monday % 1_000
+        lab.noteDir.walk().filter(File::isFile).forEach { it.setLastModified(second) }
+        assertEquals(second + 999, scan(now = { second + 5_000 }).changedAt.getValue(pageKey(state.pageAt(0))))
+        assertEquals(second + 400, scan(now = { second + 400 }).changedAt.getValue(pageKey(state.pageAt(0))))
     }
 
     @Test

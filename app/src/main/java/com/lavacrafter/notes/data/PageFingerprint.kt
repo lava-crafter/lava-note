@@ -47,10 +47,15 @@ internal data class GlobalStamp(val pageIndex: Int, val lastCommit: CommitStamp?
  * modified so recently that another write could get the same time), or when reading them first
  * completes an interrupted write. Such a fingerprint must not be kept.
  */
-internal class PageProbe(val fingerprint: PageFingerprint, val settled: Boolean)
+internal class PageProbe(
+    val fingerprint: PageFingerprint,
+    val settled: Boolean,
+    /** Reading the page may install files that [fingerprint] does not have. */
+    val interrupted: Boolean,
+)
 
 /** The stamps of some files of one directory, taken at one moment. */
-internal class ShardStamp(val files: List<FileStamp>, val settled: Boolean) {
+internal class ShardStamp(val files: List<FileStamp>, val settled: Boolean, val interrupted: Boolean = false) {
     companion object {
         /** File systems keep times to a second or better; two leave a margin. */
         private const val SETTLING_MILLIS = 2_000L
@@ -58,9 +63,9 @@ internal class ShardStamp(val files: List<FileStamp>, val settled: Boolean) {
         fun of(directory: File, names: List<String>, nowMillis: Long): ShardStamp {
             val stamps = names.map { File(directory, it) }.map { FileStamp(it.length(), it.lastModified()) }
             // Left by an interrupted write; the next read installs or deletes them.
-            val present = directory.list() ?: if (directory.exists()) return ShardStamp(stamps, settled = false) else emptyArray()
+            val present = directory.list() ?: if (directory.exists()) return ShardStamp(stamps, settled = false, interrupted = true) else emptyArray()
             val pending = present.any { it.endsWith(".new") || it.endsWith(".bak") || it.endsWith(".tmp") }
-            return ShardStamp(stamps, !pending && stamps.all { it.modifiedMillis <= nowMillis - SETTLING_MILLIS })
+            return ShardStamp(stamps, !pending && stamps.all { it.modifiedMillis <= nowMillis - SETTLING_MILLIS }, interrupted = pending)
         }
     }
 }

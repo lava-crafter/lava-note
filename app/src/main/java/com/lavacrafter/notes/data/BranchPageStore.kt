@@ -641,6 +641,7 @@ internal class BranchPageStore(
                 global = state.global?.let { GlobalStamp(page.pageIndex, state.lastCommits[GLOBAL_PAGE_ID], it.files) },
             ),
             settled = own.settled && state.global?.settled != false,
+            interrupted = own.interrupted || state.global?.interrupted == true,
         )
     }
 
