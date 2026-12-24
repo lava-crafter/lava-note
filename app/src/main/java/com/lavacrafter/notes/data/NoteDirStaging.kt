@@ -5,6 +5,8 @@ package com.lavacrafter.notes.data
 
 import android.util.Log
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
@@ -173,7 +175,11 @@ internal class StagedNoteDir(val dir: File) : Closeable {
  * transaction inserts and [syncNotesRoot] before it commits; then [finish] after the commit, or
  * [rollback] when it failed.
  */
-internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
+internal class NoteDirAdoption(
+    private val fileStore: NoteContentFileStore,
+    /** Throws when the transaction is no longer wanted; asked before each note. */
+    private val ensureWanted: () -> Unit = {},
+) {
     private val adopted = linkedMapOf<Long, File>()
 
     /**
@@ -182,6 +188,7 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
      * [NoteContentFileStore.noteOrphansRoot] rather than becoming part of the new note.
      */
     fun claim(noteId: Long) {
+        ensureWanted()
         val target = fileStore.noteDir(noteId).absoluteFile
         synchronized(NoteDirStaging.lock) {
             if (!target.exists()) return
@@ -289,8 +296,10 @@ internal class NoteDirAdoption(private val fileStore: NoteContentFileStore) {
  * place through the [NoteDirAdoption] it gets, fsyncs the notes root before the commit and finishes the adoption
  * after it. When the transaction fails before its commit ([block] or a change listener threw), the adopted
  * directories are deleted while it still holds the write lock ([LibraryTransaction.onFailureBeforeCommit]),
- * so no other note can have been given their IDs yet. When the commit itself fails, or a cancellation
- * is noticed only after it, the adoption finishes if every adopted row is there, and otherwise the
+ * so no other note can have been given their IDs yet. A cancelled caller waits until the transaction has
+ * ended: Room would let it go on at once, while the block still puts directories in place. The
+ * transaction then fails at the next note, or at the latest before the commit. When the commit itself
+ * fails, the adoption finishes if every adopted row is there, and otherwise the
  * directories keep their markers for the leftover sweep: deleting them by ID could hit another note
  * that was given a rolled-back ID.
  */
@@ -298,14 +307,18 @@ internal suspend fun <T> AppDatabase.withNoteDirAdoption(
     fileStore: NoteContentFileStore,
     block: suspend (LibraryTransaction, NoteDirAdoption) -> T,
 ): T {
-    val adoption = NoteDirAdoption(fileStore)
-    val result = try {
-        libraryStore.transaction { library ->
-            library.onFailureBeforeCommit { failure -> adoption.rollback()?.let(failure::addSuppressed) }
-            block(library, adoption).also { adoption.syncNotesRoot() }
-        }
-    } catch (failure: Throwable) {
-        withContext(NonCancellable) {
+    val caller = currentCoroutineContext()
+    return withContext(NonCancellable) {
+        val adoption = NoteDirAdoption(fileStore) { caller.ensureActive() }
+        val result = try {
+            libraryStore.transaction { library ->
+                library.onFailureBeforeCommit { failure -> adoption.rollback()?.let(failure::addSuppressed) }
+                block(library, adoption).also {
+                    adoption.syncNotesRoot()
+                    caller.ensureActive()
+                }
+            }
+        } catch (failure: Throwable) {
             val adopted = adoption.adoptedNoteIds
             if (adopted.isNotEmpty()) {
                 val committed = try {
@@ -316,9 +329,9 @@ internal suspend fun <T> AppDatabase.withNoteDirAdoption(
                 }
                 if (committed) adoption.finish() else adoption.abandon()
             }
+            throw failure
         }
-        throw failure
+        adoption.finish()
+        result
     }
-    adoption.finish()
-    return result
 }
