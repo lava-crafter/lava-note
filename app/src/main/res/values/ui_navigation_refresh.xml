@@ -18,7 +18,7 @@
     <string name="home_undo">Undo</string>
     <string name="home_folder_moved">Folder moved</string>
     <string name="home_folder_trashed">Folder moved to Trash</string>
-    <string name="home_folder_not_moved">The folder cannot go there: folders can only be %1$d levels deep.</string>
+    <string name="home_folder_not_moved">The folder cannot go there: the folder tree would get too deep (limit: %1$d).</string>
     <string name="home_nothing_undone">Nothing was undone: it has been changed since.</string>
     <string name="home_notes_end_selection">Close selection</string>
     <string name="home_notes_batch_destination_unavailable">The destination folder is no longer available. Choose another folder.</string>
