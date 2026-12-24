@@ -9,6 +9,10 @@ import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
 import com.lavacrafter.notes.library.LibraryRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -38,7 +42,9 @@ class LibraryStoreTest {
     private val store get() = database.libraryStore
     private val heard = mutableListOf<LibraryChanges>()
 
-    private fun newDatabase() = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+    private fun newDatabase() = build(Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java))
+
+    private fun build(builder: RoomDatabase.Builder<AppDatabase>) = builder
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) { TaskSchema.initialize(db) }
         }).allowMainThreadQueries().build()
@@ -212,6 +218,41 @@ class LibraryStoreTest {
         assertNull(dao.getNoteById(noteId))
         assertTrue("the adopted directory was left behind", !fileStore.noteDir(noteId).exists())
         assertTrue(!NoteDirStaging.isLive(fileStore.noteDir(noteId).absoluteFile))
+    }
+
+    /** The block returns normally, but its caller is gone: nothing commits, so the directory must go too. */
+    @Test fun aCancellationAtTheEndOfTheBlockRemovesTheAdoptedNoteDirectory() = runBlocking {
+        // As in the app: others can read while the transaction is open.
+        database.close()
+        context.deleteDatabase("library-store-test")
+        database = build(Room.databaseBuilder(context, AppDatabase::class.java, "library-store-test")
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING))
+        val fileStore = NoteContentFileStore(context, notesRoot)
+        val staged = NoteDirStaging.newDir(fileStore).apply {
+            writeFile("branches.bin", ByteArrayInputStream(byteArrayOf(1)))
+            seal()
+        }
+        var noteId = 0L
+        var seenInside: Boolean? = null
+        lateinit var job: Job
+        job = launch(Dispatchers.IO, CoroutineStart.LAZY) {
+            database.withNoteDirAdoption(fileStore) { tx, adoption ->
+                noteId = tx.insertNote(NoteEntity(title = "Copy", folderId = null))
+                adoption.adopt(staged, noteId)
+                // Runs after the action that removes the directory, while the transaction is still open.
+                tx.onFailureBeforeCommit { seenInside = fileStore.noteDir(noteId).exists() }
+                job.cancel()
+                // The caller must not go on, and give the directory up, before this has ended.
+                Thread.sleep(200)
+            }
+        }
+        job.start()
+        job.join()
+        staged.close()
+        assertTrue(job.isCancelled)
+        assertNull(dao.getNoteById(noteId))
+        assertEquals("the directory must go before the rollback", false, seenInside)
+        assertTrue(!fileStore.noteDir(noteId).exists())
     }
 
     @Test fun aFailingBlockWritesAndReportsNothing() = runBlocking {
