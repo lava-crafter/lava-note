@@ -349,11 +349,20 @@ class LibraryViewModel internal constructor(
     val defaultPaper: StateFlow<NotePageDefaults?> = repository.defaultPaper
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    val defaultCanvasConfig: StateFlow<CanvasConfig?> = repository.defaultCanvasConfig
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** [paper] null takes that of the settings; [keepAs] also makes it that of later notes. */
-    fun createNote(title: String, folderId: Long?, paper: NotePageDefaults? = null, keepAs: CanvasConfig? = null): Flow<Long> = flow {
+    fun createNote(
+        title: String,
+        folderId: Long?,
+        paper: NotePageDefaults? = null,
+        keepAs: CanvasConfig? = null,
+        infinite: Boolean = false,
+    ): Flow<Long> = flow {
         try {
             if (paper != null && keepAs != null) repository.setDefaultPaper(paper, keepAs)
-            emit(if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper))
+            emit(if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite))
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             _operationErrors.send(failure)

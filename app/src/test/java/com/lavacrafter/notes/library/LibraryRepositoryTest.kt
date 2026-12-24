@@ -130,6 +130,9 @@ class LibraryRepositoryTest {
         val metadata = com.lavacrafter.notes.data.PageMetadataStore(fileStore)
         assertEquals(paper, metadata.readDefaults(chosen))
         assertEquals("one note does not change the settings", before, repository.defaultPaper.first())
+        val infinite = repository.createNote("Infinite", null, paper, infinite = true)
+        assertEquals(null to null, database.noteDao().getNoteById(infinite)?.let { it.canvasWidth to it.canvasPageHeight })
+        assertEquals("its pages have the paper", paper, metadata.readDefaults(infinite))
 
         repository.setDefaultPaper(paper, requireNotNull(com.lavacrafter.notes.ui.paper.paperConfigOf(paper.defaultPageSize)))
         assertEquals(paper, repository.defaultPaper.first())

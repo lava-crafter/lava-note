@@ -71,6 +71,9 @@ import java.text.NumberFormat
 /** Line spacings to choose from, in page units (1/96 inch): 6, 7, 8.5, 10 and 12 mm. */
 internal val LineSpacingsPx = listOf(23f, 26f, DEFAULT_LINE_SPACING_PX, 38f, 45f)
 
+/** A side of a page of one's own, in page units: up to more than A0. The lines of much larger pages take too long to draw. */
+private val PageSidePx = 100f..5000f
+
 /** The format whose page has [size], or null for a size of the user's own. */
 internal fun paperConfigOf(size: PageSizeData): CanvasConfig? = CanvasFormat.entries.firstNotNullOfOrNull { format ->
     CanvasOrientation.entries.map { CanvasConfig(format, it) }.firstOrNull { config ->
@@ -78,20 +81,31 @@ internal fun paperConfigOf(size: PageSizeData): CanvasConfig? = CanvasFormat.ent
     }
 }
 
-/** What a [PaperPicker] shows. Starts as [initial] and keeps everything of it that is not changed. */
+/**
+ * What a [PaperPicker] shows. Starts as [initial] and keeps everything of it that is not changed.
+ * [initialConfig] is only needed for what the size does not tell: that the canvas has no bounds, which
+ * can then be chosen too. Its pages still have the size of [initial].
+ */
 @Stable
-internal class PaperPickerState(private val initial: NotePageDefaults) {
+internal class PaperPickerState(
+    private val initial: NotePageDefaults,
+    val initialConfig: CanvasConfig? = paperConfigOf(initial.defaultPageSize),
+) {
+    val offersInfinite = initialConfig?.format == CanvasFormat.INFINITE
+
     var kind by mutableStateOf(initial.defaultBackground.kind)
 
     /** Null while the size is the user's own, which is then in [widthText] and [heightText]. */
-    var config by mutableStateOf(paperConfigOf(initial.defaultPageSize))
+    var config by mutableStateOf(initialConfig)
         private set
     var widthText by mutableStateOf(initial.defaultPageSize.width.sizeText())
     var heightText by mutableStateOf(initial.defaultPageSize.height.sizeText())
     var spacingPx by mutableFloatStateOf(initial.defaultBackground.lineSpacingPx())
     var advanced by mutableStateOf(config == null)
 
-    fun chooseFormat(format: CanvasFormat) = choose(CanvasConfig(format, orientation()))
+    /** An infinite canvas has no orientation. */
+    fun chooseFormat(format: CanvasFormat) =
+        choose(if (format == CanvasFormat.INFINITE) CanvasConfig(format) else CanvasConfig(format, orientation()))
 
     fun chooseOrientation(orientation: CanvasOrientation) {
         val current = config
@@ -113,16 +127,17 @@ internal class PaperPickerState(private val initial: NotePageDefaults) {
 
     private fun choose(config: CanvasConfig) {
         this.config = config
-        config.dimensions?.let {
-            widthText = it.width.toString()
-            heightText = it.height.toString()
-        }
+        val size = config.dimensions?.let { PageSizeData(it.width.toFloat(), it.height.toFloat()) } ?: initial.defaultPageSize
+        widthText = size.width.sizeText()
+        heightText = size.height.sizeText()
     }
 
     private fun size(): PageSizeData? {
-        val width = widthText.trim().toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return null
-        val height = heightText.trim().toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return null
-        return PageSizeData(width, height)
+        val width = widthText.trim().toFloatOrNull() ?: return null
+        val height = heightText.trim().toFloatOrNull() ?: return null
+        // A size from before there were limits can stay.
+        val unchanged = width == initial.defaultPageSize.width && height == initial.defaultPageSize.height
+        return if (unchanged || width in PageSidePx && height in PageSidePx) PageSizeData(width, height) else null
     }
 
     /** The paper chosen; null while the size is not valid. */
@@ -133,6 +148,16 @@ internal class PaperPickerState(private val initial: NotePageDefaults) {
             val params = if (spacingPx == background.lineSpacingPx()) background.params else background.params + (LINE_SPACING_PARAM to spacingPx.toString())
             NotePageDefaults(size, background.copy(kind = kind, params = params))
         }
+
+    /** Puts back what was chosen in a state made from the same settings. */
+    fun restore(kind: PageBackgroundKind, config: CanvasConfig?, widthText: String, heightText: String, spacingPx: Float, advanced: Boolean) {
+        this.kind = kind
+        this.config = config
+        this.widthText = widthText
+        this.heightText = heightText
+        this.spacingPx = spacingPx
+        this.advanced = advanced
+    }
 
     private fun Float.sizeText() = if (this == toInt().toFloat()) toInt().toString() else toString()
 }
@@ -152,15 +177,21 @@ internal fun PaperPicker(state: PaperPickerState, modifier: Modifier = Modifier,
         }
         Text(stringResource(R.string.canvas_size), style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.selectableGroup()) {
+            if (state.offersInfinite) {
+                Choice(stringResource(R.string.settings_canvas_infinite), state.config?.format == CanvasFormat.INFINITE, enabled, "paper-size:infinite") {
+                    state.chooseFormat(CanvasFormat.INFINITE)
+                }
+            }
             PaperFormats.forEach { (format, label) ->
                 Choice(stringResource(label), state.config?.format == format, enabled, "paper-size:${format.name.lowercase()}") { state.chooseFormat(format) }
             }
             Choice(stringResource(R.string.canvas_custom), state.config == null, enabled, "paper-size:custom", state::chooseOwnSize)
         }
+        val hasOrientation = enabled && state.config?.format != CanvasFormat.INFINITE
         LavaSegmentedSelector(
             options = listOf(
-                LavaSegment(CanvasOrientation.PORTRAIT, stringResource(R.string.paper_portrait), enabled = enabled),
-                LavaSegment(CanvasOrientation.LANDSCAPE, stringResource(R.string.paper_landscape), enabled = enabled),
+                LavaSegment(CanvasOrientation.PORTRAIT, stringResource(R.string.paper_portrait), enabled = hasOrientation),
+                LavaSegment(CanvasOrientation.LANDSCAPE, stringResource(R.string.paper_landscape), enabled = hasOrientation),
             ),
             selected = state.orientation(),
             onSelectionChange = state::chooseOrientation,

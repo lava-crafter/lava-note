@@ -343,7 +343,9 @@ class LibraryRepository(
             )
         }
 
-    /** Makes [paper], of a size with a name, the paper of later notes. */
+    val defaultCanvasConfig: Flow<CanvasConfig> = appPreferences.defaultCanvasConfig
+
+    /** Makes [paper], of a size with a name or on an infinite canvas, the paper of later notes. */
     suspend fun setDefaultPaper(paper: NotePageDefaults, config: CanvasConfig) = appPreferences.setDefaultPaper(
         style = when (paper.defaultBackground.kind) {
             PageBackgroundKind.LINED -> PaperStyle.Lined
@@ -360,8 +362,9 @@ class LibraryRepository(
         return createNote(title, folderId, defaultPaper.first(), dimensions?.width?.toFloat(), dimensions?.height?.toFloat())
     }
 
-    suspend fun createNote(title: String, folderId: Long?, paper: NotePageDefaults): Long =
-        createNote(title, folderId, paper, paper.defaultPageSize.width, paper.defaultPageSize.height)
+    /** [infinite]: the canvas has no bounds, as in the settings; [paper] is then that of its pages. */
+    suspend fun createNote(title: String, folderId: Long?, paper: NotePageDefaults, infinite: Boolean = false): Long =
+        createNote(title, folderId, paper, paper.defaultPageSize.width.takeUnless { infinite }, paper.defaultPageSize.height.takeUnless { infinite })
 
     /** [width] and [height] are null for the unbounded canvas of the settings. */
     private suspend fun createNote(title: String, folderId: Long?, defaults: NotePageDefaults, width: Float?, height: Float?): Long {

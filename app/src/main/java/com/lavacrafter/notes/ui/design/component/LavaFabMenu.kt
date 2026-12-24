@@ -29,6 +29,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import com.lavacrafter.notes.ui.design.iconOnPrimaryContainer
 
@@ -41,6 +43,8 @@ data class LavaFabMenuAction(
     val contentDescription: String = label,
     val modifier: Modifier = Modifier,
 )
+
+private val LeastHeightAboveTwoButtons = 480.dp
 
 /**
  * Product facade for the Material 3 Expressive FAB menu.
@@ -63,9 +67,12 @@ fun LavaFabMenu(
 ) {
     BackHandler(enabled = expanded) { onExpandedChange(false) }
     val colorScheme = MaterialTheme.colorScheme
+    // The items keep room for one button below them, not for two: in a low window the last ones would lie under those.
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val asDropdown = primary != null && windowHeight < LeastHeightAboveTwoButtons
 
     FloatingActionButtonMenu(
-        expanded = expanded,
+        expanded = expanded && !asDropdown,
         modifier = modifier,
         button = {
             if (primary != null) {
@@ -82,6 +89,16 @@ fun LavaFabMenu(
                             },
                     ) {
                         Icon(if (expanded) Icons.Default.Close else Icons.Default.MoreHoriz, contentDescription = null)
+                        if (asDropdown) LavaMenu(
+                            expanded = expanded,
+                            onDismissRequest = { onExpandedChange(false) },
+                            actions = actions.map { action ->
+                                LavaContextAction(
+                                    id = action.id, label = action.label, onClick = action.onClick, contentDescription = action.contentDescription,
+                                    leadingIcon = { Icon(action.icon, contentDescription = null) }, modifier = action.modifier,
+                                )
+                            },
+                        )
                     }
                     FloatingActionButton(
                         onClick = {
@@ -117,7 +134,7 @@ fun LavaFabMenu(
             }
         },
     ) {
-        actions.forEach { action ->
+        if (!asDropdown) actions.forEach { action ->
             FloatingActionButtonMenuItem(
                 onClick = {
                     onExpandedChange(false)

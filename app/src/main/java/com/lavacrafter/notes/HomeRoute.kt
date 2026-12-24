@@ -84,9 +84,10 @@ import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.library.ui.NewNotePanel
+import com.lavacrafter.notes.library.ui.NewNoteFormState
 import com.lavacrafter.notes.library.ui.newNoteTitle
 import com.lavacrafter.notes.model.CanvasConfig
-import com.lavacrafter.notes.ui.paper.paperConfigOf
+import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
@@ -171,10 +172,14 @@ fun HomeRoute(
     }
     var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
-    var showNewNotePanel by remember { mutableStateOf(false) }
+    // Here and saved, as the panel does not outlive a change of the window's form, nor the activity every one.
+    var showNewNotePanel by rememberSaveable { mutableStateOf(false) }
+    var newNoteForm by rememberSaveable(stateSaver = NewNoteFormState.Saver) { mutableStateOf<NewNoteFormState?>(null) }
+    var keepNewNoteForm by rememberSaveable { mutableStateOf(false) }
     // Where the panel puts the note, until another folder is chosen that of the screen.
-    var newNoteFolderId by remember { mutableStateOf<Long?>(null) }
-    var choosingNewNoteFolder by remember { mutableStateOf(false) }
+    var newNoteFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var newNoteFolderChosen by rememberSaveable { mutableStateOf(false) }
+    var choosingNewNoteFolder by rememberSaveable { mutableStateOf(false) }
     var creatingNote by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
@@ -216,6 +221,12 @@ fun HomeRoute(
     var showRestorePicker by remember { mutableStateOf(false) }
     val noteSelection by viewModel.noteSelection.collectAsState()
     val defaultPaper by viewModel.defaultPaper.collectAsState()
+    val defaultCanvasConfig by viewModel.defaultCanvasConfig.collectAsState()
+    fun emptyNewNoteForm() = defaultPaper?.let { paper -> defaultCanvasConfig?.let { NewNoteFormState(paper, it) } }
+    // Opened before the settings were read.
+    LaunchedEffect(showNewNotePanel, defaultPaper, defaultCanvasConfig) {
+        if (showNewNotePanel && newNoteForm == null) newNoteForm = emptyNewNoteForm()
+    }
     val selectingNotes = noteSelection.active
     val batchBusy = noteSelection.busy
     val context = LocalContext.current
@@ -342,13 +353,27 @@ fun HomeRoute(
         ),
     )
 
-    /** Makes the note and opens it. A second tap before it is open makes no second note. */
-    fun createNote(title: String, folderId: Long?, paper: NotePageDefaults? = null, keepAs: CanvasConfig? = null) {
+    /** Makes the note and opens it. A second tap before it is open makes no second note. One of [onMade] and [onFailed] follows. */
+    fun createNote(
+        title: String,
+        folderId: Long?,
+        paper: NotePageDefaults? = null,
+        keepAs: CanvasConfig? = null,
+        infinite: Boolean = false,
+        onMade: () -> Unit = {},
+        onFailed: () -> Unit = {},
+    ) {
         if (creatingNote) return
         creatingNote = true
+        var made = false
         scope.launch {
             try {
-                viewModel.createNote(title.ifBlank { newNoteTitle(context) }, folderId, paper, keepAs).collect { onOpenNewNote(it) }
+                viewModel.createNote(title.ifBlank { newNoteTitle(context) }, folderId, paper, keepAs, infinite).collect {
+                    made = true
+                    onMade()
+                    onOpenNewNote(it)
+                }
+                if (!made) onFailed()
             } finally {
                 creatingNote = false
             }
@@ -357,6 +382,7 @@ fun HomeRoute(
     fun createNoteHere() = createNote("", selectedFolderId?.takeIf { it >= 0L })
 
     val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID && selectedFolderId != TRASH_FOLDER_ID
+    val floatingHeight = if (selectingNotes) FloatingControlsHeight else if (canCreateInCurrentLocation) CreateButtonsHeight else 0.dp
 
     val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
         Scaffold(
@@ -391,7 +417,7 @@ fun HomeRoute(
                     snackbarHostState,
                     Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
                         // Above the create button and the selection bar, which stay in use meanwhile.
-                        .padding(bottom = if (selectingNotes) FloatingControlsHeight else if (canCreateInCurrentLocation) CreateButtonsHeight else 0.dp)
+                        .padding(bottom = floatingHeight)
                         .testTag("home-snackbars"),
                 )
             },
@@ -473,7 +499,7 @@ fun HomeRoute(
                         location = selectedFolderId to trashFolderId,
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
-                        bottomInset = if (selectingNotes) FloatingControlsHeight else 0.dp,
+                        bottomInset = floatingHeight,
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
@@ -525,7 +551,13 @@ fun HomeRoute(
                                 label = stringResource(R.string.home_new_note_with),
                                 icon = Icons.Default.NoteAdd,
                                 onClick = {
-                                    newNoteFolderId = selectedFolderId?.takeIf { it >= 0L }
+                                    // A folder that is gone by now is left out when the note is made.
+                                    if (!keepNewNoteForm) {
+                                        newNoteFolderChosen = false
+                                        newNoteForm = emptyNewNoteForm()
+                                    }
+                                    if (!newNoteFolderChosen) newNoteFolderId = selectedFolderId?.takeIf { it >= 0L }
+                                    keepNewNoteForm = false
                                     showNewNotePanel = true
                                 },
                                 modifier = Modifier.testTag("library-create-action:new-note"),
@@ -560,21 +592,26 @@ fun HomeRoute(
                             modifier = Modifier.testTag("library-create-fab"),
                         ),
                     )
-                    defaultPaper?.let { paper ->
+                    newNoteForm?.let { form ->
                         NewNotePanel(
                             expanded = showNewNotePanel,
-                            defaults = paper,
+                            state = form,
                             folderName = folders.firstOrNull { it.id == newNoteFolderId }?.name ?: stringResource(R.string.home_folder),
                             onChooseFolder = { choosingNewNoteFolder = true },
                             onDismiss = { showNewNotePanel = false },
+                            creating = creatingNote,
                             onCreate = { title, chosen, keep ->
-                                showNewNotePanel = false
+                                val config = form.picker.config
                                 createNote(
                                     title,
                                     // It may have been deleted since.
                                     newNoteFolderId?.takeIf { id -> folders.any { it.id == id } },
                                     chosen,
-                                    paperConfigOf(chosen.defaultPageSize).takeIf { keep },
+                                    config.takeIf { keep },
+                                    infinite = config?.format == CanvasFormat.INFINITE,
+                                    onMade = { showNewNotePanel = false },
+                                    // The message is behind the panel. What was typed is there again when it is opened next.
+                                    onFailed = { showNewNotePanel = false; keepNewNoteForm = true },
                                 )
                             },
                         )
@@ -683,6 +720,7 @@ fun HomeRoute(
         onDismiss = { choosingNewNoteFolder = false },
         onFolderSelected = {
             newNoteFolderId = it
+            newNoteFolderChosen = true
             choosingNewNoteFolder = false
         },
     )
