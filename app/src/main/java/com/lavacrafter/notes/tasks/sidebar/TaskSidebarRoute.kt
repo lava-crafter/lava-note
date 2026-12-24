@@ -4,25 +4,21 @@
 package com.lavacrafter.notes.tasks.sidebar
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.app.AppViewModelFactory
 import com.lavacrafter.notes.references.*
 import com.lavacrafter.notes.tasks.TaskEditorRequest
-import com.lavacrafter.notes.tasks.domain.TaskBoard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -46,9 +42,9 @@ internal fun TaskSidebarRoute(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var mode by rememberSaveable { mutableStateOf(TaskSidebarMode.RELATED) }
     var includeCompleted by rememberSaveable { mutableStateOf(false) }
-    var boards by remember { mutableStateOf<List<TaskBoard>?>(null) }
-    var chosenBoard by remember { mutableStateOf<String?>(null) }
-    var prefillTarget by remember { mutableStateOf<ObjectIdentity?>(null) }
+    val boards by remember(vm) {
+        vm.repository.observe().map { snapshot -> snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name }) }.catch { }
+    }.collectAsState(emptyList())
     var localError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(vm, noteId) { vm.bindNote(noteId); vm.setMode(mode); vm.setIncludeCompleted(includeCompleted) }
     DisposableEffect(lifecycle, vm) {
@@ -62,15 +58,15 @@ internal fun TaskSidebarRoute(
         onMode = { mode = it; vm.setMode(it) }, onIncludeCompleted = { includeCompleted = it; vm.setIncludeCompleted(it) },
         onOpen = { onEditor(TaskEditorRequest(UUID.randomUUID().toString(), taskId = it)) },
         onComplete = vm::complete, onReopen = vm::reopen,
-        onNew = { scope.launch {
+        onNew = { boardId -> scope.launch {
             try {
-                val snapshot = vm.repository.snapshot()
-                prefillTarget = requireNotNull(vm.identityOf(noteId)) { operationFailed }
-                chosenBoard = snapshot.roles.globalBoardId
-                boards = snapshot.boards.values.sortedWith(compareBy(NaturalNameOrder) { it.name })
+                val target = requireNotNull(vm.identityOf(noteId)) { operationFailed }
+                val board = boardId ?: vm.repository.snapshot().roles.globalBoardId
+                onEditor(TaskEditorRequest(UUID.randomUUID().toString(), boardId = board, prefillTarget = target))
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { localError = failure.message ?: operationFailed }
         } },
+        boards = boards,
         onExpand = vm::setExpanded,
         onOpenTarget = { ref -> scope.launch {
             try {
@@ -85,20 +81,4 @@ internal fun TaskSidebarRoute(
         onWebLink = { url ->
             openWebLink(url).onFailure { localError = it.message ?: operationFailed }
         })
-    boards?.let { choices ->
-        AlertDialog(onDismissRequest = { boards = null }, title = { Text(stringResource(R.string.task_sidebar_board_choice)) },
-            text = { Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.task_sidebar_board_hint))
-                choices.forEach { board -> Row {
-                    RadioButton(board.id == chosenBoard, onClick = { chosenBoard = board.id })
-                    TextButton(onClick = { chosenBoard = board.id }) { Text(board.name) }
-                } }
-            } },
-            confirmButton = { TextButton(onClick = {
-                onEditor(TaskEditorRequest(UUID.randomUUID().toString(), boardId = chosenBoard,
-                    prefillTarget = prefillTarget))
-                boards = null
-            }, enabled = chosenBoard != null, modifier = Modifier.testTag("task-sidebar-create")) { Text(stringResource(R.string.task_editor_create)) } },
-            dismissButton = { TextButton(onClick = { boards = null }) { Text(stringResource(R.string.task_editor_cancel)) } })
-    }
 }

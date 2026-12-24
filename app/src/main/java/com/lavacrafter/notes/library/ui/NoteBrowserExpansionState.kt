@@ -39,6 +39,11 @@ class NoteBrowserExpansionState {
         }
     }
 
+    fun expand(ids: Collection<Long>) {
+        opened = (opened + ids).distinct()
+        closed = closed - ids.toSet()
+    }
+
     companion object {
         val Saver = mapSaver(
             save = { state -> buildMap<String, Any> {

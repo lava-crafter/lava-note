@@ -139,9 +139,9 @@ class TaskSidebarDeviceTest {
         compose.runOnIdle { workspace.focusPane(workspace.state.value.panes.values.first { workspace.state.value.tabs[it.activeTabId]?.noteId == a }.paneId) }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar:$a").fetchSemanticsNodes().isNotEmpty() }
         val paneCount = workspace.state.value.panes.size
-        compose.onNodeWithTag("task-sidebar-new").performClick()
-        compose.onNodeWithText("Sidebar board $suffix").performClick()
-        compose.onNodeWithTag("task-sidebar-create").performClick()
+        compose.onNodeWithTag("task-sidebar-new-in").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("lava-menu-item:board:$boardId").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("lava-menu-item:board:$boardId").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         val title = "Sidebar created $suffix"
         compose.onNodeWithTag("task-editor-title").performTextInput(title)

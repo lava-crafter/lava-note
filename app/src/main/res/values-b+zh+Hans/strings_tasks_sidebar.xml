@@ -13,6 +13,5 @@
     <string name="task_sidebar_role_description">描述</string>
     <string name="task_sidebar_role_materials">材料</string>
     <string name="task_sidebar_board_choice">创建到看板</string>
-    <string name="task_sidebar_board_hint">任务同时加入全局看板，当前笔记将关联为描述。</string>
     <string name="task_sidebar_error">无法完成此操作。</string>
 </resources>

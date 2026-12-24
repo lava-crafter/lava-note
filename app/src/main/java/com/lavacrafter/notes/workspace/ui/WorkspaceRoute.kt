@@ -121,6 +121,7 @@ internal fun WorkspaceRoute(
     val workspaceChromeContents = remember { mutableStateMapOf<PaneId, WorkspaceChromeContent>() }
     val workspaceSidebarContents = remember { mutableStateMapOf<PaneId, CanvasSidebarContent>() }
     val workspaceSidebarState = rememberCanvasSidebarHostState()
+    val taskSnapshots = remember(taskFactory) { taskFactory?.taskSnapshots() }
     var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
     val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -352,6 +353,7 @@ internal fun WorkspaceRoute(
         ) {
         WorkspaceLayoutHost(
             noteExpansionState = noteExpansionState,
+            taskSnapshots = taskSnapshots,
             node = if (readingTabId != null) WorkspaceLayoutNode.Pane(state.focusedPaneId) else state.layout,
             path = WorkspaceLayoutPath(),
             state = state,

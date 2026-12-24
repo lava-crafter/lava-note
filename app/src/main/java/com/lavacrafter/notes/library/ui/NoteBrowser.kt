@@ -5,7 +5,6 @@ package com.lavacrafter.notes.library.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,9 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -43,6 +39,11 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.BrowserNote
 import com.lavacrafter.notes.library.NoteBrowserModel
+import com.lavacrafter.notes.ui.design.component.LavaButton
+import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -66,6 +67,10 @@ fun NoteBrowser(
     revealNoteId: String? = currentNoteId,
     activationKey: String? = revealNoteId,
     expansionState: NoteBrowserExpansionState = rememberNoteBrowserExpansionState(),
+    /** Come first, a few of them until all are asked for, and are not repeated among the recent notes. */
+    related: List<NoteBrowserRelated> = emptyList(),
+    /** Shows the recent notes by their first pages in one row. */
+    recentAsCovers: Boolean = false,
 ) {
     val model = remember(folders, notes) { NoteBrowserModel(folders, notes) }
     val focusManager = LocalFocusManager.current
@@ -78,7 +83,16 @@ fun NoteBrowser(
     val listState = rememberLazyListState()
     val notesByFolder = remember(model) { model.notes.groupBy { it.folderId } }
     val visibleTree = model.tree.filter { node -> node.ancestorIds.all { id -> expanded(id) } }
-    val recent = model.recent(recentNoteIds)
+    val drag = NoteBrowserDrag(onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
+    val scope = rememberCoroutineScope()
+    var allRelated by rememberSaveable(currentNoteId) { mutableStateOf(false) }
+    val notesById = remember(model) { model.notes.associateBy { it.id } }
+    val foldersById = remember(model) { model.tree.associate { it.folder.id to it.folder } }
+    // Only what can still be opened here.
+    val relatedHere = related.filter { item -> item.noteId?.let { it in notesById } ?: (item.folderId in foldersById) }
+    val shownRelated = if (allRelated) relatedHere else relatedHere.take(RELATED_SHOWN)
+    val relatedNoteIds = relatedHere.mapNotNullTo(hashSetOf()) { it.noteId }
+    val recent = model.recent(recentNoteIds.filterNot { it.toString() in relatedNoteIds })
     val searching = query.isNotBlank()
     // Folder search is a flat result list: no indentation or expansion controls that would act on hidden rows.
     val folderResults = if (searching && foldersOnly) model.tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) } else null
@@ -86,9 +100,14 @@ fun NoteBrowser(
         if (foldersOnly && !searching) add("root")
         if (searching && !foldersOnly) model.search(query).forEach { add("search:${it.id}") }
         else {
+            if (!foldersOnly && relatedHere.isNotEmpty()) {
+                add("related-heading")
+                shownRelated.forEach { add(it.key) }
+                if (shownRelated.size < relatedHere.size) add("related-more")
+            }
             if (!foldersOnly && recent.isNotEmpty()) {
                 add("recent-heading")
-                recent.forEach { add("recent:${it.id}") }
+                if (recentAsCovers) add("recent-covers") else recent.forEach { add("recent:${it.id}") }
             }
             if (!searching) add("tree-heading")
             if (!foldersOnly) model.notes.filter { it.folderId == null }.forEach { add("note:${it.id}") }
@@ -103,7 +122,8 @@ fun NoteBrowser(
     val latestKeys by rememberUpdatedState(visibleKeys)
     // Run when the selected identity or its hierarchy changes, never on a user's scroll.
     LaunchedEffect(currentNoteId, ancestors, model.notes.firstOrNull { it.id == currentNoteId }?.folderId) {
-        if (searching || currentNoteId == null) return@LaunchedEffect
+        // The covers and what is related stay in view at the top.
+        if (searching || currentNoteId == null || recentAsCovers) return@LaunchedEffect
         // The effect above un-collapses ancestors, so the row only appears in a later composition.
         val keys = withTimeoutOrNull(1_000) {
             snapshotFlow { latestKeys }.first { "recent:$currentNoteId" in it || "note:$currentNoteId" in it }
@@ -134,7 +154,36 @@ fun NoteBrowser(
                         onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
             } else {
-                if (!foldersOnly && recent.isNotEmpty()) {
+                if (!foldersOnly && relatedHere.isNotEmpty()) {
+                    item(key = "related-heading") { SectionLabel(stringResource(R.string.note_browser_related)) }
+                    items(shownRelated, key = { it.key }) { item ->
+                        val note = item.noteId?.let(notesById::get)
+                        if (note != null) {
+                            BrowserNoteRow(note, 0, item.caption, false, "related", onNoteSelected,
+                                onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
+                        } else foldersById[item.folderId]?.let { folder ->
+                            RelatedFolderRow(folder, item.caption) {
+                                expansionState.expand(model.folderAncestors(folder.id) + folder.id)
+                                scope.launch {
+                                    // Its row is there once the folders above it are expanded.
+                                    val key = "folder:${folder.id}"
+                                    val keys = withTimeoutOrNull(1_000) { snapshotFlow { latestKeys }.first { key in it } } ?: return@launch
+                                    listState.animateScrollToItem(keys.indexOf(key))
+                                }
+                            }
+                        }
+                    }
+                    if (shownRelated.size < relatedHere.size) item(key = "related-more") {
+                        val more = relatedHere.size - shownRelated.size
+                        LavaButton(onClick = { allRelated = true }, style = LavaButtonStyle.Text, modifier = Modifier.testTag("note-browser-related-more")) {
+                            Text(pluralStringResource(R.plurals.note_browser_related_more, more, more))
+                        }
+                    }
+                }
+                if (!foldersOnly && recentAsCovers && recent.isNotEmpty()) {
+                    item(key = "recent-heading") { SectionLabel(stringResource(R.string.note_browser_recent)) }
+                    item(key = "recent-covers") { RecentNoteCovers(recent, currentNoteId, onNoteSelected, drag) }
+                } else if (!foldersOnly && recent.isNotEmpty()) {
                     item(key = "recent-heading") { SectionLabel(stringResource(R.string.note_browser_recent)) }
                     items(recent, key = { "recent:${it.id}" }) { note ->
                         BrowserNoteRow(note, 0, model.path(note), note.id == currentNoteId, "recent", onNoteSelected,
@@ -202,23 +251,10 @@ private fun BrowserNoteRow(
     onDragStart: ((String, String, Offset) -> Unit)?, onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit, onDragCancel: () -> Unit,
 ) {
-    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val currentStart by rememberUpdatedState(onDragStart)
-    val currentDrag by rememberUpdatedState(onDrag)
-    val currentEnd by rememberUpdatedState(onDragEnd)
-    val currentCancel by rememberUpdatedState(onDragCancel)
     Row(Modifier.fillMaxWidth().testTag("note-browser-$section:${note.id}")
         .semantics { this.selected = selected }
         .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-        .onGloballyPositioned { coordinates = it }
-        .then(if (onDragStart == null) Modifier else Modifier.pointerInput(note.id) {
-            var position = Offset.Zero
-            detectDragGesturesAfterLongPress(
-                onDragStart = { position = it; coordinates?.localToRoot(it)?.let { point -> currentStart?.invoke(note.id, note.title, point) } },
-                onDrag = { change, amount -> change.consume(); position += amount; coordinates?.localToRoot(position)?.let(currentDrag) },
-                onDragEnd = { currentEnd() }, onDragCancel = { currentCancel() },
-            )
-        })
+        .noteBrowserDrag(note, NoteBrowserDrag(onDragStart, onDrag, onDragEnd, onDragCancel))
         .clickable { onSelect(note.id) }
         .heightIn(min = 48.dp).padding(start = 16.dp + (16 * depth).dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -230,3 +266,20 @@ private fun BrowserNoteRow(
         }
     }
 }
+
+@Composable
+private fun RelatedFolderRow(folder: FolderEntity, caption: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().testTag("note-browser-related-folder:${folder.id}").clickable(onClick = onClick)
+            .heightIn(min = 48.dp).padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(folderIconOption(folder.iconName).icon, contentDescription = null, tint = folderIconColor(folder.iconColor), modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(caption, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private const val RELATED_SHOWN = 5
