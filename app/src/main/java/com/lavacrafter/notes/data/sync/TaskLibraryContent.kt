@@ -103,6 +103,9 @@ internal fun TaskSnapshot.toSyncObject(): TaskLibraryObject {
     )
 }
 
+/** These name an object by the local ID it had on some device. Such a link is always broken, and here the ID may be another object's. */
+private val LEGACY_KINDS = setOf(ObjectKinds.LEGACY_NOTE, ObjectKinds.LEGACY_FOLDER)
+
 /** [current] is what this device has now: whether a link's target was deleted here is not in the object. */
 internal fun TaskLibraryObject.toSnapshot(current: TaskSnapshot): TaskSnapshot {
     val invalidated = current.references.filter { it.invalidated }.associate { it.id to it.target }
@@ -152,7 +155,7 @@ internal fun TaskLibraryObject.toSnapshot(current: TaskSnapshot): TaskSnapshot {
         references = tasks.flatMapTo(LinkedHashSet()) { task ->
             task.links.map { link ->
                 val target = ObjectIdentity(link.targetKind, link.targetId)
-                ObjectReference(link.id, ObjectIdentity(ObjectKinds.TASK, task.id), target, link.role, invalidated[link.id] == target)
+                ObjectReference(link.id, ObjectIdentity(ObjectKinds.TASK, task.id), target, link.role, invalidated[link.id] == target || link.targetKind in LEGACY_KINDS)
             }
         },
         reminders = tasks.flatMap { task -> task.reminders.map { TaskReminder(it.id, task.id, it.at, it.message) } }.associateBy { it.id },

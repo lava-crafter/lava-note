@@ -76,7 +76,16 @@ class TaskLibrarySyncType(
         val ancestor = request.ancestor
         // Devices that never met have at least what every installation starts with in common.
         val base = if (ancestor == null) TaskDefaults.snapshot().toSyncObject() else valid(ancestor) ?: return MergeOutcome.Deferred
-        val result = mergeTaskLibraries(base, local, remote, request.preferLocal)
+        val result = try {
+            mergeTaskLibraries(base, local, remote, request.preferLocal)
+        } catch (e: IllegalArgumentException) {
+            // A failure here would end the session, and with it the sync of everything else.
+            refused(e)
+            return MergeOutcome.Deferred
+        } catch (e: NoSuchElementException) {
+            refused(e)
+            return MergeOutcome.Deferred
+        }
         val content = TaskLibraryCodec.encode(result.library)
         // write() checks again, with what this device has then.
         if (checked(result.library, TaskDefaults.snapshot(), content) == null) return MergeOutcome.Deferred

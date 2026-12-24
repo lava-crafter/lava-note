@@ -101,6 +101,8 @@ internal fun assertValid(library: TaskLibraryObject) {
             val group = BoardKeys.groupOf(layout.scope)
             assertTrue("scope ${layout.scope}", layout.scope == "dates" || group in groups)
             assertTrue(layout.columns.all { groupOfTag[it.tagId]?.id == group })
+            val default = layout.defaultColumnKey?.let(BoardKeys::tagOf)
+            assertTrue("default column of $layout", default == null || layout.columns.any { it.tagId == default })
             assertTrue(layout.orders.all { order -> order.taskIds.all { it in tasks } })
         }
     }
@@ -126,7 +128,7 @@ internal class TaskLibraryEditor(
         val names = listOf("math", "Art", "art ", "status", "done", "sport", "home", "work")
         val task = library.tasks.randomOrNull(random) ?: return create(library, now)
         fun edited(change: (SyncTask) -> SyncTask) = library.editTask(task.id) { change(it).copy(updatedAt = now) }
-        return when (only?.random(random) ?: random.nextInt(if (removals) 26 else 19)) {
+        return when (only?.random(random) ?: random.nextInt(if (removals) 28 else 19)) {
             0, 1, 2 -> create(library, now)
             3 -> edited { it.copy(title = "title $now") }
             4 -> edited { it.copy(description = "text $now") }
@@ -160,7 +162,20 @@ internal class TaskLibraryEditor(
                 val scope = "tags:${group.id}"
                 b.copy(activeScope = scope, layouts = if (b.layouts.any { it.scope == scope }) b.layouts else b.layouts + SyncBoardLayout(scope, columns = group.tags.map { SyncColumn(it.id) }))
             }
-            else -> replaceCompleted(library)
+            25 -> replaceCompleted(library)
+            // Another default column, or one column less.
+            26 -> library.editBoard(board.id) { b ->
+                b.copy(layouts = b.layouts.map { it.copy(defaultColumnKey = it.columns.randomOrNull(random)?.let { column -> "tag:${column.tagId}" }) })
+            }
+            else -> library.editBoard(board.id) { b ->
+                b.copy(layouts = b.layouts.map { layout ->
+                    val hidden = layout.columns.randomOrNull(random)?.tagId
+                    layout.copy(
+                        columns = layout.columns.filter { it.tagId != hidden },
+                        defaultColumnKey = layout.defaultColumnKey?.takeIf { it != "tag:$hidden" },
+                    )
+                })
+            }
         }
     }
 
@@ -168,7 +183,7 @@ internal class TaskLibraryEditor(
         /** Changes of tasks alone. */
         val TASKS = listOf(3, 4, 5, 6, 7, 8, 9, 10, 11, 19)
         /** Changes of tags, groups, boards and roles, which may take something from tasks. */
-        val STRUCTURE = listOf(12, 13, 14, 15, 16, 18, 21, 21, 22, 23, 24, 25, 25)
+        val STRUCTURE = listOf(12, 13, 14, 15, 16, 18, 21, 21, 22, 23, 24, 25, 25, 26, 27)
     }
 
     private fun newName(names: List<String>, used: List<String>) =

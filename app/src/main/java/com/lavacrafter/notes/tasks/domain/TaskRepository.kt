@@ -87,7 +87,9 @@ class TaskRepository(
             val current = TaskEditValues.from(state, id)
             fun semantic(value: TaskEditValues) = value.copy(links = value.links.map { it.copy(id = null) }
                 .sortedWith(compareBy({ it.role }, { it.target.kind }, { it.target.id })))
-            return@write if (semantic(current) == semantic(draft)) EditorCommit.Saved(id, current)
+            // What it was created with if tags were gone already, or what is left if they went since.
+            val created = listOf(usableTags(draft.tagIds, null, session.hasStatus), draft.tagIds.filterTo(linkedSetOf()) { it in state.tags })
+            return@write if (created.any { semantic(current) == semantic(draft.copy(tagIds = it)) }) EditorCommit.Saved(id, current)
                 else EditorCommit.Conflict(setOf("creation"))
         }
         if (session.baseline != null && (existing == null || existing.deletedAtUtcMillis != null))
@@ -98,7 +100,7 @@ class TaskRepository(
             merged.value
         } else draft
         val (boardId, columnKey) = state.editorPlace(session.boardId, session.columnKey)
-        val tagIds = existingTags(desired.tagIds, id)
+        val tagIds = usableTags(desired.tagIds, id.takeIf { session.baseline != null }, session.hasStatus)
         checkSelection(tagIds)
         if (session.baseline == null) {
             // Column/default initialization occurs first; the explicit form values, including an empty status, win.
@@ -126,14 +128,20 @@ class TaskRepository(
         EditorCommit.Saved(id, TaskEditValues.from(state, id))
     }
 
-    /** A draft can be older than a sync that deleted a tag or gave it another ID. Without its status the task keeps the one it has. */
-    private fun Mutation.existingTags(tagIds: Set<String>, taskId: String): Set<String> {
-        val existing = tagIds.filterTo(linkedSetOf()) { it in state.tags }
-        val statusGroup = state.roles.statusGroupId
-        if (existing.size < tagIds.size && existing.none { tag(it).groupId == statusGroup }) {
-            existing += if (taskId in state.tasks) state.tagsFor(taskId).filter { it.groupId == statusGroup }.map { it.id } else listOf(state.roles.defaultTagId)
+    /**
+     * A draft can be older than a sync that deleted a tag, gave it another ID or turned it off. Such a tag is left out; one
+     * turned off only for a new task ([taskId] null), since for another the user sees what is refused. If that was the
+     * status, the task keeps the one it has, and a new one gets the default.
+     */
+    private fun Mutation.usableTags(tagIds: Set<String>, taskId: String?, hasStatus: Boolean?): Set<String> {
+        val assigned = if (taskId != null) state.tagsFor(taskId) else emptyList()
+        val usable = tagIds.filterTo(linkedSetOf()) { id -> state.tags[id]?.let { it.enabled || taskId != null } == true }
+        fun isStatus(id: String) = state.tags[id]?.groupId == state.roles.statusGroupId
+        val lostStatus = (tagIds - usable).any { if (it in state.tags) isStatus(it) else hasStatus != false }
+        if (lostStatus && usable.none(::isStatus)) {
+            if (taskId == null) usable += state.roles.defaultTagId else usable += assigned.filter { isStatus(it.id) }.map { it.id }
         }
-        return existing
+        return usable
     }
 
     suspend fun copy(taskId: String, boardId: String, columnKey: String? = null): String {

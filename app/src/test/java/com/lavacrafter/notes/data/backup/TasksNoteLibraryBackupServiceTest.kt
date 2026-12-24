@@ -444,13 +444,14 @@ class TasksNoteLibraryBackupServiceTest {
         val state = fixture()
         fun link(id: String, target: ObjectIdentity) = ObjectReference(id, ObjectIdentity(ObjectKinds.TASK, "one"), target, TaskLinkRoles.MATERIAL)
         val noteId = source.noteDao().getAllNotesSnapshot().single().id
-        set(source, state.copy(references = state.references + link("elsewhere", ObjectIdentity(ObjectKinds.NOTE, java.util.UUID.randomUUID().toString())) +
+        val note = state.references.first { it.id == "description" }.target
+        set(source, state.copy(references = state.references + link("own", note) + link("elsewhere", ObjectIdentity(ObjectKinds.NOTE, java.util.UUID.randomUUID().toString())) +
             // The local ID of a note of another device, which is also the ID of a note in the archive.
             link("legacy", ObjectIdentity(ObjectKinds.LEGACY_NOTE, noteId.toString()))))
         import(export())
         val restored = snapshot(target).references
-        assertEquals(5, restored.size)
+        assertEquals(6, restored.size)
         assertEquals(3, restored.count { it.invalidated })
-        assertEquals(2, restored.count { !it.invalidated })
+        assertEquals(3, restored.count { !it.invalidated })
     }
 }

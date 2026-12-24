@@ -28,7 +28,8 @@ belong to one device:
 
 - the numbers behind column and task positions (writing a library numbers them from 0), and that every task is on the
   board of all tasks;
-- whether a link is marked as broken because its note was deleted for good on this device;
+- whether a link is marked as broken because its note was deleted for good on this device. A link that names its
+  target by the local ID of some device (`note.v1`, `folder.v1`) is broken everywhere;
 - editor drafts, which reminders were shown or snoozed, and how the task list is filtered.
 
 ## Merging
@@ -52,7 +53,12 @@ and the other never used is deleted.
 - In a group that allows several tags per task, the tags both sides added stay. In others the group is one field.
 - A task has one description link, and one link per role and target.
 - Columns and column orders merge as ordered lists.
-- A tag is in one group. If one side moved it by joining groups, it is in the group it was moved to.
+- A tag is in one group. If one side moved it by joining groups, it is in the group it was moved to, with what the
+  other side changed of it.
+- Where one side has a group or tag of the same name in place of one of the ancestor, it is the same one with a new ID:
+  an earlier merge with a third device joined them, or the library was restored. A tag whose tasks did not get the
+  new one was deleted and made again, and is another one.
+- A default column that the other side hid is no default any more.
 - Groups with the same name (ignoring case and surrounding spaces) become one, and so do tags of one group. The one the
   ancestor had stays, else the one with the smallest ID. Nothing is merged into the status group or the completed tag:
   the other one gets a number after its name. If the joined group allows one tag per task, a task keeps that of the
@@ -70,7 +76,8 @@ the object waits for a later session. So it does if one of the versions to merge
 always exists, so a deletion is never applied.
 
 A write can give the board of all tasks another ID; `onGlobalBoardReplaced` reports it, for the view settings of that
-board. A task draft made for a board or tag that is gone creates its task on the board of all tasks, without that tag.
+board. A task draft made for a board, column or tag that is gone, hidden or turned off creates its task without it, on the
+board of all tasks if the board is gone, and with the default status if it lost its status.
 
 A link can name a note or folder this device does not have. A backup archives it as broken, since an import refuses
 links to what is not in the archive.

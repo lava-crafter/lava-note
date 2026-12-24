@@ -91,17 +91,19 @@ data class TaskSnapshot(
 
 /**
  * Where a draft made for [boardId] and [columnKey] creates its task. It can be older than a sync that deleted the board
- * or tag, or gave it another ID: then this is the board of all tasks, and no column.
+ * or tag, or gave it another ID: then this is the board of all tasks, and no column. Nor is there a column that a task
+ * cannot be put in now: of another classification, hidden, or of a tag that was turned off.
  */
 fun TaskSnapshot.editorPlace(boardId: String?, columnKey: String?): Pair<String?, String?> {
     val board = if (boardId == null || boardId in boards) boardId else roles.globalBoardId
-    val tag = columnKey?.takeIf { it.startsWith("tag:") }?.removePrefix("tag:")
+    val shown = boards.getValue(board ?: roles.globalBoardId)
     val fits = when {
-        columnKey == null || (tag != null && tag !in tags) -> false
-        board == boardId -> true
-        boards.getValue(roles.globalBoardId).activeScope == TaskScopes.DATES -> columnKey == TaskScopes.UNDATED || columnKey.startsWith("date:")
-        else -> columnKey == TaskScopes.FALLBACK ||
-            columns.any { it.boardId == board && it.tagId == tag && TaskScopes.tags(it.groupId) == boards.getValue(it.boardId).activeScope }
+        columnKey == null -> false
+        shown.activeScope == TaskScopes.DATES -> columnKey == TaskScopes.UNDATED || columnKey.startsWith("date:")
+        columnKey == TaskScopes.FALLBACK -> true
+        else -> tags[columnKey.removePrefix("tag:")]?.enabled == true && columns.any {
+            it.boardId == shown.id && TaskScopes.tag(it.tagId) == columnKey && TaskScopes.tags(it.groupId) == shown.activeScope
+        }
     }
     return board to columnKey.takeIf { fits }
 }

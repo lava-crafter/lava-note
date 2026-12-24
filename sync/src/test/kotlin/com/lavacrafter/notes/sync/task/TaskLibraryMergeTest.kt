@@ -87,7 +87,7 @@ class TaskLibraryMergeTest {
         assertEquals("new", task.title)
         assertEquals(5L to true, task.dueAt to task.dueDateOnly)
         assertEquals(listOf("music", "ready"), task.tagIds)
-        assertEquals(200L, task.updatedAt)
+        assertEquals("newer than either version", 201L, task.updatedAt)
         assertTrue(result.conflicts.isEmpty())
     }
 
@@ -376,5 +376,231 @@ class TaskLibraryMergeTest {
             .editTask("t2") { it.copy(tagIds = it.tagIds + tag, updatedAt = now) }
         assertEquals(listOf("9", "ready"), merge(base, created("g1", "1", 50), created("g2", "9", 60)).library.task("t2").tagIds)
         assertEquals(listOf("1", "ready"), merge(base, created("g1", "1", 60), created("g2", "9", 50)).library.task("t2").tagIds)
+    }
+
+    @Test
+    fun aDefaultColumnTheOtherSideHidIsNoDefault() {
+        fun changed(change: (SyncBoardLayout) -> SyncBoardLayout) = base.editBoard("global") { it.copy(layouts = it.layouts.map(change)) }
+        val default = changed { it.copy(defaultColumnKey = "tag:ready") }
+        val hidden = changed { layout -> layout.copy(columns = layout.columns.filter { it.tagId != "ready" }) }
+        assertEquals(null, merge(base, default, hidden).library.layout("global", "tags:status").defaultColumnKey)
+    }
+
+    /** One side joined a tag or group with one of the same name from a third device, which gave it another ID. */
+    private fun TaskLibraryObject.renumbered(group: String, newGroup: String, tag: String, newTag: String) = copy(
+        groups = groups.map { g ->
+            if (g.id != group) g else g.copy(id = newGroup, tags = g.tags.map { if (it.id == tag) it.copy(id = newTag) else it })
+        },
+        tasks = tasks.map { task -> task.copy(tagIds = task.tagIds.map { if (it == tag) newTag else it }) },
+    )
+
+    @Test
+    fun aTagThatWasJoinedWithAnotherDoesNotMakeItsTasksChanged() {
+        for ((group, newGroup) in listOf("category" to "category", "category" to "a-category")) {
+            val joined = base.renumbered(group, newGroup, "math", "a-math").let(TaskLibraryCodec::normalized)
+            val trashed = merge(base, base.trash("t1", 60), joined).library
+            assertEquals(60L, trashed.task("t1").deletedAt)
+            assertEquals(listOf("a-math", "ideas"), trashed.task("t1").tagIds)
+            assertTrue(merge(base, base.deleteTask("t1"), joined).library.tasks.none { it.id == "t1" })
+        }
+        val status = base.renumbered("status", "status", "ready", "a-ready").editTask("t2") { it.copy(title = "x", updatedAt = 90) }
+        val completed = merge(base, base.complete("t2", 50), status).library
+        assertTrue(completed.isCompleted("t2"))
+        assertEquals("a-ready", completed.task("t2").previousStatusTagId)
+    }
+
+    @Test
+    fun aTagDeletedAndMadeAgainIsAnotherOne() {
+        val again = base.deleteTag("ready").editGroup("status") { it.copy(tags = it.tags + SyncTag("r2", "ready")) }
+        assertEquals(60L, merge(base, base.trash("t2", 60), again).library.task("t2").deletedAt)
+    }
+
+    @Test
+    fun aTagChangedWhileItsGroupWasJoinedKeepsTheChange() {
+        val before = base.copy(groups = base.groups + SyncTagGroup("g2", "Course", true, listOf(SyncTag("x", "x")))).let(TaskLibraryCodec::normalized)
+        // The group it joined was already there, under another name.
+        val joined = before.copy(groups = before.groups.filter { it.id != "g2" })
+            .editGroup("category") { it.copy(name = "course", tags = it.tags + SyncTag("x", "x")) }
+        val changed = before.editTag("x") { it.copy(name = "algebra", color = "#112233") }
+        val merged = merge(before, joined, changed).library
+        assertEquals(listOf(SyncTag("x", "algebra", color = "#112233")), merged.groups.flatMap { it.tags }.filter { it.id == "x" })
+        val conflicts = merge(before, joined.editTag("x") { it.copy(name = "geometry") }, changed).conflicts
+        assertEquals(listOf(TaskLibraryConflict(TaskLibraryConflict.Record.TAG, "x", "name", "geometry", "algebra")), conflicts)
+    }
+
+    @Test
+    fun reopeningATaskFindsItsStatusAfterTheFirstSyncWithARestoredDevice() {
+        val restored = TaskLibraryObject(
+            roles = SyncRoles("0-status", "0-done", "0-ideas", "0-global"),
+            groups = STARTER.groups.map { group -> group.copy(id = "0-${group.id}", tags = group.tags.map { it.copy(id = "0-${it.id}") }) },
+            boards = listOf(SyncBoard("0-global", "All tasks", "dates", layouts = listOf(SyncBoardLayout("dates")))),
+        )
+        val local = STARTER.with(SyncTask("t", "t", 1, 1, tagIds = listOf("ready"))).complete("t", 5)
+        for (prefer in listOf(true, false)) {
+            val merged = merge(STARTER, local, restored, prefer).library
+            val previous = merged.task("t").previousStatusTagId
+            assertEquals("ready", merged.groups.single { it.id == merged.roles.statusGroupId }.tags.singleOrNull { it.id == previous }?.name)
+        }
+    }
+
+    /** The other side also had tags and groups joined with those of a third device. */
+    @Test
+    fun changesOfTasksSurviveJoinedTags() {
+        for (seed in seeds) {
+            val random = Random(seed + 300_000)
+            var now = 1000L
+            fun edits(library: TaskLibraryObject, editor: TaskLibraryEditor, count: Int) = (0 until count).fold(library) { state, _ -> editor.edit(state, now++) }
+            try {
+                val ancestor = edits(STARTER, TaskLibraryEditor(random, "o"), 25)
+                val changed = edits(ancestor, TaskLibraryEditor(random, "a", only = TaskLibraryEditor.TASKS), 6)
+                val group = ancestor.groups.filter { it.tags.any { tag -> tag.id != ancestor.roles.completedTagId } }.random(random)
+                val tag = group.tags.filter { it.id != ancestor.roles.completedTagId }.random(random).id
+                val newGroup = if (group.id == ancestor.roles.statusGroupId || group.tags.size == 1 || random.nextBoolean()) group.id else "0-group"
+                val ids = { id: String -> if (id == tag) "0-tag" else id }
+                val joined = TaskLibraryCodec.normalized(
+                    ancestor.renumbered(group.id, newGroup, tag, "0-tag").let { library ->
+                        library.copy(
+                            roles = library.roles.copy(defaultTagId = ids(library.roles.defaultTagId)),
+                            tasks = library.tasks.map { it.copy(previousStatusTagId = it.previousStatusTagId?.let(ids)) },
+                            boards = library.boards.map { board ->
+                                fun scope(value: String) = if (value == "tags:${group.id}") "tags:$newGroup" else value
+                                fun key(value: String) = if (value == "tag:$tag") "tag:0-tag" else value
+                                board.copy(activeScope = scope(board.activeScope), layouts = board.layouts.map { layout ->
+                                    layout.copy(
+                                        scope = scope(layout.scope), defaultColumnKey = layout.defaultColumnKey?.let(::key),
+                                        columns = layout.columns.map { it.copy(tagId = ids(it.tagId)) },
+                                        orders = layout.orders.map { it.copy(columnKey = key(it.columnKey)) },
+                                    )
+                                })
+                            },
+                        )
+                    },
+                )
+                assertValid(joined)
+                val merged = merge(ancestor, changed, joined, random.nextBoolean()).library
+                for (task in changed.tasks) {
+                    val expected = task.copy(tagIds = task.tagIds.map(ids).sortedWith(TaskLibraryCodec.ID_ORDER), previousStatusTagId = task.previousStatusTagId?.let(ids))
+                    assertEquals(expected, merged.task(task.id))
+                }
+            } catch (e: Throwable) {
+                throw AssertionError("seed $seed: ${e.message}", e)
+            }
+        }
+    }
+
+    @Test
+    fun completingATaskAgainIsAChange() {
+        val before = base.editTask("t2") { it.copy(completionHistory = true, previousStatusTagId = "ready") }.let(TaskLibraryCodec::normalized)
+        val other = before.editTask("t2") { it.copy(tagIds = listOf("ideas"), updatedAt = 50) }
+        assertTrue(merge(before, before.complete("t2", 100), other).library.isCompleted("t2"))
+        assertEquals(null, merge(before, before.complete("t2", 100), before.trash("t2", 60)).library.task("t2").deletedAt)
+    }
+
+    @Test
+    fun aTaskStaysInTheTrashWhenBothSidesTookTheIdsOfAThirdDevice() {
+        fun taken(library: TaskLibraryObject): TaskLibraryObject {
+            fun id(value: String) = if (value in setOf("status", "done", "global", "ideas", "ready")) "0-$value" else value
+            return TaskLibraryCodec.normalized(TaskLibraryObject(
+                roles = SyncRoles("0-status", "0-done", "0-ideas", "0-global"),
+                groups = library.groups.map { g -> g.copy(id = id(g.id), tags = g.tags.map { it.copy(id = id(it.id)) }) },
+                tasks = library.tasks.map { it.copy(tagIds = it.tagIds.map(::id)) },
+                boards = listOf(SyncBoard("0-global", "All tasks", "tags:0-status", layouts = listOf(
+                    SyncBoardLayout("tags:0-status", columns = listOf("0-ideas", "0-ready", "0-done").map { SyncColumn(it) }),
+                ))),
+            ))
+        }
+        val now = taken(base)
+        assertEquals(60L, merge(base, now.trash("t2", 60), now.editTask("t1") { it.copy(title = "x", updatedAt = 70) }).library.task("t2").deletedAt)
+        assertTrue(merge(base, now.deleteTask("t2"), now.editTask("t1") { it.copy(title = "x", updatedAt = 70) }).library.tasks.none { it.id == "t2" })
+        // Only the title is a change of the other side.
+        assertTrue(merge(base, now.complete("t2", 50), now.editTask("t2") { it.copy(title = "x", updatedAt = 90) }).library.isCompleted("t2"))
+    }
+
+    @Test
+    fun twoTagsOfTheAncestorDoNotBecomeOne() {
+        val before = base.copy(groups = base.groups + SyncTagGroup("g", "G", true, listOf(SyncTag("x1", "math"), SyncTag("x2", "algebra"))) +
+            SyncTagGroup("h", "H", true, listOf(SyncTag("h2", "algebra")))).let(TaskLibraryCodec::normalized)
+        val joined = before.copy(groups = before.groups.filter { it.id != "g" && it.id != "h" } +
+            SyncTagGroup("h", "G", true, listOf(SyncTag("x1", "math"), SyncTag("h2", "algebra"))))
+        val renamed = before.deleteTag("x2").editTag("x1") { it.copy(name = "algebra") }
+        merge(before, joined, renamed)
+        // A new tag that has the name of one tag here and of another there.
+        fun added(gone: String, name: String) = before.deleteTag(gone).editGroup("g") { it.copy(tags = it.tags + SyncTag("n", name)) }
+        merge(before, added("x1", "math"), added("x2", "algebra"))
+    }
+
+    @Test
+    fun withoutAnAncestorATrashedTaskStaysInTheTrashUnlessTheOtherSideIsNewer() {
+        val here = base.with(SyncTask("n", "n", 5, 5, tagIds = listOf("ideas"))).let(TaskLibraryCodec::normalized)
+        val trashed = here.trash("n", 60)
+        assertEquals(60L, merge(STARTER, trashed, here).library.task("n").deletedAt)
+        assertEquals(60L, merge(STARTER, trashed, here.editTask("n") { it.copy(title = "x", updatedAt = 50) }).library.task("n").deletedAt)
+        assertEquals(null, merge(STARTER, trashed, here.editTask("n") { it.copy(title = "x", updatedAt = 70) }).library.task("n").deletedAt)
+    }
+
+    @Test
+    fun aBoardGroupedForTheFirstTimeDoesNotBringBackADeletedTag() {
+        val layout = SyncBoardLayout("tags:category", columns = listOf(SyncColumn("math"), SyncColumn("music")))
+        fun grouped(layout: SyncBoardLayout) = base.editBoard("global") { it.copy(activeScope = "tags:category", layouts = it.layouts + layout) }
+        val merged = merge(base, base.deleteTag("music"), grouped(layout)).library
+        assertEquals(listOf("math"), merged.groups.single { it.id == "category" }.tags.map { it.id })
+        assertEquals(listOf("math"), merged.layout("global", "tags:category").columns.map { it.tagId })
+        val named = grouped(layout.copy(columns = listOf(SyncColumn("math"), SyncColumn("music", "Songs"))))
+        assertEquals(2, merge(base, base.deleteTag("music"), named).library.groups.single { it.id == "category" }.tags.size)
+    }
+
+    @Test
+    fun joiningTwoTagsOfTheAncestorDoesNotMakeTheirTasksChanged() {
+        val joined = base.editTask("t1") { it.copy(tagIds = listOf("ideas", "music")) }
+            .editGroup("category") { it.copy(tags = listOf(SyncTag("music", "algebra"))) }
+        assertEquals(60L, merge(base, base.trash("t1", 60), joined).library.task("t1").deletedAt)
+        assertTrue(merge(base, base.deleteTask("t1"), joined).library.tasks.none { it.id == "t1" })
+    }
+
+    @Test
+    fun restoringATaskCountsWithoutAnAncestor() {
+        val trashed = base.with(SyncTask("n", "n", 5, 60, tagIds = listOf("ideas"), deletedAt = 60)).let(TaskLibraryCodec::normalized)
+        val restored = trashed.editTask("n") { it.copy(deletedAt = null, updatedAt = 70) }
+        assertEquals(null, merge(STARTER, trashed, restored).library.task("n").deletedAt)
+    }
+
+    @Test
+    fun aGroupDeletedAndMadeAgainIsAnotherOne() {
+        fun again(multiple: Boolean) = base.deleteGroup("category").let {
+            it.copy(groups = it.groups + SyncTagGroup("new", "category", multiple, listOf(SyncTag("n1", "art"))))
+        }
+        val tagged = base.with(SyncTask("n", "n", 5, 5, tagIds = listOf("ideas", "math", "music")))
+        assertEquals(listOf("ideas", "math", "music"), merge(base, again(false), tagged).library.task("n").tagIds)
+        val layout = SyncBoardLayout("tags:category", "tag:music", listOf(SyncColumn("music", "Songs"), SyncColumn("math")))
+        val arranged = base.editBoard("global") { it.copy(activeScope = "tags:category", layouts = it.layouts + layout) }
+        val merged = merge(base, again(true), arranged).library
+        val kept = merged.layout("global", merged.board("global").activeScope)
+        assertEquals("tag:music" to layout.columns, kept.defaultColumnKey to kept.columns)
+    }
+
+    @Test
+    fun aChangeOfAThirdDeviceKeepsATaskOutOfTheTrash() {
+        val titled = base.editTask("t2") { it.copy(title = "x", updatedAt = 50) }
+        // The first two have synced; then one of them takes the older change of a third.
+        val combined = merge(base, titled, base.complete("t2", 40)).library
+        assertTrue(combined.isCompleted("t2"))
+        assertEquals(null, merge(titled, combined, titled.trash("t2", 60)).library.task("t2").deletedAt)
+        assertTrue(merge(titled, combined, titled.deleteTask("t2")).library.tasks.any { it.id == "t2" })
+    }
+
+    @Test
+    fun columnsPickedForANewBoardKeepTheirTags() {
+        val board = SyncBoard("bb", "Songs", "tags:category", layouts = listOf(SyncBoardLayout("tags:category", columns = listOf(SyncColumn("music")))))
+        val merged = merge(base, base.deleteTag("music"), base.copy(boards = base.boards + board)).library
+        assertEquals(listOf("music"), merged.layout("bb", "tags:category").columns.map { it.tagId })
+    }
+
+    @Test
+    fun aTagAddedByADeviceWithoutAnAncestorKeepsATaskOutOfTheTrash() {
+        val task = base.with(SyncTask("n", "n", 5, 5, tagIds = listOf("ideas"))).let(TaskLibraryCodec::normalized)
+        val renamed = task.editTask("n") { it.copy(title = "x", updatedAt = 60) }
+        val combined = merge(STARTER, task.editTask("n") { it.copy(tagIds = it.tagIds + "music", updatedAt = 50) }, renamed).library
+        assertEquals("x" to listOf("ideas", "music"), combined.task("n").let { it.title to it.tagIds })
+        assertEquals(null, merge(renamed, combined, renamed.trash("n", 70)).library.task("n").deletedAt)
     }
 }

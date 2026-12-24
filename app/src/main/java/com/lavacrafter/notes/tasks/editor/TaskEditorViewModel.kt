@@ -108,7 +108,7 @@ class TaskEditorViewModel(
                 }
             }
             TaskEditorSession(loadingSessionId, taskId, creationId, handle["boardId"], handle["columnKey"], base, value,
-                revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill)
+                revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill, hasStatus = value.hasStatus(snapshot, null))
         }
         if (closed) { own(null); return }
         if (sessionId != loadingSessionId) return
@@ -141,7 +141,8 @@ class TaskEditorViewModel(
         if (closed || current.busy || current.trashed) return
         val value = transform(session.value)
         if (value == session.value) return
-        val edited = session.copy(value = value, revision = session.revision + 1)
+        val edited = session.copy(value = value, revision = session.revision + 1,
+            hasStatus = current.snapshot?.let { value.hasStatus(it, session) } ?: session.hasStatus)
         handle["editor.revision"] = edited.revision
         handle["editor.editing"] = true
         _state.value = current.copy(session = edited, editing = true, error = null, saveStatus = if (current.conflicts.isEmpty()) EditorSaveStatus.PENDING else EditorSaveStatus.CONFLICT)

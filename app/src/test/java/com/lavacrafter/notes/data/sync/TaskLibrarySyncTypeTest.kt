@@ -24,6 +24,7 @@ import com.lavacrafter.notes.sync.engine.SyncSession
 import com.lavacrafter.notes.sync.engine.WriteResult
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
+import com.lavacrafter.notes.sync.task.SyncLink
 import com.lavacrafter.notes.sync.task.TaskLibraryCodec
 import com.lavacrafter.notes.sync.task.TaskLibraryConflict
 import com.lavacrafter.notes.sync.task.TaskLibraryObject
@@ -186,6 +187,15 @@ class TaskLibrarySyncTypeTest {
         sync(a, b)
         assertEquals("renamed", a.snapshot().tasks.values.single().title)
         assertEquals("still broken here", true, a.snapshot().references.single().invalidated)
+    }
+
+    @Test
+    fun aLinkToALocalIdOfAnotherDeviceIsBroken() {
+        val a = Replica("a", 1)
+        a.edit { create(NewTask("task")) }
+        val library = a.snapshot().toSyncObject()
+        val linked = library.copy(tasks = library.tasks.map { it.copy(links = listOf(SyncLink("l", TaskLinkRoles.MATERIAL, ObjectKinds.LEGACY_NOTE, "5"))) })
+        assertTrue(linked.toSnapshot(a.snapshot()).references.single().invalidated)
     }
 
     @Test
