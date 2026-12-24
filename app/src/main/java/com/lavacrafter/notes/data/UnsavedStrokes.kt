@@ -44,7 +44,7 @@ internal class UnsavedStrokes(
     private val lastRetryMillis: Long = 30_000L,
     private val write: suspend (noteId: Long, mutations: List<BranchNoteMutation>) -> Unit,
 ) {
-    private class Batch(val mutations: List<BranchNoteMutation>) {
+    private class Batch(val number: Long, val mutations: List<BranchNoteMutation>) {
         var attempted = false
     }
 
@@ -58,6 +58,8 @@ internal class UnsavedStrokes(
         val writing = Mutex()
         val branches = LinkedHashMap<String, Branch>()
         val reads = mutableListOf<Read>()
+        /** Goes up with every batch that is added or dropped, and numbers the batches. */
+        var revision = 0L
         /** Runs while a branch is failing. */
         var retry: Job? = null
     }
@@ -104,6 +106,16 @@ internal class UnsavedStrokes(
 
     fun hasUnsaved(noteId: Long): Boolean = synchronized(lock) { notes[noteId]?.branches?.isNotEmpty() == true }
 
+    /** Changes whenever [pageStamp] may have, other than by a write, which moves the note's write generation on. */
+    fun revision(noteId: Long): Long = synchronized(lock) { notes[noteId]?.revision ?: 0L }
+
+    /** What a page still has to get on disk: equal while that is the same. Removed strokes do not tell their page. */
+    fun pageStamp(noteId: Long, branchId: String, pageId: Long): String = synchronized(lock) {
+        notes[noteId]?.branches?.get(branchId)?.batches.orEmpty().filter { batch ->
+            batch.mutations.any { it.type != OpType.ADD || it.stroke == null || it.stroke.pageId <= 0L || it.stroke.pageId == pageId }
+        }.joinToString(",") { it.number.toString() }
+    }
+
     /** Runs [block], which may delete a branch, while nothing of [noteId] is being written back to it. */
     suspend fun <T> withoutWriting(noteId: Long, block: suspend () -> T): T =
         synchronized(lock) { noteLocked(noteId) }.writing.withLock { block() }
@@ -137,6 +149,7 @@ internal class UnsavedStrokes(
         synchronized(lock) {
             val note = notes[noteId] ?: return
             note.branches.remove(branchId)
+            note.revision++
             note.reads.forEach { if (it.branchId == branchId) it.seen.clear() }
             publishFailingLocked(noteId, note)
         }
@@ -146,6 +159,7 @@ internal class UnsavedStrokes(
         synchronized(lock) {
             val note = notes[noteId] ?: return
             note.branches.clear()
+            note.revision++
             note.reads.forEach { it.seen.clear() }
             publishFailingLocked(noteId, note)
         }
@@ -157,7 +171,7 @@ internal class UnsavedStrokes(
         val note = noteLocked(noteId)
         val byBranch = mutations.groupBy(BranchNoteMutation::branchId)
         byBranch.forEach { (branchId, batch) ->
-            note.branches.getOrPut(branchId, ::Branch).batches.addLast(Batch(batch))
+            note.branches.getOrPut(branchId, ::Branch).batches.addLast(Batch(++note.revision, batch))
             note.reads.forEach { if (it.branchId == branchId) it.seen += batch }
         }
         byBranch.keys

@@ -45,5 +45,6 @@ class LavaNoteApplication : Application() {
         com.lavacrafter.notes.data.RetainedPageModelPool.dispatchTrimMemory(level)
         WorkspaceSessionMemoryPressure.dispatch(level)
         com.lavacrafter.notes.library.ui.NotePreviewCache.trimMemory(level)
+        com.lavacrafter.notes.canvas.ui.PageThumbnailCache.shared.trimMemory(level)
     }
 }

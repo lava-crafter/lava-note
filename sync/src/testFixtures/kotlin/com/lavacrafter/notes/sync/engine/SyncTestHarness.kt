@@ -42,9 +42,23 @@ class FakeRepository : ObjectRepository {
     /** After this many more writes, writes fail without writing, as on a full disk; negative: never. */
     var failWritesAfter = -1
 
-    override fun read(key: ObjectKey, hash: ContentHash): ByteArray? = objects[key]?.takeIf(hash::matches)?.copyOf()
+    /** Reads fail, as from a disk that went away. */
+    var failReads = false
+
+    /** Runs before each read. */
+    var onRead: (ObjectKey) -> Unit = {}
+
+    /** Runs before each write. */
+    var beforeWrite: () -> Unit = {}
+
+    override fun read(key: ObjectKey, hash: ContentHash): ByteArray? {
+        onRead(key)
+        if (failReads) throw UncheckedIOException(IOException("cannot read $key"))
+        return objects[key]?.takeIf(hash::matches)?.copyOf()
+    }
 
     override fun write(key: ObjectKey, expected: ContentHash?, content: ByteArray?): WriteResult {
+        beforeWrite()
         if (key in busy) return WriteResult.DEFERRED
         if (objects[key]?.let(ContentHash::of) != expected) return WriteResult.STALE
         if (failWritesAfter == 0) throw UncheckedIOException(IOException("cannot write $key"))
@@ -157,6 +171,13 @@ class Link(val a: Device, val b: Device, private val random: Random, config: Syn
 
     fun localChanged(device: Device) {
         if (device === a) send(sessionA.localChanged(), toB) else send(sessionB.localChanged(), toA)
+    }
+
+    /** Reports a change to the session of [device], as the app does while one runs. */
+    fun report(device: Device, key: ObjectKey, content: ByteArray?, atMillis: Long) {
+        val session = if (device === a) sessionA else sessionB
+        val frames = session.recordLocalChange(key, content?.let(ContentHash::of), content?.size?.toLong() ?: 0, atMillis)
+        send(frames, if (device === a) toB else toA)
     }
 
     /** Delivers one frame; false when nothing is in flight. */

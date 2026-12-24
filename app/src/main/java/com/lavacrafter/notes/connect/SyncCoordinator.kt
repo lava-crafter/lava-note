@@ -136,10 +136,11 @@ internal class SyncCoordinator(
     /** The app changed [key] to content with [hash] and [size] (null hash: deleted). Call after the change is stored; from any thread. */
     fun localChanged(key: ObjectKey, hash: ContentHash?, size: Long) {
         if (!isEnabled) return
+        val change = Change(hash, size, clock())
         // The device whose session has taken the change over.
         val informed = synchronized(changeLock) {
-            val taken = running?.takeIf { it.runner.notifyLocalChange(key, hash, size) }
-            (if (taken == null) pendingChanges else takenChanges)[key] = Change(hash, size, clock())
+            val taken = running?.takeIf { it.runner.notifyLocalChange(key, hash, size, change.atMillis) }
+            (if (taken == null) pendingChanges else takenChanges)[key] = change
             taken?.deviceId
         }
         onControl {

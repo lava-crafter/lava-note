@@ -31,8 +31,11 @@ class SharedNoteContentStore(
      */
     private val onMathSourceSetAside: (noteId: Long) -> Unit = {},
 ) {
-    private companion object {
-        const val TAG = "SharedNoteContentStore"
+    companion object {
+        private const val TAG = "SharedNoteContentStore"
+
+        /** The [NoteQuarantine] reason of a math source that could not be read. */
+        const val UNREADABLE_MATH_SOURCE = "unreadable-math-source"
     }
 
     private val pageMetadataStore = PageMetadataStore(fileStore, proto)
@@ -41,7 +44,7 @@ class SharedNoteContentStore(
     // the note opens without that math rather than not at all. The file is notes/<noteId>/math/math_snapshot.bin.
     private val mathSource = MathSourceSnapshotStore(proto) { files, detail ->
         val noteId = files.first().parentFile?.parentFile?.name?.toLongOrNull() ?: throw IOException(detail)
-        val entry = quarantine.newEntry(noteId, "unreadable-math-source", detail)
+        val entry = quarantine.newEntry(noteId, UNREADABLE_MATH_SOURCE, detail)
         files.forEach { quarantine.copyFile(entry, it) }
         // Before the source is removed: a holder that fails to remove it still counts as a write.
         onMathSourceSetAside(noteId)

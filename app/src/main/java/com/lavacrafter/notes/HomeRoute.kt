@@ -75,6 +75,7 @@ import com.lavacrafter.notes.library.LibraryBackNavigation
 import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportViewModel
+import com.lavacrafter.notes.library.MAX_FOLDER_DEPTH
 import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
@@ -124,6 +125,9 @@ fun HomeRoute(
     val notes by viewModel.notes.collectAsState()
     val contentLoaded by viewModel.contentLoaded.collectAsState()
     val showAllNotes by viewModel.showAllNotes.collectAsState()
+    val expandedFolderIds by viewModel.expandedFolderIds.collectAsState()
+    val folderOpening by viewModel.folderOpening.collectAsState()
+    val folderPaneShown by viewModel.folderPaneShown.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
     val trashFolders by viewModel.trashFolders.collectAsState()
@@ -166,6 +170,7 @@ fun HomeRoute(
     var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
+    var folderForSubfolder by remember { mutableStateOf<FolderEntity?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
     val searchTextFieldState = rememberTextFieldState()
@@ -506,10 +511,14 @@ fun HomeRoute(
             folders = folders,
             selectedFolderId = selectedFolderId,
             windowClass = windowClass,
+            expandedFolderIds = expandedFolderIds,
+            onFolderExpandedChange = viewModel::setFolderExpanded,
+            paneShown = folderPaneShown,
+            onPaneShownChange = viewModel::setFolderPaneShown,
             onFolderSelected = viewModel::selectFolder,
-            onAddFolder = viewModel::addFolder,
             onFolderLongClick = { folderForOptions = it },
             showAllNotes = showAllNotes,
+            opening = folderOpening,
             content = screen,
         )
     } else {
@@ -579,6 +588,14 @@ fun HomeRoute(
             onDelete = {
                 folderForDelete = folder
                 folderForOptions = null
+            },
+            onNewSubfolder = if ((FolderHierarchy(folders).depth(folder.id) ?: 0) < MAX_FOLDER_DEPTH - 1) {
+                {
+                    folderForSubfolder = folder
+                    folderForOptions = null
+                }
+            } else {
+                null
             },
         )
     }
@@ -657,6 +674,16 @@ fun HomeRoute(
                     val targetFolderId = selectedFolderId?.takeIf { it >= 0L }
                     viewModel.createNote(noteTitle, targetFolderId).collect(onNavigateToCanvas)
                 }
+            },
+        )
+    }
+
+    folderForSubfolder?.let { parent ->
+        NewFolderNameDialog(
+            onDismiss = { folderForSubfolder = null },
+            onConfirm = { name ->
+                viewModel.addFolder(name, parent.id)
+                folderForSubfolder = null
             },
         )
     }

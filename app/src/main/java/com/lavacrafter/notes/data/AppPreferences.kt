@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.model.canvasConfigFromPreference
@@ -248,6 +249,8 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val TOOLBAR_DOCK_POLICY = stringPreferencesKey("toolbar_dock_policy")
         val HOME_LANDING = stringPreferencesKey("home_landing")
         val SHOW_ALL_NOTES = booleanPreferencesKey("show_all_notes")
+        val EXPANDED_FOLDERS = stringSetPreferencesKey("expanded_folders")
+        val FOLDER_PANE_SHOWN = booleanPreferencesKey("folder_pane_shown")
         private val RECENT_OPENED_NOTES = stringPreferencesKey("recent_opened_notes")
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
@@ -340,6 +343,14 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     /** Whether the folder pane lists All Notes; off unless the user turns it on. */
     val showAllNotes: Flow<Boolean> = preferencesStore.data
         .map { preferences -> preferences[SHOW_ALL_NOTES] ?: false }
+
+    /** The folders whose subfolders the folder tree lists, by uuid: a folder keeps it across a restored backup. */
+    val expandedFolderUuids: Flow<Set<String>> = preferencesStore.data
+        .map { preferences -> preferences[EXPANDED_FOLDERS].orEmpty() }
+
+    /** Whether a wide window shows the folder pane beside the library. */
+    val folderPaneShown: Flow<Boolean> = preferencesStore.data
+        .map { preferences -> preferences[FOLDER_PANE_SHOWN] ?: true }
 
     val mathDecimalPlaces: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[MATH_DECIMAL_PLACES] ?: DEFAULT_MATH_DECIMAL_PLACES)
@@ -503,6 +514,18 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     suspend fun setShowAllNotes(show: Boolean) {
         preferencesStore.edit { preferences ->
             preferences[SHOW_ALL_NOTES] = show
+        }
+    }
+
+    suspend fun updateExpandedFolderUuids(transform: (Set<String>) -> Set<String>) {
+        preferencesStore.edit { preferences ->
+            preferences[EXPANDED_FOLDERS] = transform(preferences[EXPANDED_FOLDERS].orEmpty())
+        }
+    }
+
+    suspend fun setFolderPaneShown(shown: Boolean) {
+        preferencesStore.edit { preferences ->
+            preferences[FOLDER_PANE_SHOWN] = shown
         }
     }
 

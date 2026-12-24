@@ -123,13 +123,14 @@ internal fun buildMoveFolderTargets(
         .toList()
 }
 
+/** The rows the folder tree shows: a folder is listed when every folder above it is expanded. */
 internal fun buildSidebarFolderTree(
     folders: List<FolderEntity>,
-    collapsedFolderIds: Set<Long> = emptySet(),
+    expandedFolderIds: Set<Long>,
 ): List<SidebarFolderTreeNode> {
     return FolderHierarchy(folders).orderedTree()
         .asSequence()
-        .filter { node -> node.ancestorIds.none(collapsedFolderIds::contains) }
+        .filter { node -> expandedFolderIds.containsAll(node.ancestorIds) }
         .map { node ->
             SidebarFolderTreeNode(
                 folder = node.folder,
@@ -139,4 +140,13 @@ internal fun buildSidebarFolderTree(
             )
         }
         .toList()
+}
+
+/**
+ * How many of the guide lines of the row at [index], counted from the top level, lead to the row at
+ * [selectedIndex].
+ */
+internal fun selectedGuideLevels(tree: List<SidebarFolderTreeNode>, index: Int, selectedIndex: Int): Int {
+    if (selectedIndex < 0 || index > selectedIndex) return 0
+    return tree[index].ancestorIds.zip(tree[selectedIndex].ancestorIds).takeWhile { (own, selected) -> own == selected }.size
 }

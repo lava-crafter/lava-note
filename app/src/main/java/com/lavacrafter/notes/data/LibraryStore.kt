@@ -48,16 +48,23 @@ class LibraryStore internal constructor(private val database: AppDatabase) {
         return database.withTransaction {
             if (outer != null) return@withTransaction block(outer.transaction)
             val transaction = LibraryTransaction(dao)
-            withContext(ActiveLibraryTransaction(this, transaction)) {
-                try {
-                    val result = block(transaction)
-                    val changes = transaction.changes()
-                    if (!changes.isEmpty) listeners.forEach { it.onLibraryChanged(changes) }
-                    result
-                } catch (failure: Throwable) {
-                    transaction.failedBeforeCommit(failure)
-                    throw failure
+            try {
+                withContext(ActiveLibraryTransaction(this, transaction)) {
+                    try {
+                        val result = block(transaction)
+                        val changes = transaction.changes()
+                        if (!changes.isEmpty) listeners.forEach { it.onLibraryChanged(changes) }
+                        result
+                    } catch (failure: Throwable) {
+                        transaction.failedBeforeCommit(failure)
+                        throw failure
+                    }
                 }
+            } catch (failure: Throwable) {
+                // withContext itself throws when the caller was cancelled while the block ran to its end.
+                // After a failure inside nothing is left to run here.
+                transaction.failedBeforeCommit(failure)
+                throw failure
             }
         }
     }

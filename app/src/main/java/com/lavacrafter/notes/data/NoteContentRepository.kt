@@ -7,6 +7,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
+import com.lavacrafter.notes.data.sync.NoteObjectScan
+import com.lavacrafter.notes.data.sync.NoteObjectScanner
+import com.lavacrafter.notes.data.sync.NoteReadLock
+import com.lavacrafter.notes.data.sync.PageHashCache
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.math.isRenderableOnMainNote
 import com.lavacrafter.notes.math.matchesCanvasNotePage
@@ -14,6 +18,7 @@ import com.lavacrafter.notes.math.notePageIndexToStoredMathPageIndex
 import com.lavacrafter.notes.manager.Stroke
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.performance.CanvasPerformanceMetrics
+import com.lavacrafter.notes.sync.note.NoteObjectKey
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -45,6 +50,8 @@ class NoteContentRepository internal constructor(
     maxPageCommitBytes: Int = OperationLog.MAX_RECORD_BYTES,
     /** The app's record of each note's active branch; null uses the one in `branches.bin`. */
     localActiveBranches: LocalActiveBranches? = null,
+    /** The UUID of the note with a local ID, null once it is deleted; tests without a library leave it out. */
+    noteUuid: (suspend (Long) -> String?)? = null,
     /** Null draws previews with the real painter; host tests pass their own. */
     previewGeneratorFactory: ((NoteContentFileStore) -> NotePreviewGenerator)? = null,
 ) : DocumentSource, NoteFileSnapshots {
@@ -130,6 +137,19 @@ class NoteContentRepository internal constructor(
         strokeManager = strokeManager,
     )
     private val mathWorkspaceService = MathWorkspaceService(sharedContentStore = sharedContentStore)
+
+    private val noteObjectScanner = NoteObjectScanner(
+        fileStore = fileStore,
+        branchStore = branchStore,
+        pageMetadataStore = pageMetadataStore,
+        pageStore = branchPageStore,
+        cache = PageHashCache(NoteObjectScanner.cacheDirectory(context.noBackupFilesDir)),
+        isInLibrary = { noteId, uuid -> noteUuid == null || noteUuid(noteId) == uuid },
+        lock = object : NoteReadLock {
+            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = mutexFor(noteId).readLocked { block() }
+            override fun writeGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration
+        },
+    )
 
     private val unsavedStrokes = UnsavedStrokes(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -390,6 +410,18 @@ class NoteContentRepository internal constructor(
         }
     }
 
+    /** The note's sync objects and their hashes as saved now; see [NoteObjectScanner]. */
+    internal suspend fun scanNoteObjects(noteId: Long, noteUuid: String): NoteObjectScan =
+        withContext(Dispatchers.IO) { noteObjectScanner.scan(noteId, noteUuid) }
+
+    /** One sync object of the note; null when it does not exist, throws when it cannot be read. */
+    internal suspend fun readNoteObject(noteId: Long, key: NoteObjectKey): ByteArray? =
+        withContext(Dispatchers.IO) { noteObjectScanner.read(noteId, key) }
+
+    /** Deletes what [scanNoteObjects] keeps about notes that are gone; [noteUuids]: all there are. */
+    internal suspend fun retainNoteObjectCaches(noteUuids: Set<String>) =
+        withContext(Dispatchers.IO) { noteObjectScanner.retainOnly(noteUuids) }
+
     override suspend fun loadPage(noteId: Long, pageIndex: Int): DocumentPageSnapshot =
         loadPage(noteId, activeBranchIdForOperation(noteId), pageIndex)
 
@@ -412,6 +444,45 @@ class NoteContentRepository internal constructor(
             ({ branchPageStore.buildPage(data) })
         }
         build()
+    }
+
+    override suspend fun readStoredPage(noteId: Long, branchId: String, pageId: Long): StoredPage =
+        unsavedStrokes.startRead(noteId, branchId).use { unsaved ->
+            withContext(Dispatchers.IO) {
+                val readContext = currentCoroutineContext()
+                val lock = mutexFor(noteId)
+                val build: () -> StoredPage = lock.readLocked {
+                    // Read first: setting aside a damaged file moves it on even here.
+                    val generation = storedWriteGeneration(noteId)
+                    withPageStoreRecoveryLocked(noteId, branchId) {
+                        val manifest = branchPageStore.readManifest(noteId, branchId)
+                        val data = readResolvedPageLocked(noteId, branchId, manifest, pageId)
+                        val version = StoredPageVersion(generation, storedPageStampLocked(noteId, branchId, manifest, pageId));
+                        { StoredPage(branchPageStore.buildPage(data, readContext::ensureActive), version) }
+                    }
+                }
+                build()
+            }.let { StoredPage(it.content.withUnsaved(unsaved.changes()), it.version) }
+        }
+
+    override suspend fun storedPageVersion(noteId: Long, branchId: String, pageId: Long): StoredPageVersion = withContext(Dispatchers.IO) {
+        val lock = mutexFor(noteId)
+        lock.readLocked {
+            // Read first: a stroke added meanwhile then counts as later.
+            val generation = storedWriteGeneration(noteId)
+            val manifest = branchPageStore.readManifest(noteId, branchId)
+            StoredPageVersion(generation, storedPageStampLocked(noteId, branchId, manifest, pageId))
+        }
+    }
+
+    /** Both only go up, so the sum is the same only while neither changed. */
+    override fun storedWriteGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration + unsavedStrokes.revision(noteId)
+
+    /** The page's own files, its strokes on their way there, and the note's math, which its embeds show. */
+    private fun storedPageStampLocked(noteId: Long, branchId: String, manifest: PageStoreManifestSnapshot, pageId: Long): String {
+        val math = fileStore.mathSnapshotFile(noteId)
+        return branchPageStore.pageFilesStamp(noteId, branchId, manifest, pageId) + "|math:${math.length()}:${math.lastModified()}" +
+            "|unsaved:${unsavedStrokes.pageStamp(noteId, branchId, pageId)}"
     }
 
     override fun openDocumentSession(noteId: Long, branchId: String): DocumentSession =

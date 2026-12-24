@@ -7,7 +7,7 @@
 #
 #   tools/device-test/run_storage_baseline.sh [TestMethod] [output.jsonl] [Gradle options...]
 #   TestMethod: measureBaseline | measureStrokeBatches | measureCompaction | measurePreviewContention |
-#     measureRestore | reproduceIssue129 | reproduceIssue129Variants (default: all)
+#     measureRestore | measureNoteObjectScan | reproduceIssue129 | reproduceIssue129Variants (default: all)
 #   Gradle options are those of deviceAcceptance: -Pserial=<serial> -PtimeoutMinutes=<n>. They may
 #     also come first, which keeps the default method and output.
 #   No device setting is changed unless -PnoDeviceSettings=false is given: remote device labs drop

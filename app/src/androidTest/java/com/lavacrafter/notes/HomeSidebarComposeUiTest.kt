@@ -54,12 +54,11 @@ class HomeSidebarComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                HomeSidebar(
+                Sidebar(
                     folders = testFolders,
                     selectedFolderId = selectedFolderId,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     onFolderSelected = { selectedFolderId = it },
-                    onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
                 ) {
                     Text("Library content")
@@ -69,7 +68,6 @@ class HomeSidebarComposeUiTest {
 
         // All Notes is listed only when its setting is on.
         composeRule.onAllNodesWithTag(AutomationTags.homeAllNotes).assertCountEquals(0)
-        composeRule.onNodeWithTag(AutomationTags.homeNewFolder).assertIsDisplayed()
         clickTaggedAction(AutomationTags.folderItem(7L))
         composeRule.onNodeWithTag("home-scope-trash").assertIsDisplayed()
         // Settings, Tasks and Recent belong to the app's navigation, outside this screen.
@@ -85,12 +83,11 @@ class HomeSidebarComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                HomeSidebar(
+                Sidebar(
                     folders = testFolders,
                     selectedFolderId = HOME_FOLDER_ID,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     onFolderSelected = { selectedFolderId = it },
-                    onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
                 ) {
                     Text("Library content")
@@ -117,12 +114,11 @@ class HomeSidebarComposeUiTest {
                         .height(400.dp)
                         .testTag("medium-sidebar-host"),
                 ) {
-                    HomeSidebar(
+                    Sidebar(
                         folders = testFolders,
                         selectedFolderId = null,
                         windowClass = LavaWindowClass(LavaWindowWidthClass.MEDIUM),
                     onFolderSelected = { selectedFolderId = it },
-                        onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = {},
                     ) { onToggleFolderPane ->
                         Button(onClick = { onToggleFolderPane?.invoke() }) {
@@ -139,7 +135,6 @@ class HomeSidebarComposeUiTest {
         composeRule.onNodeWithText("Toggle folders").performClick()
         clickTaggedAction(AutomationTags.homeFolder)
         composeRule.runOnIdle { assertEquals(HOME_FOLDER_ID, selectedFolderId) }
-        composeRule.onNodeWithTag(AutomationTags.homeNewFolder).assertIsDisplayed()
         composeRule.onNodeWithText("Root").assertIsDisplayed()
         composeRule.onNodeWithTag("home-folder-pane-scrim").assertIsDisplayed()
         val paneBounds = composeRule.onNodeWithTag("home-folder-pane").getUnclippedBoundsInRoot()
@@ -163,12 +158,11 @@ class HomeSidebarComposeUiTest {
 
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                HomeSidebar(
+                Sidebar(
                     folders = testFolders,
                     selectedFolderId = selectedFolderId,
                     windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
                     onFolderSelected = { selectedFolderId = it },
-                    onAddFolder = { _, _, _, _ -> },
                     onFolderLongClick = {},
                 ) { onOpenNavigation ->
                     Button(onClick = { onOpenNavigation?.invoke() }) {
@@ -199,12 +193,11 @@ class HomeSidebarComposeUiTest {
                         .width(360.dp)
                         .height(332.dp),
                 ) {
-                    HomeSidebar(
+                    Sidebar(
                         folders = testFolders,
                         selectedFolderId = null,
                         windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT),
                         onFolderSelected = {},
-                        onAddFolder = { _, _, _, _ -> },
                         onFolderLongClick = { longPressedFolderId = it.id },
                     ) { onOpenNavigation ->
                         Button(onClick = { onOpenNavigation?.invoke() }) {
@@ -224,6 +217,32 @@ class HomeSidebarComposeUiTest {
             .performTouchInput { longClick() }
 
         composeRule.runOnIdle { assertEquals(8L, longPressedFolderId) }
+    }
+
+    /** The sidebar with the tree's state held here, as the view model holds it; Root starts expanded. */
+    @androidx.compose.runtime.Composable
+    private fun Sidebar(
+        folders: List<FolderEntity>,
+        selectedFolderId: Long?,
+        windowClass: LavaWindowClass,
+        onFolderSelected: (Long?) -> Unit,
+        onFolderLongClick: (FolderEntity) -> Unit,
+        content: @androidx.compose.runtime.Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
+    ) {
+        val expanded = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(setOf(7L)) }
+        val shown = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+        HomeSidebar(
+            folders = folders,
+            selectedFolderId = selectedFolderId,
+            windowClass = windowClass,
+            expandedFolderIds = expanded.value,
+            onFolderExpandedChange = { id, open -> expanded.value = if (open) expanded.value + id else expanded.value - id },
+            paneShown = shown.value,
+            onPaneShownChange = { shown.value = it },
+            onFolderSelected = onFolderSelected,
+            onFolderLongClick = onFolderLongClick,
+            content = content,
+        )
     }
 
     private fun scrollDrawerFoldersUntilDisplayed(assertTarget: () -> Unit) {

@@ -103,7 +103,10 @@ class CompactSearchKeyboardRobolectricTest {
                     selectedFolderId = HOME_FOLDER_ID,
                     windowClass = LavaWindowClass(width),
                     onFolderSelected = {},
-                    onAddFolder = { _, _, _, _ -> },
+                    expandedFolderIds = emptySet(),
+                    onFolderExpandedChange = { _, _ -> },
+                    paneShown = true,
+                    onPaneShownChange = {},
                     onFolderLongClick = {},
                 ) { toggle ->
                     Box(Modifier.fillMaxSize()) {

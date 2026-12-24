@@ -38,9 +38,11 @@ class PageThumbnailNavigationDeviceTest {
         compose.setContent {
             androidx.compose.material3.MaterialTheme {
                 androidx.compose.material3.Surface(Modifier.width(280.dp).height(450.dp)) {
-                    PageThumbnailList(layout, 1100, com.lavacrafter.notes.data.DrawingData(), com.lavacrafter.notes.model.CanvasConfig(),
-                        1, pages, emptyList(), emptyList(), com.lavacrafter.notes.math.MathRenderConfig.Default,
-                        "main", null, { selected = it }, com.lavacrafter.notes.data.NotePageDefaults(), false,
+                    PageThumbnailList(PageThumbnailSource(noteId = 1, branchId = "main", pageLayout = layout, pageContents = pages,
+                        loadedPageIds = ids.toSet(), drawingData = com.lavacrafter.notes.data.DrawingData(), imageObjects = emptyList(),
+                        mathWidgets = emptyList(), mathRenderConfig = com.lavacrafter.notes.math.MathRenderConfig.Default,
+                        canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), noteContentFileStore = null, reader = null),
+                        1100, { selected = it }, com.lavacrafter.notes.data.NotePageDefaults(), false,
                         { _, _ -> }, { _, _ -> }, {}, { _, _, _, _ -> }, {})
                 }
             }
