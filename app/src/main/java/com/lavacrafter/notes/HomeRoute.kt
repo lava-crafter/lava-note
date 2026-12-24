@@ -359,7 +359,8 @@ fun HomeRoute(
             },
             // The scaffold already keeps it above the system bars, so only the rest of the keyboard counts.
             snackbarHost = {
-                SnackbarHost(
+                // It would lie over the open create menu; it comes back, with its whole time, once that is closed.
+                if (!(showCreateMenu && canCreateInCurrentLocation && !selectingNotes)) SnackbarHost(
                     snackbarHostState,
                     Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
                         // Above the create button and the selection bar, which stay in use meanwhile.
