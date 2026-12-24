@@ -175,6 +175,9 @@ class SyncSession(
     private val unavailableKeys = HashSet<ObjectKey>()
     private val deferred = HashSet<ObjectKey>()
 
+    /** Announced content the peer asked for and did not get; it waits for a new entry for the key. */
+    private val unservedKeys = HashSet<ObjectKey>()
+
     private var lastSentDone: Done? = null
     private var lastReceivedDone: Done? = null
     private val sentDones = HashSet<Done>()
@@ -207,10 +210,40 @@ class SyncSession(
     /**
      * Records a local change in the [SyncIndex] ([SyncIndex.recordLocalHash]) and, while the session
      * runs, picks it up; returns the frames to send. Works in any state, also after the session ended.
+     * [atMillis] is when the change was made. A report can come late: when the repository holds what
+     * the index says, something later has replaced the reported change, and it is not recorded.
      */
-    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): List<WireFrame> {
-        state.transaction { index.recordLocalHash(key, hash, size) }
+    fun recordLocalChange(key: ObjectKey, hash: ContentHash?, size: Long, atMillis: Long = index.now()): List<WireFrame> {
+        state.transaction {
+            val current = state.localRecord(key)
+            if (current != null && (current.hash == hash || (size <= config.maxObjectBytes && holds(current)))) {
+                // What the session waited for may be there again, without a new entry to say so.
+                staleKeys -= key
+                dirty += key
+                if (unservedKeys.remove(key)) {
+                    val version = current.version.increment(state.instanceId)
+                    index.put(key, version, current.hash, current.size, current.modifiedAtMillis, current.modifiedBy)
+                }
+            } else {
+                unservedKeys -= key
+                index.recordLocalHash(key, hash, size, atMillis)
+            }
+        }
         return localChanged()
+    }
+
+    /** Whether the repository is known to hold the content of [record]; false for a deletion, and when it cannot tell. */
+    private fun holds(record: ObjectRecord): Boolean {
+        val hash = record.hash ?: return false
+        if (record.size > config.maxObjectBytes) return false
+        return try {
+            repository.read(record.key, hash) != null
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (_: Exception) {
+            // The change was reported, so it must not get lost here.
+            false
+        }
     }
 
     /** Picks up local changes recorded in the [SyncIndex] since the last call; returns the frames to send. */
@@ -339,6 +372,7 @@ class SyncSession(
         val tooLarge = (state.localRecord(key)?.size ?: 0) > config.maxObjectBytes
         val content = if (tooLarge) null else repository.read(key, ContentHash.fromBytes(request.hash))
         if (content == null) {
+            if (!tooLarge && state.localRecord(key)?.hash?.toByteArray().contentEquals(request.hash)) unservedKeys += key
             emit(DataBody(Data(requestId = request.requestId, unavailable = true)))
             return
         }
@@ -382,9 +416,6 @@ class SyncSession(
     private fun finishRequest(pending: Pending) {
         inFlight.remove(pending.requestId)
         requestedKeys.remove(pending.key)
-        // Room for another request: the waiting keys try again.
-        dirty += waitingForSlot
-        waitingForSlot.clear()
     }
 
     private fun onContent(pending: Pending, content: ByteArray) {
@@ -407,45 +438,63 @@ class SyncSession(
     /** Settles every key that needs it, then sends index entries and, when idle, [Done]. */
     private fun pump() {
         while (status == Status.RUNNING) {
-            val changes = state.localRecordsAfter(localSeen)
-            if (changes.isNotEmpty()) {
-                for (record in changes) {
+            if (state.localSequence > localSeen) {
+                for (record in state.localRecordsAfter(localSeen)) {
                     dirty += record.key
                     staleKeys -= record.key
+                    unservedKeys -= record.key
                 }
                 localSeen = state.localSequence
             }
-            val key = dirty.pollFirst() ?: break
-            // One transaction per object: an error leaves at most this one written without its entry.
-            state.transaction { evaluate(key) }
+            evaluate(dirty.pollFirst() ?: takeWaiting() ?: break)
         }
         if (status != Status.RUNNING) return
         sendIndexUpdates()
         maybeDone()
     }
 
+    /** The first key waiting for a request, once there is room for it. */
+    private fun takeWaiting(): ObjectKey? {
+        val key = waitingForSlot.firstOrNull() ?: return null
+        if (!hasRoomFor(state.peerRecord(peer.deviceId, key)?.size ?: 0)) return null
+        waitingForSlot -= key
+        return key
+    }
+
+    private fun hasRoomFor(bytes: Long): Boolean =
+        inFlight.isEmpty() || (inFlight.size < config.maxRequestsInFlight && bytesInFlight + bytes <= config.maxBytesInFlight)
+
+    /**
+     * Settles [key]. Whatever this stores for it is one transaction: an error leaves at most this object
+     * written without its entry. Most keys need nothing stored, and then there is none.
+     */
     private fun evaluate(key: ObjectKey) {
+        waitingForSlot -= key
         if (key in requestedKeys || key in deferred || key in staleKeys || key in unavailableKeys) return
         val remote = state.peerRecord(peer.deviceId, key) ?: return
         val local = state.localRecord(key)
         val ordering = local?.version?.compare(remote.version) ?: Ordering.BEFORE
         when (ordering) {
-            Ordering.EQUAL -> if (local!!.hash == remote.hash) recordAncestor(key, local)
+            Ordering.EQUAL -> if (local!!.hash == remote.hash) recordAncestor(local)
             Ordering.AFTER -> Unit
             Ordering.BEFORE -> when {
-                local?.hash == remote.hash -> adopt(remote)
-                remote.deleted -> applyRemote(key, local, remote, null)
+                local?.hash == remote.hash -> state.transaction {
+                    adopt(remote)
+                    recordAncestor(remote)
+                }
+                remote.deleted -> state.transaction { applyRemote(key, local, remote, null) }
                 else -> requestContent(key, remote, local, Purpose.APPLY)
             }
             Ordering.CONCURRENT -> when {
-                local!!.hash == remote.hash -> {
+                local!!.hash == remote.hash -> state.transaction {
                     val winner = if (preferFirst(local, remote)) local else remote
                     index.put(key, local.version.merge(remote.version), local.hash, local.size, winner.modifiedAtMillis, winner.modifiedBy)
+                    recordAncestor(local)
                 }
                 TieBreak.compareDeviceIds(deviceId, peer.deviceId) > 0 -> Unit // the peer merges
                 // Before the peer's content is fetched for a merge that cannot be made.
                 local.size > config.maxObjectBytes -> deferred += key
-                remote.deleted -> mergeRemote(key, local, remote, null)
+                remote.deleted -> state.transaction { mergeRemote(key, local, remote, null) }
                 else -> requestContent(key, remote, local, Purpose.MERGE)
             }
         }
@@ -456,7 +505,7 @@ class SyncSession(
             deferred += key
             return
         }
-        if (inFlight.isNotEmpty() && (inFlight.size >= config.maxRequestsInFlight || bytesInFlight + remote.size > config.maxBytesInFlight)) {
+        if (!hasRoomFor(remote.size)) {
             waitingForSlot += key
             return
         }
@@ -468,12 +517,21 @@ class SyncSession(
 
     private fun applyRemote(key: ObjectKey, local: ObjectRecord?, remote: ObjectRecord, content: ByteArray?) {
         when (repository.write(key, local?.hash, content)) {
-            WriteResult.WRITTEN -> adopt(remote)
+            WriteResult.WRITTEN -> adopt(remote, content)
             // The repository may already hold the peer's content: written in an earlier session that
             // ended before its index entry. Then only the entry is missing.
-            WriteResult.STALE -> if (content != null && repository.read(key, remote.hash!!) != null) adopt(remote) else staleKeys += key
+            WriteResult.STALE -> if (content != null && repository.read(key, remote.hash!!) != null) adopt(remote, content) else staleKeys += key
             WriteResult.DEFERRED -> deferred += key
         }
+    }
+
+    /**
+     * The repository now holds the peer's version, which is [content]. The common ancestor changes in the
+     * same transaction: the older one would make a later merge take a change for one already seen.
+     */
+    private fun adopt(remote: ObjectRecord, content: ByteArray?) {
+        adopt(remote)
+        state.putAncestor(peer.deviceId, remote.key, Ancestor(remote.hash, content))
     }
 
     private fun adopt(remote: ObjectRecord) {
@@ -517,20 +575,23 @@ class SyncSession(
         }
     }
 
-    /** Both sides hold [local]: it becomes the common ancestor for the next merge with this peer. */
-    private fun recordAncestor(key: ObjectKey, local: ObjectRecord) {
-        if (state.hasAncestor(peer.deviceId, key, local.hash)) return
-        if (local.deleted) {
+    /** Both sides hold the content of [record]: it becomes the common ancestor for the next merge with this peer. */
+    private fun recordAncestor(record: ObjectRecord) {
+        val key = record.key
+        if (state.hasAncestor(peer.deviceId, key, record.hash)) return
+        if (record.deleted) {
             state.putAncestor(peer.deviceId, key, Ancestor(null, null))
             return
         }
-        if (local.size > config.maxObjectBytes) {
+        if (record.size > config.maxObjectBytes) {
             // An older one would pass for what both agreed on last, and the merge could undo a change.
             state.removeAncestor(peer.deviceId, key)
             return
         }
-        val content = repository.read(key, local.hash!!) ?: return
-        state.putAncestor(peer.deviceId, key, Ancestor(local.hash, content))
+        // Without it, as after a change here that is not reported yet, the older one is better than none:
+        // with none the next merge would bring back whatever either side removed.
+        val content = repository.read(key, record.hash!!) ?: return
+        state.putAncestor(peer.deviceId, key, Ancestor(record.hash, content))
     }
 
     private fun sendIndexUpdates() {

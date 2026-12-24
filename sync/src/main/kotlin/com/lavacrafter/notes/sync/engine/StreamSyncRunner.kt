@@ -52,7 +52,7 @@ class StreamSyncRunner(
 ) {
     private sealed interface Event {
         class Frame(val frame: WireFrame) : Event
-        class LocalChange(val key: ObjectKey, val hash: ContentHash?, val size: Long) : Event
+        class LocalChange(val key: ObjectKey, val hash: ContentHash?, val size: Long, val atMillis: Long) : Event
         class InputEnded(val error: IOException?) : Event
         class OutputFailed(val error: IOException) : Event
     }
@@ -69,12 +69,13 @@ class StreamSyncRunner(
 
     /**
      * Records that the app changed [key] to content with [hash] and [size] (null hash: deleted), on
-     * the session's thread, and lets the session send it. Safe from any thread. Changes reported
+     * the session's thread, and lets the session send it. [atMillis] is when the change was made: the
+     * session may get to it much later. Safe from any thread. Changes reported
      * before [run] returns are recorded before it returns. Returns false once [run] has ended: record
      * the change with [SyncIndex.recordLocalHash] then.
      */
-    fun notifyLocalChange(key: ObjectKey, hash: ContentHash?, size: Long): Boolean = synchronized(acceptLock) {
-        if (accepting) events.add(Event.LocalChange(key, hash, size))
+    fun notifyLocalChange(key: ObjectKey, hash: ContentHash?, size: Long, atMillis: Long): Boolean = synchronized(acceptLock) {
+        if (accepting) events.add(Event.LocalChange(key, hash, size, atMillis))
         accepting
     }
 
@@ -87,18 +88,22 @@ class StreamSyncRunner(
         var ended = false
         try {
             send(session.start())
-            // Only frames from the peer count as a sign of life; local changes do not.
+            // Only frames from the peer count as a sign of life; local changes do not. The time this side
+            // takes itself does not count: the peer may be waiting for it.
             var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis)
             while (session.isActive) {
-                val left = deadline - System.nanoTime()
-                val event = if (left > 0) events.poll(left, TimeUnit.NANOSECONDS) else null
+                val event = events.poll((deadline - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                val began = System.nanoTime()
                 when (event) {
                     null -> session.streamClosed("no frame from the peer for $idleTimeoutMillis ms")
                     is Event.Frame -> {
-                        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis)
                         send(session.receive(event.frame))
+                        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(idleTimeoutMillis)
                     }
-                    is Event.LocalChange -> send(session.recordLocalChange(event.key, event.hash, event.size))
+                    is Event.LocalChange -> {
+                        send(session.recordLocalChange(event.key, event.hash, event.size, event.atMillis))
+                        deadline += System.nanoTime() - began
+                    }
                     is Event.InputEnded -> session.streamClosed(
                         event.error?.let { "stream failed: ${it.message}" } ?: "peer closed the stream",
                     )
@@ -131,7 +136,7 @@ class StreamSyncRunner(
         synchronized(acceptLock) { accepting = false }
         if (session.isActive) session.streamClosed("the session stopped")
         for (event in generateSequence { events.poll() }) {
-            if (event is Event.LocalChange) session.recordLocalChange(event.key, event.hash, event.size)
+            if (event is Event.LocalChange) session.recordLocalChange(event.key, event.hash, event.size, event.atMillis)
         }
     }
 
