@@ -109,7 +109,7 @@ fun LavaContextActions(
                         Modifier.combinedClickable(
                             onClick = { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() },
                             onLongClickLabel = resolvedOverflowContentDescription.takeIf { actions.isNotEmpty() },
-                            onLongClick = ::openMenu.takeIf { actions.isNotEmpty() },
+                            onLongClick = { openMenu() }.takeIf { actions.isNotEmpty() },
                         )
                     },
                 )

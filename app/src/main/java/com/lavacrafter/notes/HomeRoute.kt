@@ -484,7 +484,7 @@ fun HomeRoute(
                         onScrolledChange = { contentScrolled = it },
                         bottomInset = if (selectingNotes) FloatingControlsHeight else 0.dp,
                         drag = dragHere,
-                        dragItem = ::dragItem,
+                        dragItem = { dragItem(it) },
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
