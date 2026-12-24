@@ -94,7 +94,10 @@ class TaskEditorRepositoryTest {
         val changed = old.copy(value=old.value.copy(tagIds=old.value.tagIds - "category-0"))
         assertTrue(save(changed) is EditorCommit.Saved)
         val new = TaskEditorSession("new", creationId = "other", value = old.value.copy(title = "other"))
-        assertTrue(runCatching { save(new) }.isFailure)
+        assertTrue(save(new) is EditorCommit.Saved)
+        assertEquals(setOf("status-0"), store.value.tagsFor("other").map { it.id }.toSet())
+        val added = session("other").let { it.copy(value = it.value.copy(tagIds = it.value.tagIds + "category-0")) }
+        assertTrue(runCatching { save(added) }.isFailure)
     }
 
     @Test fun dueDateOnlyIsUtcStableAndUsesLocalEndOfDay() = runBlocking {
@@ -113,5 +116,56 @@ class TaskEditorRepositoryTest {
         now += 60_000
         assertTrue(save(old) is EditorCommit.Saved)
         assertEquals(updated, store.value.tasks.getValue(id).updatedAtUtcMillis)
+    }
+
+    private suspend fun change(change: (TaskSnapshot) -> TaskSnapshot) = store.transaction { change(it) to Unit }
+
+    @Test fun aNewTaskOutlivesItsColumnAndTagsBeingTurnedOff() = runBlocking {
+        val draft = TaskEditorSession("s", creationId = "new", boardId = "global", columnKey = "tag:status-1",
+            value = TaskEditValues(title = "x", tagIds = setOf("status-1", "category-0")), hasStatus = true)
+        change { it.copy(columns = it.columns.filter { column -> column.tagId != "status-1" }.toSet()) }
+        repository.updateTag("status-1", "Off", false)
+        repository.updateTag("category-0", "Off too", false)
+        assertTrue(save(draft) is EditorCommit.Saved)
+        assertEquals(listOf(store.value.roles.defaultTagId), store.value.tagsFor("new").map { it.id })
+        // The app died before it could clear the draft.
+        assertTrue(save(draft) is EditorCommit.Saved)
+        assertEquals(1, store.value.tasks.size)
+    }
+
+    @Test fun losingAnotherTagDoesNotGiveATaskWithoutStatusOne() = runBlocking {
+        val draft = TaskEditorSession("s", creationId = "new", value = TaskEditValues(title = "x", tagIds = setOf("category-0")), hasStatus = false)
+        repository.deleteTag("category-0")
+        assertTrue(save(draft) is EditorCommit.Saved)
+        assertTrue(store.value.tagsFor("new").isEmpty())
+    }
+
+    @Test fun aTagDeletedAfterTheTaskWasCreatedIsNoConflict() = runBlocking {
+        val draft = TaskEditorSession("s", creationId = "new", value = TaskEditValues(title = "x", tagIds = setOf("status-0", "category-0")), hasStatus = true)
+        assertTrue(save(draft) is EditorCommit.Saved)
+        repository.deleteTag("category-0")
+        assertTrue(save(draft) is EditorCommit.Saved)
+    }
+
+    @Test fun aLostTagWasTheStatusIfTheDraftHadOne() = runBlocking {
+        val library = store.value
+        fun draft(hasStatus: Boolean?, vararg tags: String) =
+            TaskEditorSession("s", creationId = "new", value = TaskEditValues(tagIds = tags.toSet()), hasStatus = hasStatus)
+        fun after(before: TaskEditorSession?, vararg tags: String) = TaskEditValues(tagIds = tags.toSet()).hasStatus(library, before)
+        assertEquals(true, after(null, "status-0"))
+        assertEquals(false, after(draft(true, "status-0"), "category-0"))
+        assertEquals(true, after(draft(true, "gone"), "gone", "category-0"))
+        // The status was there and the user cleared it, so what is gone was something else.
+        assertEquals(false, after(draft(true, "status-0", "gone"), "gone"))
+    }
+
+    @Test fun anExistingTaskWithoutStatusGetsNoneForALostCategory() = runBlocking {
+        val id = create(TaskEditValues(title = "x", tagIds = setOf("status-0")))
+        val opened = session(id)
+        val edited = opened.copy(value = opened.value.copy(tagIds = opened.value.tagIds + "category-0"), hasStatus = true)
+        change { it.copy(assignments = it.assignments.filter { row -> row.taskId != id }.toSet()) }
+        repository.deleteTag("category-0")
+        assertTrue(save(edited) is EditorCommit.Saved)
+        assertTrue(store.value.tagsFor(id).isEmpty())
     }
 }

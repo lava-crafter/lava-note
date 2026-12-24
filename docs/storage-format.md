@@ -77,7 +77,9 @@ Importing the same archive twice therefore gives two copies with different UUIDs
 the task archive, a reference to an exported note or folder is still written as
 `note.v1` / `folder.v1` with the archive's note/folder ID, as in version 3; import maps
 it to the imported object's `note.v2` / `folder.v2` identity. Only a reference whose
-target is not exported (an invalidated one) can carry a `v2` identity in the archive.
+target is not exported (an invalidated one) can carry a `v2` identity in the archive. If such a
+target is a `v1` identity, its ID is written as `missing:<ID>`: as a local ID of some device, it could
+be the archive ID of another note or folder.
 
 Manifest version 5 has the same fields as version 4 and promises that every note's files are in the
 current storage format.

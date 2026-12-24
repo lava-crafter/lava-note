@@ -144,9 +144,19 @@ data class ArchivedTaskLibrary(
 private val ARCHIVED_NOTE_KINDS = setOf(ObjectKinds.LEGACY_NOTE, ObjectKinds.NOTE)
 private val ARCHIVED_TARGET_KINDS = ARCHIVED_NOTE_KINDS + setOf(ObjectKinds.LEGACY_FOLDER, ObjectKinds.FOLDER)
 
-/** [archivedTarget] gives the identity a reference target has inside the archive; see [ARCHIVED_NOTE_KINDS]. */
+private const val MISSING_PREFIX = "missing:"
+
+/** The local ID of a note of another device can be that of a different note in the archive. */
+private fun ObjectIdentity.outsideArchive(): ObjectIdentity =
+    if (kind in setOf(ObjectKinds.LEGACY_NOTE, ObjectKinds.LEGACY_FOLDER) && !id.startsWith(MISSING_PREFIX)) copy(id = MISSING_PREFIX + id) else this
+
+/**
+ * [archivedTarget] gives the identity a reference target has inside the archive (see [ARCHIVED_NOTE_KINDS]), or null if
+ * it is not in there. Then the reference is archived as invalidated, or the import would refuse the archive: a task from
+ * another device can link to a note this one does not have.
+ */
 internal fun TaskSnapshot.toArchive(
-    archivedTarget: (ObjectIdentity) -> ObjectIdentity = { it },
+    archivedTarget: (ObjectIdentity) -> ObjectIdentity? = { it },
 ): ArchivedTaskLibrary = ArchivedTaskLibrary(
     statusGroupId = roles.statusGroupId,
     completedTagId = roles.completedTagId,
@@ -174,9 +184,9 @@ internal fun TaskSnapshot.toArchive(
         ArchivedObjectReference(
             reference.id,
             ArchivedObjectIdentity(reference.source.kind, reference.source.id),
-            ArchivedObjectIdentity(target.kind, target.id),
+            (target ?: reference.target.outsideArchive()).let { ArchivedObjectIdentity(it.kind, it.id) },
             reference.role,
-            reference.invalidated,
+            reference.invalidated || target == null,
         )
     },
     reminders = reminders.values.map { ArchivedReminder(it.id, it.taskId, it.atUtcMillis, it.message) },

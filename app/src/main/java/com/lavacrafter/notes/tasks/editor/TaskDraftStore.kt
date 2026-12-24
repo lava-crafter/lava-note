@@ -17,13 +17,18 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import com.lavacrafter.notes.references.ObjectIdentity
 import com.lavacrafter.notes.tasks.domain.TaskLinkRoles
+import com.lavacrafter.notes.tasks.domain.TaskSnapshot
 import com.lavacrafter.notes.tasks.domain.TextFormat
+import com.lavacrafter.notes.tasks.domain.editorPlace
 
 interface TaskDraftStore {
     suspend fun load(sessionId: String): TaskEditorSession?
-    /** [excluding] holds sessions owned by live editors, which must never be handed to another editor. */
+    /**
+     * [excluding] holds sessions owned by live editors, which must never be handed to another editor. With [library], a
+     * draft whose board or column is not in it any more is found where its task would be created ([editorPlace]).
+     */
     suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
-        columnKey: String? = null, excluding: Set<String> = emptySet()): TaskEditorSession?
+        columnKey: String? = null, excluding: Set<String> = emptySet(), library: TaskSnapshot? = null): TaskEditorSession?
     suspend fun save(session: TaskEditorSession)
     suspend fun clear(sessionId: String, throughRevision: Long)
     /**
@@ -98,7 +103,8 @@ class FileTaskDraftStore(
     private val TaskEditorSession.isDirty get() = baseline == null || value != baseline
     override suspend fun load(sessionId: String) = withContext(Dispatchers.IO) { mutex.withLock { read(sessionId) } }
     override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
-        columnKey: String?, excluding: Set<String>) = withContext(Dispatchers.IO) {
+        columnKey: String?, excluding: Set<String>, library: TaskSnapshot?) = withContext(Dispatchers.IO) {
+        fun place(board: String?, column: String?) = library?.editorPlace(board, column) ?: (board to column)
         mutex.withLock {
             directory.listFiles().orEmpty().map { File(it.path.removeSuffix(".bak")) }
                 .filter { it.extension == "json" }.distinctBy { it.path }
@@ -111,7 +117,7 @@ class FileTaskDraftStore(
                         val candidatePrefill = fields["prefillTarget"]?.takeUnless { it == JsonNull }
                             ?.let { upgradeIdentity(json.decodeFromJsonElement<ObjectIdentity>(it)) }
                         text("sessionId")?.takeIf { text("taskId") == taskId && (taskId != null ||
-                            (text("boardId") == boardId && text("columnKey") == columnKey && candidatePrefill == prefillTarget)) }
+                            (place(text("boardId"), text("columnKey")) == place(boardId, columnKey) && candidatePrefill == prefillTarget)) }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
                     if (candidateSession != null && candidateSession !in excluding)

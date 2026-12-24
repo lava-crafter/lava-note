@@ -58,9 +58,9 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             r.createdAtUtcMillis, r.updatedAtUtcMillis, r.description, TextFormat.MARKDOWN.name, r.materials,
             r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId, r.materialsEnabled,
             r.dueReminderLeadMinutes) }
-        sync(old.groups.values, value.groups.values, { it.id }, dao::putGroups, dao::updateGroups, { dao.deleteGroup(it.id) }) { g ->
+        sync(old.groups.values, value.groups.values, { it.id }, dao::putGroups, dao::updateGroups, { dao.deleteGroup(it.id) }, { normalize(it.name) }) { g ->
             TaskTagGroupEntity(g.id, g.name, normalize(g.name), g.selection.name) }
-        sync(old.tags.values, value.tags.values, { it.id }, dao::putTags, dao::updateTags, { dao.deleteTag(it.id) }) { t ->
+        sync(old.tags.values, value.tags.values, { it.id }, dao::putTags, dao::updateTags, { dao.deleteTag(it.id) }, { it.groupId to normalize(it.name) }) { t ->
             TaskTagEntity(t.id, t.groupId, t.name, normalize(t.name), t.enabled, t.color) }
         sync(old.boards.values, value.boards.values, { it.id }, dao::putBoards, dao::updateBoards, { dao.deleteBoard(it.id) }) { b ->
             TaskBoardEntity(b.id, b.name, b.activeScope, b.sort.name) }
@@ -80,15 +80,22 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             TaskReminderEntity(r.id, r.taskId, r.atUtcMillis, r.message) }
     }
 
+    /** [unique] is what the table's unique index covers besides the key, if it has one. */
     private suspend fun <D, E, K> sync(old: Collection<D>, fresh: Collection<D>, key: (D) -> K,
-        put: suspend (List<E>) -> Unit, update: suspend (List<E>) -> Unit, delete: suspend (D) -> Unit, encode: (D) -> E) {
+        put: suspend (List<E>) -> Unit, update: suspend (List<E>) -> Unit, delete: suspend (D) -> Unit,
+        unique: ((D) -> Any)? = null, encode: (D) -> E) {
         val oldByKey = old.associateBy(key)
         val freshByKey = fresh.associateBy(key)
         oldByKey.filterKeys { it !in freshByKey }.values.forEach { delete(it) }
-        val added = freshByKey.filterKeys { it !in oldByKey }.values.map(encode)
-        val changed = freshByKey.filter { (k, v) -> k in oldByKey && oldByKey[k] != v }.values.map(encode)
-        if (changed.isNotEmpty()) update(changed)
-        if (added.isNotEmpty()) put(added)
+        val added = freshByKey.filterKeys { it !in oldByKey }.values
+        val changed = freshByKey.filter { (k, v) -> k in oldByKey && oldByKey[k] != v }.values
+        // Rows are updated one by one: a row taking the name another one is giving up would collide with it.
+        val holders = if (unique == null) emptyMap() else old.associate { unique(it) to key(it) }
+        val (displacing, updated) = changed.partition { row -> unique != null && holders[unique(row)].let { it != null && it != key(row) } }
+        displacing.forEach { delete(it) }
+        if (updated.isNotEmpty()) update(updated.map(encode))
+        val inserted = displacing + added
+        if (inserted.isNotEmpty()) put(inserted.map(encode))
     }
 
     private fun normalize(name: String) = name.trim().lowercase(java.util.Locale.ROOT)

@@ -84,9 +84,9 @@ class TaskEditorViewModel(
     private suspend fun load(recover: Boolean = true) {
         val loadingSessionId = sessionId
         val prefill = handle.get<String>("prefillTargetKind")?.let { kind -> handle.get<String>("prefillTargetId")?.let { ObjectIdentity(kind, it) } }
-        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
-            handle["columnKey"], excluding = liveSessionIds())?.takeIf { own(it.sessionId) } else null
         val snapshot = repository.snapshot()
+        val restored = drafts.load(loadingSessionId) ?: if (recover) drafts.recover(handle["taskId"], handle["boardId"], prefill,
+            handle["columnKey"], excluding = liveSessionIds(), library = snapshot)?.takeIf { own(it.sessionId) } else null
         val creationId = handle.get<String>("editor.creationId") ?: initialCreationId
         val taskId = handle.get<String>("taskId") ?: creationId.takeIf { it in snapshot.tasks }
         val recovered = restored?.let {
@@ -108,7 +108,7 @@ class TaskEditorViewModel(
                 }
             }
             TaskEditorSession(loadingSessionId, taskId, creationId, handle["boardId"], handle["columnKey"], base, value,
-                revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill)
+                revision = handle.get<Long>("editor.revision") ?: 0, prefillTarget = prefill, hasStatus = value.hasStatus(snapshot, null))
         }
         if (closed) { own(null); return }
         if (sessionId != loadingSessionId) return
@@ -141,7 +141,8 @@ class TaskEditorViewModel(
         if (closed || current.busy || current.trashed) return
         val value = transform(session.value)
         if (value == session.value) return
-        val edited = session.copy(value = value, revision = session.revision + 1)
+        val edited = session.copy(value = value, revision = session.revision + 1,
+            hasStatus = current.snapshot?.let { value.hasStatus(it, session) } ?: session.hasStatus)
         handle["editor.revision"] = edited.revision
         handle["editor.editing"] = true
         _state.value = current.copy(session = edited, editing = true, error = null, saveStatus = if (current.conflicts.isEmpty()) EditorSaveStatus.PENDING else EditorSaveStatus.CONFLICT)

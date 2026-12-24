@@ -76,7 +76,22 @@ data class TaskEditorSession(
     val revision: Long = 0,
     val schemaVersion: Int = 1,
     val prefillTarget: ObjectIdentity? = null,
+    /** Whether [value] has a status, which its tags no longer say once a sync deleted one; null in older drafts. */
+    val hasStatus: Boolean? = null,
 )
+
+/**
+ * Whether this has a tag of the status group. A tag that is gone may have been one: then it is what [before] had,
+ * unless that was one that is still there and was removed.
+ */
+fun TaskEditValues.hasStatus(library: TaskSnapshot, before: TaskEditorSession?): Boolean? {
+    fun known(value: TaskEditValues) = value.tagIds.any { library.tags[it]?.groupId == library.roles.statusGroupId }
+    return when {
+        known(this) -> true
+        tagIds.all { it in library.tags } || (before != null && known(before.value)) -> false
+        else -> before?.hasStatus
+    }
+}
 
 data class EditorResolvedLink(val link: EditorLink, val target: ResolvedTarget)
 sealed interface EditorAction {

@@ -143,7 +143,7 @@ class TaskEditorViewModelTest {
             var cleared = false
             override suspend fun load(sessionId: String): TaskEditorSession? { if (!cleared) error("Corrupt draft"); return null }
             override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
-                columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
+                columnKey: String?, excluding: Set<String>, library: TaskSnapshot?): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
             override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = 0
@@ -174,7 +174,7 @@ class TaskEditorViewModelTest {
         val broken = object : TaskDraftStore {
             override suspend fun load(sessionId: String): TaskEditorSession? = error("Unknown draft version")
             override suspend fun recover(taskId: String?, boardId: String?, prefillTarget: ObjectIdentity?,
-                columnKey: String?, excluding: Set<String>): TaskEditorSession? = null
+                columnKey: String?, excluding: Set<String>, library: TaskSnapshot?): TaskEditorSession? = null
             override suspend fun save(session: TaskEditorSession) = Unit
             override suspend fun clear(sessionId: String, throughRevision: Long) { cleared = true }
             override suspend fun purgeOlderThan(cutoffMillis: Long, liveSessions: () -> Set<String>) = 0
@@ -365,7 +365,7 @@ class TaskEditorViewModelTest {
         assertEquals("Submitted", repo.snapshot().tasks.getValue(id).title)
         assertEquals(1, controlled.writes)
     }
-    @Test fun deletedCreationBoardDoesNotPreventClosingWithDraft() = runBlocking {
+    @Test fun aNewTaskWhoseBoardWasDeletedIsCreatedOnTheBoardOfAllTasks() = runBlocking {
         val board = repo.createBoard("Deleted", TaskScopes.tags("status"))
         val editor = vm(SavedStateHandle(mapOf("boardId" to board))); loaded(editor)
         editor.edit { it.copy(title = "Keep after board deletion") }
@@ -373,8 +373,9 @@ class TaskEditorViewModelTest {
         editor.requestLeave(EditorAction.Close)
         val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
         await { closed.isCompleted }
-        assertNotNull(draftStore.load(editor.state.value.session!!.sessionId))
-        assertTrue(repo.snapshot().tasks.isEmpty())
+        assertNull(draftStore.load(editor.state.value.session!!.sessionId))
+        assertEquals("Keep after board deletion", repo.snapshot().tasks.values.single().title)
+        assertEquals(listOf(repo.snapshot().roles.globalBoardId), repo.snapshot().memberships.map { it.boardId })
     }
 
     @Test fun existingStartsReadingNewStartsEditingAndDoneOnlyReturnsToReadingAfterValidSave() = runBlocking {
@@ -494,5 +495,39 @@ class TaskEditorViewModelTest {
         editor.finishEditing()
         await { !editor.state.value.editing }
         assertEquals(listOf("early"), repo.snapshot().remindersFor(id).map { it.id })
+    }
+
+    /** Sync can give the board of all tasks the ID it has on the other device. */
+    private suspend fun renameGlobalBoard(to: String) = RoomTaskStore(db).transaction { s ->
+        val from = s.roles.globalBoardId
+        fun id(board: String) = if (board == from) to else board
+        s.copy(
+            roles = s.roles.copy(globalBoardId = to), boards = s.boards.values.map { it.copy(id = id(it.id)) }.associateBy { it.id },
+            configurations = s.configurations.map { it.copy(boardId = id(it.boardId)) }.toSet(), columns = s.columns.map { it.copy(boardId = id(it.boardId)) }.toSet(),
+            memberships = s.memberships.map { it.copy(boardId = id(it.boardId)) }.toSet(), orders = s.orders.map { it.copy(boardId = id(it.boardId)) }.toSet(),
+        ) to Unit
+    }
+
+    @Test fun aDraftOutlivesTheBoardAndTheTagsItWasMadeWith() = runBlocking {
+        val editor = vm(SavedStateHandle(mapOf("boardId" to "global", "columnKey" to "tag:status-1"))); loaded(editor)
+        editor.edit { it.copy(description = "No title yet", tagIds = setOf("status-1", "category-0")) }
+        editor.requestLeave(EditorAction.Close)
+        val closed = async { editor.events.first { it == TaskEditorEvent.Closed } }
+        await { closed.isCompleted }
+        val open = vm(SavedStateHandle(mapOf("boardId" to "global"))); loaded(open)
+        open.edit { it.copy(title = "Still open") }
+        renameGlobalBoard("other-global")
+        repo.deleteTag("status-1"); repo.deleteTag("category-0")
+
+        open.flushPending()
+        assertEquals("Still open", repo.snapshot().tasks.values.single().title)
+        val recovered = vm(SavedStateHandle(mapOf("boardId" to "other-global"))); loaded(recovered)
+        assertEquals("No title yet", recovered.state.value.session!!.value.description)
+        recovered.edit { it.copy(title = "Finished") }
+        recovered.flushPending()
+        val snapshot = repo.snapshot()
+        val id = snapshot.tasks.values.single { it.title == "Finished" }.id
+        assertEquals(listOf(snapshot.roles.defaultTagId), snapshot.tagsFor(id).map { it.id })
+        assertEquals(listOf("other-global"), snapshot.memberships.filter { it.taskId == id }.map { it.boardId })
     }
 }

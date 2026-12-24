@@ -32,7 +32,11 @@ dependencies {
 }
 
 // The format documents carry .proto schemas; tests check them against the message classes.
-val schemas = mapOf("wireSchema" to "docs/sync-protocol.proto", "objectSchema" to "docs/sync-objects.proto")
+val schemas = mapOf(
+    "wireSchema" to "docs/sync-protocol.proto",
+    "objectSchema" to "docs/sync-objects.proto",
+    "taskSchema" to "docs/sync-tasks.proto",
+)
 tasks.withType<Test>().configureEach {
     for ((name, path) in schemas) {
         val schema = rootProject.layout.projectDirectory.file(path)

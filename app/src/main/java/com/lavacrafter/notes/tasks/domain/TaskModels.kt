@@ -89,6 +89,25 @@ data class TaskSnapshot(
     fun remindersFor(taskId: String) = reminders.values.filter { it.taskId == taskId }.sortedWith(compareBy({ it.atUtcMillis }, { it.id }))
 }
 
+/**
+ * Where a draft made for [boardId] and [columnKey] creates its task. It can be older than a sync that deleted the board
+ * or tag, or gave it another ID: then this is the board of all tasks, and no column. Nor is there a column that a task
+ * cannot be put in now: of another classification, hidden, or of a tag that was turned off.
+ */
+fun TaskSnapshot.editorPlace(boardId: String?, columnKey: String?): Pair<String?, String?> {
+    val board = if (boardId == null || boardId in boards) boardId else roles.globalBoardId
+    val shown = boards.getValue(board ?: roles.globalBoardId)
+    val fits = when {
+        columnKey == null -> false
+        shown.activeScope == TaskScopes.DATES -> columnKey == TaskScopes.UNDATED || columnKey.startsWith("date:")
+        columnKey == TaskScopes.FALLBACK -> true
+        else -> tags[columnKey.removePrefix("tag:")]?.enabled == true && columns.any {
+            it.boardId == shown.id && TaskScopes.tag(it.tagId) == columnKey && TaskScopes.tags(it.groupId) == shown.activeScope
+        }
+    }
+    return board to columnKey.takeIf { fits }
+}
+
 /** Every date conversion uses a fresh device zone. Stored instants never change on a zone switch. */
 class TaskTime(val clock: Clock = Clock.systemUTC(), val zone: () -> ZoneId = { ZoneId.systemDefault() }) {
     fun now() = clock.millis()

@@ -336,10 +336,10 @@ class NoteLibraryBackupService(
      * Inside the archive a reference names an exported note or folder by its archive ID as `note.v1` / `folder.v1`,
      * the form every backup version uses; a target that is not exported keeps its identity.
      */
-    private fun archivedTargets(folders: List<FolderEntity>, notes: List<NoteEntity>): (ObjectIdentity) -> ObjectIdentity {
+    private fun archivedTargets(folders: List<FolderEntity>, notes: List<NoteEntity>): (ObjectIdentity) -> ObjectIdentity? {
         val archived = notes.associate { ObjectIdentity(ObjectKinds.NOTE, it.uuid) to ObjectIdentity(ObjectKinds.LEGACY_NOTE, it.id.toString()) } +
             folders.associate { ObjectIdentity(ObjectKinds.FOLDER, it.uuid) to ObjectIdentity(ObjectKinds.LEGACY_FOLDER, it.id.toString()) }
-        return { target -> archived[target] ?: target }
+        return { target -> archived[target] }
     }
 
     /** Only the form this app writes; anything else in an archive is replaced by a new UUID on import. */
