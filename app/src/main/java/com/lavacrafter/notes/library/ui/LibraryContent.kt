@@ -39,6 +39,13 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -75,6 +82,8 @@ import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.folderIconOption
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import com.lavacrafter.notes.folderMenuHeader
+import com.lavacrafter.notes.ui.design.component.LavaContextMenuState
+import com.lavacrafter.notes.ui.design.component.longPressMenuOrDrag
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
 import com.lavacrafter.notes.ui.design.component.LavaMenuHeader
 import com.lavacrafter.notes.ui.design.component.LavaEmptyState
@@ -133,7 +142,7 @@ private val CellSpacing = 12.dp
  * and so do the results of a new [query].
  */
 @Composable
-fun LibraryContent(
+internal fun LibraryContent(
     mode: LibraryContentMode,
     entries: List<LibraryEntryUiModel>,
     modifier: Modifier = Modifier,
@@ -146,6 +155,9 @@ fun LibraryContent(
     onScrolledChange: (Boolean) -> Unit = {},
     /** Room after the last entry for what floats over the bottom. */
     bottomInset: Dp = 0.dp,
+    /** With it the entries that [dragItem] gives something for can be dragged, and folders can be dropped on. */
+    drag: LibraryDragState? = null,
+    dragItem: (LibraryEntryUiModel) -> LibraryDragItem? = { null },
     header: (@Composable () -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
@@ -183,7 +195,7 @@ fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset)
+                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem)
             }
         }
     }
@@ -210,6 +222,8 @@ private fun LibraryEntries(
     header: (@Composable () -> Unit)?,
     onScrolledChange: ((Boolean) -> Unit)?,
     bottomInset: Dp,
+    drag: LibraryDragState?,
+    dragItem: (LibraryEntryUiModel) -> LibraryDragItem?,
 ) {
     var showAllFolders by rememberSaveable { mutableStateOf(false) }
     // The button of a deleted folder would leave its name no room in a single column.
@@ -232,24 +246,50 @@ private fun LibraryEntries(
     }
     if (onScrolledChange != null) ReportScrolled(state, onScrolledChange)
     val wholeRow: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+    // The menus are opened from here, where the long press is told from a drag.
+    val menus = remember { HashMap<String, LavaContextMenuState>() }
+    fun menuOf(entry: LibraryEntryUiModel) = if (drag == null) null else menus.getOrPut(entry.id) { LavaContextMenuState() }
+    var pressed by remember { mutableStateOf<LibraryEntryUiModel?>(null) }
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    fun inRoot(position: Offset) = coordinates?.takeIf { it.isAttached }?.localToRoot(position) ?: position
+    val startPadding = with(LocalDensity.current) { ContentPadding.toPx() }
+    fun entryAt(position: Offset): LibraryEntryUiModel? {
+        val layout = state.layoutInfo
+        // The grid leaves its own padding out of the places of its items.
+        val at = Offset(position.x - startPadding, position.y + layout.viewportStartOffset)
+        val key = layout.visibleItemsInfo.firstOrNull { Rect(it.offset.toOffset(), it.size.toSize()).contains(at) }?.key ?: return null
+        return folders.firstOrNull { it.id == key } ?: notes.firstOrNull { it.id == key }
+    }
+    ScrollAtEdgesWhileDragging(drag, state) { coordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
+    val dragModifier = if (drag == null) Modifier else Modifier.onGloballyPositioned { coordinates = it }.longPressMenuOrDrag(
+        onLongPress = { position ->
+            pressed = entryAt(position)?.takeIf { it.contextActions.isNotEmpty() }
+            pressed != null
+        },
+        onMenu = { pressed?.takeIf { it.selected == null }?.let { menuOf(it)?.open = true } },
+        onDragStart = { position -> pressed?.let(dragItem)?.let { drag.start(it, inRoot(position), paneOnly = false) } },
+        onDrag = { drag.move(inRoot(it)) },
+        onDragEnd = drag::end,
+        onDragCancel = drag::cancel,
+    )
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = state,
         contentPadding = PaddingValues(start = ContentPadding, top = ContentPadding, end = ContentPadding, bottom = ContentPadding + bottomInset),
         horizontalArrangement = Arrangement.spacedBy(CellSpacing),
         verticalArrangement = Arrangement.spacedBy(if (mode == LibraryContentMode.GRID) CellSpacing else 4.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(dragModifier),
     ) {
         header?.let { item(key = "header", span = wholeRow) { Box(Modifier.outsidePadding(ContentPadding)) { it() } } }
-        items(folders.take(shownFolders), key = LibraryEntryUiModel::id, span = { GridItemSpan(folderSpan) }) { entry -> LibraryFolderTile(entry) }
+        items(folders.take(shownFolders), key = LibraryEntryUiModel::id, span = { GridItemSpan(folderSpan) }) { entry -> LibraryFolderTile(entry, menuOf(entry), drag) }
         if (shownFolders < folders.size) item(key = "more-folders", span = { GridItemSpan(folderSpan) }) {
             MoreFoldersTile(folders.size - shownFolders) { showAllFolders = true }
         }
         if (folders.isNotEmpty() && notes.isNotEmpty()) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
         if (mode == LibraryContentMode.GRID) {
-            items(notes, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry) }
+            items(notes, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
         } else {
-            items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry) }
+            items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, menuOf(entry)) }
         }
     }
 }
@@ -276,17 +316,19 @@ private fun Modifier.outsidePadding(padding: Dp): Modifier = layout { measurable
 }
 
 @Composable
-private fun LibraryFolderTile(entry: LibraryEntryUiModel) {
+private fun LibraryFolderTile(entry: LibraryEntryUiModel, menuState: LavaContextMenuState?, drag: LibraryDragState?) {
     val folder = requireNotNull(entry.folder) { "Folder entries must include their folder data." }
     LavaContextActions(
         actions = entry.contextActions,
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
+        menuState = menuState,
         onClick = entry.onOpen,
         // A tap goes into a deleted folder, so its actions need a button of their own.
         showOverflow = entry.deleted,
         modifier = Modifier
             .fillMaxWidth()
+            .libraryDropTarget(drag, LibraryDropTarget.Folder(folder.id), inPane = false)
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .testTag("library-entry:${entry.id}"),
@@ -337,11 +379,12 @@ private fun MoreFoldersTile(count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun LibraryGridCard(entry: LibraryEntryUiModel) {
+private fun LibraryGridCard(entry: LibraryEntryUiModel, menuState: LavaContextMenuState?) {
     LavaContextActions(
         actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
+        menuState = menuState,
         onClick = entry.onOpen,
         showOverflow = false,
         openOnClick = entry.deleted,
@@ -420,11 +463,12 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
 }
 
 @Composable
-private fun LibraryDetailsRow(entry: LibraryEntryUiModel) {
+private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContextMenuState?) {
     LavaContextActions(
         actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
+        menuState = menuState,
         onClick = entry.onOpen,
         showOverflow = false,
         openOnClick = entry.deleted,

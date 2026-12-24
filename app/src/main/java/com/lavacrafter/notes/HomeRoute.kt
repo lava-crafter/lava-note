@@ -41,6 +41,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -81,6 +85,10 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
+import com.lavacrafter.notes.library.ui.LibraryDragItem
+import com.lavacrafter.notes.library.ui.LibraryDragOverlay
+import com.lavacrafter.notes.library.ui.LibraryDragState
+import com.lavacrafter.notes.library.ui.LibraryDropTarget
 import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
@@ -328,6 +336,35 @@ fun HomeRoute(
         ),
     )
 
+    val drag = remember { LibraryDragState() }
+    SideEffect {
+        drag.hierarchy = folderHierarchy
+        drag.onDrop = { item, target ->
+            when (item) {
+                is LibraryDragItem.Folder -> when (target) {
+                    is LibraryDropTarget.Folder -> viewModel.moveFolder(item.folder.id, target.id)
+                    LibraryDropTarget.Trash -> folderForDelete = item.folder
+                }
+                is LibraryDragItem.Notes -> {
+                    // Like the bar's own actions, a drop ends the selection.
+                    if (selectingNotes) viewModel.exitNoteSelection()
+                    when (target) {
+                        is LibraryDropTarget.Folder -> viewModel.moveNotes(item.ids, target.id)
+                        LibraryDropTarget.Trash -> viewModel.trashNotes(item.ids)
+                    }
+                }
+            }
+        }
+    }
+    // Trash has its own rules for putting things back, and recent has nowhere to drop.
+    val dragHere = drag.takeIf { showFolderPane && selectedFolderId != TRASH_FOLDER_ID && !batchBusy }
+    fun dragItem(entry: LibraryEntryUiModel): LibraryDragItem? {
+        entry.folder?.let { return LibraryDragItem.Folder(it) }
+        val note = entry.note ?: return null
+        val ids = if (selectingNotes) noteSelection.noteIds + note.id else setOf(note.id)
+        return LibraryDragItem.Notes(ids, notes.filter { it.id in ids }.mapTo(hashSetOf()) { it.folderId }, note.title)
+    }
+
     val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID && selectedFolderId != TRASH_FOLDER_ID
 
     val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
@@ -446,6 +483,8 @@ fun HomeRoute(
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
                         bottomInset = if (selectingNotes) FloatingControlsHeight else 0.dp,
+                        drag = dragHere,
+                        dragItem = ::dragItem,
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
@@ -528,7 +567,8 @@ fun HomeRoute(
             }
         }
     }
-    if (showFolderPane) {
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    if (showFolderPane) Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         HomeSidebar(
             folders = folders,
             selectedFolderId = selectedFolderId,
@@ -539,10 +579,12 @@ fun HomeRoute(
             onPaneShownChange = viewModel::setFolderPaneShown,
             onFolderSelected = viewModel::selectFolder,
             folderActions = { folderContextActions(it) },
+            drag = drag,
             showAllNotes = showAllNotes,
             opening = folderOpening,
             content = screen,
         )
+        LibraryDragOverlay(drag) { origin }
     } else {
         screen(null)
     }

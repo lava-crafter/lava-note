@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,13 +45,20 @@ private enum class LavaContextMenuSource {
     LONG_PRESS,
 }
 
+/** Lets what holds the items open the menu of one, for a long press that can also become a drag. */
+@Stable
+class LavaContextMenuState {
+    var open by mutableStateOf(false)
+}
+
 /**
  * Hosts a long-click surface and, with [showOverflow], a visible overflow button backed by one
  * [actions] list. Without the button the menu also opens with a right click or the keyboard's menu key.
  *
  * Callers provide the normal item action through [onClick]. The context menu itself is identical
  * regardless of whether it was opened from the overflow button or a long click. With [openOnClick] a
- * click opens it too, in place of [onClick], for an item that has no action of its own.
+ * click opens it too, in place of [onClick], for an item that has no action of its own. With [menuState]
+ * the long press by touch is left to what holds the item; the other ways to open the menu stay.
  */
 @Composable
 fun LavaContextActions(
@@ -60,9 +71,13 @@ fun LavaContextActions(
     showOverflow: Boolean = true,
     openOnClick: Boolean = false,
     menuHeader: LavaMenuHeader? = null,
+    menuState: LavaContextMenuState? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
+    fun openMenu() {
+        if (menuState != null) menuState.open = true else menuSource = LavaContextMenuSource.LONG_PRESS
+    }
     val resolvedOverflowContentDescription = overflowContentDescription
         ?: stringResource(R.string.common_more_actions)
     val hasOverflow = showOverflow && actions.isNotEmpty()
@@ -83,12 +98,20 @@ fun LavaContextActions(
                 .lavaFocusIndicator()
                 .then(
                     if (actions.isEmpty()) Modifier
-                    else Modifier.opensContextMenu { menuSource = LavaContextMenuSource.LONG_PRESS },
+                    else Modifier.opensContextMenu { openMenu() },
                 )
-                .combinedClickable(
-                    onClick = { if (openOnClick && actions.isNotEmpty()) menuSource = LavaContextMenuSource.LONG_PRESS else onClick() },
-                    onLongClickLabel = resolvedOverflowContentDescription.takeIf { actions.isNotEmpty() },
-                    onLongClick = { menuSource = LavaContextMenuSource.LONG_PRESS }.takeIf { actions.isNotEmpty() },
+                .then(
+                    if (menuState != null) {
+                        Modifier
+                            .semantics { if (actions.isNotEmpty()) onLongClick(resolvedOverflowContentDescription) { openMenu(); true } }
+                            .clickable { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() }
+                    } else {
+                        Modifier.combinedClickable(
+                            onClick = { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() },
+                            onLongClickLabel = resolvedOverflowContentDescription.takeIf { actions.isNotEmpty() },
+                            onLongClick = ::openMenu.takeIf { actions.isNotEmpty() },
+                        )
+                    },
                 )
         } else {
             contextWidthModifier
@@ -102,8 +125,11 @@ fun LavaContextActions(
             content()
             if (actions.isNotEmpty()) {
                 LavaMenu(
-                    expanded = menuSource == LavaContextMenuSource.LONG_PRESS,
-                    onDismissRequest = { menuSource = null },
+                    expanded = menuSource == LavaContextMenuSource.LONG_PRESS || menuState?.open == true,
+                    onDismissRequest = {
+                        menuSource = null
+                        menuState?.open = false
+                    },
                     actions = actions,
                     modifier = Modifier.testTag("lava-context-menu-long-press"),
                     header = menuHeader,

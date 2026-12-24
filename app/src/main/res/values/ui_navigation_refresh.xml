@@ -7,6 +7,10 @@
     <string name="home_notes_selected">%1$d selected</string>
     <string name="home_notes_select_all">Select current results</string>
     <string name="home_notes_clear_selection">Clear selection</string>
+    <plurals name="home_notes_dragged">
+        <item quantity="one">%1$d note</item>
+        <item quantity="other">%1$d notes</item>
+    </plurals>
     <plurals name="home_notes_moved">
         <item quantity="one">Moved %1$d note</item>
         <item quantity="other">Moved %1$d notes</item>

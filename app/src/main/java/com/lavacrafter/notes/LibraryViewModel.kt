@@ -422,6 +422,24 @@ class LibraryViewModel internal constructor(
         }
     }
 
+    /** Moves notes that were dragged; the selection has its own [moveSelectedNotes]. */
+    fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?) = launchNotesOperation {
+        repository.moveNotes(noteIds, targetFolderId).takeIf { it.from.isNotEmpty() }
+            ?.let { LibraryMessage.Done(LibraryAction.MOVE_NOTES, it.from.size, it) }
+    }
+
+    fun trashNotes(noteIds: Set<Long>) = launchNotesOperation {
+        LibraryMessage.Done(LibraryAction.TRASH_NOTES, noteIds.size, repository.trashNotes(noteIds))
+    }
+
+    private fun launchNotesOperation(block: suspend () -> LibraryMessage.Done?) = launchOperation {
+        try {
+            block()?.let { _messages.send(it) }
+        } catch (failure: NoteBatchException) {
+            _messages.send(LibraryMessage.NotesFailed(failure.failure))
+        }
+    }
+
     fun startNoteSelection(noteIds: Set<Long> = emptySet()) {
         _noteSelection.update { if (it.busy) it else it.copy(active = true, noteIds = noteIds, error = null) }
     }

@@ -7,6 +7,9 @@
     <string name="home_notes_selected">已选择 %1$d 篇</string>
     <string name="home_notes_select_all">全选当前结果</string>
     <string name="home_notes_clear_selection">清空选择</string>
+    <plurals name="home_notes_dragged">
+        <item quantity="other">%1$d 篇笔记</item>
+    </plurals>
     <plurals name="home_notes_moved">
         <item quantity="other">已移动 %1$d 篇笔记</item>
     </plurals>
