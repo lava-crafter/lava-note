@@ -151,9 +151,9 @@ internal fun PageThumbnailGrid(
         val edge = with(density) { 56.dp.toPx() }
         val maxSpeed = with(density) { 900.dp.toPx() }
         fun speed() = dragScrollSpeed(dragged.position.y, state.layoutInfo.viewportSize.height.toFloat(), edge, maxSpeed)
-        // Frames are only asked for while the page is held at an edge.
-        snapshotFlow { speed() != 0f }.collectLatest { atEdge ->
-            if (!atEdge) return@collectLatest
+        // Frames are only asked for while there is something to scroll.
+        snapshotFlow { speed().let { it < 0f && state.canScrollBackward || it > 0f && state.canScrollForward } }.collectLatest { scrolls ->
+            if (!scrolls) return@collectLatest
             var last = withFrameNanos { it }
             while (true) {
                 val now = withFrameNanos { it }
