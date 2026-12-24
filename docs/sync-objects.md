@@ -106,7 +106,8 @@ nothing about what the index holds, so losing it, or a crash between writing it 
   would otherwise look empty.
 - An object's change time, which decides conflicts, is that of the last write to its files or its branch: at
   times later than the change, never earlier. A deletion has none and counts as made when it is found, and
-  so does the content of a page beside whose files an interrupted write left something. Restoring a backup
+  so does the content of a page beside whose files an interrupted write left something: that counts as made
+  when the page is read. Restoring a backup
   writes every file anew: what it restores counts as changed then, not when it was written.
 - A note not written since its last scan in the same process is not looked at again.
 
