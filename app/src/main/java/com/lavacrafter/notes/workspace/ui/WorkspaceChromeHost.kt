@@ -15,10 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,7 +37,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
@@ -82,27 +81,31 @@ internal fun WorkspaceChromeHost(
     sidebarContent: CanvasSidebarContent?,
     chromeContent: WorkspaceChromeContent?,
     sidebarState: CanvasSidebarHostState? = null,
+    /** The chrome of a canvas in view while the focus is on another page. Only its docked region is kept free. */
+    canvasBeside: WorkspaceChromeContent? = null,
+    /** A canvas has the focus. Its chrome and toolbar may still be missing, as after a change of the note. */
+    canvasFocused: Boolean = false,
     /** The toolbar in the root's coordinates, which the tabs stay clear of. */
     toolbarBounds: Rect? = null,
     /** The tab bar, given the most width it can take; null without one. */
     workspaceTabsContent: (@Composable (maxWidth: Dp) -> Unit)? = null,
-    /** The page shown is not a canvas and has controls of its own at the top, so the tabs get a row above it. */
-    tabsNeedOwnRow: Boolean = false,
     /** Where the tab bar is, in the root's coordinates; null while there is none. */
     onWorkspaceTabsBoundsChanged: (Rect?) -> Unit = {},
     onToolbarRegionBoundsChanged: (Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
-    val dockEdge = chromeContent?.dockEdge ?: ToolbarDockEdge.NONE
-    val dockedRegionThickness = chromeContent?.dockedRegionThickness
+    val dockingChrome = chromeContent ?: canvasBeside
+    val dockEdge = dockingChrome?.dockEdge ?: ToolbarDockEdge.NONE
+    val dockedRegionThickness = dockingChrome?.dockedRegionThickness
         ?: resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness
-    val tabsRow = if (workspaceTabsContent != null && tabsNeedOwnRow) WorkspaceTabBarDefaults.height + WorkspaceTabBarDefaults.margin else 0.dp
     val regions = resolveCanvasChromeRegions(
         dockEdge = dockEdge,
         dockedRegionThickness = dockedRegionThickness,
     )
     var origin by remember { mutableStateOf(Offset.Zero) }
+    // What the tabs were last placed by. They stay there until the chrome of the next note is complete.
+    val tabsPlacedBy = remember { arrayOfNulls<Pair<CanvasChromeRegions, Rect?>>(1) }
 
     BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         val sidebarPlacement = sidebarPlacement(
@@ -138,7 +141,7 @@ internal fun WorkspaceChromeHost(
                 .fillMaxSize()
                 .padding(
                     start = regions.leftChromeWidth,
-                    top = regions.topChromeHeight + tabsRow,
+                    top = regions.topChromeHeight,
                     end = regions.rightChromeWidth,
                     bottom = regions.bottomChromeHeight,
                 ),
@@ -187,19 +190,28 @@ internal fun WorkspaceChromeHost(
             SideEffect { onToolbarRegionBoundsChanged(null) }
         }
 
-        if (workspaceTabsContent != null) {
+        // A screen that fills the editor, such as the PDF export, has its own buttons in that corner.
+        if (workspaceTabsContent != null && chromeContent?.fillsEditor != true) {
             val density = LocalDensity.current
+            val incomplete = canvasFocused && (chromeContent == null || toolbarBounds == null)
+            val (tabRegions, tabToolbar) = tabsPlacedBy[0]?.takeIf { incomplete } ?: (regions to toolbarBounds)
+            SideEffect { if (!incomplete) tabsPlacedBy[0] = regions to toolbarBounds }
+            val safe = WindowInsets.safeDrawing
             val placement = workspaceTabBarPlacement(
                 editorWidth = maxWidth,
-                regions = regions,
-                toolbar = toolbarBounds?.translate(-origin)?.let { with(density) { DpBounds(it.left.toDp(), it.top.toDp(), it.right.toDp(), it.bottom.toDp()) } },
+                regions = tabRegions,
+                insetTop = with(density) { safe.getTop(density).toDp() },
+                insetEnd = with(density) {
+                    val direction = LocalLayoutDirection.current
+                    (if (direction == LayoutDirection.Ltr) safe.getRight(density, direction) else safe.getLeft(density, direction)).toDp()
+                },
+                toolbar = tabToolbar?.translate(-origin)?.let { with(density) { DpBounds(it.left.toDp(), it.top.toDp(), it.right.toDp(), it.bottom.toDp()) } },
             )
             // Over the page, which keeps its place and size whether or not the tabs are shown.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                    .padding(top = if (tabsNeedOwnRow) WorkspaceTabBarDefaults.margin / 2 else placement.top, end = placement.end)
+                    .padding(top = placement.top, end = placement.end)
                     .onGloballyPositioned { onWorkspaceTabsBoundsChanged(it.boundsInRoot()) }
                     .gateCanvasFingerInteraction(chromeContent?.activeStylusStroke == true),
             ) { workspaceTabsContent(placement.maxWidth) }

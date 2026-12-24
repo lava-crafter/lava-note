@@ -43,6 +43,15 @@ class WorkspaceDropTargetResolverTest {
         assertFalse(hit.enabled)
     }
 
+    @Test fun `letting go over the tab bar is no split`() {
+        fun hit(pointer: Offset) = resolveWorkspaceDropTarget(
+            pointer = pointer, workspaceBounds = workspace, paneBounds = mapOf(paneId to workspace), cancelAreaHeightPx = 50f,
+            tabBarBounds = Rect(500f, 6f, 990f, 54f), allowedDirections = { SplitDirection.entries.toSet() },
+        )
+        assertEquals(WorkspaceDropHit.None, hit(Offset(700f, 30f)))
+        assertTrue(hit(Offset(700f, 60f)) is WorkspaceDropHit.Pane)
+    }
+
     @Test fun `bottom cancel area wins over pane hit`() {
         assertEquals(
             WorkspaceDropHit.Cancel,

@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -84,7 +87,7 @@ internal object WorkspaceTabBarDefaults {
 
     /** Beside the toolbar only with room for at least this; below it otherwise. */
     val leastWidthBesideToolbar = 200.dp
-    internal val collapseButtonWidth = 40.dp
+    internal val collapseButtonWidth = 48.dp
     internal val groupGap = 12.dp
     internal val tabGap = 2.dp
 }
@@ -115,39 +118,50 @@ internal fun workspaceTabLabels(titles: List<String>): List<String> = titles.map
 
 private const val MIN_SHARED_TITLE = 4
 
+/**
+ * How much of the top of a pane at [pane] the tab bar at [tabs] lies over, both in the root's coordinates.
+ * A canvas runs on under the bar and keeps its place; another page has controls there and starts below it.
+ */
+internal fun heightUnderTabBar(pane: Rect?, tabs: Rect?): Float =
+    if (pane == null || tabs == null || !pane.overlaps(tabs)) 0f else (tabs.bottom - pane.top).coerceAtLeast(0f)
+
 /** Where the tab bar goes, from the top end corner of the editor, and the most width it can take. */
 internal data class WorkspaceTabBarPlacement(val top: Dp, val end: Dp, val maxWidth: Dp)
 
 /**
  * The bar is at the top end: beside the toolbar if that leaves room, else below it. [toolbar] is in the
- * editor's own coordinates; null while there is none. An upright toolbar at the end keeps the corner.
+ * editor's own coordinates; null while there is none. An upright toolbar has the bar on its wider side.
+ * [insetTop] and [insetEnd] are what a display cutout takes; the toolbar and the page do not mind it.
  */
 internal fun workspaceTabBarPlacement(
     editorWidth: Dp,
     regions: CanvasChromeRegions,
     toolbar: DpBounds?,
+    insetTop: Dp = 0.dp,
+    insetEnd: Dp = 0.dp,
 ): WorkspaceTabBarPlacement {
     val margin = WorkspaceTabBarDefaults.margin
     val height = WorkspaceTabBarDefaults.height
-    val end = regions.rightChromeWidth + margin
+    val highest = maxOf(margin, insetTop)
+    val end = maxOf(regions.rightChromeWidth, insetEnd) + margin
     // The sidebar button floats at the other corner unless it is on a docked toolbar.
     val across = (editorWidth - regions.leftChromeWidth - end - 72.dp).coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth)
     val besideDock = regions.topChromeHeight > 0.dp
-    if (toolbar == null) return WorkspaceTabBarPlacement(regions.topChromeHeight + margin, end, across)
-    if (!besideDock && toolbar.top >= margin + height) return WorkspaceTabBarPlacement(margin, end, across)
+    // In a band that is kept free without a toolbar in it.
+    if (toolbar == null) return WorkspaceTabBarPlacement(if (besideDock) ((regions.topChromeHeight - height) / 2).coerceAtLeast(0.dp) else highest, end, across)
+    if (!besideDock && toolbar.top >= highest + height) return WorkspaceTabBarPlacement(highest, end, across)
     val free = editorWidth - end - toolbar.right - 8.dp
-    if (free >= WorkspaceTabBarDefaults.leastWidthBesideToolbar) {
+    val upright = !besideDock && toolbar.bottom - toolbar.top > toolbar.right - toolbar.left
+    val endBefore = maxOf(editorWidth - toolbar.left + 8.dp, end)
+    val freeBefore = if (upright) editorWidth - regions.leftChromeWidth - endBefore - 72.dp else 0.dp
+    if (free >= WorkspaceTabBarDefaults.leastWidthBesideToolbar || upright && free >= freeBefore) {
         val center = if (besideDock) regions.topChromeHeight / 2 else (toolbar.top + minOf(toolbar.bottom, toolbar.top + 56.dp)) / 2
-        val top = (center - height / 2).coerceAtLeast(if (besideDock) 0.dp else margin)
-        return WorkspaceTabBarPlacement(top, end, minOf(free, WorkspaceTabBarDefaults.maxWidth))
+        val top = (center - height / 2).coerceAtLeast(if (besideDock) 0.dp else highest)
+        return WorkspaceTabBarPlacement(top, end, free.coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth))
     }
-    val upright = toolbar.bottom - toolbar.top > toolbar.right - toolbar.left
-    if (upright && !besideDock) {
-        val beside = editorWidth - toolbar.left + 8.dp
-        return WorkspaceTabBarPlacement(margin, beside, (editorWidth - regions.leftChromeWidth - beside - 72.dp).coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth))
-    }
+    if (upright) return WorkspaceTabBarPlacement(highest, endBefore, freeBefore.coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth))
     val below = if (besideDock) regions.topChromeHeight else toolbar.bottom
-    return WorkspaceTabBarPlacement(below + margin, end, across)
+    return WorkspaceTabBarPlacement(maxOf(below + margin, highest), end, across)
 }
 
 internal data class DpBounds(val left: Dp, val top: Dp, val right: Dp, val bottom: Dp)
@@ -282,6 +296,14 @@ private fun TabRow(
     var moving by remember { mutableStateOf<WorkspaceTabRef?>(null) }
     var moveIndex by remember { mutableStateOf<Int?>(null) }
     val tabBounds = remember { mutableStateMapOf<String, Rect>() }
+    var rowBounds by remember { mutableStateOf(Rect.Zero) }
+    // A tab can go while it is dragged.
+    LaunchedEffect(tabs) {
+        if (moving != null && moving !in tabs) {
+            moving = null
+            moveIndex = null
+        }
+    }
     val focusedIndex = tabs.indexOf(focused)
     val widths = workspaceTabWidths(tabs.size, focusedIndex, available)
     val fallback = R.string.workspace_note_fallback
@@ -305,14 +327,15 @@ private fun TabRow(
             if (start < scroll.value) scroll.animateScrollTo(start) else if (end > scroll.value + scroll.viewportSize) scroll.animateScrollTo(end - scroll.viewportSize)
         }
     }
-    Row(modifier.horizontalScroll(scroll).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        groups.forEachIndexed { groupIndex, (workspace, group) ->
+    Row(modifier.onGloballyPositioned { rowBounds = it.boundsInRoot() }.horizontalScroll(scroll).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        groups.forEachIndexed { groupIndex, (workspace, group) -> key(workspace.workspaceId.value) {
             if (groupIndex > 0) Spacer(Modifier.width(WorkspaceTabBarDefaults.groupGap))
             Row(
                 Modifier.testTag("workspace-tab-group:${workspace.workspaceId.value}"),
                 horizontalArrangement = Arrangement.spacedBy(WorkspaceTabBarDefaults.tabGap),
             ) {
-                group.forEach { tab ->
+                // Keyed: the gesture on a tab stays with it when others come or go.
+                group.forEach { tab -> key(tab.tabId.value) {
                     val index = tabs.indexOf(tab)
                     val pane = workspace.panes.getValue(tab.paneId)
                     val indexInPane = pane.tabIds.indexOf(tab.tabId)
@@ -342,7 +365,7 @@ private fun TabRow(
                             if (tab.workspaceId == state.workspaceId) moving = tab else onTabDragStart(tab, titles[index], pointer)
                         },
                         onDrag = { pointer ->
-                            if (moving == tab) moveIndex = reorderInsertionIndex(pane.tabIds, tab.tabId, tabBounds, pointer) else onTabDrag(pointer)
+                            if (moving == tab) moveIndex = reorderInsertionIndex(pane.tabIds, tab.tabId, tabBounds, rowBounds, pointer) else onTabDrag(pointer)
                         },
                         onDragEnd = {
                             if (moving == tab) {
@@ -362,13 +385,13 @@ private fun TabRow(
                             }
                         },
                     )
-                }
+                } }
                 val movedHere = moving?.takeIf { it.workspaceId == workspace.workspaceId && it.paneId in workspace.panes }
                 if (movedHere != null && moveIndex == workspace.panes.getValue(movedHere.paneId).tabIds.size - 1) {
                     Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
                 }
             }
-        }
+        } }
     }
 }
 
@@ -430,7 +453,8 @@ private fun WorkspaceTab(
             .height(40.dp)
             .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
             .onGloballyPositioned {
-                bounds = it.boundsInRoot()
+                // Also of a part that is scrolled out of view, which boundsInRoot leaves out.
+                bounds = Rect(it.positionInRoot(), it.size.toSize())
                 onBounds(bounds)
             }
             .graphicsLayer { alpha = if (moving) 0.5f else 1f }
@@ -496,6 +520,8 @@ private fun reorderInsertionIndex(
     tabIds: List<com.lavacrafter.notes.workspace.TabId>,
     sourceTabId: com.lavacrafter.notes.workspace.TabId,
     bounds: Map<String, Rect>,
+    /** The part of the row that is in view. */
+    visible: Rect,
     pointer: Offset,
 ): Int? {
     val remaining = tabIds.filterNot { it == sourceTabId }
@@ -507,7 +533,7 @@ private fun reorderInsertionIndex(
         right = rects.maxOf { it.right },
         bottom = rects.maxOf { it.bottom } + 24f,
     )
-    if (!groupBounds.contains(pointer)) return null
+    if (!groupBounds.contains(pointer) || pointer.x < visible.left || pointer.x >= visible.right) return null
     return remaining.indexOfFirst { tabId -> pointer.x < requireNotNull(bounds[tabId.value]).center.x }
         .let { if (it < 0) remaining.size else it }
 }

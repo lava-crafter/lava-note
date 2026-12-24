@@ -106,17 +106,28 @@ internal data class FastScrollIndicatorGeometry(
     val thumbBounds: Rect,
 )
 
+/** Where the track has to start so that the thumb is not under the tab bar at [tabs]; all in the canvas's own pixels. */
+internal fun fastScrollTopUnderTabs(tabs: Rect?, viewportWidth: Float, viewportHeight: Float, density: Density): Float {
+    if (tabs == null) return 0f
+    val right = viewportWidth - with(density) { FastScrollTrackEndInset.toPx() }
+    val left = right - with(density) { FastScrollGutterWidth.toPx() }
+    // In a low pane the thumb needs what room there is.
+    return if (tabs.left < right && tabs.right > left && tabs.bottom in 0f..viewportHeight / 2) tabs.bottom else 0f
+}
+
 internal fun canvasFastScrollTrack(
     viewportWidth: Float,
     viewportHeight: Float,
     density: Density,
     visibleDocumentHeightPx: Float = viewportHeight,
     documentHeightPx: Float? = null,
+    /** The track starts below this. */
+    topPx: Float = 0f,
 ): CanvasFastScrollTrack {
     val gutterWidth = with(density) { FastScrollGutterWidth.toPx() }
     val endInset = with(density) { FastScrollTrackEndInset.toPx() }
     val verticalInset = with(density) { FastScrollTrackVerticalInset.toPx() }
-    val trackTop = verticalInset.coerceAtMost(viewportHeight.coerceAtLeast(0f))
+    val trackTop = maxOf(verticalInset, topPx).coerceAtMost(viewportHeight.coerceAtLeast(0f))
     val trackBottom = (viewportHeight - verticalInset).coerceAtLeast(trackTop)
     val trackHeight = trackBottom - trackTop
     val minimumThumbHeight = with(density) { FastScrollThumbHeight.toPx() }.coerceAtMost(trackHeight)
@@ -140,6 +151,7 @@ internal fun fastScrollIndicatorGeometry(
     visibleDocumentHeightPx: Float = viewportHeight,
     documentHeightPx: Float? = null,
     progress: Float,
+    topPx: Float = 0f,
 ): FastScrollIndicatorGeometry {
     val track = canvasFastScrollTrack(
         viewportWidth = viewportWidth,
@@ -147,6 +159,7 @@ internal fun fastScrollIndicatorGeometry(
         density = density,
         visibleDocumentHeightPx = visibleDocumentHeightPx,
         documentHeightPx = documentHeightPx,
+        topPx = topPx,
     )
     return FastScrollIndicatorGeometry(track = track, thumbBounds = track.thumbBounds(progress))
 }

@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color as ComposeColor
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
@@ -223,6 +224,9 @@ internal data class CanvasOverlayUiState(
 @Composable
 internal fun BoxScope.CanvasOverlayLayer(
     state: CanvasOverlayUiState,
+    /** The workspace's tab bar over the canvas, which the menus stay clear of. */
+    tabsBoundsPx: Rect? = null,
+    fastScrollTopPx: Float = 0f,
     pasteMenuState: CanvasPasteMenuState?,
     onPasteFromContextMenu: () -> Unit,
     onDismissPasteMenu: () -> Unit,
@@ -377,6 +381,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     if (!readingModeActive && (selectionMenuVisible || imageCropActive) && selectionMenuAnchor != null) {
         ConstrainedSelectionActionMenu(
             anchor = selectionMenuAnchor,
+            covered = tabsBoundsPx,
             onCutSelection = onCutSelection,
             onCopySelection = onCopySelection,
             onPasteSelection = onPasteSelection,
@@ -393,6 +398,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     if (!readingModeActive && !imageCropActive && pasteMenuState != null) {
         CanvasPasteContextMenu(
             state = pasteMenuState,
+            covered = tabsBoundsPx,
             pasteEnabled = pasteEnabled,
             onPaste = onPasteFromContextMenu,
             onDismiss = onDismissPasteMenu,
@@ -405,6 +411,7 @@ internal fun BoxScope.CanvasOverlayLayer(
             progress = scrollProgress,
             documentHeightPx = state.fastScrollDocumentHeightPx,
             visibleDocumentHeightPx = state.fastScrollVisibleDocumentHeightPx,
+            topPx = fastScrollTopPx,
             modifier = Modifier
                 .fillMaxSize()
         )
@@ -465,6 +472,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
     pasteEnabled: Boolean,
     onPaste: () -> Unit,
     onDismiss: () -> Unit,
+    covered: Rect? = null,
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -488,6 +496,7 @@ internal fun BoxScope.CanvasPasteContextMenu(
             viewportWidth = viewportWidthPx,
             viewportHeight = viewportHeightPx,
             margin = marginPx,
+            covered = covered,
         )
         Surface(
             modifier = Modifier
@@ -523,6 +532,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
     imageCropActive: Boolean = false,
     onCompleteImageCrop: () -> Unit = {},
     onCancelImageCrop: () -> Unit = {},
+    covered: Rect? = null,
 ) {
     val density = LocalDensity.current
     var menuSize by remember { mutableStateOf(IntSize.Zero) }
@@ -540,6 +550,7 @@ internal fun BoxScope.ConstrainedSelectionActionMenu(
             viewportHeight = viewportHeightPx,
             margin = marginPx,
             gap = gapPx,
+            covered = covered,
         )
         Box(
             modifier = Modifier

@@ -8,6 +8,8 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Region
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import com.lavacrafter.notes.canvas.geometry.StrokeSpaceHelper
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.documentBounds
@@ -82,6 +84,8 @@ fun selectionMenuOffset(
     viewportHeight: Float,
     margin: Float,
     gap: Float,
+    /** What lies over the page there and would cover the menu. */
+    covered: Rect? = null,
 ): Offset {
     val safeMargin = margin.coerceAtLeast(0f)
     val safeGap = gap.coerceAtLeast(0f)
@@ -92,25 +96,28 @@ fun selectionMenuOffset(
     val centeredX = (anchor.centerX - overlayWidth * 0.5f).coerceIn(minX, maxX)
     val centeredY = (anchor.centerY - overlayHeight * 0.5f).coerceIn(minY, maxY)
 
+    fun isFree(at: Offset) = covered == null || !Rect(at, Size(overlayWidth, overlayHeight)).overlaps(covered)
+
     val aboveY = anchor.top - safeGap - overlayHeight
-    if (aboveY >= safeMargin) return Offset(centeredX, aboveY.coerceAtMost(maxY))
+    if (aboveY >= safeMargin) Offset(centeredX, aboveY.coerceAtMost(maxY)).let { if (isFree(it)) return it }
 
     val belowY = anchor.bottom + safeGap
-    if (belowY + overlayHeight <= viewportHeight - safeMargin) return Offset(centeredX, belowY.coerceAtLeast(minY))
+    if (belowY + overlayHeight <= viewportHeight - safeMargin) Offset(centeredX, belowY.coerceAtLeast(minY)).let { if (isFree(it)) return it }
 
     val rightX = anchor.right + safeGap
-    if (rightX + overlayWidth <= viewportWidth - safeMargin) return Offset(rightX.coerceAtLeast(minX), centeredY)
+    if (rightX + overlayWidth <= viewportWidth - safeMargin) Offset(rightX.coerceAtLeast(minX), centeredY).let { if (isFree(it)) return it }
 
     val leftX = anchor.left - safeGap - overlayWidth
-    if (leftX >= safeMargin) return Offset(leftX.coerceAtMost(maxX), centeredY)
+    if (leftX >= safeMargin) Offset(leftX.coerceAtMost(maxX), centeredY).let { if (isFree(it)) return it }
 
-    val candidates = listOf(
+    val candidates = listOfNotNull(
         Offset(centeredX, aboveY.coerceIn(minY, maxY)),
         Offset(centeredX, belowY.coerceIn(minY, maxY)),
         Offset(rightX.coerceIn(minX, maxX), centeredY),
         Offset(leftX.coerceIn(minX, maxX), centeredY),
+        covered?.let { Offset(centeredX, (it.bottom + safeMargin).coerceIn(minY, maxY)) },
     )
-    return candidates.minBy { candidate ->
+    return candidates.filter(::isFree).ifEmpty { candidates }.minBy { candidate ->
         val overlapWidth = (
             min(candidate.x + overlayWidth, anchor.right) - max(candidate.x, anchor.left)
             ).coerceAtLeast(0f)
@@ -128,16 +135,20 @@ fun constrainOverlayToViewport(
     viewportWidth: Float,
     viewportHeight: Float,
     margin: Float,
+    /** What lies over the page there and would cover the overlay. */
+    covered: Rect? = null,
 ): Offset {
     val safeMargin = margin.coerceAtLeast(0f)
     val maxX = (viewportWidth - overlayWidth - safeMargin).coerceAtLeast(0f)
     val maxY = (viewportHeight - overlayHeight - safeMargin).coerceAtLeast(0f)
     val minX = safeMargin.coerceAtMost(maxX)
     val minY = safeMargin.coerceAtMost(maxY)
-    return Offset(
+    val at = Offset(
         x = anchor.x.coerceIn(minX, maxX),
         y = anchor.y.coerceIn(minY, maxY),
     )
+    if (covered == null || !Rect(at, Size(overlayWidth, overlayHeight)).overlaps(covered)) return at
+    return at.copy(y = (covered.bottom + safeMargin).coerceIn(minY, maxY))
 }
 
 fun imageObjectSelectionBounds(imageObject: ImageObjectData, pageLayout: PageLayout?): SelectionBounds? {

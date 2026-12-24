@@ -109,6 +109,7 @@ internal fun WorkspaceRoute(
     }
     val state by workspaceViewModel.state.collectAsState()
     val managerState by workspaceViewModel.managerState.collectAsState()
+    val tabBarCollapsed by workspaceViewModel.tabBarCollapsed.collectAsState()
     val rememberedBackAction by workspaceViewModel.rememberedBackAction.collectAsState()
     val folders by libraryViewModel.folders.collectAsState()
     val notes by libraryViewModel.notes.collectAsState()
@@ -232,6 +233,7 @@ internal fun WorkspaceRoute(
             workspaceBounds = workspaceBounds,
             paneBounds = paneBounds,
             cancelAreaHeightPx = cancelHeightPx,
+            tabBarBounds = workspaceTabsBounds,
             allowedDirections = { paneId ->
                 activeDrag.tabRef?.let { workspaceViewModel.allowedTabMoveTargets(state.workspaceId, paneId, it) }
                     ?: workspaceViewModel.allowedDropTargets(paneId, activeDrag.noteId)
@@ -247,6 +249,7 @@ internal fun WorkspaceRoute(
                 workspaceBounds = workspaceBounds,
                 paneBounds = paneBounds,
                 cancelAreaHeightPx = cancelHeightPx,
+                tabBarBounds = workspaceTabsBounds,
                 allowedDirections = { paneId ->
                     it.tabRef?.let { tab -> workspaceViewModel.allowedTabMoveTargets(state.workspaceId, paneId, tab) }
                         ?: workspaceViewModel.allowedDropTargets(paneId, it.noteId)
@@ -295,19 +298,27 @@ internal fun WorkspaceRoute(
         val focusedChromeContent = if (focusedCanvasContentEnabled) {
             workspaceChromeContents[state.focusedPaneId]
         } else null
+        // While another page has the focus, the canvas beside it keeps the place that a docked toolbar leaves it:
+        // the pen that takes the focus back must not find the page moved.
+        val canvasBeside = if (readingTabId != null || focusedCanvasContentEnabled) null else state.panes.values.firstNotNullOfOrNull { pane ->
+            workspaceChromeContents[pane.paneId]?.takeIf {
+                pane.activeTabId?.let(state.tabs::get)?.persistedViewState?.destination is PaneDestination.Canvas
+            }
+        }
         val hasMultipleTabs = managerState.globalTabCount > 1
         WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
             chromeContent = focusedChromeContent,
             sidebarState = workspaceSidebarState,
+            canvasBeside = canvasBeside,
+            canvasFocused = focusedCanvasContentEnabled,
             toolbarBounds = workspaceToolbarBounds,
-            tabsNeedOwnRow = focusedDestination != null && focusedDestination !is PaneDestination.Canvas,
             onWorkspaceTabsBoundsChanged = { workspaceTabsBounds = it },
             workspaceTabsContent = if (readingTabId != null || !hasMultipleTabs) null else ({ maxWidth ->
                 WorkspaceTabBar(
                     state = state,
                     managerState = managerState,
-                    collapsed = state.isTabBarCollapsed,
+                    collapsed = tabBarCollapsed,
                     onActivate = { tab ->
                         workspaceViewModel.activate(tab)
                         val branchId = managerState.workspaces[tab.workspaceId]

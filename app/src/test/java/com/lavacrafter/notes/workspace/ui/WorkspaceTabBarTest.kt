@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.workspace.ui
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
@@ -35,6 +36,17 @@ class WorkspaceTabBarTest {
         assertEquals("one is the beginning of the other", listOf("Lecture", "…notes"), workspaceTabLabels(listOf("Lecture", "Lecture notes")))
     }
 
+    /** Wherever the bar is, the page under it starts below it, and no other pane has to move. */
+    @Test
+    fun onlyAPageUnderTheBarMakesRoomForIt() {
+        val bar = Rect(700f, 6f, 1274f, 54f)
+        assertEquals(54f, heightUnderTabBar(Rect(640f, 0f, 1280f, 800f), bar))
+        assertEquals(14f, heightUnderTabBar(Rect(640f, 40f, 1280f, 800f), bar))
+        assertEquals("beside it", 0f, heightUnderTabBar(Rect(0f, 0f, 640f, 800f), bar))
+        assertEquals("below it", 0f, heightUnderTabBar(Rect(0f, 400f, 1280f, 800f), bar))
+        assertEquals("no bar", 0f, heightUnderTabBar(Rect(0f, 0f, 1280f, 800f), null))
+    }
+
     private fun placement(dock: ToolbarDockEdge, toolbar: DpBounds?, width: Dp = 1280.dp) =
         workspaceTabBarPlacement(width, resolveCanvasChromeRegions(dock, 40.dp), toolbar)
 
@@ -55,12 +67,38 @@ class WorkspaceTabBarTest {
         assertTrue("it leaves the sidebar button free", docked.maxWidth <= 384.dp - 72.dp)
     }
 
+    /** A phone 384dp wide. */
+    @Test
+    fun anUprightToolbarLeavesTheBarItsWiderSide() {
+        val left = placement(ToolbarDockEdge.NONE, DpBounds(130.dp, 20.dp, 178.dp, 500.dp), 384.dp)
+        assertEquals("at the end", 6.dp, left.end)
+        assertEquals(192.dp, left.maxWidth)
+        val center = placement(ToolbarDockEdge.NONE, DpBounds(172.dp, 20.dp, 212.dp, 500.dp), 384.dp)
+        assertEquals(158.dp, center.maxWidth)
+        val right = placement(ToolbarDockEdge.NONE, DpBounds(300.dp, 20.dp, 348.dp, 500.dp), 384.dp)
+        assertEquals("before it", 92.dp, right.end)
+        assertEquals(220.dp, right.maxWidth)
+    }
+
+    @Test
+    fun aCutoutMovesTheBarOnlyAsFarAsItReaches() {
+        fun placement(dock: ToolbarDockEdge, toolbar: DpBounds?, top: Dp, end: Dp) =
+            workspaceTabBarPlacement(800.dp, resolveCanvasChromeRegions(dock, 40.dp), toolbar, top, end)
+        assertEquals(WorkspaceTabBarPlacement(35.dp, 6.dp, 480.dp), placement(ToolbarDockEdge.NONE, null, 35.dp, 0.dp))
+        assertEquals("beside the toolbar in its band", 0.dp, placement(ToolbarDockEdge.TOP, DpBounds(0.dp, 0.dp, 400.dp, 40.dp), 35.dp, 0.dp).top)
+        val side = placement(ToolbarDockEdge.NONE, DpBounds(100.dp, 20.dp, 400.dp, 68.dp), 0.dp, 35.dp)
+        assertEquals(41.dp, side.end)
+        assertTrue("clear of the toolbar", side.maxWidth <= 800.dp - 41.dp - 400.dp)
+        assertEquals("the band is wider than the cutout", 46.dp, placement(ToolbarDockEdge.RIGHT, null, 0.dp, 35.dp).end)
+    }
+
     @Test
     fun aToolbarElsewhereLeavesTheCornerFree() {
         assertEquals(6.dp, placement(ToolbarDockEdge.BOTTOM, DpBounds(0.dp, 760.dp, 800.dp, 800.dp), 800.dp).top)
         assertEquals(6.dp, placement(ToolbarDockEdge.NONE, DpBounds(300.dp, 400.dp, 900.dp, 448.dp)).top)
         assertEquals(6.dp, placement(ToolbarDockEdge.NONE, null).top)
         assertEquals(46.dp, placement(ToolbarDockEdge.RIGHT, null).end)
+        assertEquals("in a band without a toolbar", 0.dp, placement(ToolbarDockEdge.TOP, null).top)
         val upright = placement(ToolbarDockEdge.NONE, DpBounds(1200.dp, 20.dp, 1248.dp, 600.dp))
         assertEquals("beside one that stands in the corner", 88.dp, upright.end)
         assertEquals(6.dp, upright.top)

@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -59,10 +60,13 @@ class WorkspaceViewModelTest {
         viewModel = createViewModel(context)
     }
 
-    private fun createViewModel(context: android.content.Context = RuntimeEnvironment.getApplication()) =
+    private fun createViewModel(
+        context: android.content.Context = RuntimeEnvironment.getApplication(),
+        preferences: AppPreferences = AppPreferences(context),
+    ) =
         WorkspaceViewModel(
             noteDao = database.noteDao(),
-            appPreferences = AppPreferences(context),
+            appPreferences = preferences,
             workspaceRepository = repository,
             mathPageStateStore = com.lavacrafter.notes.data.MathPageStateStore(
                 com.lavacrafter.notes.data.NoteContentRepository(context, com.lavacrafter.notes.manager.StrokeManager()), repository),
@@ -126,6 +130,48 @@ class WorkspaceViewModelTest {
             assertEquals(PaneDestination.Canvas, view(ROOT_PANE_ID).destination)
         } finally {
             files.deleteNoteFiles(1L)
+        }
+    }
+
+    /** Each note opened from Home is a workspace of its own; the bar has the tabs of all. */
+    @Test
+    fun theTabBarStaysCollapsedInAnotherWorkspaceAndAfterARestart() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val preferencesScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val preferences = AppPreferences(
+                context,
+                PreferenceDataStoreFactory.create(scope = preferencesScope) { File(context.cacheDir, "tab-bar-test.preferences_pb").apply { delete() } },
+            )
+            val model = createViewModel(context, preferences)
+            assertEquals(OpenNoteResult.Opened, model.openStandaloneNote(1L))
+            val first = model.managerState.value.workspaces.values.single().let { workspace ->
+                WorkspaceTabRef(workspace.workspaceId, ROOT_PANE_ID, workspace.tabs.keys.single(), 1L)
+            }
+            assertEquals(OpenNoteResult.Opened, model.openStandaloneNote(2L))
+            model.setTabBarCollapsed(true)
+            model.activate(first)
+            assertEquals(first.workspaceId, model.state.value.workspaceId)
+            assertTrue(model.tabBarCollapsed.value)
+            assertEquals(OpenNoteResult.Opened, model.openStandaloneNote(3L))
+            assertTrue(model.tabBarCollapsed.value)
+
+            awaitMain { preferences.tabBarCollapsed.first() }
+            // Another setting that changes says nothing about the bar.
+            val seen = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+            val watching = preferencesScope.launch { preferences.tabBarCollapsed.collect { seen += it } }
+            awaitMain { seen.isNotEmpty() }
+            // Not from here: writes of the model before it need the main thread to go on.
+            preferencesScope.launch { preferences.setFolderPaneShown(false) }
+            awaitMain { !preferences.folderPaneShown.first() }
+            settleMain()
+            assertEquals(listOf(true), seen)
+            watching.cancel()
+            val restarted = createViewModel(context, preferences)
+            assertEquals(OpenNoteResult.Opened, restarted.openStandaloneNote(4L))
+            awaitMain { restarted.tabBarCollapsed.value }
+        } finally {
+            preferencesScope.cancel()
         }
     }
 

@@ -157,6 +157,8 @@ internal data class CanvasHostedChromeContent(
     val overlayContent: @Composable BoxScope.() -> Unit,
     /** The pen is writing: chrome over the page must not react to a finger or the hand. */
     val activeStylusStroke: Boolean = false,
+    /** [overlayContent] shows a screen of its own over the whole editor. */
+    val fillsEditor: Boolean = false,
 )
 
 @Composable

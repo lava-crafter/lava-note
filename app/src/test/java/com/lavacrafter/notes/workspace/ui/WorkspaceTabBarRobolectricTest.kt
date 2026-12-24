@@ -11,6 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.lavacrafter.notes.ui.toolbar.ToolbarDockEdge
+import com.lavacrafter.notes.ui.design.component.opensContextMenu
+import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.testTag
@@ -23,6 +29,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -59,10 +66,12 @@ class WorkspaceTabBarRobolectricTest {
     private var current by mutableStateOf("a1")
     private var collapsed by mutableStateOf(false)
     private var twoWorkspaces by mutableStateOf(false)
+    private var tabs by mutableStateOf(listOf("a1" to "Waves", "a2" to "Optics", "a3" to "Heat"))
+    private var barWidth by mutableStateOf(480.dp)
     private val events = mutableListOf<String>()
 
     private fun workspace(id: String, activeTab: String, vararg titles: Pair<String, String>): WorkspaceState {
-        val noteIds = titles.withIndex().associate { (index, tab) -> TabId(tab.first) to id.hashCode() * 100L + index }
+        val noteIds = titles.associate { (tab, _) -> TabId(tab) to tab.hashCode().toLong() }
         return WorkspaceState(
             workspaceId = WorkspaceId(id),
             tabs = titles.associate { (tab, title) -> TabId(tab) to WorkspaceTabState(TabId(tab), noteIds.getValue(TabId(tab)), title) },
@@ -74,7 +83,7 @@ class WorkspaceTabBarRobolectricTest {
     private fun show() = compose.setContent {
         LavaNoteTheme(SettingsUiState()) {
             Box(Modifier.fillMaxSize()) {
-                val state = workspace("a", current, "a1" to "Waves", "a2" to "Optics", "a3" to "Heat")
+                val state = workspace("a", current, *tabs.toTypedArray())
                 val other = workspace("b", "b1", "b1" to "History")
                 WorkspaceTabBar(
                     state = state,
@@ -90,6 +99,7 @@ class WorkspaceTabBarRobolectricTest {
                     onTabDragCancel = { events += "cancel" },
                     onCollapsedChange = { collapsed = it },
                     onSetPinned = { id, pinned -> events += "pin ${id.value} $pinned" },
+                    maxWidth = barWidth,
                     modifier = Modifier.align(Alignment.TopEnd),
                 )
             }
@@ -121,6 +131,47 @@ class WorkspaceTabBarRobolectricTest {
         drag("b1", Offset(300f, 500f))
         assertEquals(listOf("move a1 to 2", "drag b1 History", "drop"), events)
         assertTrue("the workspaces stand apart", bounds("b1").left - bounds("a3").right >= 12f)
+    }
+
+    @Test
+    fun aTabStaysWithTheFingerWhenAnotherCloses() {
+        show()
+        val from = bounds("a2").center
+        tab("a2").performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 200)
+            moveBy(Offset(30f, 0f))
+        }
+        compose.runOnIdle { tabs = tabs.drop(1); current = "a2" }
+        compose.waitForIdle()
+        val target = bounds("a3").center + Offset(20f, 0f)
+        compose.onRoot().performTouchInput { moveTo(target); up() }
+        compose.waitForIdle()
+        assertEquals("from $from", listOf("move a2 to 1"), events)
+    }
+
+    @Test
+    fun aTabIsDroppedWhereItIsLetGoInAScrolledBar() {
+        tabs = (1..5).map { "a$it" to "Note $it" }
+        barWidth = 200.dp
+        show()
+        // Between the second and the third; the last two are out of sight.
+        drag("a1", bounds("a2").let { Offset(it.right + 4f, it.center.y) })
+        assertEquals(listOf("move a1 to 1"), events)
+        events.clear()
+        drag("a1", Offset(100f, bounds("a1").center.y))
+        assertEquals("beside the bar is nowhere", emptyList<String>(), events)
+    }
+
+    @Test
+    fun tabsThatShareTheBarAreAllInViewWhole() {
+        tabs = tabs.take(2)
+        barWidth = 200.dp
+        show()
+        listOf("a1", "a2").forEach { id ->
+            val unclipped = tab(id).getUnclippedBoundsInRoot()
+            assertEquals(id, (unclipped.right - unclipped.left).value, bounds(id).width, 0.5f)
+        }
     }
 
     @Test
@@ -172,18 +223,17 @@ class WorkspaceTabBarRobolectricTest {
         compose.onNodeWithText("…10", useUnmergedTree = true).assertIsDisplayed()
     }
 
-    /** The page keeps its place with the tabs shown, collapsed and gone; only another kind of page gives them a row. */
+    /** The page keeps its place with the tabs shown and gone. A screen over the whole editor has the corner to itself. */
     @Test
     fun theTabsDoNotMoveThePage() {
         var tabsShown by mutableStateOf(true)
-        var ownRow by mutableStateOf(false)
+        var chrome by mutableStateOf(CanvasHostedChromeContent(ToolbarDockEdge.NONE, toolbarContent = {}, overlayContent = {}))
         var tabsBounds: Rect? = null
         compose.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
-                    sidebarContent = null, chromeContent = null,
+                    sidebarContent = null, chromeContent = chrome,
                     workspaceTabsContent = if (tabsShown) ({ Box(Modifier.testTag("tabs")) { androidx.compose.material3.Text("Tabs") } }) else null,
-                    tabsNeedOwnRow = ownRow,
                     onWorkspaceTabsBoundsChanged = { tabsBounds = it },
                 ) { Box(Modifier.fillMaxSize().testTag("page")) }
             }
@@ -191,11 +241,73 @@ class WorkspaceTabBarRobolectricTest {
         fun pageTop() = compose.onNodeWithTag("page").getUnclippedBoundsInRoot().top
         assertEquals(0.dp, pageTop())
         assertEquals(compose.onNodeWithTag("tabs").fetchSemanticsNode().boundsInRoot, tabsBounds)
-        compose.runOnIdle { ownRow = true }
-        assertTrue(pageTop() >= compose.onNodeWithTag("tabs").getUnclippedBoundsInRoot().bottom)
+        compose.runOnIdle { chrome = chrome.copy(fillsEditor = true) }
+        compose.onAllNodesWithTag("tabs").assertCountEquals(0)
+        assertEquals(null, tabsBounds)
+        compose.runOnIdle { chrome = chrome.copy(fillsEditor = false) }
+        compose.onNodeWithTag("tabs").assertExists()
         compose.runOnIdle { tabsShown = false }
         assertEquals(0.dp, pageTop())
         assertEquals(null, tabsBounds)
+    }
+
+    /** Another note comes without a chrome at first, and with one whose toolbar is not measured yet. */
+    @Test
+    fun theTabsStayInPlaceUntilTheNextNoteIsThere() {
+        val chrome = CanvasHostedChromeContent(ToolbarDockEdge.NONE, toolbarContent = {}, overlayContent = {})
+        var shown by mutableStateOf<CanvasHostedChromeContent?>(chrome)
+        var canvas by mutableStateOf(true)
+        var toolbar by mutableStateOf<Rect?>(Rect(8f, 20f, 1100f, 68f))
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null, chromeContent = shown, canvasFocused = canvas, toolbarBounds = toolbar,
+                    workspaceTabsContent = { Box(Modifier.size(100.dp, 48.dp).testTag("tabs")) },
+                )
+            }
+        }
+        fun top() = compose.onNodeWithTag("tabs").getUnclippedBoundsInRoot().top
+        assertEquals(74.dp, top())
+        compose.runOnIdle { shown = null; toolbar = null }
+        assertEquals(74.dp, top())
+        compose.runOnIdle { shown = chrome }
+        assertEquals(74.dp, top())
+        compose.runOnIdle { toolbar = Rect(8f, 700f, 1100f, 748f) }
+        assertEquals(6.dp, top())
+        compose.runOnIdle { shown = null; toolbar = Rect(8f, 20f, 1100f, 68f) }
+        compose.runOnIdle { toolbar = null; canvas = false }
+        assertEquals("another page has no toolbar to wait for", 6.dp, top())
+    }
+
+    /** A split with a math page: the pen takes the focus back in the middle of a stroke. */
+    @Test
+    fun theCanvasKeepsItsPlaceWhileAnotherPageHasTheFocus() {
+        val chrome = CanvasHostedChromeContent(ToolbarDockEdge.TOP, dockedRegionThickness = 40.dp, toolbarContent = {}, overlayContent = {})
+        var canvas by mutableStateOf(true)
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null, chromeContent = chrome.takeIf { canvas }, canvasBeside = chrome.takeIf { !canvas }, canvasFocused = canvas,
+                ) { Box(Modifier.fillMaxSize().testTag("page")) }
+            }
+        }
+        fun top() = compose.onNodeWithTag("page").getUnclippedBoundsInRoot().top
+        assertEquals(40.dp, top())
+        compose.runOnIdle { canvas = false }
+        assertEquals(40.dp, top())
+    }
+
+    /** The slots of the tabs stay when tabs move; what a click opens must not be that of the tab before. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun aRightClickOpensTheMenuOfWhatIsThereNow() {
+        var shown by mutableStateOf("a")
+        val opened = mutableListOf<String>()
+        compose.setContent { shown.let { id -> Box(Modifier.size(100.dp).testTag("slot").opensContextMenu { opened += id }) } }
+        compose.onNodeWithTag("slot").performMouseInput { rightClick() }
+        compose.runOnIdle { shown = "b" }
+        compose.onNodeWithTag("slot").performMouseInput { rightClick() }
+        compose.runOnIdle { assertEquals(listOf("a", "b"), opened) }
     }
 
     private fun tab(id: String) = compose.onNodeWithTag(AutomationTags.workspaceTab(id))

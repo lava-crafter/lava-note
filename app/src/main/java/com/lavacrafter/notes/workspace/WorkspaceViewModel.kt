@@ -83,6 +83,10 @@ class WorkspaceViewModel(
     val state = _state.asStateFlow()
     private val _managerState = MutableStateFlow(WorkspaceManagerState(null, emptyMap()))
     val managerState = _managerState.asStateFlow()
+
+    /** One for all workspaces: the bar has the tabs of all of them, and going to another tab must not open it. */
+    private val _tabBarCollapsed = MutableStateFlow(false)
+    val tabBarCollapsed = _tabBarCollapsed.asStateFlow()
     private val _catalogWorkspaces = MutableStateFlow<List<WorkspaceState>>(emptyList())
     val catalogWorkspaces = _catalogWorkspaces.asStateFlow()
     private val _events = MutableSharedFlow<WorkspaceEvent>(extraBufferCapacity = 4)
@@ -123,6 +127,7 @@ class WorkspaceViewModel(
             sessionRegistry.handleMemoryPressure(level, viewModelScope)
         }
         viewModelScope.launch { appPreferences.workspaceBackAction.collect { _rememberedBackAction.value = it } }
+        viewModelScope.launch { appPreferences.tabBarCollapsed.collect { _tabBarCollapsed.value = it } }
         // A math page saved in one pane; canvases of that note in other panes redraw their embeds.
         viewModelScope.launch { mathPageStateStore.sourceChanges.collect(::refreshCanvasMath) }
         viewModelScope.launch {
@@ -712,7 +717,17 @@ class WorkspaceViewModel(
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
         if (controller.reorderTab(tab, targetIndex)) publish()
     }
-    fun setTabBarCollapsed(collapsed: Boolean) { controller.setTabBarCollapsed(collapsed); publish() }
+    fun setTabBarCollapsed(collapsed: Boolean) {
+        _tabBarCollapsed.value = collapsed
+        viewModelScope.launch {
+            try {
+                appPreferences.setTabBarCollapsed(collapsed)
+            } catch (failure: java.io.IOException) {
+                // Uncaught it would end the process, and with it any strokes not saved yet.
+                android.util.Log.e("WorkspaceViewModel", "collapsed tab bar not saved", failure)
+            }
+        }
+    }
     fun close(tab: WorkspaceTabRef) {
         if (tab.workspaceId != controller.state.workspaceId) {
             val workspace = _managerState.value.workspaces[tab.workspaceId] ?: return
