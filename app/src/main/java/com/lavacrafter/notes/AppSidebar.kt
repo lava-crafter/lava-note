@@ -62,6 +62,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.lavacrafter.notes.ui.design.component.clickableWithHeldKey
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -220,7 +222,7 @@ internal fun FolderTreeRow(
             .then(if (actions.isEmpty()) Modifier else Modifier.opensContextMenu { onMenuOpenChange(true) })
             // By touch the tree tells a long press from a drag.
             .semantics { if (actions.isNotEmpty()) onLongClick(optionsLabel) { onMenuOpenChange(true); true } }
-            .clickable(onClick = onClick)
+            .clickableWithHeldKey(onClick, { onMenuOpenChange(true) }.takeIf { actions.isNotEmpty() })
             .heightIn(min = 48.dp)
             .padding(start = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(node.depth)),
         verticalAlignment = Alignment.CenterVertically,
@@ -352,6 +354,8 @@ internal fun FolderPane(
     drag: LibraryDragState? = null,
     /** The pane lies over the content, so a drag from it stays in it. */
     coversContent: Boolean = false,
+    /** A folder of the tree was dropped where it goes. */
+    onDropped: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -415,9 +419,18 @@ internal fun FolderPane(
         var pressed by remember { mutableStateOf<FolderEntity?>(null) }
         var listCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
         fun inRoot(position: Offset) = listCoordinates?.takeIf { it.isAttached }?.localToRoot(position) ?: position
-        ScrollAtEdgesWhileDragging(drag, listState) { listCoordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
+        fun nodeAt(position: Offset): SidebarFolderTreeNode? {
+            val layout = listState.layoutInfo
+            val y = position.y + layout.viewportStartOffset
+            val key = layout.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.key
+            return folderTree.firstOrNull { it.folder.id == key }
+        }
+        // The button that expands a folder, at the end of its row and with the row's own padding.
+        val arrowWidth = with(LocalDensity.current) { 56.dp.toPx() }
+        val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
+        ScrollAtEdgesWhileDragging(drag, listState, inPane = true) { listCoordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
         // Holding over a collapsed folder shows what is in it.
-        val held = (drag?.target as? LibraryDropTarget.Folder)?.id
+        val held = drag?.heldPaneFolder
         LaunchedEffect(held) {
             val node = folderTree.firstOrNull { it.folder.id == held } ?: return@LaunchedEffect
             if (!node.hasChildren || node.folder.id in expandedFolderIds.orEmpty()) return@LaunchedEffect
@@ -436,17 +449,18 @@ internal fun FolderPane(
                     .fillMaxWidth()
                     .onGloballyPositioned { listCoordinates = it }
                     .longPressMenuOrDrag(
+                        canPress = { position ->
+                            val fromEnd = if (rightToLeft) position.x else (listCoordinates?.size?.width ?: 0) - position.x
+                            !listState.isScrollInProgress && !(nodeAt(position)?.hasChildren == true && fromEnd < arrowWidth)
+                        },
                         onLongPress = { position ->
-                            val layout = listState.layoutInfo
-                            val y = position.y + layout.viewportStartOffset
-                            val key = layout.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.key
-                            pressed = folderTree.firstOrNull { it.folder.id == key }?.folder
+                            pressed = nodeAt(position)?.folder
                             pressed != null
                         },
                         onMenu = { menuFolderId = pressed?.id },
                         onDragStart = { position -> pressed?.let { drag?.start(LibraryDragItem.Folder(it), inRoot(position), coversContent) } },
                         onDrag = { drag?.move(inRoot(it)) },
-                        onDragEnd = { drag?.end() },
+                        onDragEnd = { if (drag?.end() == true) onDropped() },
                         onDragCancel = { drag?.cancel() },
                     )
                     .automationTag(AutomationTags.homeFolderList),

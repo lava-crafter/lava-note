@@ -260,13 +260,15 @@ private fun LibraryEntries(
         val key = layout.visibleItemsInfo.firstOrNull { Rect(it.offset.toOffset(), it.size.toSize()).contains(at) }?.key ?: return null
         return folders.firstOrNull { it.id == key } ?: notes.firstOrNull { it.id == key }
     }
-    ScrollAtEdgesWhileDragging(drag, state) { coordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
+    ScrollAtEdgesWhileDragging(drag, state, inPane = false) { coordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
     val dragModifier = if (drag == null) Modifier else Modifier.onGloballyPositioned { coordinates = it }.longPressMenuOrDrag(
+        canPress = { !state.isScrollInProgress },
         onLongPress = { position ->
             pressed = entryAt(position)?.takeIf { it.contextActions.isNotEmpty() }
             pressed != null
         },
-        onMenu = { pressed?.takeIf { it.selected == null }?.let { menuOf(it)?.open = true } },
+        // While notes are selected there is no menu, and a slow tap is a tap.
+        onMenu = { pressed?.let { if (it.selected == null) menuOf(it)?.open = true else it.onOpen() } },
         onDragStart = { position -> pressed?.let(dragItem)?.let { drag.start(it, inRoot(position), paneOnly = false) } },
         onDrag = { drag.move(inRoot(it)) },
         onDragEnd = drag::end,

@@ -85,6 +85,7 @@ internal fun HomeSidebar(
         onSelected: (Long?) -> Unit,
         modifier: Modifier = Modifier,
         actions: @Composable (FolderEntity) -> List<LavaContextAction> = folderActions,
+        onDropped: () -> Unit = {},
     ) = FolderPane(
         folders = folders,
         selectedFolderId = selectedFolderId,
@@ -98,6 +99,7 @@ internal fun HomeSidebar(
         folderActions = actions,
         drag = drag,
         coversContent = windowClass.navigation != LavaNavigationLayout.PERMANENT,
+        onDropped = onDropped,
     )
 
     when (windowClass.navigation) {
@@ -128,6 +130,7 @@ internal fun HomeSidebar(
                                     action.copy(onClick = { action.onClick(); scope.launch { drawerState.close() } })
                                 }
                             },
+                            onDropped = { scope.launch { drawerState.close() } },
                         )
                     }
                 },
@@ -168,7 +171,7 @@ internal fun HomeSidebar(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shadowElevation = 6.dp,
                     ) {
-                        Pane(onSelected = onFolderSelected)
+                        Pane(onSelected = onFolderSelected, onDropped = { isFolderPaneExpanded = false })
                     }
                 }
             }

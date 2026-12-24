@@ -7,8 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
@@ -23,9 +24,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -95,6 +98,10 @@ internal class LibraryDragState {
     var target by mutableStateOf<LibraryDropTarget?>(null)
         private set
 
+    /** The folder of a pane under the finger, also one that what is dragged is in already. */
+    var heldPaneFolder by mutableStateOf<Long?>(null)
+        private set
+
     /** The hierarchy that decides what is allowed. */
     var hierarchy = FolderHierarchy(emptyList())
     var onDrop: (LibraryDragItem, LibraryDropTarget) -> Unit = { _, _ -> }
@@ -103,14 +110,19 @@ internal class LibraryDragState {
 
     /** Only of what is on the screen: an area leaves with its row. */
     private val areas = HashMap<AreaKey, Rect>()
-    private var paneOnly = false
+
+    /** The drag began in a folder pane that covers the content, which is then out of reach. */
+    var paneOnly = false
+        private set
+
+    /** What floats over the content: a folder behind it takes no drop. */
+    private val covers = HashMap<Any, Rect>()
 
     fun effect(target: LibraryDropTarget): LibraryDropEffect? = item?.let { libraryDropEffect(it, target, hierarchy) }
 
-    /** [paneOnly]: the drag began in a folder pane that covers the content, whose folders are then out of reach. */
     fun start(item: LibraryDragItem, position: Offset, paneOnly: Boolean) {
-        this.item = item
         this.paneOnly = paneOnly
+        this.item = item
         move(position)
     }
 
@@ -120,16 +132,20 @@ internal class LibraryDragState {
         findTarget()
     }
 
-    fun end() {
+    /** Whether it was dropped on something that takes it. */
+    fun end(): Boolean {
         val dropped = item
         val onto = target
         cancel()
-        if (dropped != null && onto != null) onDrop(dropped, onto)
+        if (dropped == null || onto == null) return false
+        onDrop(dropped, onto)
+        return true
     }
 
     fun cancel() {
         item = null
         target = null
+        heldPaneFolder = null
     }
 
     fun place(target: LibraryDropTarget, inPane: Boolean, bounds: Rect) {
@@ -143,9 +159,22 @@ internal class LibraryDragState {
         if (item != null) findTarget()
     }
 
+    fun cover(key: Any, bounds: Rect) {
+        covers[key] = bounds
+        if (item != null) findTarget()
+    }
+
+    fun uncover(key: Any) {
+        covers.remove(key)
+        if (item != null) findTarget()
+    }
+
     private fun findTarget() {
-        val under = areas.entries.firstOrNull { (key, bounds) -> (key.inPane || !paneOnly) && bounds.contains(position) }?.key?.target
-        target = under?.takeIf { effect(it) == LibraryDropEffect.MOVES }
+        val contentInReach = !paneOnly && covers.values.none { it.contains(position) }
+        val under = areas.entries.firstOrNull { (key, bounds) -> (key.inPane || contentInReach) && bounds.contains(position) }?.key
+        val effect = under?.let { effect(it.target) }
+        target = under?.target?.takeIf { effect == LibraryDropEffect.MOVES }
+        heldPaneFolder = (under?.target as? LibraryDropTarget.Folder)?.id.takeIf { under?.inPane == true && effect != LibraryDropEffect.REFUSED }
     }
 }
 
@@ -162,13 +191,24 @@ internal fun Modifier.libraryDropTarget(drag: LibraryDragState?, target: Library
     }
 }
 
-/** Scrolls [state] while something is held near the upper or lower edge of [bounds], in the root's coordinates. */
+/** For what floats over the content: letting go over it drops nothing into the folder behind it. */
 @Composable
-internal fun ScrollAtEdgesWhileDragging(drag: LibraryDragState?, state: ScrollableState, bounds: () -> Rect) {
+internal fun Modifier.coversLibraryDropTargets(drag: LibraryDragState): Modifier {
+    val key = remember { Any() }
+    DisposableEffect(drag, key) { onDispose { drag.uncover(key) } }
+    return onGloballyPositioned { drag.cover(key, it.boundsInRoot()) }
+}
+
+/**
+ * Scrolls [state] while something is held near the upper or lower edge of [bounds], in the root's coordinates.
+ * The content, which is not [inPane], stays where it is during a drag in a pane over it.
+ */
+@Composable
+internal fun ScrollAtEdgesWhileDragging(drag: LibraryDragState?, state: ScrollableState, inPane: Boolean, bounds: () -> Rect) {
     val density = LocalDensity.current
     val dragging = drag?.item != null
     LaunchedEffect(dragging, state) {
-        if (drag == null || !dragging) return@LaunchedEffect
+        if (drag == null || !dragging || (drag.paneOnly && !inPane)) return@LaunchedEffect
         val edge = with(density) { 56.dp.toPx() }
         val maxSpeed = with(density) { 700.dp.toPx() }
         fun speed(): Float {
@@ -191,14 +231,16 @@ internal fun ScrollAtEdgesWhileDragging(drag: LibraryDragState?, state: Scrollab
 
 /** What is dragged, above and beside the finger so that the target stays visible. [origin] is where the parent is in the root. */
 @Composable
-internal fun LibraryDragOverlay(drag: LibraryDragState, origin: () -> Offset) {
+internal fun BoxScope.LibraryDragOverlay(drag: LibraryDragState, origin: () -> Offset) {
     val item = drag.item ?: return
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shadowElevation = 8.dp,
         modifier = Modifier
-            .offset {
+            // From the left in every language, as the finger's position is.
+            .align(AbsoluteAlignment.TopLeft)
+            .absoluteOffset {
                 val at = drag.position - origin()
                 IntOffset((at.x + 12.dp.toPx()).roundToInt(), (at.y - 60.dp.toPx()).roundToInt())
             }

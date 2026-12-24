@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.ui.design.component
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -22,19 +22,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -104,7 +108,10 @@ fun LavaContextActions(
                     if (menuState != null) {
                         Modifier
                             .semantics { if (actions.isNotEmpty()) onLongClick(resolvedOverflowContentDescription) { openMenu(); true } }
-                            .clickable { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() }
+                            .clickableWithHeldKey(
+                                onClick = { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() },
+                                onHeldKey = { openMenu() }.takeIf { actions.isNotEmpty() },
+                            )
                     } else {
                         Modifier.combinedClickable(
                             onClick = { if (openOnClick && actions.isNotEmpty()) openMenu() else onClick() },
@@ -171,18 +178,64 @@ fun LavaContextActions(
 }
 
 /** The mouse and keyboard counterparts of a long press. */
-internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
-    .onKeyEvent { event ->
-        (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
-    }
-    .pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                    event.changes.forEach { it.consume() }
-                    open()
+@Composable
+internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier {
+    // The gesture outlives the composition it began with, and so would what that captured.
+    val open by rememberUpdatedState(open)
+    return this
+        .onKeyEvent { event ->
+            (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
+        }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                        event.changes.forEach { it.consume() }
+                        open()
+                    }
                 }
             }
         }
+}
+
+/**
+ * A click, and [onHeldKey] when Enter or the centre key is let go after the time of a long press. Not
+ * before: a menu opened with the key still down would get its release. A long press by touch is left
+ * alone: what holds the items tells it from a drag, and must see every move until then.
+ */
+@Composable
+internal fun Modifier.clickableWithHeldKey(onClick: () -> Unit, onHeldKey: (() -> Unit)?): Modifier {
+    val timeout = LocalViewConfiguration.current.longPressTimeoutMillis
+    val keys = remember { ClickKeyState() }
+    return onFocusChanged { state ->
+        // Not for a button inside, which has the focus itself.
+        keys.focused = state.isFocused
+        if (!state.isFocused) keys.pressed = false
     }
+        .onPreviewKeyEvent { event ->
+            if (event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.DirectionCenter) {
+                val native = event.nativeKeyEvent
+                if (event.type == KeyEventType.KeyDown) {
+                    if (native.repeatCount == 0) keys.pressed = keys.focused
+                } else if (event.type == KeyEventType.KeyUp) {
+                    val held = keys.pressed && !native.isCanceled && native.eventTime - native.downTime >= timeout
+                    // A release that the system cancelled is neither.
+                    keys.skipClick = keys.pressed && native.isCanceled || held && onHeldKey != null
+                    keys.pressed = false
+                    if (held) onHeldKey?.invoke()
+                }
+            }
+            false
+        }
+        .clickable {
+            // The click of this same release.
+            if (keys.skipClick) keys.skipClick = false else onClick()
+        }
+}
+
+private class ClickKeyState {
+    var focused = false
+    var pressed = false
+    var skipClick = false
+}

@@ -89,6 +89,7 @@ import com.lavacrafter.notes.library.ui.LibraryDragItem
 import com.lavacrafter.notes.library.ui.LibraryDragOverlay
 import com.lavacrafter.notes.library.ui.LibraryDragState
 import com.lavacrafter.notes.library.ui.LibraryDropTarget
+import com.lavacrafter.notes.library.ui.coversLibraryDropTargets
 import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
@@ -346,9 +347,16 @@ fun HomeRoute(
                     LibraryDropTarget.Trash -> folderForDelete = item.folder
                 }
                 is LibraryDragItem.Notes -> {
-                    // Like the bar's own actions, a drop ends the selection.
-                    if (selectingNotes) viewModel.exitNoteSelection()
-                    when (target) {
+                    // As with the bar's own actions, the selection ends once that is done, and stays if it fails.
+                    if (selectingNotes) {
+                        viewModel.setSelectedNotes(item.ids)
+                        scope.launch {
+                            when (target) {
+                                is LibraryDropTarget.Folder -> viewModel.moveSelectedNotes(target.id)
+                                LibraryDropTarget.Trash -> viewModel.trashSelectedNotes()
+                            }
+                        }
+                    } else when (target) {
                         is LibraryDropTarget.Folder -> viewModel.moveNotes(item.ids, target.id)
                         LibraryDropTarget.Trash -> viewModel.trashNotes(item.ids)
                     }
@@ -401,6 +409,7 @@ fun HomeRoute(
                     Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
                         // Above the create button and the selection bar, which stay in use meanwhile.
                         .padding(bottom = if (selectingNotes || canCreateInCurrentLocation) FloatingControlsHeight else 0.dp)
+                        .coversLibraryDropTargets(drag)
                         .testTag("home-snackbars"),
                 )
             },
@@ -523,7 +532,7 @@ fun HomeRoute(
                     onMove = { viewModel.setChoosingDestination(true) },
                     onDelete = { scope.launch { viewModel.trashSelectedNotes() } },
                     onClose = viewModel::exitNoteSelection,
-                    modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp).coversLibraryDropTargets(drag),
                 )
                 if (canCreateInCurrentLocation && !selectingNotes) {
                     LavaFabMenu(
@@ -560,7 +569,8 @@ fun HomeRoute(
                         collapsedStateDescription = stringResource(R.string.home_create_menu_collapsed),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(16.dp),
+                            .padding(16.dp)
+                            .coversLibraryDropTargets(drag),
                         fabTestTag = "library-create-fab",
                     )
                 }
