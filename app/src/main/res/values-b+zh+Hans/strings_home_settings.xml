@@ -68,8 +68,6 @@
     <string name="home_rename_workspace">重命名工作区</string>
     <string name="home_folder_fallback">文件夹</string>
 
-    <string name="home_trash_options">回收站选项</string>
-    <string name="home_note_options">笔记选项</string>
     <string name="home_duplicate">复制</string>
     <string name="home_move">移动</string>
     <string name="home_copy_to_folder">复制到文件夹</string>
@@ -79,11 +77,8 @@
     <string name="home_delete_permanently_confirmation_title">永久删除笔记？</string>
     <string name="home_delete_permanently_confirmation_message">此笔记将被永久删除，且无法恢复。</string>
     <string name="home_delete_permanently_confirmation_confirm">永久删除</string>
-    <string name="home_folder_options">文件夹选项</string>
     <string name="home_folder_options_for">“%1$s”的文件夹选项</string>
     <string name="home_change_icon_color">更改图标/颜色</string>
-    <string name="home_in_progress">进行中</string>
-    <string name="home_action_description">操作：%1$s</string>
     <string name="home_note_name">笔记名称</string>
     <string name="home_rename_folder">重命名文件夹</string>
     <string name="home_change_folder_appearance">更改文件夹外观</string>

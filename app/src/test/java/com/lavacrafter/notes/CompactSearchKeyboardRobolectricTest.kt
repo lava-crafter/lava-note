@@ -107,7 +107,6 @@ class CompactSearchKeyboardRobolectricTest {
                     onFolderExpandedChange = { _, _ -> },
                     paneShown = true,
                     onPaneShownChange = {},
-                    onFolderLongClick = {},
                 ) { toggle ->
                     Box(Modifier.fillMaxSize()) {
                         var searching by remember { mutableStateOf(false) }

@@ -135,16 +135,54 @@ class LibraryRepository(
         }
     }
 
-    suspend fun moveFolder(folderId: Long, targetParentId: Long?) {
-        library.transaction { tx ->
-            // Preserve the existing no-op contract for an already missing picker destination.
-            if (targetParentId != null && noteDao.getFolderById(targetParentId) == null) return@transaction
-            requireActiveDestination(targetParentId)
-            val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
-            val folder = hierarchy.folder(folderId) ?: return@transaction
-            if (folder.parentId == targetParentId) return@transaction
-            if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return@transaction
-            tx.updateFolder(folder.copy(parentId = targetParentId))
+    suspend fun moveFolder(folderId: Long, targetParentId: Long?): FolderMoveResult = library.transaction { tx ->
+        // Preserve the existing no-op contract for an already missing picker destination.
+        if (targetParentId != null && noteDao.getFolderById(targetParentId) == null) return@transaction FolderMoveResult.Unchanged
+        requireActiveDestination(targetParentId)
+        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
+        val folder = hierarchy.folder(folderId) ?: return@transaction FolderMoveResult.Unchanged
+        if (folder.parentId == targetParentId) return@transaction FolderMoveResult.Unchanged
+        if (hierarchy.wouldExceedDepthLimit(folderId, targetParentId, MAX_FOLDER_DEPTH)) return@transaction FolderMoveResult.NotAllowed
+        tx.updateFolder(folder.copy(parentId = targetParentId))
+        FolderMoveResult.Moved(LibraryUndo.FolderMoved(folderId, from = folder.parentId, to = targetParentId))
+    }
+
+    /**
+     * Takes back a move or a move to Trash. What has changed since stays as it is; what came from a
+     * folder that is gone goes to the top level. Returns how many notes or folders went back.
+     */
+    suspend fun undo(undo: LibraryUndo): Int = library.transaction { tx ->
+        val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
+        when (undo) {
+            is LibraryUndo.NotesMoved -> undo.from.count { (noteId, from) ->
+                val note = noteDao.getNoteById(noteId)
+                if (note == null || note.deletedAt != null || note.folderId != undo.to) return@count false
+                tx.updateNote(note.copy(folderId = from?.takeIf { hierarchy.isActiveLocation(it) }))
+                true
+            }
+            is LibraryUndo.NotesTrashed -> undo.noteIds.count { noteId ->
+                val note = noteDao.getNoteById(noteId)
+                if (note == null || note.deletedAt != undo.deletedAt || note.deletionBatchId != null) return@count false
+                tx.updateNote(note.copy(folderId = note.folderId?.takeIf { hierarchy.isActiveLocation(it) }, deletedAt = null))
+                true
+            }
+            is LibraryUndo.FolderMoved -> {
+                val folder = hierarchy.folder(undo.folderId)
+                val from = undo.from?.takeIf { hierarchy.isActiveLocation(it) }
+                if (folder == null || folder.deletedAt != null || folder.parentId != undo.to || folder.parentId == from) return@transaction 0
+                // The folder it came from may have been moved, even into this one.
+                // As in moveFolder, folders in Trash do not count.
+                val active = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
+                if (active.wouldExceedDepthLimit(undo.folderId, from, MAX_FOLDER_DEPTH)) return@transaction 0
+                tx.updateFolder(folder.copy(parentId = from))
+                1
+            }
+            is LibraryUndo.FolderTrashed -> {
+                val folder = hierarchy.folder(undo.folderId)
+                if (folder?.deletedAt == null || folder.deletionBatchId != undo.batchId) return@transaction 0
+                restoreFolderSubtree(undo.folderId)
+                1
+            }
         }
     }
 
@@ -201,9 +239,12 @@ class LibraryRepository(
         }
     }
 
-    suspend fun deleteFolderSubtree(folderId: Long): Set<Long> = library.transaction { tx ->
+    suspend fun deleteFolderSubtree(folderId: Long): Set<Long> = trashFolder(folderId)?.folderIds.orEmpty()
+
+    /** Moves the folder with all it holds to Trash. Null when it is gone or there already. */
+    suspend fun trashFolder(folderId: Long): TrashedFolder? = library.transaction { tx ->
         val subtree = FolderHierarchy(noteDao.getAllFoldersSnapshot()).subtree(folderId)
-        if (subtree.isEmpty() || subtree.first().deletedAt != null) return@transaction emptySet()
+        if (subtree.isEmpty() || subtree.first().deletedAt != null) return@transaction null
         val ids = subtree.map { it.id }.toSet()
         val batch = newBatchId()
         val deletedAt = now()
@@ -213,7 +254,7 @@ class LibraryRepository(
         noteDao.getActiveNotesInFolders(ids.toList()).forEach {
             tx.updateNote(it.copy(deletedAt = deletedAt, deletionBatchId = batch))
         }
-        ids
+        TrashedFolder(ids, LibraryUndo.FolderTrashed(folderId, batch))
     }
 
     /** Default restoration preserves the original location when valid, otherwise safely falls back to root. */
@@ -225,12 +266,14 @@ class LibraryRepository(
         val root = requireNotNull(hierarchy.folder(folderId)) { "Folder no longer exists" }
         require(root.deletedAt != null) { "Folder is not in Trash" }
         val original = root.parentId?.takeIf { hierarchy.isActiveLocation(it) }
-        val parent = if (useOriginal && !hierarchy.wouldExceedDepthLimit(folderId, original, MAX_FOLDER_DEPTH)) original
-            else if (useOriginal) null else requestedParentId
-        requireActiveDestination(parent)
-        require(!hierarchy.wouldExceedDepthLimit(folderId, parent, MAX_FOLDER_DEPTH)) { "Restore destination creates a cycle or exceeds ten folder levels" }
         val restoredFolders = hierarchy.restorableSubtree(folderId)
         val restoredIds = restoredFolders.map { it.id }.toSet()
+        // What stays in Trash does not count towards the depth.
+        val afterwards = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null || it.id in restoredIds })
+        val parent = if (useOriginal && !afterwards.wouldExceedDepthLimit(folderId, original, MAX_FOLDER_DEPTH)) original
+            else if (useOriginal) null else requestedParentId
+        requireActiveDestination(parent)
+        require(!afterwards.wouldExceedDepthLimit(folderId, parent, MAX_FOLDER_DEPTH)) { "Restore destination creates a cycle or exceeds ten folder levels" }
         val batch = root.deletionBatchId
         tx.updateFolder(root.copy(parentId = parent, deletedAt = null, deletionBatchId = null))
         restoredFolders.drop(1).forEach { child ->
@@ -325,12 +368,15 @@ class LibraryRepository(
         return noteId
     }
 
-    suspend fun deleteNote(note: NoteEntity) {
-        if (note.deletedAt != null) { permanentlyDeleteNote(note.id); return }
-        library.transaction { tx ->
-            val current = noteDao.getNoteById(note.id) ?: return@transaction
+    /** Moves an active note to Trash, which can be undone, and deletes one from Trash for good, which returns null. */
+    suspend fun deleteNote(note: NoteEntity): LibraryUndo.NotesTrashed? {
+        if (note.deletedAt != null) { permanentlyDeleteNote(note.id); return null }
+        return library.transaction { tx ->
             // A repeated action from a stale active card must never become permanent deletion.
-            if (current.deletedAt == null) tx.updateNote(current.copy(deletedAt = now(), deletionBatchId = null))
+            val current = noteDao.getNoteById(note.id)?.takeIf { it.deletedAt == null } ?: return@transaction null
+            val deletedAt = now()
+            tx.updateNote(current.copy(deletedAt = deletedAt, deletionBatchId = null))
+            LibraryUndo.NotesTrashed(setOf(note.id), deletedAt)
         }
     }
 
@@ -468,13 +514,14 @@ class LibraryRepository(
         copyNote(note, targetFolderId = note.folderId, title = "${note.title} (Copy)")
     }
 
-    suspend fun moveNote(note: NoteEntity, targetFolderId: Long?) {
-        library.transaction { tx ->
-            requireActiveDestination(targetFolderId)
-            val current = requireNotNull(noteDao.getNoteById(note.id)) { "Note no longer exists" }
-            require(current.deletedAt == null) { "Restore the note before moving it" }
-            tx.updateNote(current.copy(folderId = targetFolderId))
-        }
+    /** Null when the note is there already. */
+    suspend fun moveNote(note: NoteEntity, targetFolderId: Long?): LibraryUndo.NotesMoved? = library.transaction { tx ->
+        requireActiveDestination(targetFolderId)
+        val current = requireNotNull(noteDao.getNoteById(note.id)) { "Note no longer exists" }
+        require(current.deletedAt == null) { "Restore the note before moving it" }
+        if (current.folderId == targetFolderId) return@transaction null
+        tx.updateNote(current.copy(folderId = targetFolderId))
+        LibraryUndo.NotesMoved(mapOf(note.id to current.folderId), targetFolderId)
     }
 
     suspend fun moveNote(noteId: Long, targetFolderId: Long?): Boolean {
@@ -483,20 +530,21 @@ class LibraryRepository(
         return true
     }
 
-    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): Int = library.transaction { tx ->
+    /** The undo holds only the notes that were not there already. */
+    suspend fun moveNotes(noteIds: Set<Long>, targetFolderId: Long?): LibraryUndo.NotesMoved = library.transaction { tx ->
         if (targetFolderId != null && !FolderHierarchy(noteDao.getAllFoldersSnapshot()).isActiveLocation(targetFolderId)) {
             throw NoteBatchException(NoteBatchFailure.DESTINATION_UNAVAILABLE)
         }
-        val current = activeBatchNotes(noteIds)
-        current.forEach { tx.updateNote(it.copy(folderId = targetFolderId)) }
-        current.size
+        val moved = activeBatchNotes(noteIds).filter { it.folderId != targetFolderId }
+        moved.forEach { tx.updateNote(it.copy(folderId = targetFolderId)) }
+        LibraryUndo.NotesMoved(moved.associate { it.id to it.folderId }, targetFolderId)
     }
 
-    suspend fun trashNotes(noteIds: Set<Long>): Int = library.transaction { tx ->
+    suspend fun trashNotes(noteIds: Set<Long>): LibraryUndo.NotesTrashed = library.transaction { tx ->
         val current = activeBatchNotes(noteIds)
         val timestamp = now()
         current.forEach { tx.updateNote(it.copy(deletedAt = timestamp, deletionBatchId = null)) }
-        current.size
+        LibraryUndo.NotesTrashed(noteIds, timestamp)
     }
 
     /** Same per-note rule as [moveNote]: a note with a broken folder chain must stay movable so it can be repaired. */

@@ -82,76 +82,6 @@ class FolderDialogsComposeUiTest {
     }
 
     @Test
-    fun sidebarLongPressShowsAllFolderActions() {
-        var folderForOptions by mutableStateOf<FolderEntity?>(null)
-        var folderForRename by mutableStateOf<FolderEntity?>(null)
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                Box(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-                    FolderPane(
-                        folders = basicFolders,
-                        selectedFolderId = null,
-                        expandedFolderIds = emptySet(),
-                        onFolderExpandedChange = { _, _ -> },
-                        onFolderSelected = {},
-                        onFolderLongClick = { folderForOptions = it },
-                    )
-                    folderForOptions?.let { folder ->
-                        FolderOptionsDialog(
-                            folder = folder,
-                            duplicateInProgress = false,
-                            onDismiss = { folderForOptions = null },
-                            onRename = {
-                                folderForRename = folder
-                                folderForOptions = null
-                            },
-                            onChangeAppearance = {},
-                            onMove = {},
-                            onDuplicate = {},
-                            onDelete = {},
-                        )
-                    }
-                    folderForRename?.let { folder ->
-                        FolderNameDialog(
-                            folder = folder,
-                            onDismiss = { folderForRename = null },
-                            onConfirm = {},
-                        )
-                    }
-                }
-            }
-        }
-
-        scrollSidebarFoldersUntilDisplayed {
-            composeRule.onNodeWithTag("folder-item:1").assertIsDisplayed()
-        }
-        composeRule.onNodeWithTag("folder-item:1").performTouchInput { longClick() }
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_folder_options)).assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_change_icon_color))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_move))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_duplicate))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_delete))
-            .performScrollTo()
-            .assertIsDisplayed()
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename))
-            .performScrollTo()
-            .performClick()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename_folder)).assertIsDisplayed()
-    }
-
-    @Test
     fun renameRequiresChangedValidFolderName() {
         var renamedTo: String? = null
 
@@ -209,44 +139,6 @@ class FolderDialogsComposeUiTest {
     }
 
     @Test
-    fun compactFolderOptionsScrollsToDeleteAndKeepsBusyDuplicateDisabled() {
-        var deleted = false
-
-        composeRule.setContent {
-            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
-                screenHeightDp = 332
-            }
-            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
-                LavaNoteTheme(SettingsUiState()) {
-                    FolderOptionsDialog(
-                        folder = FolderEntity(id = 1, name = "Folder"),
-                        duplicateInProgress = true,
-                        onDismiss = {},
-                        onRename = {},
-                        onChangeAppearance = {},
-                        onMove = {},
-                        onDuplicate = {},
-                        onDelete = { deleted = true },
-                    )
-                }
-            }
-        }
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_in_progress))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_duplicate))
-            .performScrollTo()
-            .assertIsNotEnabled()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_delete))
-            .performScrollTo()
-            .assertIsDisplayed()
-            .performClick()
-
-        composeRule.runOnIdle { assertTrue(deleted) }
-    }
-
-    @Test
     fun moveDialogOnlyShowsLegalTargets() {
         var movedTo: Long? = -1L
         var moveConfirmed = false
@@ -278,37 +170,6 @@ class FolderDialogsComposeUiTest {
             assertTrue(moveConfirmed)
             assertEquals(20L, movedTo)
         }
-    }
-
-    @Test
-    fun duplicateActionIsDisabledWhileRunning() {
-        var duplicateTriggered = false
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                FolderOptionsDialog(
-                    folder = FolderEntity(id = 1, name = "Folder"),
-                    duplicateInProgress = true,
-                    onDismiss = {},
-                    onRename = {},
-                    onChangeAppearance = {},
-                    onMove = {},
-                    onDuplicate = { duplicateTriggered = true },
-                    onDelete = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_in_progress))
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(
-                R.string.home_action_description,
-                composeRule.activity.getString(R.string.home_duplicate),
-            ),
-        ).performScrollTo().assertIsNotEnabled()
-        composeRule.runOnIdle { assertFalse(duplicateTriggered) }
     }
 
     @Test

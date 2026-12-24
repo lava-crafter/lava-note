@@ -36,6 +36,7 @@ import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -115,13 +116,14 @@ class FolderPaneComposeUiTest {
 
         setSidebarContent(
             onFolderSelected = { selectedFolderId = it },
-            onFolderLongClick = { longPressedFolderId = it.id },
+            folderActions = { folder -> listOf(LavaContextAction("rename", "Rename", { longPressedFolderId = folder.id })) },
         )
 
         scrollFoldersUntilDisplayed {
             composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).assertIsDisplayed()
         }
         composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).performTouchInput { longClick() }
+        composeRule.onNodeWithTag("lava-menu-item:rename").performClick()
 
         composeRule.runOnIdle {
             assertNull(selectedFolderId)
@@ -203,7 +205,7 @@ class FolderPaneComposeUiTest {
         folders: List<FolderEntity>,
         selectedFolderId: Long?,
         onFolderSelected: (Long?) -> Unit,
-        onFolderLongClick: (FolderEntity) -> Unit = {},
+        folderActions: @androidx.compose.runtime.Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
         showAllNotes: Boolean = false,
     ) {
         var expanded by androidx.compose.runtime.remember { mutableStateOf(folders.mapTo(hashSetOf()) { it.id }.toSet()) }
@@ -213,14 +215,14 @@ class FolderPaneComposeUiTest {
             expandedFolderIds = expanded,
             onFolderExpandedChange = { id, open -> expanded = if (open) expanded + id else expanded - id },
             onFolderSelected = onFolderSelected,
-            onFolderLongClick = onFolderLongClick,
+            folderActions = folderActions,
             showAllNotes = showAllNotes,
         )
     }
 
     private fun setSidebarContent(
         onFolderSelected: (Long?) -> Unit,
-        onFolderLongClick: (FolderEntity) -> Unit = {},
+        folderActions: @androidx.compose.runtime.Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
     ) {
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -229,7 +231,7 @@ class FolderPaneComposeUiTest {
                         folders = testFolders,
                         selectedFolderId = null,
                         onFolderSelected = onFolderSelected,
-                        onFolderLongClick = onFolderLongClick,
+                        folderActions = folderActions,
                     )
                 }
             }

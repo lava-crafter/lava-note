@@ -13,9 +13,12 @@
     <plurals name="home_notes_trashed">
         <item quantity="other">已将 %1$d 篇笔记移入回收站</item>
     </plurals>
-    <plurals name="home_notes_trash_confirm">
-        <item quantity="other">将所选 %1$d 篇笔记移入回收站？之后可以恢复。</item>
-    </plurals>
+    <string name="home_undo">撤销</string>
+    <string name="home_folder_moved">已移动文件夹</string>
+    <string name="home_folder_trashed">已将文件夹移入回收站</string>
+    <string name="home_folder_not_moved">不能移到这里：文件夹最多 %1$d 层。</string>
+    <string name="home_nothing_undone">没有撤销：之后又有改动。</string>
+    <string name="home_notes_end_selection">退出选择</string>
     <string name="home_notes_batch_destination_unavailable">目标文件夹已不可用，请选择其他文件夹。</string>
     <string name="home_notes_batch_note_unavailable">部分所选笔记已不可用，未做任何更改。</string>
     <string name="home_notes_busy">正在处理…</string>
