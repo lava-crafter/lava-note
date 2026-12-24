@@ -10,6 +10,7 @@ import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.data.LibraryLocationKey
+import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
@@ -147,6 +148,14 @@ class LibraryViewModel internal constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryContentMode.GRID)
 
+    val sort: StateFlow<LibrarySort> = appPreferences.librarySort
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LibrarySort.NAME)
+
+    /** The place of each opened note, latest first. */
+    val openedOrder: StateFlow<Map<Long, Int>> = appPreferences.recentOpenedNoteIds
+        .map { ids -> ids.withIndex().associate { (index, id) -> id to index } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     init {
         viewModelScope.launch {
             repository.trashFolders.catch { failure -> _operationErrors.send(failure) }.collect { next ->
@@ -261,6 +270,10 @@ class LibraryViewModel internal constructor(
     fun setContentMode(mode: LibraryContentMode) {
         val location = _selectedFolderId.value.toLibraryLocationKey()
         launchOperation { appPreferences.setLibraryContentMode(location, mode) }
+    }
+
+    fun setSort(sort: LibrarySort) {
+        launchOperation { appPreferences.setLibrarySort(sort) }
     }
 
     /** Also expands the parent, so the new folder shows in the tree. */

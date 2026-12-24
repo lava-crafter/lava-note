@@ -3,11 +3,17 @@
 
 package com.lavacrafter.notes.automation
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
+import com.lavacrafter.notes.data.AppPreferences
+import com.lavacrafter.notes.data.LibrarySort
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +32,7 @@ class MainActivityRecentNotesE2eTest {
         val fixture = DeviceTestFixture()
         val testId = "RECENT-NOTES-E2E-01"
         fixture.reset(TestRun.runId, testId)
+        runBlocking { AppPreferences(fixture.context).setLibrarySort(LibrarySort.NAME) }
         val ten = fixture.seedNote(TestRun.runId, testId, "10")
         val two = fixture.seedNote(TestRun.runId, testId, "2")
         val one = fixture.seedNote(TestRun.runId, testId, "1")
@@ -77,7 +84,7 @@ class MainActivityRecentNotesE2eTest {
 
     private fun openSortMenu() {
         val inline = composeRule.onAllNodesWithTag("library-action-sort").fetchSemanticsNodes().isNotEmpty()
-        composeRule.onNodeWithTag(if (inline) "library-action-sort" else "library-action-compact").performClick()
+        composeRule.onNodeWithTag(if (inline) "library-action-sort" else "library-action-more").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:sort-recent-opened").fetchSemanticsNodes().isNotEmpty()
         }
@@ -106,6 +113,12 @@ class MainActivityRecentNotesE2eTest {
         }
         composeRule.onNodeWithTag(tag, useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
+        // Between 600 and 840dp the pane floats over the notes until it is dismissed.
+        val scrim = composeRule.onAllNodesWithTag("home-folder-pane-scrim")
+        if (scrim.fetchSemanticsNodes().isNotEmpty()) {
+            scrim[0].performTouchInput { click(centerRight - Offset(4f, 0f)) }
+            composeRule.waitForIdle()
+        }
     }
 
     private fun waitForHome() {

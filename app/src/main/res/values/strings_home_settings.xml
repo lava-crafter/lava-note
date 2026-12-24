@@ -22,12 +22,6 @@
     <string name="home_library_search_empty_title">No matching items</string>
     <string name="home_library_search_empty_description">Try a different search term.</string>
     <string name="home_entry_actions_for">More actions for %1$s</string>
-    <string name="home_entry_type_note">Note</string>
-    <string name="home_details_name">Name</string>
-    <string name="home_details_type">Type</string>
-    <string name="home_details_created">Created</string>
-    <string name="home_details_actions">Actions</string>
-    <string name="home_details_unknown">—</string>
     <string name="home_details_separator">&#160;·&#160;</string>
     <string name="home_new_subfolder">New subfolder</string>
     <string name="home_expand_folder">Expand %1$s</string>
@@ -40,6 +34,11 @@
     <string name="home_create_menu_expanded">Create menu expanded</string>
     <string name="home_create_menu_collapsed">Create menu collapsed</string>
     <string name="home_search_library">Search library</string>
+    <string name="home_close_search">Close search</string>
+    <plurals name="home_more_folders">
+        <item quantity="one">%1$d more folder</item>
+        <item quantity="other">%1$d more folders</item>
+    </plurals>
     <string name="home_search_notes">Search notes</string>
     <string name="home_search_home_folder">Search Home</string>
     <string name="home_search_in_folder">Search in %1$s</string>

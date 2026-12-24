@@ -21,6 +21,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -34,10 +42,12 @@ private enum class LavaContextMenuSource {
 }
 
 /**
- * Hosts a visible overflow button and a long-click surface backed by one [actions] list.
+ * Hosts a long-click surface and, with [showOverflow], a visible overflow button backed by one
+ * [actions] list. Without the button the menu also opens with a right click or the keyboard's menu key.
  *
  * Callers provide the normal item action through [onClick]. The context menu itself is identical
- * regardless of whether it was opened from the overflow button or a long click.
+ * regardless of whether it was opened from the overflow button or a long click. With [openOnClick] a
+ * click opens it too, in place of [onClick], for an item that has no action of its own.
  */
 @Composable
 fun LavaContextActions(
@@ -47,18 +57,21 @@ fun LavaContextActions(
     onClick: (() -> Unit)? = null,
     actionSlotWidth: Dp = 48.dp,
     overflowModifier: Modifier = Modifier,
+    showOverflow: Boolean = true,
+    openOnClick: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
     val resolvedOverflowContentDescription = overflowContentDescription
         ?: stringResource(R.string.common_more_actions)
-    val resolvedActionSlotWidth = if (actions.isNotEmpty()) {
+    val hasOverflow = showOverflow && actions.isNotEmpty()
+    val resolvedActionSlotWidth = if (hasOverflow) {
         actionSlotWidth.coerceAtLeast(48.dp)
     } else {
         0.dp
     }
     Row(modifier) {
-        val contextWidthModifier = if (actions.isNotEmpty()) {
+        val contextWidthModifier = if (hasOverflow) {
             Modifier.weight(1f)
         } else {
             Modifier.fillMaxWidth()
@@ -67,9 +80,14 @@ fun LavaContextActions(
             contextWidthModifier
                 .fillMaxHeight()
                 .lavaFocusIndicator()
+                .then(
+                    if (actions.isEmpty()) Modifier
+                    else Modifier.opensContextMenu { menuSource = LavaContextMenuSource.LONG_PRESS },
+                )
                 .combinedClickable(
-                    onClick = { onClick() },
-                    onLongClick = { menuSource = LavaContextMenuSource.LONG_PRESS },
+                    onClick = { if (openOnClick && actions.isNotEmpty()) menuSource = LavaContextMenuSource.LONG_PRESS else onClick() },
+                    onLongClickLabel = resolvedOverflowContentDescription.takeIf { actions.isNotEmpty() },
+                    onLongClick = { menuSource = LavaContextMenuSource.LONG_PRESS }.takeIf { actions.isNotEmpty() },
                 )
         } else {
             contextWidthModifier
@@ -91,7 +109,7 @@ fun LavaContextActions(
             }
         }
 
-        if (actions.isNotEmpty()) {
+        if (hasOverflow) {
             Box(
                 modifier = Modifier
                     .width(resolvedActionSlotWidth)
@@ -122,3 +140,20 @@ fun LavaContextActions(
         }
     }
 }
+
+/** The mouse and keyboard counterparts of a long press. */
+private fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
+    .onKeyEvent { event ->
+        (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
+    }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                    event.changes.forEach { it.consume() }
+                    open()
+                }
+            }
+        }
+    }

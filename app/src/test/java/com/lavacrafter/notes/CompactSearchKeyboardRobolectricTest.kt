@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberSearchBarWithGapState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -35,9 +37,9 @@ import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.app.TopLevel
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.data.LibraryContentMode
+import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
-import com.lavacrafter.notes.library.ui.LibrarySort
-import com.lavacrafter.notes.library.ui.LibraryTopBar
+import com.lavacrafter.notes.library.ui.LibraryTitleBar
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import org.junit.Assert.assertEquals
@@ -108,23 +110,26 @@ class CompactSearchKeyboardRobolectricTest {
                     onFolderLongClick = {},
                 ) { toggle ->
                     Box(Modifier.fillMaxSize()) {
-                        LibraryTopBar(
+                        var searching by remember { mutableStateOf(false) }
+                        LibraryTitleBar(
+                            title = "Home",
                             queryState = rememberTextFieldState(),
-                            searchBarState = rememberSearchBarWithGapState(),
+                            searching = searching,
+                            onSearchingChange = { searching = it },
                             searchPlaceholder = "Search notes",
                             onQueryChange = {},
                             mode = LibraryContentMode.GRID,
                             onModeChange = {},
                             sort = LibrarySort.NAME,
                             onSortChange = {},
-                            windowWidthClass = width,
                             onToggleSidebar = toggle,
                         )
                     }
                 }
             }
         }
-        compose.onNodeWithTag("library-search-input").performClick().assertIsFocused()
+        compose.onNodeWithTag("library-action-search").performClick()
+        compose.onNodeWithTag("library-search-input").assertIsFocused()
 
         compose.onNodeWithTag(AutomationTags.homeToggleSidebar).performClick()
         compose.waitForIdle()

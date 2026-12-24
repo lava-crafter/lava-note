@@ -3,103 +3,103 @@
 
 package com.lavacrafter.notes
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.Card
-import androidx.compose.material3.rememberSearchBarWithGapState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import com.lavacrafter.notes.data.FolderEntity
-import com.lavacrafter.notes.data.NoteEntity
-import com.lavacrafter.notes.workspace.WorkspaceId
-import com.lavacrafter.notes.workspace.WorkspaceViewModel
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
-import kotlinx.coroutines.launch
-import com.lavacrafter.notes.library.LibraryCleanupFailure
-import com.lavacrafter.notes.library.NoteBatchFailure
+import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.app.PdfImportPreviewUiState
+import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.LibrarySort
+import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
-import com.lavacrafter.notes.library.MAX_FOLDER_DEPTH
+import com.lavacrafter.notes.library.LibraryBackNavigation
+import com.lavacrafter.notes.library.LibraryCleanupFailure
 import com.lavacrafter.notes.library.LibraryPdfImportCoordinator
 import com.lavacrafter.notes.library.LibraryPdfImportViewModel
+import com.lavacrafter.notes.library.MAX_FOLDER_DEPTH
+import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
-import com.lavacrafter.notes.library.ui.LibrarySort
-import com.lavacrafter.notes.library.ui.LibraryTopBar
+import com.lavacrafter.notes.library.ui.LibraryPathItem
+import com.lavacrafter.notes.library.ui.LibraryTitleBar
+import com.lavacrafter.notes.library.ui.OnPlaceChange
 import com.lavacrafter.notes.library.ui.filteredAndSorted
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
-import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import com.lavacrafter.notes.data.LibraryContentMode
-import com.lavacrafter.notes.app.PdfImportPreviewUiState
-import com.lavacrafter.notes.app.PdfImportPreviewViewModel
+import com.lavacrafter.notes.workspace.WorkspaceId
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -173,11 +173,21 @@ fun HomeRoute(
     var folderForSubfolder by remember { mutableStateOf<FolderEntity?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
     val searchTextFieldState = rememberTextFieldState()
-    val searchBarState = rememberSearchBarWithGapState()
+    // Starts with a restored search, whose results then keep their place.
+    var searchQuery by remember { mutableStateOf(searchTextFieldState.text.toString()) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    val closeSearch = {
+        searching = false
+        searchTextFieldState.clearText()
+        searchQuery = ""
+    }
+    // A search belongs to the place it was made in. Until the landing place is read, home is not where the user is.
+    OnPlaceChange(selectedFolderId to trashFolderId, known = homeBackNavigation != LibraryBackNavigation.Pending, closeSearch)
+    var contentScrolled by remember { mutableStateOf(false) }
     // Recent keeps its own sort so it always opens in open order without changing the folders' choice.
-    var librarySort by rememberSaveable { mutableStateOf(LibrarySort.NAME) }
+    val librarySort by viewModel.sort.collectAsState()
+    val openedOrder by viewModel.openedOrder.collectAsState()
     var recentSort by rememberSaveable { mutableStateOf(LibrarySort.RECENTLY_OPENED) }
     val inRecent = selectedFolderId == RECENT_FOLDER_ID
     val sort = if (inRecent) recentSort else librarySort
@@ -223,6 +233,8 @@ fun HomeRoute(
     BackHandler(enabled = onInitialFolderBack != null && selectedFolderId == initialFolderId) {
         onInitialFolderBack?.invoke()
     }
+
+    BackHandler(enabled = searching) { closeSearch() }
 
     BackHandler(enabled = selectingNotes) { viewModel.exitNoteSelection() }
 
@@ -306,21 +318,25 @@ fun HomeRoute(
             modifier = Modifier.automationTag(rootTag),
             topBar = {
                 Column {
-                LibraryTopBar(
+                val shownFolder = folders.firstOrNull { it.id == selectedFolderId }
+                LibraryTitleBar(
+                    title = homeScopeTitle(selectedFolderId, folders),
+                    path = shownFolder?.let { homePath(it, folders, viewModel::selectFolder) }.orEmpty(),
+                    folder = shownFolder,
+                    collapsed = { contentScrolled },
                     queryState = searchTextFieldState,
-                    searchBarState = searchBarState,
+                    searching = searching,
+                    onSearchingChange = { if (it) searching = true else closeSearch() },
                     searchPlaceholder = homeSearchPlaceholder(selectedFolderId, folders),
                     onQueryChange = { searchQuery = it },
-                    onSearch = { searchQuery = it },
                     mode = contentMode,
                     onModeChange = viewModel::setContentMode,
                     sort = sort,
-                    onSortChange = { if (inRecent) recentSort = it else librarySort = it },
-                    showRecentlyOpenedSort = inRecent,
-                    windowWidthClass = windowClass.width,
+                    onSortChange = { if (inRecent) recentSort = it else viewModel.setSort(it) },
                     onToggleSidebar = onToggleSidebar,
                     onOpenSettings = onOpenSettings,
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
+                    folderActions = if (selectingNotes) emptyList() else shownFolder?.let { folderContextActions(it) }.orEmpty(),
                 )
                 if (selectingNotes) com.lavacrafter.notes.library.ui.HomeNoteSelectionBar(
                     count = noteSelection.noteIds.size, busy = batchBusy,
@@ -362,26 +378,12 @@ fun HomeRoute(
                     }
                     // The search is typed with its results below, so they end above the keyboard.
                     Column(modifier = Modifier.fillMaxSize().imePadding()) {
-                    if (!onlyResults) HomeWorkspaceSection(
-                        workspaces = homeWorkspaceScope(selectedFolderId, catalogWorkspaces),
-                        compact = compactWorkspaceLayout,
-                        onOpen = onNavigateToWorkspace,
-                        onSetPinned = workspaceViewModel::setWorkspacePinned,
-                        onRename = { workspaceForRename = it },
-                        onDelete = workspaceViewModel::deleteWorkspace,
-                    )
-                    if (selectedFolderId == TRASH_FOLDER_ID) TrashBreadcrumb(
+                    if (selectedFolderId == TRASH_FOLDER_ID && trashFolderId != null) TrashBreadcrumb(
                         folders = trashFolders,
                         folderId = trashFolderId,
                         onSelect = viewModel::selectTrashFolder,
-                    ) else if (!onlyResults) HomeScopeTitle(
-                        selectedFolderId = selectedFolderId,
-                        folders = folders,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .testTag("library-scope-title"),
                     )
+                    val workspaces = homeWorkspaceScope(selectedFolderId, catalogWorkspaces)
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
                         .filter { folder ->
@@ -394,11 +396,13 @@ fun HomeRoute(
                     val displayedFolders = if (selectedFolder == TRASH_FOLDER_ID) {
                         trashChildren(trashFolders, trashFolderId)
                     } else childFolders
+                    val folderNames = remember(folders) { folders.associate { it.id to it.name } }
                     val entries = (
                         displayedFolders.map { folder ->
                             LibraryEntryUiModel(
                                 id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
                                 createdAt = null, secondaryInfo = null, folder = folder,
+                                deleted = selectedFolderId == TRASH_FOLDER_ID,
                                 contextActions = if (selectedFolderId == TRASH_FOLDER_ID) listOf(
                                     LavaContextAction("restore", stringResource(R.string.home_restore), { restoreFolder = folder }),
                                     LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolder = folder; showRestorePicker = true }),
@@ -409,7 +413,9 @@ fun HomeRoute(
                         } + notes.filterNot { it.id in importingNoteIds }.map { note ->
                             LibraryEntryUiModel(
                                 id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title,
-                                createdAt = note.createdAt, secondaryInfo = null, note = note,
+                                createdAt = note.createdAt, note = note,
+                                // Only where the notes come from different folders.
+                                secondaryInfo = if (selectedFolderId == null || inRecent) folderNames[note.folderId] else null,
                                 contextActions = noteContextActions(note),
                                 onOpen = {
                                     if (selectingNotes) viewModel.toggleNoteSelected(note.id)
@@ -417,15 +423,31 @@ fun HomeRoute(
                                 },
                                 selected = if (selectingNotes) note.id in noteSelection.noteIds else null,
                                 selectionEnabled = !batchBusy,
+                                deleted = selectedFolderId == TRASH_FOLDER_ID,
                             )
                         }
-                    ).filteredAndSorted(searchQuery, sort)
+                    ).filteredAndSorted(searchQuery, sort, openedOrder.takeUnless { inRecent })
                     LibraryContent(
                         mode = contentMode,
                         entries = entries,
                         modifier = Modifier.weight(1f).testTag("library-content"),
                         loading = !contentLoaded,
                         isSearchResult = searchQuery.isNotBlank(),
+                        location = selectedFolderId to trashFolderId,
+                        query = searchQuery,
+                        onScrolledChange = { contentScrolled = it },
+                        header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
+                            Column {
+                                HomeWorkspaceSection(
+                                    workspaces = workspaces,
+                                    compact = compactWorkspaceLayout,
+                                    onOpen = onNavigateToWorkspace,
+                                    onSetPinned = workspaceViewModel::setWorkspacePinned,
+                                    onRename = { workspaceForRename = it },
+                                    onDelete = workspaceViewModel::deleteWorkspace,
+                                )
+                            }
+                        }),
                         emptyActionLabel = stringResource(
                             when {
                                 canCreateInCurrentLocation -> R.string.home_new_note
@@ -763,8 +785,8 @@ internal fun HomeWorkspaceSection(
 
     Text(
         stringResource(R.string.home_workspaces),
-        style = MaterialTheme.typography.titleLarge,
-        modifier = Modifier.padding(16.dp, 12.dp, 16.dp, 4.dp),
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 4.dp),
     )
     if (compact) {
         LazyRow(
@@ -902,17 +924,12 @@ private fun CompactWorkspaceCard(
     }
 }
 
+/** The places above [folder], from Home down. */
 @Composable
-internal fun HomeScopeTitle(
-    selectedFolderId: Long?,
-    folders: List<FolderEntity>,
-    modifier: Modifier = Modifier,
-) {
-    Text(
-        text = homeScopeTitle(selectedFolderId, folders),
-        style = MaterialTheme.typography.titleMedium,
-        modifier = modifier,
-    )
+private fun homePath(folder: FolderEntity, folders: List<FolderEntity>, onSelect: (Long?) -> Unit): List<LibraryPathItem> {
+    val home = stringResource(R.string.home_folder)
+    return listOf(LibraryPathItem(home) { onSelect(HOME_FOLDER_ID) }) +
+        FolderHierarchy(folders).ancestors(folder.id).map { ancestor -> LibraryPathItem(ancestor.name) { onSelect(ancestor.id) } }
 }
 
 @Composable

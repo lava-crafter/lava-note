@@ -3,12 +3,13 @@
 
 package com.lavacrafter.notes.library.ui
 
+import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import androidx.compose.ui.unit.dp
 
 class LibraryEntryUiModelTest {
     @Test
@@ -104,21 +105,6 @@ class LibraryEntryUiModelTest {
         )
     }
 
-    @Test
-    fun libraryDetailsPresentationUsesActualWidth() {
-        assertEquals(LibraryDetailsPresentation.COMPACT_LIST, resolveLibraryDetailsPresentation(719.dp))
-        assertEquals(LibraryDetailsPresentation.TABLE, resolveLibraryDetailsPresentation(720.dp))
-    }
-
-    @Test
-    fun libraryGridAndToolbarPresentationsUseActualWidthBreakpoints() {
-        assertEquals(160.dp, resolveLibraryGridMinCellWidth(599.dp))
-        assertEquals(180.dp, resolveLibraryGridMinCellWidth(600.dp))
-        assertEquals(180.dp, resolveLibraryGridMinCellWidth(839.dp))
-        assertEquals(220.dp, resolveLibraryGridMinCellWidth(840.dp))
-        assertEquals(LibraryToolbarPresentation.COMPACT, resolveLibraryToolbarPresentation(599.dp))
-        assertEquals(LibraryToolbarPresentation.INLINE, resolveLibraryToolbarPresentation(600.dp))
-    }
 
     @Test
     fun gridCellLayoutUsesTheAdaptiveGridColumnWidths() {
@@ -163,5 +149,35 @@ class LibraryEntryUiModelTest {
             contextActions = emptyList<LavaContextAction>(),
             onOpen = {},
         )
+    }
+
+    @Test
+    fun recentlyOpenedPutsNeverOpenedNotesLastNewestFirst() {
+        fun note(id: Long, createdAt: Long) = LibraryEntryUiModel(
+            id = "note:$id", kind = LibraryEntryKind.NOTE, title = "Note $id", createdAt = createdAt, secondaryInfo = null,
+            note = com.lavacrafter.notes.data.NoteEntity(id = id, title = "Note $id", folderId = null, createdAt = createdAt),
+            contextActions = emptyList(), onOpen = {},
+        )
+        val notes = listOf(note(1, 10), note(2, 20), note(3, 30), note(4, 40))
+        assertEquals(
+            listOf("note:1", "note:3", "note:4", "note:2"),
+            notes.filteredAndSorted("", LibrarySort.RECENTLY_OPENED, mapOf(1L to 0, 3L to 1)).map { it.id },
+        )
+        assertEquals("a list in open order stays as it is", notes, notes.filteredAndSorted("", LibrarySort.RECENTLY_OPENED))
+    }
+
+    @Test
+    fun foldersTakeTwoRowsUntilAllAreAskedFor() {
+        assertEquals(8, shownFolderCount(8, columns = 4, showAll = false))
+        assertEquals("the eighth place says how many more", 7, shownFolderCount(9, columns = 4, showAll = false))
+        assertEquals(9, shownFolderCount(9, columns = 4, showAll = true))
+    }
+
+    @Test
+    fun aSheetHasThePagesProportions() {
+        assertEquals(210f / 297f, libraryPageRatio(null, null), 0.001f)
+        assertEquals(210f / 297f, libraryPageRatio(0f, 100f), 0.001f)
+        assertEquals(1.5f, libraryPageRatio(300f, 200f), 0.001f)
+        assertEquals(0.3f, libraryPageRatio(10f, 1000f), 0.001f)
     }
 }

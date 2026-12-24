@@ -3,12 +3,12 @@
 
 package com.lavacrafter.notes
 
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.ui.unit.dp
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -61,8 +61,8 @@ class HomeNoteSelectionDeviceTest {
             compose.waitUntil(5_000) { library.contentMode.value == LibraryContentMode.DETAILS }
             assertSelected(ids)
             captureUiPhase2Screenshot("home-multi-selection-details")
-            if (compose.onAllNodesWithTag("library-action-compact").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("library-action-compact").performClick()
-            else compose.onNodeWithTag("library-action-sort").performClick()
+            if (compose.onAllNodesWithTag("library-action-sort").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("library-action-sort").performClick()
+            else compose.onNodeWithTag("library-action-more").performClick()
             compose.onNodeWithTag("lava-menu-item:sort-created").performClick()
             assertSelected(ids)
             androidx.test.espresso.Espresso.pressBack()
@@ -70,10 +70,10 @@ class HomeNoteSelectionDeviceTest {
             assertEquals(source, library.selectedFolderId.value)
             enterSelection()
             compose.onNodeWithTag("home-select-all").performClick()
+            compose.onNodeWithTag("library-action-search").performClick()
             compose.onNodeWithTag("library-search-input").performTextInput("First")
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("home-note-selection").fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithTag("library-search-input").performTextClearance()
-            androidx.test.espresso.Espresso.closeSoftKeyboard()
+            compose.onNodeWithTag("library-search-close").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("library-entry:note:${ids[1]}").fetchSemanticsNodes().isNotEmpty() }
             enterSelection()
             compose.onNodeWithTag("home-select-all").performClick()
@@ -110,6 +110,7 @@ class HomeNoteSelectionDeviceTest {
             assertEquals(0, opened)
         } finally {
             withContext(Dispatchers.Main) { store.clear() }
+            container.appPreferences.setLibrarySort(LibrarySort.NAME)
             container.noteDao.deleteNotesByIds(ids)
             container.noteDao.deleteFoldersByIds(listOf(source, destination))
         }
@@ -205,10 +206,7 @@ class HomeNoteSelectionDeviceTest {
     }
 
     private fun enterSelection() {
-        if (compose.onAllNodesWithTag("home-select-notes").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithTag("home-select-notes").performClick()
-        else {
-            compose.onNodeWithTag("library-action-compact").performClick()
-            compose.onNodeWithTag("lava-menu-item:select-notes").performClick()
-        }
+        compose.onNodeWithTag("library-action-more").performClick()
+        compose.onNodeWithTag("lava-menu-item:select-notes").performClick()
     }
 }
