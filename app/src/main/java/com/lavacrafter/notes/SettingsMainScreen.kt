@@ -83,6 +83,9 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.HomeLanding
+import androidx.compose.material.icons.filled.FormatLineSpacing
+import com.lavacrafter.notes.ui.paper.LineSpacingsPx
+import com.lavacrafter.notes.ui.paper.lineSpacingLabel
 import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.data.ThemeMode
 import com.lavacrafter.notes.data.ToolbarDockPolicy
@@ -560,6 +563,9 @@ private fun CanvasSettingsSection(uiState: SettingsUiState, viewModel: SettingsV
             currentStyle = PaperStyle.fromStored(uiState.gridType),
             onStyleSelected = { viewModel.setGridType(it.storageId) },
         )
+        if (PaperStyle.fromStored(uiState.gridType) != PaperStyle.Blank) {
+            LineSpacingSettingsItem(uiState.lineSpacingPx, viewModel::setLineSpacing)
+        }
         CanvasFormatSettingsItem(
             selectedConfig = uiState.defaultCanvasConfig,
             onConfigSelected = viewModel::setDefaultCanvasConfig,
@@ -663,6 +669,23 @@ private fun PaperStyleSettingsItem(
                     if (option == currentStyle) AutomationTags.settingsPaperStyle else null,
                 )
             },
+        )
+    }
+}
+
+@Composable
+private fun LineSpacingSettingsItem(current: Float, onSelected: (Float) -> Unit) {
+    SettingsChoiceItem(
+        title = stringResource(R.string.paper_line_spacing),
+        description = stringResource(R.string.settings_line_spacing_description),
+        icon = Icons.Default.FormatLineSpacing,
+    ) {
+        LavaSegmentedSelector(
+            options = LineSpacingsPx.map { LavaSegment(value = it, label = lineSpacingLabel(it)) },
+            selected = current,
+            onSelectionChange = onSelected,
+            modifier = Modifier.fillMaxWidth(),
+            optionModifier = { Modifier.testTag("settings-line-spacing:${it.toInt()}") },
         )
     }
 }

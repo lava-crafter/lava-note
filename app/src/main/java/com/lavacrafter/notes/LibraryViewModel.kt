@@ -12,6 +12,7 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.data.LibraryLocationKey
 import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
 import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.FolderHierarchy
@@ -27,6 +28,7 @@ import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryRoot
 import com.lavacrafter.notes.library.libraryBackNavigation
+import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.library.toFolderRootScope
 import com.lavacrafter.notes.library.toHomeRootSelectionId
 import kotlinx.coroutines.flow.combine
@@ -343,9 +345,15 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    fun createNote(title: String, folderId: Long?): Flow<Long> = flow {
+    /** Null until the settings are read. */
+    val defaultPaper: StateFlow<NotePageDefaults?> = repository.defaultPaper
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** [paper] null takes that of the settings; [keepAs] also makes it that of later notes. */
+    fun createNote(title: String, folderId: Long?, paper: NotePageDefaults? = null, keepAs: CanvasConfig? = null): Flow<Long> = flow {
         try {
-            emit(repository.createNote(title, folderId))
+            if (paper != null && keepAs != null) repository.setDefaultPaper(paper, keepAs)
+            emit(if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper))
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             _operationErrors.send(failure)

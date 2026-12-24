@@ -11,6 +11,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Size
+import com.lavacrafter.notes.data.lineSpacingPx
 import com.lavacrafter.notes.data.DrawingData
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.NoteContentFileStore
@@ -516,7 +517,7 @@ internal class NotePdfPagePainter(
         pageHeight: Float,
         background: PageBackgroundData,
     ) {
-        val spacing = background.params["spacingPx"]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: 32f
+        val spacing = background.lineSpacingPx()
         paperPaint.style = Paint.Style.STROKE
         paperPaint.strokeWidth = 1f
         paperPaint.color = 0xFFD7DCE1.toInt()

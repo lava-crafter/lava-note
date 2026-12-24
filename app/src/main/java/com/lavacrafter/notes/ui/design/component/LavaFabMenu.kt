@@ -13,6 +13,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.lerp
@@ -51,6 +58,8 @@ fun LavaFabMenu(
     collapsedStateDescription: String,
     modifier: Modifier = Modifier,
     fabTestTag: String? = null,
+    /** What the large button does at once. The menu then opens from a small button above it. */
+    primary: LavaFabMenuAction? = null,
 ) {
     BackHandler(enabled = expanded) { onExpandedChange(false) }
     val colorScheme = MaterialTheme.colorScheme
@@ -59,6 +68,31 @@ fun LavaFabMenu(
         expanded = expanded,
         modifier = modifier,
         button = {
+            if (primary != null) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SmallFloatingActionButton(
+                        onClick = { onExpandedChange(!expanded) },
+                        containerColor = colorScheme.surfaceContainerHigh,
+                        contentColor = colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .then(fabTestTag?.let(Modifier::testTag) ?: Modifier)
+                            .semantics {
+                                contentDescription = fabContentDescription
+                                stateDescription = if (expanded) expandedStateDescription else collapsedStateDescription
+                            },
+                    ) {
+                        Icon(if (expanded) Icons.Default.Close else Icons.Default.MoreHoriz, contentDescription = null)
+                    }
+                    FloatingActionButton(
+                        onClick = {
+                            onExpandedChange(false)
+                            primary.onClick()
+                        },
+                        modifier = primary.modifier.semantics { contentDescription = primary.contentDescription },
+                    ) { Icon(primary.icon, contentDescription = null) }
+                }
+                return@FloatingActionButtonMenu
+            }
             ToggleFloatingActionButton(
                 checked = expanded,
                 onCheckedChange = onExpandedChange,

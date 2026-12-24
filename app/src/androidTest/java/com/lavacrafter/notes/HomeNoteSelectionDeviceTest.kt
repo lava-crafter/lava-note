@@ -154,7 +154,7 @@ class HomeNoteSelectionDeviceTest {
                     }, workspace, {})
                 }
             } }
-            compose.onNodeWithTag("library-create-fab").performClick()
+            compose.onNodeWithTag("library-create-more").performClick()
             compose.onNodeWithTag("library-create-action:import-pdf").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag(PDF_IMPORT_PREVIEW_IMPORT_TAG).fetchSemanticsNodes().isNotEmpty() }
             compose.runOnUiThread { library.selectFolder(com.lavacrafter.notes.library.HOME_FOLDER_ID) }

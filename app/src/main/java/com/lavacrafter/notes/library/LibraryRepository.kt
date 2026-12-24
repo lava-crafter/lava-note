@@ -16,6 +16,12 @@ import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.data.NotePreviewGenerationResult
+import com.lavacrafter.notes.data.DEFAULT_LINE_SPACING_PX
+import com.lavacrafter.notes.data.DEFAULT_PAGE_HEIGHT_PX
+import com.lavacrafter.notes.data.DEFAULT_PAGE_WIDTH_PX
+import com.lavacrafter.notes.data.LINE_SPACING_PARAM
+import com.lavacrafter.notes.data.lineSpacingPx
+import com.lavacrafter.notes.model.CanvasConfig
 import com.lavacrafter.notes.data.PaperStyle
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
@@ -33,6 +39,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -311,11 +318,49 @@ class LibraryRepository(
         return folderCount + noteIds.size
     }
 
+    /** The paper that the settings give a new note. */
+    val defaultPaper: Flow<NotePageDefaults> =
+        combine(appPreferences.defaultCanvasConfig, appPreferences.gridType, appPreferences.lineSpacingPx) { config, gridType, spacing ->
+            NotePageDefaults(
+                defaultPageSize = PageSizeData(
+                    width = config.dimensions?.width?.toFloat()?.takeIf { it > 0f } ?: DEFAULT_PAGE_WIDTH_PX,
+                    height = config.dimensions?.height?.toFloat()?.takeIf { it > 0f } ?: DEFAULT_PAGE_HEIGHT_PX,
+                ),
+                defaultBackground = PageBackgroundData(
+                    kind = when (PaperStyle.fromStored(gridType)) {
+                        PaperStyle.Blank -> PageBackgroundKind.BLANK
+                        PaperStyle.Lined -> PageBackgroundKind.LINED
+                        PaperStyle.Grid -> PageBackgroundKind.GRID
+                        PaperStyle.Dots -> PageBackgroundKind.DOT
+                    },
+                    // Only when it is not the usual one, so that most notes stay as they always were.
+                    params = if (spacing == DEFAULT_LINE_SPACING_PX) emptyMap() else mapOf(LINE_SPACING_PARAM to spacing.toString()),
+                ),
+            )
+        }
+
+    /** Makes [paper], of a size with a name, the paper of later notes. */
+    suspend fun setDefaultPaper(paper: NotePageDefaults, config: CanvasConfig) = appPreferences.setDefaultPaper(
+        style = when (paper.defaultBackground.kind) {
+            PageBackgroundKind.LINED -> PaperStyle.Lined
+            PageBackgroundKind.GRID -> PaperStyle.Grid
+            PageBackgroundKind.DOT -> PaperStyle.Dots
+            else -> PaperStyle.Blank
+        },
+        config = config,
+        spacing = paper.defaultBackground.lineSpacingPx(),
+    )
+
     override suspend fun createNote(title: String, folderId: Long?): Long {
-        val config = appPreferences.defaultCanvasConfig.first()
-        val paperStyle = PaperStyle.fromStored(appPreferences.gridType.first())
-        val width = config.dimensions?.width?.toFloat()
-        val height = config.dimensions?.height?.toFloat()
+        val dimensions = appPreferences.defaultCanvasConfig.first().dimensions
+        return createNote(title, folderId, defaultPaper.first(), dimensions?.width?.toFloat(), dimensions?.height?.toFloat())
+    }
+
+    suspend fun createNote(title: String, folderId: Long?, paper: NotePageDefaults): Long =
+        createNote(title, folderId, paper, paper.defaultPageSize.width, paper.defaultPageSize.height)
+
+    /** [width] and [height] are null for the unbounded canvas of the settings. */
+    private suspend fun createNote(title: String, folderId: Long?, defaults: NotePageDefaults, width: Float?, height: Float?): Long {
         val noteId = library.transaction { tx ->
             requireActiveDestination(folderId)
             tx.insertNote(
@@ -328,20 +373,6 @@ class LibraryRepository(
                 )
             ).also { NoteDirAdoption(contentFileStore).claim(it) }
         }
-        val defaults = NotePageDefaults(
-            defaultPageSize = PageSizeData(
-                width = width?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_WIDTH_PX,
-                height = height?.takeIf { it > 0f } ?: com.lavacrafter.notes.data.DEFAULT_PAGE_HEIGHT_PX,
-            ),
-            defaultBackground = PageBackgroundData(
-                kind = when (paperStyle) {
-                    PaperStyle.Blank -> PageBackgroundKind.BLANK
-                    PaperStyle.Lined -> PageBackgroundKind.LINED
-                    PaperStyle.Grid -> PageBackgroundKind.GRID
-                    PaperStyle.Dots -> PageBackgroundKind.DOT
-                }
-            ),
-        )
         try {
             withContext(ioDispatcher) {
                 PageMetadataStore(contentFileStore).initializeNote(noteId, defaults)
