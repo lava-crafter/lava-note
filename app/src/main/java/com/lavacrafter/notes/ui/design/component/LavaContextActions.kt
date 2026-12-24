@@ -142,7 +142,7 @@ fun LavaContextActions(
 }
 
 /** The mouse and keyboard counterparts of a long press. */
-private fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
+internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
     .onKeyEvent { event ->
         (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
     }
