@@ -6,6 +6,7 @@ package com.lavacrafter.notes.sync.engine
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
+import com.lavacrafter.notes.sync.state.SyncStateStore
 import com.lavacrafter.notes.sync.wire.Close
 import com.lavacrafter.notes.sync.wire.CloseBody
 import com.lavacrafter.notes.sync.wire.CloseCode
@@ -15,6 +16,7 @@ import com.lavacrafter.notes.sync.wire.DoneBody
 import com.lavacrafter.notes.sync.wire.Hello
 import com.lavacrafter.notes.sync.wire.HelloBody
 import com.lavacrafter.notes.sync.wire.IndexUpdateBody
+import com.lavacrafter.notes.sync.wire.RequestBody
 import com.lavacrafter.notes.sync.wire.WireFrame
 import java.io.UncheckedIOException
 import kotlin.random.Random
@@ -337,6 +339,149 @@ class SyncSessionTest {
         sync()
 
         assertConverged(a, b)
+    }
+
+    @Test
+    fun anErrorAfterTakingThePeersVersionDoesNotLeaveAnOlderAncestor() {
+        val k = key("1")
+        a.editLines(k) { setOf("x", "y") }
+        sync()
+        b.editLines(k) { setOf("y") }
+        a.repository.failReads = true
+        runCatching { Link(a, b, random).runToEnd() }
+        a.repository.failReads = false
+        assertEquals(setOf("y"), a.lines(k))
+
+        // Seen from the first version, only b's removal of x would remain.
+        a.editLines(k) { it!! + "x" }
+        b.editLines(k) { it!! + "z" }
+        sync()
+
+        assertConverged(a, b)
+        assertEquals(setOf("x", "y", "z"), a.lines(k))
+    }
+
+    @Test
+    fun aChangeNotReportedYetDoesNotCostTheCommonAncestor() {
+        val k = key("1")
+        a.editLines(k) { setOf("x", "y") }
+        sync()
+        a.editLines(k) { it!! + "a" }
+        b.editLines(k) { it!! + "b" }
+        val link = Link(a, b, random)
+        while (b.lines(k) != setOf("x", "y", "a", "b")) check(link.step())
+        // The user removes y; the report is still on its way when b confirms the merge.
+        a.repository.objects[k] = encodeSet(setOf("x", "a", "b"))
+        link.runToEnd()
+        a.index.recordLocalChange(k, a.repository.objects[k])
+        b.editLines(k) { it!! + "z" }
+        sync()
+
+        assertConverged(a, b)
+        assertEquals(setOf("x", "a", "b", "z"), a.lines(k))
+    }
+
+    @Test
+    fun aRequestForReplacedContentDoesNotMakeANewVersion() {
+        val k = key("1", OPAQUE_TYPE)
+        a.put(k, "h1".toByteArray())
+        val link = Link(a, b, random)
+        // b asks for h1; a has announced h2 by the time it reads that.
+        while (link.sentByB.none { it.body is RequestBody }) check(link.step())
+        a.put(k, "h2".toByteArray())
+        link.localChanged(a)
+        while (link.sentByA.none { (it.body as? DataBody)?.data?.unavailable == true }) check(link.step())
+        val version = a.state.localRecord(k)!!.version
+        link.report(a, k, "h2".toByteArray(), clock())
+        assertEquals(version, a.state.localRecord(k)!!.version)
+        link.runToEnd()
+        assertConverged(a, b)
+    }
+
+    @Test
+    fun theWorkOfAFirstSyncGrowsWithTheNumberOfObjects() {
+        var transactions = 0
+        val inner = InMemorySyncStateStore(0xC1, 0xC2)
+        val counting = object : SyncStateStore by inner {
+            override fun <T> transaction(block: () -> T): T {
+                transactions++
+                return inner.transaction(block)
+            }
+        }
+        val c = Device("device-c", counting, clock)
+        repeat(300) { i -> a.editLines(key("$i")) { setOf("v$i") } }
+
+        val link = Link(a, c, random, SyncConfig(maxRequestsInFlight = 3))
+        link.runToEnd()
+
+        assertConverged(a, c)
+        assertTrue("$transactions transactions", transactions <= 2 * link.framesToB.size)
+    }
+
+    @Test
+    fun reportsOfChangesThePeersVersionReplacedAreNotRecorded() {
+        val k = key("1", OPAQUE_TYPE)
+        val (old, passing, new) = listOf("old", "passing", "new").map { it.toByteArray() }
+        a.put(k, old)
+        sync()
+        b.put(k, new)
+        val link = Link(a, b, random)
+        // The user changed the object and undid it, and the reports wait while the session writes.
+        while (!new.contentEquals(a.repository.objects[k])) check(link.step())
+        link.report(a, k, passing, clock())
+        link.report(a, k, old, clock())
+        link.runToEnd()
+
+        assertTrue(link.finished)
+        assertConverged(a, b)
+        assertTrue(new.contentEquals(b.repository.objects[k]))
+    }
+
+    @Test
+    fun contentThatWasAwayWhenThePeerAskedIsOfferedAgain() {
+        val k = key("1", OPAQUE_TYPE)
+        val (old, passing) = listOf("old", "passing").map { it.toByteArray() }
+        a.put(k, old)
+        // Keeps the session going after the first reply.
+        a.put(key("2", OPAQUE_TYPE), "other".toByteArray())
+        val link = Link(a, b, random, SyncConfig(maxRequestsInFlight = 1))
+        a.repository.objects[k] = passing
+        while (link.sentByA.none { (it.body as? DataBody)?.data?.unavailable == true }) check(link.step())
+        a.repository.objects[k] = old
+        link.report(a, k, passing, clock())
+        link.report(a, k, old, clock())
+        link.runToEnd()
+
+        assertTrue(link.finished)
+        assertConverged(a, b)
+    }
+
+    @Test
+    fun aReportOfAnObjectAboveTheLimitReadsNothing() {
+        val k = key("1", OPAQUE_TYPE)
+        a.put(k, "small".toByteArray())
+        val session = a.session(SyncConfig(maxObjectBytes = 100))
+        val large = ByteArray(200)
+        a.repository.objects[k] = large
+        a.repository.onRead = { throw AssertionError("read $it") }
+        session.recordLocalChange(k, ContentHash.of(large), 200)
+        assertEquals(200L, a.state.localRecord(k)!!.size)
+    }
+
+    @Test
+    fun aLateReportCountsFromWhenTheChangeWasMade() {
+        val k = key("1", OPAQUE_TYPE)
+        a.put(k, "old".toByteArray())
+        sync()
+        val made = clock()
+        b.put(k, "later".toByteArray())
+        val link = Link(a, b, random)
+        a.repository.objects[k] = "earlier".toByteArray()
+        link.report(a, k, "earlier".toByteArray(), made)
+        link.runToEnd()
+
+        assertConverged(a, b)
+        assertEquals("later", String(a.repository.objects.getValue(k)))
     }
 
     @Test

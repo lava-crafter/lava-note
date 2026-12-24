@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -208,7 +209,7 @@ class StreamSyncRunnerTest {
             while (!stop.get() && i < 100) {
                 val content = "edit $i".toByteArray()
                 val key = ObjectKey(OPAQUE_TYPE, "k${i++}")
-                if (!runner.notifyLocalChange(key, ContentHash.of(content), content.size.toLong())) break
+                if (!runner.notifyLocalChange(key, ContentHash.of(content), content.size.toLong(), clock())) break
                 synchronized(accepted) { accepted += key }
                 Thread.sleep(50)
             }
@@ -231,13 +232,29 @@ class StreamSyncRunnerTest {
     }
 
     @Test
+    fun timeThisSideTakesDoesNotCountAsSilenceOfThePeer() {
+        repeat(3) { b.put(ObjectKey(OPAQUE_TYPE, "$it"), byteArrayOf(it.toByte())) }
+        a.repository.beforeWrite = { Thread.sleep(600) }
+        val (streamA, streamB) = SocketSyncStream.pair()
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val ra = pool.submit(Callable { StreamSyncRunner(a.session(), streamA, 400).run() })
+            val rb = pool.submit(Callable { StreamSyncRunner(b.session(), streamB, 10_000).run() })
+            assertNull(ra.get(30, TimeUnit.SECONDS).failure)
+            assertTrue(rb.get(30, TimeUnit.SECONDS).finished)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun localChangeIsRefusedOnceTheRunEnded() {
         val (stream, peer) = SocketSyncStream.pair()
         peer.close()
         val runner = StreamSyncRunner(a.session(), stream, 5_000)
         runner.run()
 
-        assertFalse(runner.notifyLocalChange(ObjectKey(OPAQUE_TYPE, "1"), null, 0))
+        assertFalse(runner.notifyLocalChange(ObjectKey(OPAQUE_TYPE, "1"), null, 0, clock()))
     }
 
     /**
@@ -310,7 +327,7 @@ class StreamSyncRunnerTest {
         val (stream, peer) = SocketSyncStream.pair()
         val runner = StreamSyncRunner(device.session(), stream, 5_000)
         // The session fails on its first step; the change is still queued when the run winds up.
-        runner.notifyLocalChange(ObjectKey(OPAQUE_TYPE, "1"), ContentHash.of(byteArrayOf(1)), 1)
+        runner.notifyLocalChange(ObjectKey(OPAQUE_TYPE, "1"), ContentHash.of(byteArrayOf(1)), 1, clock())
         store.failing = true
 
         assertThrows(IllegalStateException::class.java) { runner.run() }
