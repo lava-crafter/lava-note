@@ -23,7 +23,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
  *
  * [onLongPress] says whether there is something to press at a position; if not, the gesture is left
  * alone. After that everything the finger does is consumed, so that nothing scrolls or is tapped.
- * Every [onDragStart] is followed by one [onDragEnd] or [onDragCancel].
+ * Every [onDragStart] is followed by one [onDragEnd] or [onDragCancel]. A touch that the system
+ * cancels neither drops nor opens the menu.
  */
 @Composable
 internal fun Modifier.longPressMenuOrDrag(
@@ -53,8 +54,11 @@ internal fun Modifier.longPressMenuOrDrag(
                 while (true) {
                     // Before the items see it, whose own tap would otherwise follow.
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == pressed.id }
+                    // Compose reports a cancelled touch as a release that is consumed already.
+                    val cancelled = change != null && !change.pressed && change.isConsumed
                     event.changes.forEach { it.consume() }
-                    val change = event.changes.firstOrNull { it.id == pressed.id } ?: break
+                    if (change == null || cancelled) break
                     if (!change.pressed) {
                         finished = true
                         if (dragging) dragEnd() else menu()
