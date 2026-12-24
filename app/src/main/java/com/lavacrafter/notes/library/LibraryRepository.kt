@@ -178,7 +178,9 @@ class LibraryRepository(
                 val from = undo.from?.takeIf { hierarchy.isActiveLocation(it) }
                 if (folder == null || folder.deletedAt != null || folder.parentId != undo.to || folder.parentId == from) return@transaction 0
                 // The folder it came from may have been moved, even into this one.
-                if (hierarchy.wouldExceedDepthLimit(undo.folderId, from, MAX_FOLDER_DEPTH)) return@transaction 0
+                // As in moveFolder, folders in Trash do not count.
+                val active = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null })
+                if (active.wouldExceedDepthLimit(undo.folderId, from, MAX_FOLDER_DEPTH)) return@transaction 0
                 tx.updateFolder(folder.copy(parentId = from))
                 1
             }
@@ -271,12 +273,14 @@ class LibraryRepository(
         val root = requireNotNull(hierarchy.folder(folderId)) { "Folder no longer exists" }
         require(root.deletedAt != null) { "Folder is not in Trash" }
         val original = root.parentId?.takeIf { hierarchy.isActiveLocation(it) }
-        val parent = if (useOriginal && !hierarchy.wouldExceedDepthLimit(folderId, original, MAX_FOLDER_DEPTH)) original
-            else if (useOriginal) null else requestedParentId
-        requireActiveDestination(parent)
-        require(!hierarchy.wouldExceedDepthLimit(folderId, parent, MAX_FOLDER_DEPTH)) { "Restore destination creates a cycle or exceeds ten folder levels" }
         val restoredFolders = hierarchy.restorableSubtree(folderId)
         val restoredIds = restoredFolders.map { it.id }.toSet()
+        // What stays in Trash does not count towards the depth.
+        val afterwards = FolderHierarchy(noteDao.getAllFoldersSnapshot().filter { it.deletedAt == null || it.id in restoredIds })
+        val parent = if (useOriginal && !afterwards.wouldExceedDepthLimit(folderId, original, MAX_FOLDER_DEPTH)) original
+            else if (useOriginal) null else requestedParentId
+        requireActiveDestination(parent)
+        require(!afterwards.wouldExceedDepthLimit(folderId, parent, MAX_FOLDER_DEPTH)) { "Restore destination creates a cycle or exceeds ten folder levels" }
         val batch = root.deletionBatchId
         tx.updateFolder(root.copy(parentId = parent, deletedAt = null, deletionBatchId = null))
         restoredFolders.drop(1).forEach { child ->
