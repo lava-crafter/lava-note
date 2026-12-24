@@ -74,7 +74,9 @@ import com.lavacrafter.notes.data.LibraryContentMode
 import com.lavacrafter.notes.folderIconColor
 import com.lavacrafter.notes.folderIconOption
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.folderMenuHeader
 import com.lavacrafter.notes.ui.design.component.LavaContextActions
+import com.lavacrafter.notes.ui.design.component.LavaMenuHeader
 import com.lavacrafter.notes.ui.design.component.LavaEmptyState
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import java.text.DateFormat
@@ -142,6 +144,8 @@ fun LibraryContent(
     location: Any? = null,
     query: String = "",
     onScrolledChange: (Boolean) -> Unit = {},
+    /** Room after the last entry for what floats over the bottom. */
+    bottomInset: Dp = 0.dp,
     header: (@Composable () -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
@@ -179,7 +183,7 @@ fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode })
+                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset)
             }
         }
     }
@@ -205,6 +209,7 @@ private fun LibraryEntries(
     query: String,
     header: (@Composable () -> Unit)?,
     onScrolledChange: ((Boolean) -> Unit)?,
+    bottomInset: Dp,
 ) {
     var showAllFolders by rememberSaveable { mutableStateOf(false) }
     // The button of a deleted folder would leave its name no room in a single column.
@@ -230,7 +235,7 @@ private fun LibraryEntries(
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = state,
-        contentPadding = PaddingValues(ContentPadding),
+        contentPadding = PaddingValues(start = ContentPadding, top = ContentPadding, end = ContentPadding, bottom = ContentPadding + bottomInset),
         horizontalArrangement = Arrangement.spacedBy(CellSpacing),
         verticalArrangement = Arrangement.spacedBy(if (mode == LibraryContentMode.GRID) CellSpacing else 4.dp),
         modifier = Modifier.fillMaxSize(),
@@ -276,6 +281,7 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel) {
     LavaContextActions(
         actions = entry.contextActions,
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+        menuHeader = entryMenuHeader(entry),
         onClick = entry.onOpen,
         // A tap goes into a deleted folder, so its actions need a button of their own.
         showOverflow = entry.deleted,
@@ -307,6 +313,9 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel) {
     }
 }
 
+private fun entryMenuHeader(entry: LibraryEntryUiModel): LavaMenuHeader = entry.folder?.let(::folderMenuHeader)
+    ?: LavaMenuHeader(entry.title) { NoteSheet(entry, Modifier.size(width = 36.dp, height = 48.dp), Alignment.Center) }
+
 @Composable
 private fun MoreFoldersTile(count: Int, onClick: () -> Unit) {
     Box(
@@ -332,6 +341,7 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel) {
     LavaContextActions(
         actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+        menuHeader = entryMenuHeader(entry),
         onClick = entry.onOpen,
         showOverflow = false,
         openOnClick = entry.deleted,
@@ -414,6 +424,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel) {
     LavaContextActions(
         actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
+        menuHeader = entryMenuHeader(entry),
         onClick = entry.onOpen,
         showOverflow = false,
         openOnClick = entry.deleted,

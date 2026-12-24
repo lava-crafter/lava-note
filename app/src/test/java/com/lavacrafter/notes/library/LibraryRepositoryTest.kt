@@ -75,7 +75,7 @@ class LibraryRepositoryTest {
         val target = database.noteDao().insertFolder(FolderEntity(name = "Target"))
         assertTrue(runCatching { repository.moveNotes(setOf(first, Long.MAX_VALUE), target) }.isFailure)
         assertEquals(null, database.noteDao().getNoteById(first)?.folderId)
-        assertEquals(2, repository.moveNotes(setOf(first, second), target))
+        assertEquals(2, repository.moveNotes(setOf(first, second), target).from.size)
         assertEquals(target, database.noteDao().getNoteById(first)?.folderId)
         assertEquals(target, database.noteDao().getNoteById(second)?.folderId)
         assertTrue(fileStore.branchesFile(first).exists())
@@ -84,7 +84,7 @@ class LibraryRepositoryTest {
     @Test fun batchTrashNeverEscalatesToPermanentDeletionAndRestores() = runBlocking {
         val first = repository.createNote("First", null)
         val second = repository.createNote("Second", null)
-        assertEquals(2, repository.trashNotes(setOf(first, second)))
+        assertEquals(setOf(first, second), repository.trashNotes(setOf(first, second)).noteIds)
         assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
         assertNotNull(database.noteDao().getNoteById(first))
         assertTrue(fileStore.branchesFile(first).exists())
@@ -109,7 +109,7 @@ class LibraryRepositoryTest {
         val orphan = repository.createNote("Orphan", null)
         database.noteDao().updateNote(requireNotNull(database.noteDao().getNoteById(orphan)).copy(folderId = orphanFolder))
         val healthy = repository.createNote("Healthy", null)
-        assertEquals(2, repository.moveNotes(setOf(orphan, healthy), null))
+        assertEquals("the healthy one is there already", setOf(orphan), repository.moveNotes(setOf(orphan, healthy), null).from.keys)
         assertEquals(null, database.noteDao().getNoteById(orphan)?.folderId)
         val trashed = database.noteDao().insertFolder(FolderEntity(name = "Trashed", deletedAt = 1))
         assertEquals(NoteBatchFailure.DESTINATION_UNAVAILABLE,

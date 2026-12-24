@@ -41,6 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -81,6 +84,10 @@ import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.LavaMenuHeader
+import com.lavacrafter.notes.ui.design.component.opensContextMenu
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
@@ -157,10 +164,11 @@ internal fun FolderTreeRow(
     selected: Boolean,
     onToggleExpanded: () -> Unit,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    actions: List<LavaContextAction> = emptyList(),
     selectedGuideLevels: Int = 0,
     selectedGuideColor: Color = Color.Unspecified,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val folderColor = folderIconColor(node.folder.iconColor)
     val contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant
@@ -191,21 +199,30 @@ internal fun FolderTreeRow(
                 role = Role.Button
                 this.selected = selected
             }
+            .then(if (actions.isEmpty()) Modifier else Modifier.opensContextMenu { menuOpen = true })
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick,
+                onLongClick = { menuOpen = true }.takeIf { actions.isNotEmpty() },
                 onLongClickLabel = stringResource(R.string.home_folder_options_for, node.folder.name),
             )
             .heightIn(min = 48.dp)
             .padding(start = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(node.depth)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            folderIconOption(node.folder.iconName).icon,
-            contentDescription = null,
-            modifier = Modifier.size(22.dp),
-            tint = folderColor,
-        )
+        Box {
+            Icon(
+                folderIconOption(node.folder.iconName).icon,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = folderColor,
+            )
+            LavaMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                actions = actions,
+                header = folderMenuHeader(node.folder),
+            )
+        }
         Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = node.folder.name,
@@ -232,6 +249,10 @@ internal fun FolderTreeRow(
             }
         }
     }
+}
+
+internal fun folderMenuHeader(folder: FolderEntity) = LavaMenuHeader(folder.name) {
+    Icon(folderIconOption(folder.iconName).icon, contentDescription = null, tint = folderIconColor(folder.iconColor))
 }
 
 /** Deeper rows stop moving to the end, so that their names keep some room. */
@@ -305,11 +326,12 @@ internal fun FolderPane(
     expandedFolderIds: Set<Long>?,
     onFolderExpandedChange: (Long, Boolean) -> Unit,
     onFolderSelected: (Long?) -> Unit,
-    onFolderLongClick: (FolderEntity) -> Unit,
     modifier: Modifier = Modifier,
     showAllNotes: Boolean = false,
     opening: Int = 0,
     position: FolderTreePosition = rememberFolderTreePosition(expandedFolderIds != null),
+    /** What the menu of a folder offers. */
+    folderActions: @Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -404,7 +426,7 @@ internal fun FolderPane(
                                 onFolderSelected(id)
                             }
                         },
-                        onLongClick = { onFolderLongClick(node.folder) },
+                        actions = folderActions(node.folder),
                         selectedGuideLevels = selectedGuideLevels(folderTree, index, selectedIndex),
                         selectedGuideColor = selectedGuideColor,
                     )
