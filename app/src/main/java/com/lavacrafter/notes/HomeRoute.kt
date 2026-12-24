@@ -492,7 +492,7 @@ fun HomeRoute(
                             },
                         ),
                         onEmptyAction = when {
-                            canCreateInCurrentLocation -> ::createNoteHere
+                            canCreateInCurrentLocation -> { { createNoteHere() } }
                             inRecent -> onOpenHome
                             else -> { { viewModel.selectFolder(HOME_FOLDER_ID) } }
                         },
@@ -554,7 +554,7 @@ fun HomeRoute(
                             id = "create",
                             label = stringResource(R.string.home_new_note),
                             icon = Icons.Default.Add,
-                            onClick = ::createNoteHere,
+                            onClick = { createNoteHere() },
                             modifier = Modifier.testTag("library-create-fab"),
                         ),
                     )
