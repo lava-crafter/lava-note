@@ -3,23 +3,16 @@
 
 package com.lavacrafter.notes.workspace.ui
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,97 +20,157 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
-import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
+import com.lavacrafter.notes.ui.design.component.longPressMenuOrDrag
+import com.lavacrafter.notes.ui.design.component.opensContextMenu
+import com.lavacrafter.notes.ui.toolbar.ToolbarColors
+import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceManagerState
 import com.lavacrafter.notes.workspace.WorkspaceState
 import com.lavacrafter.notes.workspace.WorkspaceTabRef
 import com.lavacrafter.notes.workspace.leafPaneIdsInVisualOrder
 
-internal enum class WorkspaceTabPresentation(
-    val minTabWidth: Dp,
-    val maxTabWidth: Dp,
-    val workspaceLabelMaxWidth: Dp,
-    val showCloseForInactiveTabs: Boolean,
-    val showMoreAction: Boolean,
-) {
-    COMPACT(
-        minTabWidth = 104.dp,
-        maxTabWidth = 160.dp,
-        workspaceLabelMaxWidth = 64.dp,
-        showCloseForInactiveTabs = false,
-        showMoreAction = false,
-    ),
-    MEDIUM(
-        minTabWidth = 120.dp,
-        maxTabWidth = 210.dp,
-        workspaceLabelMaxWidth = 96.dp,
-        showCloseForInactiveTabs = true,
-        showMoreAction = false,
-    ),
-    EXPANDED(
-        minTabWidth = 140.dp,
-        maxTabWidth = 240.dp,
-        workspaceLabelMaxWidth = 112.dp,
-        showCloseForInactiveTabs = true,
-        showMoreAction = true,
-    ),
+internal object WorkspaceTabBarDefaults {
+    /** What it takes on the screen; the bar itself is drawn a little lower. */
+    val height = 48.dp
+    val margin = 6.dp
+    val maxWidth = 480.dp
+
+    /** Beside the toolbar only with room for at least this; below it otherwise. */
+    val leastWidthBesideToolbar = 200.dp
+    internal val collapseButtonWidth = 40.dp
+    internal val groupGap = 12.dp
+    internal val tabGap = 2.dp
 }
 
-internal fun resolveWorkspaceTabPresentation(width: Dp): WorkspaceTabPresentation = when {
-    width < 600.dp -> WorkspaceTabPresentation.COMPACT
-    width < 840.dp -> WorkspaceTabPresentation.MEDIUM
-    else -> WorkspaceTabPresentation.EXPANDED
+/**
+ * The widths of [count] tabs in [available]. Two or three share it evenly. Of more the [current] one stays
+ * wide and the others give way, down to a width that still shows a few characters; then the bar scrolls.
+ */
+internal fun workspaceTabWidths(count: Int, current: Int, available: Dp): List<Dp> {
+    if (count <= 0) return emptyList()
+    val gaps = WorkspaceTabBarDefaults.tabGap * (count - 1)
+    if (count <= 3) return List(count) { ((available - gaps) / count).coerceIn(64.dp, 160.dp) }
+    val other = ((available - gaps - 96.dp) / (count - 1)).coerceIn(48.dp, 120.dp)
+    return List(count) { if (it == current) maxOf(96.dp, other) else other }
 }
 
-private enum class WorkspaceTabMenuSource {
-    MORE,
-    LONG_PRESS,
+/** The titles as short tabs show them: without a beginning that another title shares, if that is long. */
+internal fun workspaceTabLabels(titles: List<String>): List<String> = titles.mapIndexed { index, title ->
+    val shared = titles.filterIndexed { other, _ -> other != index }.maxOfOrNull { it.commonPrefixWith(title).length } ?: 0
+    // The same title twice has nothing that differs.
+    if (shared < MIN_SHARED_TITLE || shared >= title.length) return@mapIndexed title
+    var start = shared
+    // Not in the middle of a word or a number: "Lecture 10" and "Lecture 12" end in 10 and 12.
+    fun Char.isLatinLetter() = code < 0x2E80 && isLetter()
+    while (start > 0 && (title[start - 1].isDigit() || title[start].isLatinLetter() && title[start - 1].isLatinLetter())) start--
+    if (start < MIN_SHARED_TITLE) title else "…" + title.substring(start).trimStart()
 }
 
-/** A document-first workspace strip. Workspace names are deliberately secondary grouping labels. */
+private const val MIN_SHARED_TITLE = 4
+
+/** Where the tab bar goes, from the top end corner of the editor, and the most width it can take. */
+internal data class WorkspaceTabBarPlacement(val top: Dp, val end: Dp, val maxWidth: Dp)
+
+/**
+ * The bar is at the top end: beside the toolbar if that leaves room, else below it. [toolbar] is in the
+ * editor's own coordinates; null while there is none. An upright toolbar at the end keeps the corner.
+ */
+internal fun workspaceTabBarPlacement(
+    editorWidth: Dp,
+    regions: CanvasChromeRegions,
+    toolbar: DpBounds?,
+): WorkspaceTabBarPlacement {
+    val margin = WorkspaceTabBarDefaults.margin
+    val height = WorkspaceTabBarDefaults.height
+    val end = regions.rightChromeWidth + margin
+    // The sidebar button floats at the other corner unless it is on a docked toolbar.
+    val across = (editorWidth - regions.leftChromeWidth - end - 72.dp).coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth)
+    val besideDock = regions.topChromeHeight > 0.dp
+    if (toolbar == null) return WorkspaceTabBarPlacement(regions.topChromeHeight + margin, end, across)
+    if (!besideDock && toolbar.top >= margin + height) return WorkspaceTabBarPlacement(margin, end, across)
+    val free = editorWidth - end - toolbar.right - 8.dp
+    if (free >= WorkspaceTabBarDefaults.leastWidthBesideToolbar) {
+        val center = if (besideDock) regions.topChromeHeight / 2 else (toolbar.top + minOf(toolbar.bottom, toolbar.top + 56.dp)) / 2
+        val top = (center - height / 2).coerceAtLeast(if (besideDock) 0.dp else margin)
+        return WorkspaceTabBarPlacement(top, end, minOf(free, WorkspaceTabBarDefaults.maxWidth))
+    }
+    val upright = toolbar.bottom - toolbar.top > toolbar.right - toolbar.left
+    if (upright && !besideDock) {
+        val beside = editorWidth - toolbar.left + 8.dp
+        return WorkspaceTabBarPlacement(margin, beside, (editorWidth - regions.leftChromeWidth - beside - 72.dp).coerceIn(0.dp, WorkspaceTabBarDefaults.maxWidth))
+    }
+    val below = if (besideDock) regions.topChromeHeight else toolbar.bottom
+    return WorkspaceTabBarPlacement(below + margin, end, across)
+}
+
+internal data class DpBounds(val left: Dp, val top: Dp, val right: Dp, val bottom: Dp)
+
+/** The tabs of all open workspaces: each workspace's together, its panes in visual order. */
+internal fun WorkspaceManagerState.tabGroups(): List<Pair<WorkspaceState, List<WorkspaceTabRef>>> = workspaces.values.map { workspace ->
+    workspace to workspace.layout.leafPaneIdsInVisualOrder().flatMap { paneId ->
+        workspace.panes[paneId]?.tabIds.orEmpty().mapNotNull { tabId ->
+            workspace.tabs[tabId]?.let { tab -> WorkspaceTabRef(workspace.workspaceId, paneId, tabId, tab.noteId) }
+        }
+    }
+}.filter { it.second.isNotEmpty() }
+
+private fun WorkspaceManagerState.focusedTab(): WorkspaceTabRef? {
+    val workspace = workspaces[activeWorkspaceId] ?: return null
+    val tabId = workspace.panes[workspace.focusedPaneId]?.activeTabId ?: return null
+    return workspace.tabs[tabId]?.let { WorkspaceTabRef(workspace.workspaceId, workspace.focusedPaneId, tabId, it.noteId) }
+}
+
+/**
+ * The open notes in a small bar over the page, [maxWidth] wide at most, or [collapsed] to a button with
+ * their number. A tap goes to a tab, a long press opens its menu, and a drag after a long press moves it:
+ * within its pane, or, for a tab of another workspace, onto the page to split it.
+ */
 @Composable
 internal fun WorkspaceTabBar(
     state: WorkspaceState,
@@ -132,388 +185,297 @@ internal fun WorkspaceTabBar(
     onTabDragEnd: () -> Unit,
     onTabDragCancel: () -> Unit,
     onCollapsedChange: (Boolean) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit = { _, _ -> },
+    maxWidth: Dp = WorkspaceTabBarDefaults.maxWidth,
     modifier: Modifier = Modifier,
 ) {
-    var menuTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
-    var menuSource by remember { mutableStateOf<WorkspaceTabMenuSource?>(null) }
-    var draggedReorderTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
-    var reorderTargetIndex by remember { mutableStateOf<Int?>(null) }
-    val tabBounds = remember { mutableStateMapOf<String, Rect>() }
-    val touchSlop = LocalViewConfiguration.current.touchSlop
-    val motion = LocalLavaMotion.current
-
-    fun openMenu(tab: WorkspaceTabRef, source: WorkspaceTabMenuSource) {
-        menuTab = tab
-        menuSource = source
-    }
-
-    fun dismissMenu() {
-        menuTab = null
-        menuSource = null
-    }
-
     if (managerState.globalTabCount <= 1) return
-    if (collapsed) {
-        val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
-        val focused by interaction.collectIsFocusedAsState()
-        val hovered by interaction.collectIsHoveredAsState()
-        val emphasized = pressed || focused || hovered
-        LavaTooltip(text = stringResource(R.string.workspace_expand_tab_bar)) {
-            IconButton(
-                onClick = { onCollapsedChange(false) },
-                interactionSource = interaction,
-                modifier = modifier.size(48.dp).automationTag(AutomationTags.workspaceActionExpandTabs),
-            ) {
-                Box(
-                    modifier = Modifier.size(32.dp).background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = if (emphasized) 1f else .35f),
-                        MaterialTheme.shapes.large,
-                    ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.KeyboardArrowDown,
-                        contentDescription = stringResource(R.string.workspace_expand_tab_bar),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (emphasized) 1f else .7f))
+    val groups = managerState.tabGroups()
+    val tabs = groups.flatMap { it.second }
+    val focused = managerState.focusedTab()
+    Surface(
+        modifier = modifier.padding(vertical = 4.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = ToolbarColors.container,
+        contentColor = ToolbarColors.content,
+        border = androidx.compose.foundation.BorderStroke(1.dp, ToolbarColors.outline),
+    ) {
+        if (collapsed) {
+            CollapsedTabs(tabs, tabs.indexOf(focused), onActivate, onExpand = { onCollapsedChange(false) })
+        } else {
+            Row(Modifier.height(40.dp).widthIn(max = maxWidth), verticalAlignment = Alignment.CenterVertically) {
+                TabRow(
+                    state, groups, tabs, focused,
+                    available = maxWidth - WorkspaceTabBarDefaults.collapseButtonWidth - WorkspaceTabBarDefaults.groupGap * (groups.size - 1) - 4.dp,
+                    onActivate, onClose, onDuplicate, onTabReorder, onTabDragStart, onTabDrag, onTabDragEnd, onTabDragCancel, onSetPinned,
+                    Modifier.weight(1f, fill = false),
+                )
+                LavaTooltip(text = stringResource(R.string.workspace_collapse_tab_bar)) {
+                    LavaIconButton(
+                        onClick = { onCollapsedChange(true) },
+                        contentDescription = stringResource(R.string.workspace_collapse_tab_bar),
+                        contentColor = ToolbarColors.content,
+                        modifier = Modifier.automationTag(AutomationTags.workspaceActionCollapseTabs),
+                    ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) }
                 }
             }
         }
-        return
     }
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val presentation = resolveWorkspaceTabPresentation(maxWidth)
-    val workspaceGroups = managerState.workspaces.values.sortedWith(
-        compareByDescending<WorkspaceState> { it.workspaceId == managerState.activeWorkspaceId }
-            .thenByDescending { it.metadata.updatedAtUtcMillis },
-    ).map { workspace ->
-        workspace to workspace.layout.leafPaneIdsInVisualOrder().flatMap { paneId ->
-            workspace.panes[paneId]?.tabIds.orEmpty().mapNotNull { tabId ->
-                workspace.tabs[tabId]?.let { tab -> WorkspaceTabRef(workspace.workspaceId, paneId, tabId, tab.noteId) }
-            }
-        }
-    }
+}
 
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 1.dp,
-        ) {
-            Box(Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp, end = 64.dp, top = 4.dp, bottom = 4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    workspaceGroups.forEachIndexed { groupIndex, (workspace, tabs) ->
-                if (groupIndex > 0) {
-                    Box(
-                        Modifier
-                            .height(24.dp)
-                            .width(1.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant),
+/** The number of tabs. A tap shows them; a swipe to the side goes to the next one or the one before. */
+@Composable
+private fun CollapsedTabs(tabs: List<WorkspaceTabRef>, focusedIndex: Int, onActivate: (WorkspaceTabRef) -> Unit, onExpand: () -> Unit) {
+    val description = stringResource(R.string.workspace_expand_tab_bar)
+    val count = stringResource(R.string.workspace_tab_position, focusedIndex + 1, tabs.size)
+    val next = stringResource(R.string.workspace_next_tab)
+    val previous = stringResource(R.string.workspace_previous_tab)
+    fun step(by: Int): Boolean = tabs.getOrNull(focusedIndex + by)?.let { onActivate(it); true } ?: false
+    // A lambda: a reference to the function would count as the same one with another tab focused.
+    val currentStep by rememberUpdatedState { by: Int -> step(by) }
+    LavaTooltip(text = description) {
+        Box(
+            Modifier
+                .size(48.dp, 40.dp)
+                .automationTag(AutomationTags.workspaceActionExpandTabs)
+                .lavaFocusIndicator()
+                .pointerInput(Unit) {
+                    var distance = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onDragEnd = { if (kotlin.math.abs(distance) >= 24.dp.toPx()) currentStep(if (distance < 0f) 1 else -1) },
+                    ) { change, amount ->
+                        change.consume()
+                        distance += amount
+                    }
+                }
+                .clickable(role = Role.Button, onClick = onExpand)
+                .semantics {
+                    contentDescription = "$description, $count"
+                    customActions = listOf(CustomAccessibilityAction(next) { step(1) }, CustomAccessibilityAction(previous) { step(-1) })
+                },
+            contentAlignment = Alignment.Center,
+        ) { Text(tabs.size.toString(), style = MaterialTheme.typography.titleSmall) }
+    }
+}
+
+@Composable
+private fun TabRow(
+    state: WorkspaceState,
+    groups: List<Pair<WorkspaceState, List<WorkspaceTabRef>>>,
+    tabs: List<WorkspaceTabRef>,
+    focused: WorkspaceTabRef?,
+    available: Dp,
+    onActivate: (WorkspaceTabRef) -> Unit,
+    onClose: (WorkspaceTabRef) -> Unit,
+    onDuplicate: (WorkspaceTabRef) -> Unit,
+    onTabReorder: (WorkspaceTabRef, Int) -> Unit,
+    onTabDragStart: (WorkspaceTabRef, String, Offset) -> Unit,
+    onTabDrag: (Offset) -> Unit,
+    onTabDragEnd: () -> Unit,
+    onTabDragCancel: () -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+    modifier: Modifier,
+) {
+    var menuTab by remember { mutableStateOf<WorkspaceTabRef?>(null) }
+    var moving by remember { mutableStateOf<WorkspaceTabRef?>(null) }
+    var moveIndex by remember { mutableStateOf<Int?>(null) }
+    val tabBounds = remember { mutableStateMapOf<String, Rect>() }
+    val focusedIndex = tabs.indexOf(focused)
+    val widths = workspaceTabWidths(tabs.size, focusedIndex, available)
+    val fallback = R.string.workspace_note_fallback
+    val titles = groups.flatMap { (workspace, group) ->
+        group.map { tab -> workspace.tabs[tab.tabId]?.title?.takeIf(String::isNotBlank) ?: stringResource(fallback, tab.noteId) }
+    }
+    val labels = workspaceTabLabels(titles)
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    // A tab opened or chosen from elsewhere comes into view.
+    LaunchedEffect(focused, tabs.size, widths) {
+        if (focusedIndex < 0) return@LaunchedEffect
+        val group = groups.indexOfFirst { focused in it.second }
+        with(density) {
+            val start = (widths.take(focusedIndex).fold(0.dp) { sum, width -> sum + width + WorkspaceTabBarDefaults.tabGap } +
+                WorkspaceTabBarDefaults.groupGap * group).roundToPx()
+            val end = start + widths[focusedIndex].roundToPx()
+            if (start < scroll.value) scroll.animateScrollTo(start) else if (end > scroll.value + scroll.viewportSize) scroll.animateScrollTo(end - scroll.viewportSize)
+        }
+    }
+    Row(modifier.horizontalScroll(scroll).padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        groups.forEachIndexed { groupIndex, (workspace, group) ->
+            if (groupIndex > 0) Spacer(Modifier.width(WorkspaceTabBarDefaults.groupGap))
+            Row(
+                Modifier.testTag("workspace-tab-group:${workspace.workspaceId.value}"),
+                horizontalArrangement = Arrangement.spacedBy(WorkspaceTabBarDefaults.tabGap),
+            ) {
+                group.forEach { tab ->
+                    val index = tabs.indexOf(tab)
+                    val pane = workspace.panes.getValue(tab.paneId)
+                    val indexInPane = pane.tabIds.indexOf(tab.tabId)
+                    val shown = pane.activeTabId == tab.tabId && workspace.workspaceId == state.workspaceId
+                    val dropBefore = moving?.let { moved ->
+                        moved.workspaceId == tab.workspaceId && moved.paneId == tab.paneId && moveIndex != null &&
+                            pane.tabIds.filterNot { it == moved.tabId }.indexOf(tab.tabId) == moveIndex
+                    } == true
+                    WorkspaceTab(
+                        tab = tab,
+                        title = titles[index],
+                        label = labels[index],
+                        width = widths[index],
+                        focused = tab == focused,
+                        shown = shown,
+                        // Only where the page is split does it matter which part a tab is in.
+                        paneColor = workspacePaneColor(pane.colorSlot).takeIf { workspace.panes.size > 1 },
+                        dropBefore = dropBefore,
+                        moving = moving == tab,
+                        menuOpen = menuTab == tab,
+                        onMenuOpenChange = { menuTab = if (it) tab else null },
+                        actions = tabActions(tab, indexInPane, pane.tabIds.lastIndex, workspace.metadata.isPinned, onClose, onDuplicate, onTabReorder, onSetPinned),
+                        onActivate = { onActivate(tab) },
+                        onBounds = { tabBounds[tab.tabId.value] = it },
+                        onDragStart = { pointer ->
+                            if (tab.workspaceId == state.workspaceId) moving = tab else onTabDragStart(tab, titles[index], pointer)
+                        },
+                        onDrag = { pointer ->
+                            if (moving == tab) moveIndex = reorderInsertionIndex(pane.tabIds, tab.tabId, tabBounds, pointer) else onTabDrag(pointer)
+                        },
+                        onDragEnd = {
+                            if (moving == tab) {
+                                moveIndex?.let { onTabReorder(tab, it) }
+                                moving = null
+                                moveIndex = null
+                            } else {
+                                onTabDragEnd()
+                            }
+                        },
+                        onDragCancel = {
+                            if (moving == tab) {
+                                moving = null
+                                moveIndex = null
+                            } else {
+                                onTabDragCancel()
+                            }
+                        },
                     )
                 }
-                Row(
-                    modifier = Modifier.animateContentSize(motion.defaultCalmSpatial()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val workspaceName = workspace.metadata.name
-                        .takeIf(String::isNotBlank)
-                        ?: stringResource(R.string.workspace_default_name)
-                    Text(
-                        workspaceName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = presentation.workspaceLabelMaxWidth),
-                    )
-                    tabs.forEach { tab ->
-                        val pane = workspace.panes.getValue(tab.paneId)
-                        val tabIndex = pane.tabIds.indexOf(tab.tabId)
-                        val visible = pane.activeTabId == tab.tabId
-                        val focused = visible && workspace.focusedPaneId == tab.paneId &&
-                            workspace.workspaceId == managerState.activeWorkspaceId
-                        val paneColor = workspacePaneColor(pane.colorSlot)
-                        // The focused tab sits on the primary color, which a pane marker in the
-                        // primary color would vanish into, so its marker takes the text color.
-                        val focusedContentColor = MaterialTheme.colorScheme.onPrimary
-                        val title = workspace.tabs[tab.tabId]?.title
-                            ?.takeIf(String::isNotBlank)
-                            ?: stringResource(R.string.workspace_note_fallback, tab.noteId)
-                        val interactionSource = remember(tab.tabId) { MutableInteractionSource() }
-                        val isDragged = draggedReorderTab == tab
-                        val lift by animateDpAsState(
-                            targetValue = if (isDragged) 6.dp else 0.dp,
-                            animationSpec = motion.fastCalmSpatial(),
-                            label = "workspaceTabLift",
-                        )
-                        val scale by animateFloatAsState(
-                            targetValue = if (isDragged) 1.03f else 1f,
-                            animationSpec = motion.fastCalmSpatial(),
-                            label = "workspaceTabLiftScale",
-                        )
-                        val remainingIndex = draggedReorderTab?.let { dragged ->
-                            pane.tabIds.filterNot { it == dragged.tabId }.indexOf(tab.tabId)
-                        }
-                        val dropBefore = remainingIndex != null &&
-                            draggedReorderTab?.workspaceId == tab.workspaceId &&
-                            draggedReorderTab?.paneId == tab.paneId &&
-                            reorderTargetIndex == remainingIndex
-                        val tabActions = buildList {
-                            if (tabIndex > 0) {
-                                add(
-                                    LavaContextAction(
-                                        id = "move-left-${tab.tabId.value}",
-                                        label = stringResource(R.string.workspace_move_tab_left),
-                                        onClick = { onTabReorder(tab, tabIndex - 1) },
-                                    ),
-                                )
-                            }
-                            if (tabIndex >= 0 && tabIndex < pane.tabIds.lastIndex) {
-                                add(
-                                    LavaContextAction(
-                                        id = "move-right-${tab.tabId.value}",
-                                        label = stringResource(R.string.workspace_move_tab_right),
-                                        onClick = { onTabReorder(tab, tabIndex + 1) },
-                                    ),
-                                )
-                            }
-                            add(
-                                LavaContextAction(
-                                    id = "duplicate-${tab.tabId.value}",
-                                    label = stringResource(R.string.workspace_duplicate),
-                                    onClick = { onDuplicate(tab) },
-                                    modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
-                                ),
-                            )
-                            add(
-                                LavaContextAction(
-                                    id = "close-${tab.tabId.value}",
-                                    label = stringResource(R.string.workspace_close_tab),
-                                    onClick = { onClose(tab) },
-                                ),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .widthIn(min = presentation.minTabWidth, max = presentation.maxTabWidth)
-                                .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                }
-                                .shadow(lift, MaterialTheme.shapes.small)
-                                .background(
-                                    // The dark schemes give the secondary container the same grey as
-                                    // the surface variant, so hidden tabs take a lower container tone
-                                    // to stay apart from the tab each pane shows.
-                                    when {
-                                        focused -> MaterialTheme.colorScheme.primary
-                                        visible -> MaterialTheme.colorScheme.secondaryContainer
-                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    MaterialTheme.shapes.small,
-                                )
-                                .border(
-                                    width = if (dropBefore) 2.dp else 1.dp,
-                                    color = when {
-                                        // A primary drop border would vanish into the focused tab's fill.
-                                        dropBefore && focused -> MaterialTheme.colorScheme.onSurface
-                                        dropBefore -> MaterialTheme.colorScheme.primary
-                                        focused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
-                                        else -> MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = MaterialTheme.shapes.small,
-                                )
-                                .lavaFocusIndicator()
-                                .combinedClickable(
-                                    interactionSource = interactionSource,
-                                    onClick = { onActivate(tab) },
-                                    onLongClick = { openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS) },
-                                )
-                                .semantics {
-                                    role = Role.Tab
-                                    selected = focused
-                                    contentDescription = title
-                                }
-                                .onGloballyPositioned { tabBounds[tab.tabId.value] = it.boundsInRoot() }
-                                .pointerInput(tab, touchSlop, workspace.workspaceId, pane.tabIds) {
-                                    var dragPointer = Offset.Zero
-                                    var dragDistance = 0f
-                                    var dragStarted = false
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { local ->
-                                            dragPointer = tabBounds[tab.tabId.value]?.topLeft?.plus(local) ?: local
-                                            dragDistance = 0f
-                                            dragStarted = false
-                                            // A long press without movement may not dispatch onDragEnd on every
-                                            // device. Open the context menu at recognition time; a real drag
-                                            // immediately dismisses it once it crosses touch slop below.
-                                            openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS)
-                                        },
-                                        onDrag = { change, amount ->
-                                            change.consume()
-                                            dragPointer += amount
-                                            dragDistance += amount.getDistance()
-                                            if (!dragStarted && dragDistance > touchSlop) {
-                                                dragStarted = true
-                                                dismissMenu()
-                                                if (tab.workspaceId == state.workspaceId) {
-                                                    draggedReorderTab = tab
-                                                } else {
-                                                    onTabDragStart(tab, title, dragPointer)
-                                                }
-                                            }
-                                            if (dragStarted) {
-                                                if (tab.workspaceId == state.workspaceId) {
-                                                    reorderTargetIndex = reorderInsertionIndex(pane.tabIds, tab.tabId, tabBounds, dragPointer)
-                                                } else {
-                                                    onTabDrag(dragPointer)
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (dragStarted) {
-                                                if (tab.workspaceId == state.workspaceId) {
-                                                    reorderTargetIndex?.let { onTabReorder(tab, it) }
-                                                    draggedReorderTab = null
-                                                    reorderTargetIndex = null
-                                                } else {
-                                                    onTabDragEnd()
-                                                }
-                                            } else {
-                                                openMenu(tab, WorkspaceTabMenuSource.LONG_PRESS)
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            if (dragStarted) {
-                                                if (tab.workspaceId == state.workspaceId) {
-                                                    draggedReorderTab = null
-                                                    reorderTargetIndex = null
-                                                } else {
-                                                    onTabDragCancel()
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                .padding(start = 6.dp, end = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier
-                                    .width(3.dp)
-                                    .height(22.dp)
-                                    .background(if (focused) focusedContentColor else paneColor.copy(alpha = 0.65f)),
-                            )
-                            Text(
-                                title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(start = 6.dp),
-                                color = when {
-                                    focused -> focusedContentColor
-                                    visible -> MaterialTheme.colorScheme.onSecondaryContainer
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            if (focused || presentation.showCloseForInactiveTabs) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(48.dp)
-                                        .height(48.dp)
-                                        .testTag("workspace-tab-close-slot:${tab.tabId.value}"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    LavaTooltip(text = stringResource(R.string.workspace_close_tab)) {
-                                        LavaIconButton(
-                                            onClick = { onClose(tab) },
-                                            contentDescription = stringResource(R.string.workspace_close_tab),
-                                            contentColor = if (focused) focusedContentColor else null,
-                                            modifier = Modifier
-                                                .graphicsLayer { alpha = if (focused) 1f else 0.72f }
-                                                .automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
-                                        ) {
-                                            Icon(Icons.Default.Close, contentDescription = null)
-                                        }
-                                    }
-                                }
-                            }
-                            if (presentation.showMoreAction) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(48.dp)
-                                        .height(48.dp)
-                                        .testTag("workspace-tab-more-anchor:${tab.tabId.value}"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    LavaTooltip(text = stringResource(R.string.workspace_tab_actions)) {
-                                        LavaIconButton(
-                                            onClick = { openMenu(tab, WorkspaceTabMenuSource.MORE) },
-                                            contentDescription = stringResource(R.string.workspace_tab_actions),
-                                            contentColor = if (focused) focusedContentColor else null,
-                                        ) {
-                                            Icon(Icons.Default.MoreVert, contentDescription = null)
-                                        }
-                                    }
-                                    LavaMenu(
-                                        expanded = menuTab == tab && menuSource == WorkspaceTabMenuSource.MORE,
-                                        onDismissRequest = ::dismissMenu,
-                                        actions = tabActions,
-                                        modifier = Modifier.testTag("workspace-tab-more-menu:${tab.tabId.value}"),
-                                    )
-                                }
-                            }
-                            LavaMenu(
-                                expanded = menuTab == tab && menuSource == WorkspaceTabMenuSource.LONG_PRESS,
-                                onDismissRequest = ::dismissMenu,
-                                actions = tabActions,
-                                modifier = Modifier.testTag("workspace-tab-long-press-menu:${tab.tabId.value}"),
-                            )
-                        }
-                    }
-                    val draggedInGroup = draggedReorderTab?.takeIf {
-                        it.workspaceId == workspace.workspaceId && it.paneId in workspace.panes
-                    }
-                    if (draggedInGroup != null) {
-                        val remainingCount = workspace.panes.getValue(draggedInGroup.paneId).tabIds.size - 1
-                        if (reorderTargetIndex == remainingCount) {
-                            Box(
-                                Modifier
-                                    .width(3.dp)
-                                    .height(30.dp)
-                                    .background(MaterialTheme.colorScheme.primary),
-                            )
-                        }
-                    }
-                }
-                }
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 8.dp)
-                        .width(48.dp)
-                        .height(48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LavaTooltip(text = stringResource(R.string.workspace_collapse_tab_bar)) {
-                        LavaIconButton(
-                            onClick = { onCollapsedChange(true) },
-                            contentDescription = stringResource(R.string.workspace_collapse_tab_bar),
-                            modifier = Modifier.automationTag(AutomationTags.workspaceActionCollapseTabs),
-                        ) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = null)
-                        }
-                    }
+                val movedHere = moving?.takeIf { it.workspaceId == workspace.workspaceId && it.paneId in workspace.panes }
+                if (movedHere != null && moveIndex == workspace.panes.getValue(movedHere.paneId).tabIds.size - 1) {
+                    Box(Modifier.width(3.dp).height(32.dp).background(MaterialTheme.colorScheme.primary))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun tabActions(
+    tab: WorkspaceTabRef,
+    index: Int,
+    lastIndex: Int,
+    pinned: Boolean,
+    onClose: (WorkspaceTabRef) -> Unit,
+    onDuplicate: (WorkspaceTabRef) -> Unit,
+    onTabReorder: (WorkspaceTabRef, Int) -> Unit,
+    onSetPinned: (WorkspaceId, Boolean) -> Unit,
+): List<LavaContextAction> = listOfNotNull(
+    LavaContextAction(
+        "close-${tab.tabId.value}", stringResource(R.string.workspace_close_tab), { onClose(tab) },
+        modifier = Modifier.automationTag(AutomationTags.workspaceTabClose(tab.tabId.value)),
+    ),
+    LavaContextAction(
+        "duplicate-${tab.tabId.value}", stringResource(R.string.workspace_duplicate), { onDuplicate(tab) },
+        modifier = Modifier.automationTag(AutomationTags.workspaceTabDuplicate(tab.tabId.value)),
+    ),
+    LavaContextAction("move-left-${tab.tabId.value}", stringResource(R.string.workspace_move_tab_left), { onTabReorder(tab, index - 1) })
+        .takeIf { index > 0 },
+    LavaContextAction("move-right-${tab.tabId.value}", stringResource(R.string.workspace_move_tab_right), { onTabReorder(tab, index + 1) })
+        .takeIf { index in 0 until lastIndex },
+    LavaContextAction(
+        "pin-${tab.tabId.value}", stringResource(if (pinned) R.string.workspace_unpin else R.string.workspace_pin), { onSetPinned(tab.workspaceId, !pinned) },
+    ),
+)
+
+@Composable
+private fun WorkspaceTab(
+    tab: WorkspaceTabRef,
+    title: String,
+    label: String,
+    width: Dp,
+    focused: Boolean,
+    shown: Boolean,
+    paneColor: Color?,
+    dropBefore: Boolean,
+    moving: Boolean,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    actions: List<LavaContextAction>,
+    onActivate: () -> Unit,
+    onBounds: (Rect) -> Unit,
+    onDragStart: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    val shape = MaterialTheme.shapes.small
+    val actionsLabel = stringResource(R.string.workspace_tab_actions)
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(40.dp)
+            .automationTag(AutomationTags.workspaceTab(tab.tabId.value))
+            .onGloballyPositioned {
+                bounds = it.boundsInRoot()
+                onBounds(bounds)
+            }
+            .graphicsLayer { alpha = if (moving) 0.5f else 1f }
+            .longPressMenuOrDrag(
+                onLongPress = { true },
+                onMenu = { onMenuOpenChange(true) },
+                onDragStart = { onDragStart(bounds.topLeft + it) },
+                onDrag = { onDrag(bounds.topLeft + it) },
+                onDragEnd = onDragEnd,
+                onDragCancel = onDragCancel,
+            )
+            .padding(vertical = 3.dp)
+            .lavaFocusIndicator()
+            .clip(shape)
+            .background(
+                when {
+                    focused -> ToolbarColors.selectedContainer
+                    shown -> ToolbarColors.selectedContainer.copy(alpha = ToolbarColors.selectedContainer.alpha / 2)
+                    else -> Color.Transparent
+                },
+            )
+            .then(if (dropBefore) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+            .opensContextMenu { onMenuOpenChange(true) }
+            .semantics {
+                role = Role.Tab
+                selected = focused
+                contentDescription = title
+                onLongClick(actionsLabel) { onMenuOpenChange(true); true }
+            }
+            .clickable(onClick = onActivate),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (paneColor != null) Box(Modifier.padding(end = 5.dp).size(6.dp).background(paneColor, androidx.compose.foundation.shape.CircleShape))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (focused || shown) ToolbarColors.content else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        LavaMenu(
+            expanded = menuOpen,
+            onDismissRequest = { onMenuOpenChange(false) },
+            actions = actions,
+            modifier = Modifier.testTag("workspace-tab-long-press-menu:${tab.tabId.value}"),
+        )
     }
 }
 

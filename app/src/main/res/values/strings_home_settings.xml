@@ -272,4 +272,9 @@
     <string name="settings_pressure_width_preview">Minimum to maximum stroke width preview</string>
     <string name="settings_pressure_scale_description">Widths use canvas units. A notebook thickness value of 1 means 1× these widths; other values scale both widths proportionally. Changes apply only to new strokes made with this pen.</string>
     <string name="settings_pressure_reset">Restore Defaults</string>
+    <string name="workspace_pin">Pin workspace</string>
+    <string name="workspace_unpin">Unpin workspace</string>
+    <string name="workspace_next_tab">Next tab</string>
+    <string name="workspace_previous_tab">Previous tab</string>
+    <string name="workspace_tab_position">tab %1$d of %2$d</string>
 </resources>

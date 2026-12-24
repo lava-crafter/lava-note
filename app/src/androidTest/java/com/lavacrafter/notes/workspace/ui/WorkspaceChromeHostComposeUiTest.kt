@@ -63,7 +63,6 @@ import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import com.lavacrafter.notes.ui.toolbar.ToolbarPosition
 import com.lavacrafter.notes.ui.toolbar.resolveToolbarMetrics
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -77,7 +76,7 @@ class WorkspaceChromeHostComposeUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun collapsedTabsStayAtRightEdgeAndAvoidDockedToolbars() {
+    fun tabsStayAtTheEndAndAvoidDockedToolbars() {
         var edge by mutableStateOf(ToolbarDockEdge.NONE)
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
@@ -93,8 +92,7 @@ class WorkspaceChromeHostComposeUiTest {
                             })
                         }, overlayContent = {},
                     ),
-                    workspaceTabsOverlayVisible = true,
-                    workspaceTabsOverlayContent = { Box(Modifier.size(48.dp).testTag("phase1-reveal")) },
+                    workspaceTabsContent = { Box(Modifier.size(48.dp).testTag("phase1-reveal")) },
                     modifier = Modifier.fillMaxSize().testTag("phase1-chrome-host"),
                     content = {},
                 )
@@ -316,9 +314,8 @@ class WorkspaceChromeHostComposeUiTest {
                         overlayContent = {},
                     ),
                     sidebarState = sidebarState,
-                    tabBarExpanded = true,
                     workspaceTabsContent = {
-                        Box(Modifier.fillMaxSize().testTag("tabs-region"))
+                        Box(Modifier.requiredSize(120.dp, 48.dp).testTag("tabs-region"))
                     },
                     onToolbarRegionBoundsChanged = { reportedToolbarRegion = it },
                     modifier = Modifier.fillMaxSize().testTag("chrome-host"),
@@ -336,9 +333,12 @@ class WorkspaceChromeHostComposeUiTest {
         val density = composeRule.activity.resources.displayMetrics.density
         val pixel = 1f / density
 
-        assertTrue(toolbar.top.value >= tabs.bottom.value - pixel)
+        // The tabs float over the page at its top end corner and take no height from it.
+        assertEquals(host.top.value, toolbar.top.value, 1f)
+        assertTrue(tabs.right.value <= host.right.value)
+        assertTrue(tabs.left.value > (host.left + host.right).value / 2f - 120f)
         assertEquals(toolbarThickness.value, (toolbar.bottom - toolbar.top).value, 0.5f)
-        assertEquals(tabs.bottom.value + toolbarThickness.value, closedCanvas.top.value, 1f)
+        assertEquals(host.top.value + toolbarThickness.value, closedCanvas.top.value, 1f)
         assertEquals(toolbar.top.value, requireNotNull(reportedToolbarRegion).top / density, 0.5f)
 
         composeRule.runOnIdle { sidebarState.open() }
@@ -389,9 +389,8 @@ class WorkspaceChromeHostComposeUiTest {
                         },
                         overlayContent = {},
                     ),
-                    tabBarExpanded = true,
                     workspaceTabsContent = {
-                        Box(Modifier.fillMaxSize().testTag("scaled-tabs"))
+                        Box(Modifier.requiredSize(120.dp, 48.dp).testTag("scaled-tabs"))
                     },
                     modifier = Modifier.fillMaxSize().testTag("scaled-host"),
                     content = {
@@ -406,10 +405,10 @@ class WorkspaceChromeHostComposeUiTest {
         val toolbar = composeRule.onNodeWithTag("scaled-toolbar").getUnclippedBoundsInRoot()
         val canvas = composeRule.onNodeWithTag("scaled-canvas").getUnclippedBoundsInRoot()
 
-        assertEquals(host.top.value, tabs.top.value, 1f)
-        assertEquals(tabs.bottom.value, toolbar.top.value, 1f)
+        assertEquals(host.top.value, toolbar.top.value, 1f)
+        assertTrue(tabs.top.value >= host.top.value)
         assertEquals(toolbarThickness.value, (toolbar.bottom - toolbar.top).value, 0.5f)
-        assertEquals(tabs.bottom.value + toolbarThickness.value, canvas.top.value, 1f)
+        assertEquals(host.top.value + toolbarThickness.value, canvas.top.value, 1f)
         assertEquals(host.bottom.value, canvas.bottom.value, 1f)
     }
 
@@ -499,7 +498,7 @@ class WorkspaceChromeHostComposeUiTest {
     }
 
     @Test
-    fun leftDockSitsBelowTheTabsAndAllowsLongPressUndock() {
+    fun leftDockStartsAtTheTopAndAllowsLongPressUndock() {
         var committed: ToolbarLayoutConfig? = null
         var commitCount = 0
         var toolbarBounds: Rect? = null
@@ -530,9 +529,8 @@ class WorkspaceChromeHostComposeUiTest {
                         },
                         overlayContent = {},
                     ),
-                    tabBarExpanded = true,
                     workspaceTabsContent = {
-                        Box(Modifier.fillMaxSize().testTag("hosted-tabs"))
+                        Box(Modifier.requiredSize(120.dp, 48.dp).testTag("hosted-tabs"))
                     },
                     onToolbarRegionBoundsChanged = { toolbarRegionBounds = it },
                     modifier = Modifier
@@ -545,7 +543,7 @@ class WorkspaceChromeHostComposeUiTest {
         val tabs = composeRule.onNodeWithTag("hosted-tabs").getUnclippedBoundsInRoot()
         val toolbar = composeRule.onNodeWithTag("hosted-toolbar").getUnclippedBoundsInRoot()
         assertTrue(toolbar.left < 8.dp)
-        assertTrue("toolbar ${toolbar.top} above the tabs ${tabs.bottom}", toolbar.top >= tabs.bottom - 1.dp)
+        assertTrue("toolbar ${toolbar.top} starts below the tabs ${tabs.bottom}", toolbar.top < tabs.bottom)
 
         var dragStart = Offset.Zero
         composeRule.runOnIdle {

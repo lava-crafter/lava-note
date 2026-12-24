@@ -100,6 +100,7 @@ internal object CanvasRouteLayerStateFactory {
         historyZoomGestureActive: Boolean = false,
         toolbarBoundsPx: Rect? = null,
         sidebarToggleBoundsPx: Rect? = null,
+        tabsBoundsPx: Rect? = null,
     ): CanvasRouteSurfaceLayerState {
         return CanvasRouteSurfaceLayerState(
             content = CanvasSurfaceContentState.from(
@@ -123,6 +124,7 @@ internal object CanvasRouteLayerStateFactory {
                 inProgressStrokeMaskOcclusionBounds = listOfNotNull(
                     toolbarBoundsPx,
                     sidebarToggleBoundsPx,
+                    tabsBoundsPx,
                 ).map(Rect::toInProgressStrokeMaskBounds),
             ),
         )

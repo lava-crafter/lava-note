@@ -89,6 +89,7 @@ internal fun WorkspacePaneHost(
     onDragCancel: () -> Unit,
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
+    workspaceTabsBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
     onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
@@ -298,6 +299,7 @@ internal fun WorkspacePaneHost(
                         onWorkspaceSidebarContent = { onWorkspaceSidebarContent(paneId, it) },
                         workspaceChromeIdentity = PaneDocumentKey(paneId, tabId, noteId),
                         workspaceToolbarBounds = workspaceToolbarBounds,
+                        workspaceTabsBounds = workspaceTabsBounds,
                         workspacePaneBounds = currentPaneBounds,
                         onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
                         onDocumentInteractionStart = {

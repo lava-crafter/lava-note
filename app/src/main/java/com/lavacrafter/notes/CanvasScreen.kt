@@ -258,6 +258,7 @@ internal fun CanvasScreen(
     workspaceChromeIdentity: Any? = null,
     workspaceToolbarBounds: Rect? = null,
     workspacePaneBounds: Rect? = null,
+    workspaceTabsBounds: Rect? = null,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
     readingModeActive: Boolean = false,
@@ -660,6 +661,8 @@ internal fun CanvasScreen(
         }
     }
     val sidebarToggleBounds = toCanvasLocalBounds(sidebarToggleBoundsInRoot)
+    // Over the page like the toolbar, but it never moves the page: it is not part of the top inset.
+    val tabsBounds = if (hostWorkspaceChrome) toCanvasLocalBounds(workspaceTabsBounds) else null
 
     LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
         if (hostWorkspaceChrome) {
@@ -2089,7 +2092,7 @@ internal fun CanvasScreen(
             }
         }
         if (ProfileCanvasAutomationBridge.enabled) {
-            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds)
+            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds, tabsBounds)
             profileChromeBoundsInWindow.set {
                 val surface = profileSurfaceBoundsInWindow()
                 if (surface == null) emptyList() else chromeInCanvas.map { bounds ->
@@ -2786,6 +2789,7 @@ internal fun CanvasScreen(
                 historyZoomGestureActive = historyZoomPresentationActive,
                 toolbarBoundsPx = toolbarBoundsPx,
                 sidebarToggleBoundsPx = sidebarToggleBounds,
+                tabsBoundsPx = tabsBounds,
             )
             CanvasSurfaceLayer(
                 modifier = drawingSurfaceModifier
@@ -3841,6 +3845,7 @@ internal fun CanvasScreen(
                             }
                         },
                         overlayContent = { latestOverlayChrome() },
+                        activeStylusStroke = toolbarUiStateSnapshot.activeStylusStroke,
                     )
                 }
                 SideEffect {

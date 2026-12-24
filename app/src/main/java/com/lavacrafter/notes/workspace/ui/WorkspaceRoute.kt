@@ -124,6 +124,7 @@ internal fun WorkspaceRoute(
     var taskEditorJson by rememberSaveable { mutableStateOf<String?>(null) }
     val taskEditor = taskEditorJson?.let { Json.decodeFromString<TaskEditorRequest>(it) }
     var workspaceToolbarBounds by remember { mutableStateOf<Rect?>(null) }
+    var workspaceTabsBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarLocalBounds by remember { mutableStateOf<Rect?>(null) }
     var workspaceToolbarRegionBounds by remember { mutableStateOf<Rect?>(null) }
     val density = LocalDensity.current
@@ -295,18 +296,18 @@ internal fun WorkspaceRoute(
             workspaceChromeContents[state.focusedPaneId]
         } else null
         val hasMultipleTabs = managerState.globalTabCount > 1
-        val tabBarExpanded = readingTabId == null && hasMultipleTabs && !state.isTabBarCollapsed
-        val collapsedRevealVisible = readingTabId == null && hasMultipleTabs && state.isTabBarCollapsed
         WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
             chromeContent = focusedChromeContent,
             sidebarState = workspaceSidebarState,
-            tabBarExpanded = tabBarExpanded,
-            workspaceTabsContent = {
+            toolbarBounds = workspaceToolbarBounds,
+            tabsNeedOwnRow = focusedDestination != null && focusedDestination !is PaneDestination.Canvas,
+            onWorkspaceTabsBoundsChanged = { workspaceTabsBounds = it },
+            workspaceTabsContent = if (readingTabId != null || !hasMultipleTabs) null else ({ maxWidth ->
                 WorkspaceTabBar(
                     state = state,
                     managerState = managerState,
-                    collapsed = false,
+                    collapsed = state.isTabBarCollapsed,
                     onActivate = { tab ->
                         workspaceViewModel.activate(tab)
                         val branchId = managerState.workspaces[tab.workspaceId]
@@ -325,25 +326,10 @@ internal fun WorkspaceRoute(
                     onTabDragEnd = { finishDrag(commit = true) },
                     onTabDragCancel = { finishDrag(commit = false) },
                     onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
-                    modifier = Modifier.fillMaxSize(),
+                    onSetPinned = workspaceViewModel::setWorkspacePinned,
+                    maxWidth = maxWidth,
                 )
-            },
-            workspaceTabsOverlayVisible = collapsedRevealVisible,
-            workspaceTabsOverlayContent = {
-                WorkspaceTabBar(
-                    state = state,
-                    managerState = managerState,
-                    collapsed = true,
-                    onActivate = { },
-                    onClose = { },
-                    onDuplicate = { },
-                    onTabDragStart = { _, _, _ -> },
-                    onTabDrag = { },
-                    onTabDragEnd = { },
-                    onTabDragCancel = { },
-                    onCollapsedChange = workspaceViewModel::setTabBarCollapsed,
-                )
-            },
+            }),
             onToolbarRegionBoundsChanged = {
                 workspaceToolbarRegionBounds = it
                 updateWorkspaceToolbarBounds()
@@ -392,6 +378,7 @@ internal fun WorkspaceRoute(
             onDragCancel = { finishDrag(commit = false) },
             workspaceSidebarState = workspaceSidebarState,
             workspaceToolbarBounds = workspaceToolbarBounds,
+            workspaceTabsBounds = workspaceTabsBounds,
             onWorkspaceToolbarBoundsChanged = { localBounds ->
                 workspaceToolbarLocalBounds = localBounds
                 updateWorkspaceToolbarBounds()

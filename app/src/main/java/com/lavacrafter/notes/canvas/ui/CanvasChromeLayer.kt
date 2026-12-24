@@ -155,6 +155,8 @@ internal data class CanvasHostedChromeContent(
         ).dockedRegionThickness,
     val toolbarContent: @Composable BoxScope.() -> Unit,
     val overlayContent: @Composable BoxScope.() -> Unit,
+    /** The pen is writing: chrome over the page must not react to a finger or the hand. */
+    val activeStylusStroke: Boolean = false,
 )
 
 @Composable

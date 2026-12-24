@@ -33,12 +33,19 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.zIndex
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarContent
 import com.lavacrafter.notes.canvas.ui.CanvasSidebarHostState
+import com.lavacrafter.notes.canvas.ui.gateCanvasFingerInteraction
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED
 import com.lavacrafter.notes.canvas.LONG_NOTE_INK_EXPERIMENT_TAG
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
@@ -55,14 +62,11 @@ internal data class CanvasChromeRegions(
     val bottomChromeHeight: Dp,
 )
 
-private val WorkspaceTabRegionHeight = 56.dp
 internal fun resolveCanvasChromeRegions(
-    tabBarExpanded: Boolean,
     dockEdge: ToolbarDockEdge,
     dockedRegionThickness: Dp = resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness,
 ): CanvasChromeRegions = CanvasChromeRegions(
-    topChromeHeight = (if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp) +
-        (if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp),
+    topChromeHeight = if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp,
     leftChromeWidth = if (dockEdge == ToolbarDockEdge.LEFT) dockedRegionThickness else 0.dp,
     rightChromeWidth = if (dockEdge == ToolbarDockEdge.RIGHT) dockedRegionThickness else 0.dp,
     bottomChromeHeight = if (dockEdge == ToolbarDockEdge.BOTTOM) dockedRegionThickness else 0.dp,
@@ -78,10 +82,14 @@ internal fun WorkspaceChromeHost(
     sidebarContent: CanvasSidebarContent?,
     chromeContent: WorkspaceChromeContent?,
     sidebarState: CanvasSidebarHostState? = null,
-    tabBarExpanded: Boolean = false,
-    workspaceTabsContent: @Composable BoxScope.() -> Unit = {},
-    workspaceTabsOverlayVisible: Boolean = false,
-    workspaceTabsOverlayContent: @Composable BoxScope.() -> Unit = {},
+    /** The toolbar in the root's coordinates, which the tabs stay clear of. */
+    toolbarBounds: Rect? = null,
+    /** The tab bar, given the most width it can take; null without one. */
+    workspaceTabsContent: (@Composable (maxWidth: Dp) -> Unit)? = null,
+    /** The page shown is not a canvas and has controls of its own at the top, so the tabs get a row above it. */
+    tabsNeedOwnRow: Boolean = false,
+    /** Where the tab bar is, in the root's coordinates; null while there is none. */
+    onWorkspaceTabsBoundsChanged: (Rect?) -> Unit = {},
     onToolbarRegionBoundsChanged: (Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
@@ -89,14 +97,14 @@ internal fun WorkspaceChromeHost(
     val dockEdge = chromeContent?.dockEdge ?: ToolbarDockEdge.NONE
     val dockedRegionThickness = chromeContent?.dockedRegionThickness
         ?: resolveToolbarMetrics(ToolbarLayoutConfig()).dockedRegionThickness
+    val tabsRow = if (workspaceTabsContent != null && tabsNeedOwnRow) WorkspaceTabBarDefaults.height + WorkspaceTabBarDefaults.margin else 0.dp
     val regions = resolveCanvasChromeRegions(
-        tabBarExpanded = tabBarExpanded,
         dockEdge = dockEdge,
         dockedRegionThickness = dockedRegionThickness,
     )
-    val workspaceTabsHeight = if (tabBarExpanded) WorkspaceTabRegionHeight else 0.dp
+    var origin by remember { mutableStateOf(Offset.Zero) }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         val sidebarPlacement = sidebarPlacement(
             availableWidth = maxWidth,
             availableHeight = maxHeight,
@@ -110,8 +118,7 @@ internal fun WorkspaceChromeHost(
             chromeContent != null,
             sidebarContent != null,
             sidebarVisible,
-            tabBarExpanded,
-            workspaceTabsOverlayVisible,
+            workspaceTabsContent != null,
             dockEdge,
             regions,
             sidebarPlacement,
@@ -120,8 +127,8 @@ internal fun WorkspaceChromeHost(
                 Log.d(
                     LONG_NOTE_INK_EXPERIMENT_TAG,
                     "workspaceInput: stage=workspaceChrome chrome=${chromeContent != null} sidebar=${sidebarContent != null} " +
-                        "sidebarVisible=$sidebarVisible sidebar=$sidebarPlacement tabBarExpanded=$tabBarExpanded " +
-                        "tabsOverlay=$workspaceTabsOverlayVisible dock=$dockEdge regions=$regions",
+                        "sidebarVisible=$sidebarVisible sidebar=$sidebarPlacement tabs=${workspaceTabsContent != null} " +
+                        "dock=$dockEdge regions=$regions",
                 )
             }
         }
@@ -131,7 +138,7 @@ internal fun WorkspaceChromeHost(
                 .fillMaxSize()
                 .padding(
                     start = regions.leftChromeWidth,
-                    top = regions.topChromeHeight,
+                    top = regions.topChromeHeight + tabsRow,
                     end = regions.rightChromeWidth,
                     bottom = regions.bottomChromeHeight,
                 ),
@@ -143,13 +150,10 @@ internal fun WorkspaceChromeHost(
         // The toolbar and the docked buttons sit on it without edges of their own. Otherwise the
         // window background, which follows the system theme, would show there.
         val dockedRegionModifier = when (dockEdge) {
-            ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
-                .fillMaxWidth().height(dockedRegionThickness)
+            ToolbarDockEdge.TOP -> Modifier.align(Alignment.TopStart).fillMaxWidth().height(dockedRegionThickness)
             ToolbarDockEdge.BOTTOM -> Modifier.align(Alignment.BottomStart).fillMaxWidth().height(dockedRegionThickness)
-            ToolbarDockEdge.LEFT -> Modifier.align(Alignment.TopStart).padding(top = workspaceTabsHeight)
-                .width(dockedRegionThickness).fillMaxHeight()
-            ToolbarDockEdge.RIGHT -> Modifier.align(Alignment.TopEnd).padding(top = workspaceTabsHeight)
-                .width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.LEFT -> Modifier.align(Alignment.TopStart).width(dockedRegionThickness).fillMaxHeight()
+            ToolbarDockEdge.RIGHT -> Modifier.align(Alignment.TopEnd).width(dockedRegionThickness).fillMaxHeight()
             ToolbarDockEdge.NONE -> null
         }
         val bandColor = ToolbarColors.band
@@ -161,33 +165,13 @@ internal fun WorkspaceChromeHost(
             )
         }
 
-        if (tabBarExpanded) {
+        if (chromeContent != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .height(WorkspaceTabRegionHeight)
-                    // Canvas chrome is composed later so its full-size input hosts can draw
-                    // above the content region. Keep the tab strip above those hosts as well;
-                    // otherwise they swallow tab clicks and long presses despite being padded
-                    // below the strip visually.
-                    .zIndex(1f),
-                content = workspaceTabsContent,
+                    .fillMaxSize()
+                    .onGloballyPositioned { onToolbarRegionBoundsChanged(it.boundsInRoot()) },
+                content = chromeContent.toolbarContent,
             )
-        }
-
-        if (chromeContent != null) {
-            val toolbarRegionModifier = Modifier
-                .fillMaxSize()
-                .padding(top = workspaceTabsHeight)
-            Box(modifier = toolbarRegionModifier) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onGloballyPositioned { onToolbarRegionBoundsChanged(it.boundsInRoot()) },
-                    content = chromeContent.toolbarContent,
-                )
-            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -203,17 +187,23 @@ internal fun WorkspaceChromeHost(
             SideEffect { onToolbarRegionBoundsChanged(null) }
         }
 
-        if (workspaceTabsOverlayVisible) {
+        if (workspaceTabsContent != null) {
+            val density = LocalDensity.current
+            val placement = workspaceTabBarPlacement(
+                editorWidth = maxWidth,
+                regions = regions,
+                toolbar = toolbarBounds?.translate(-origin)?.let { with(density) { DpBounds(it.left.toDp(), it.top.toDp(), it.right.toDp(), it.bottom.toDp()) } },
+            )
+            // Over the page, which keeps its place and size whether or not the tabs are shown.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                    .padding(
-                        top = 6.dp + if (dockEdge == ToolbarDockEdge.TOP) dockedRegionThickness else 0.dp,
-                        end = 6.dp + if (dockEdge == ToolbarDockEdge.RIGHT) dockedRegionThickness else 0.dp,
-                    ),
-                content = workspaceTabsOverlayContent,
-            )
+                    .padding(top = if (tabsNeedOwnRow) WorkspaceTabBarDefaults.margin / 2 else placement.top, end = placement.end)
+                    .onGloballyPositioned { onWorkspaceTabsBoundsChanged(it.boundsInRoot()) }
+                    .gateCanvasFingerInteraction(chromeContent?.activeStylusStroke == true),
+            ) { workspaceTabsContent(placement.maxWidth) }
+            DisposableEffect(Unit) { onDispose { onWorkspaceTabsBoundsChanged(null) } }
         }
 
         if (sidebarContent != null && sidebarState != null) {
