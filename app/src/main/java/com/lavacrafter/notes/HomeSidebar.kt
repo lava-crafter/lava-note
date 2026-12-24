@@ -3,29 +3,36 @@
 
 package com.lavacrafter.notes
 
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Surface
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,37 +50,42 @@ import com.lavacrafter.notes.ui.design.LocalLavaMotion
 import kotlinx.coroutines.launch
 
 /**
- * The home library's folder pane beside [content]: a drawer below 600dp, a pane that floats over
- * the content from the menu button at 600–840dp, and a permanent pane from 840dp. The top-level
- * navigation is outside, around the whole screen.
+ * The home library's folder pane beside [content]: a drawer below 600dp, a card that floats over the
+ * content from the menu button at 600–840dp, and from 840dp a pane beside it that the same button hides
+ * and shows ([paneShown], null while that is not known yet). The top-level navigation is outside,
+ * around the whole screen.
  */
 @Composable
 fun HomeSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
     windowClass: LavaWindowClass,
+    expandedFolderIds: Set<Long>?,
+    onFolderExpandedChange: (Long, Boolean) -> Unit,
+    paneShown: Boolean?,
+    onPaneShownChange: (Boolean) -> Unit,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     showAllNotes: Boolean = false,
+    /** Another number each time a folder is opened, also when it is the open one. */
+    opening: Int = 0,
     content: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
 ) {
-    var collapsedFolderIds by remember { mutableStateOf(emptySet<Long>()) }
-    val currentFolderIds = remember(folders) { folders.mapTo(hashSetOf(), FolderEntity::id) }
-    LaunchedEffect(currentFolderIds) {
-        collapsedFolderIds = collapsedFolderIds.intersect(currentFolderIds)
-    }
+    // The pane comes and goes; where it was scrolled to stays.
+    val position = rememberFolderTreePosition(expandedFolderIds != null)
 
     @Composable
-    fun Pane(onSelected: (Long?) -> Unit, onLongClick: (FolderEntity) -> Unit) = FolderPane(
+    fun Pane(onSelected: (Long?) -> Unit, onLongClick: (FolderEntity) -> Unit, modifier: Modifier = Modifier) = FolderPane(
         folders = folders,
         selectedFolderId = selectedFolderId,
-        collapsedFolderIds = collapsedFolderIds,
-        onCollapsedFolderIdsChange = { collapsedFolderIds = it },
+        expandedFolderIds = expandedFolderIds,
+        onFolderExpandedChange = onFolderExpandedChange,
         onFolderSelected = onSelected,
-        onAddFolder = onAddFolder,
         onFolderLongClick = onLongClick,
+        modifier = modifier,
         showAllNotes = showAllNotes,
+        opening = opening,
+        position = position,
     )
 
     when (windowClass.navigation) {
@@ -109,63 +121,60 @@ fun HomeSidebar(
             val motion = LocalLavaMotion.current
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 content { isFolderPaneExpanded = !isFolderPaneExpanded }
-                val folderPaneWidth = maxWidth.coerceAtMost(300.dp)
-
                 if (isFolderPaneExpanded) {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        Spacer(modifier = Modifier.width(folderPaneWidth))
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                                .clickable { isFolderPaneExpanded = false }
-                                .testTag("home-folder-pane-scrim"),
-                        )
-                    }
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isFolderPaneExpanded,
-                    enter = expandHorizontally(animationSpec = motion.defaultSpatial()) + fadeIn(motion.defaultEffects()),
-                    exit = shrinkHorizontally(animationSpec = motion.fastSpatial()) + fadeOut(motion.fastEffects()),
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(folderPaneWidth)
-                        .fillMaxHeight(),
-                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                            .clickable { isFolderPaneExpanded = false }
+                            .testTag("home-folder-pane-scrim"),
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isFolderPaneExpanded,
+                    enter = slideInHorizontally(motion.defaultSpatial()) { -it } + fadeIn(motion.defaultEffects()),
+                    exit = slideOutHorizontally(motion.fastSpatial()) { -it } + fadeOut(motion.fastEffects()),
+                    modifier = Modifier.align(Alignment.CenterStart),
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .windowInsetsPadding(
+                                WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical),
+                            )
+                            .padding(12.dp)
+                            .width(FolderPaneWidth.coerceAtMost(this@BoxWithConstraints.maxWidth - 24.dp))
+                            .fillMaxHeight()
                             .testTag("home-folder-pane"),
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shadowElevation = 6.dp,
                     ) {
                         Pane(onSelected = onFolderSelected, onLongClick = onFolderLongClick)
-                        VerticalDivider(
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        )
                     }
                 }
             }
         }
         LavaNavigationLayout.PERMANENT -> Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .width(300.dp)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .testTag("home-folder-pane"),
-            ) {
-                Pane(onSelected = onFolderSelected, onLongClick = onFolderLongClick)
+            if (paneShown == true) {
+                Pane(
+                    onSelected = onFolderSelected,
+                    onLongClick = onFolderLongClick,
+                    modifier = Modifier
+                        .width(FolderPaneWidth)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .testTag("home-folder-pane"),
+                )
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             }
-            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
             ) {
-                content(null)
+                content { onPaneShownChange(paneShown != true) }
             }
         }
     }
 }
+
+private val FolderPaneWidth = 260.dp

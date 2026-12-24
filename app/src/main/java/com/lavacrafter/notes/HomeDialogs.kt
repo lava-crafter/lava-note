@@ -111,6 +111,8 @@ fun FolderOptionsDialog(
     onMove: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    /** Null where the tree is already as deep as it can be. */
+    onNewSubfolder: (() -> Unit)? = null,
 ) {
     val contentMaxHeight = folderDialogContentMaxHeight()
     AlertDialog(
@@ -123,6 +125,7 @@ fun FolderOptionsDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(folder.name, style = MaterialTheme.typography.titleMedium)
+                onNewSubfolder?.let { DialogOption(stringResource(R.string.home_new_subfolder), it) }
                 DialogOption(stringResource(R.string.home_rename), onRename)
                 DialogOption(stringResource(R.string.home_change_icon_color), onChangeAppearance)
                 DialogOption(stringResource(R.string.home_move), onMove)

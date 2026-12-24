@@ -119,14 +119,6 @@ class FolderPaneComposeUiTest {
         )
 
         scrollFoldersUntilDisplayed {
-            composeRule.onNodeWithContentDescription("Folder options for Root A").assertIsDisplayed()
-        }
-        composeRule.onNodeWithContentDescription("Folder options for Root A").performClick()
-        composeRule.runOnIdle {
-            assertEquals(1L, longPressedFolderId)
-        }
-
-        scrollFoldersUntilDisplayed {
             composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).assertIsDisplayed()
         }
         composeRule.onNodeWithTag(AutomationTags.folderItem(1L)).performTouchInput { longClick() }
@@ -214,14 +206,13 @@ class FolderPaneComposeUiTest {
         onFolderLongClick: (FolderEntity) -> Unit = {},
         showAllNotes: Boolean = false,
     ) {
-        var collapsed by androidx.compose.runtime.remember { mutableStateOf(emptySet<Long>()) }
+        var expanded by androidx.compose.runtime.remember { mutableStateOf(folders.mapTo(hashSetOf()) { it.id }.toSet()) }
         FolderPane(
             folders = folders,
             selectedFolderId = selectedFolderId,
-            collapsedFolderIds = collapsed,
-            onCollapsedFolderIdsChange = { collapsed = it },
+            expandedFolderIds = expanded,
+            onFolderExpandedChange = { id, open -> expanded = if (open) expanded + id else expanded - id },
             onFolderSelected = onFolderSelected,
-            onAddFolder = { _, _, _, _ -> },
             onFolderLongClick = onFolderLongClick,
             showAllNotes = showAllNotes,
         )

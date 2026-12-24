@@ -5,11 +5,8 @@ package com.lavacrafter.notes
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,36 +28,39 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Note
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -69,53 +69,35 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
-import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
-import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
-import com.lavacrafter.notes.ui.design.component.LavaButton
-import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
-import com.lavacrafter.notes.ui.design.component.LavaTooltip
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
-/**
- * The places of the home library above the folder tree: Home Folder, with the button for a new
- * top-level folder, and All Notes when [showAllNotes] is set.
- */
+/** The places of the home library above the folder tree: Home, and All Notes when [showAllNotes] is set. */
 @Composable
 private fun LibraryPlacesTop(
     selectedFolderId: Long?,
     showAllNotes: Boolean,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: () -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 8.dp)) {
-        LibraryPlaceItem(
-            label = stringResource(R.string.home_folder),
-            icon = Icons.Default.Home,
-            selected = selectedFolderId == HOME_FOLDER_ID,
-            onClick = { onFolderSelected(HOME_FOLDER_ID) },
-            modifier = Modifier.weight(1f).automationTag(AutomationTags.homeFolder),
-        )
-        LavaTooltip(text = stringResource(R.string.home_add_folder)) {
-            LavaIconButton(
-                onClick = onAddFolder,
-                contentDescription = stringResource(R.string.home_add_folder),
-                modifier = Modifier.automationTag(AutomationTags.homeNewFolder),
-            ) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
+    LibraryPlaceItem(
+        label = stringResource(R.string.home_folder),
+        icon = Icons.Default.Home,
+        selected = selectedFolderId == HOME_FOLDER_ID,
+        onClick = { onFolderSelected(HOME_FOLDER_ID) },
+        modifier = Modifier.automationTag(AutomationTags.homeFolder),
+    )
     // Also while it is what the library shows, so the pane always marks the current place.
     if (showAllNotes || selectedFolderId == null) LibraryPlaceItem(
         label = stringResource(R.string.home_all_notes),
@@ -159,26 +141,50 @@ private fun LibraryPlaceItem(
 
 private val CompactSidebarHeight = 480.dp
 
+/** The open folder's row: its own colour, light enough for the name to stay readable on it. */
+internal fun selectedFolderRowColor(folderColor: Color, paneColor: Color): Color =
+    folderColor.copy(alpha = 0.18f).compositeOver(paneColor)
+
+/**
+ * One folder of the tree. The first [selectedGuideLevels] guide lines lead to the open folder and
+ * take [selectedGuideColor].
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FolderTreeRow(
     node: SidebarFolderTreeNode,
-    isCollapsed: Boolean,
+    isExpanded: Boolean,
     selected: Boolean,
     onToggleExpanded: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onAddSubfolder: (() -> Unit)?,
+    selectedGuideLevels: Int = 0,
+    selectedGuideColor: Color = Color.Unspecified,
 ) {
     val colors = MaterialTheme.colorScheme
-    val rowBackground = if (selected) colors.secondaryContainer else Color.Transparent
-    val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant
+    val folderColor = folderIconColor(node.folder.iconColor)
+    val contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant
+    val rowBackground = if (selected) selectedFolderRowColor(folderColor, colors.surfaceContainerLow) else Color.Transparent
+    val guideColor = colors.outlineVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
+            .background(rowBackground, MaterialTheme.shapes.large)
+            // Before the clip, whose corners would break the lines between two rows.
+            .drawBehind {
+                repeat(folderTreeIndentLevels(node.depth)) { level ->
+                    val fromStart = folderTreeGuideX(level).toPx()
+                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - fromStart else fromStart
+                    drawLine(
+                        color = if (level < selectedGuideLevels) selectedGuideColor else guideColor,
+                        start = Offset(x, 0f),
+                        end = Offset(x, size.height),
+                        strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
+                    )
+                }
+            }
             .clip(MaterialTheme.shapes.large)
-            .background(rowBackground)
             .automationTag(AutomationTags.folderItem(node.folder.id))
             .lavaFocusIndicator()
             .semantics {
@@ -188,173 +194,123 @@ internal fun FolderTreeRow(
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
+                onLongClickLabel = stringResource(R.string.home_folder_options_for, node.folder.name),
             )
             .heightIn(min = 48.dp)
-            .padding(horizontal = 6.dp),
+            .padding(start = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(node.depth)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FolderTreeGuide(
-            node = node,
-            isCollapsed = isCollapsed,
-            lineColor = colors.outlineVariant,
-            iconColor = contentColor,
-            onToggleExpanded = onToggleExpanded,
-        )
         Icon(
             folderIconOption(node.folder.iconName).icon,
             contentDescription = null,
             modifier = Modifier.size(22.dp),
-            tint = folderIconColor(node.folder.iconColor),
+            tint = folderColor,
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Text(
             text = node.folder.name,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).padding(end = if (node.hasChildren) 0.dp else 12.dp),
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (onAddSubfolder != null) {
-            val addSubfolderDescription = stringResource(
-                R.string.home_add_subfolder,
-                node.folder.name,
-            )
-            LavaTooltip(text = addSubfolderDescription) {
-                LavaIconButton(
-                    onClick = onAddSubfolder,
-                    contentDescription = addSubfolderDescription,
-                    contentColor = contentColor,
-                ) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-        val folderOptionsDescription = stringResource(
-            R.string.home_folder_options_for,
-            node.folder.name,
-        )
-        LavaTooltip(text = folderOptionsDescription) {
-            LavaIconButton(
-                onClick = onLongClick,
-                contentDescription = folderOptionsDescription,
-                contentColor = contentColor,
-            ) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FolderTreeGuide(
-    node: SidebarFolderTreeNode,
-    isCollapsed: Boolean,
-    lineColor: Color,
-    iconColor: Color,
-    onToggleExpanded: () -> Unit,
-) {
-    val layout = folderTreeGuideLayout(node.depth)
-
-    Box(
-        modifier = Modifier
-            .width(layout.width)
-            .height(48.dp)
-            .drawBehind {
-                layout.verticalLineX?.let { lineX ->
-                    drawLine(
-                        color = lineColor,
-                        start = androidx.compose.ui.geometry.Offset(
-                            lineX.toPx(),
-                            FolderTreeGuideVerticalInset.toPx(),
-                        ),
-                        end = androidx.compose.ui.geometry.Offset(
-                            lineX.toPx(),
-                            size.height - FolderTreeGuideVerticalInset.toPx(),
-                        ),
-                        strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
-                    )
-                }
-            },
-        contentAlignment = Alignment.CenterEnd,
-    ) {
         if (node.hasChildren) {
-            val toggleDescription = stringResource(
-                if (isCollapsed) R.string.home_expand_folder else R.string.home_collapse_folder,
-                node.folder.name,
-            )
             LavaIconButton(
                 onClick = onToggleExpanded,
-                contentDescription = toggleDescription,
-                contentColor = iconColor,
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .lavaFocusIndicator(),
+                contentDescription = stringResource(
+                    if (isExpanded) R.string.home_collapse_folder else R.string.home_expand_folder,
+                    node.folder.name,
+                ),
+                contentColor = contentColor,
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).lavaFocusIndicator(),
             ) {
                 Icon(
-                    imageVector = if (isCollapsed) {
-                        Icons.Default.KeyboardArrowRight
-                    } else {
-                        Icons.Default.KeyboardArrowDown
-                    },
+                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
-                    tint = iconColor,
                 )
             }
         }
     }
 }
 
-internal data class FolderTreeGuideLayout(
-    val width: androidx.compose.ui.unit.Dp,
-    val verticalLineX: androidx.compose.ui.unit.Dp?,
-)
-
-internal fun folderTreeGuideLayout(depth: Int): FolderTreeGuideLayout {
+/** Deeper rows stop moving to the end, so that their names keep some room. */
+internal fun folderTreeIndentLevels(depth: Int): Int {
     require(depth >= 0)
-    return FolderTreeGuideLayout(
-        width = FolderTreeToggleSlot + FolderTreeIndent * depth,
-        verticalLineX = if (depth == 0) null else FolderTreeIndent * (depth - 0.5f),
-    )
+    return depth.coerceAtMost(MAX_FOLDER_TREE_INDENT_LEVELS)
 }
 
-private val FolderTreeIndent = 16.dp
-private val FolderTreeToggleSlot = 28.dp
-private val FolderTreeGuideVerticalInset = 8.dp
+/** Under the icon of the folder at [level], clear of the icon one level further in. */
+internal fun folderTreeGuideX(level: Int): Dp = FolderTreeRowPadding + 5.dp + FolderTreeIndent * level
+
+private const val MAX_FOLDER_TREE_INDENT_LEVELS = 5
+private val FolderTreeRowPadding = 12.dp
+private val FolderTreeIndent = 12.dp
 private val FolderTreeGuideStrokeWidth = 1.dp
 
+/** Where the folder tree is scrolled to, and for which open folder. Only the pane's effects use it, so it is no state. */
+@Stable
+internal class FolderTreePosition(val list: LazyListState) {
+    private var folderId: Long? = null
+    private var opening = 0
+    var window = ""
+    var listHasPlaces = false
+
+    fun isFor(folderId: Long?, opening: Int) = folderId != null && this.folderId == folderId && this.opening == opening
+
+    fun set(folderId: Long?, opening: Int, window: String) {
+        this.folderId = folderId
+        this.opening = opening
+        this.window = window
+    }
+
+    fun forget() = set(null, 0, "")
+
+    companion object {
+        fun saver(list: LazyListState) = listSaver<FolderTreePosition, Any?>(
+            save = { listOf(it.folderId, it.opening, it.window, it.listHasPlaces) },
+            restore = {
+                FolderTreePosition(list).apply {
+                    set(it[0] as Long?, it[1] as Int, it[2] as String)
+                    listHasPlaces = it[3] as Boolean
+                }
+            },
+        )
+    }
+}
+
+/** [foldersRead]: whether the expanded folders are; before that the list is short, and a restored place in it is lost. */
+@Composable
+internal fun rememberFolderTreePosition(foldersRead: Boolean): FolderTreePosition {
+    val list = rememberLazyListState()
+    val position = rememberSaveable(list, saver = FolderTreePosition.saver(list)) { FolderTreePosition(list) }
+    SideEffect { if (!foldersRead) position.forget() }
+    return position
+}
+
 /**
- * The home library's second level: Home Folder (and All Notes if it is turned on), the folder
- * tree, and Trash. The same pane goes in the drawer, the floating pane and the permanent pane. In a short window
- * everything scrolls together, so the tree keeps some room.
+ * The home library's second level: Home (and All Notes if it is turned on), the folder tree, and
+ * Trash. The same pane goes in the drawer, the floating card and the pane beside the library. In a
+ * short window everything scrolls together, so the tree keeps some room.
+ *
+ * Choosing a folder opens it and lists its subfolders; choosing the open folder again only hides or
+ * lists them, and does not call [onFolderSelected] unless it has none. A folder opened from anywhere is
+ * scrolled into view, once for each [opening] and size of the window. A caller that takes the pane away and
+ * brings it back keeps its [position]. [expandedFolderIds] is null until they are read.
  */
 @Composable
 internal fun FolderPane(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
-    collapsedFolderIds: Set<Long>,
-    onCollapsedFolderIdsChange: (Set<Long>) -> Unit,
+    expandedFolderIds: Set<Long>?,
+    onFolderExpandedChange: (Long, Boolean) -> Unit,
     onFolderSelected: (Long?) -> Unit,
-    onAddFolder: (String, Long?, String, String) -> Unit,
     onFolderLongClick: (FolderEntity) -> Unit,
     modifier: Modifier = Modifier,
     showAllNotes: Boolean = false,
+    opening: Int = 0,
+    position: FolderTreePosition = rememberFolderTreePosition(expandedFolderIds != null),
 ) {
-    var showAddFolderDialog by remember { mutableStateOf(false) }
-    var addFolderParentId by remember { mutableStateOf<Long?>(null) }
-    val openRootAddFolderDialog = {
-        addFolderParentId = null
-        showAddFolderDialog = true
-    }
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
@@ -367,15 +323,59 @@ internal fun FolderPane(
             .padding(vertical = 16.dp),
     ) {
         val isCompactHeight = maxHeight < CompactSidebarHeight
+        val folderTree = remember(folders, expandedFolderIds) { buildSidebarFolderTree(folders, expandedFolderIds.orEmpty()) }
+        val listState = position.list
+        val selectedIndex = folderTree.indexOfFirst { it.folder.id == selectedFolderId }
+        val selectedGuideColor = folderTree.getOrNull(selectedIndex)?.let { folderIconColor(it.folder.iconColor) } ?: Color.Unspecified
+        // Its place is only known once the expanded folders are, and those above it may still have to be expanded.
+        val selectedItem by rememberUpdatedState(if (selectedIndex < 0 || expandedFolderIds == null) -1 else selectedIndex + if (isCompactHeight) 1 else 0)
+        val foldersRead = expandedFolderIds != null
+        // Not the size of the pane, which the keyboard and hidden system bars change too.
+        val window = "${LocalWindowInfo.current.containerSize} ${LocalDensity.current.density} ${LocalDensity.current.fontScale}"
+        // The list keeps its first row in place; at its top the places that a short pane puts there come first instead.
+        SideEffect {
+            if (isCompactHeight && !position.listHasPlaces && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
+            }
+            position.listHasPlaces = isCompactHeight
+        }
+        LaunchedEffect(selectedFolderId, opening, foldersRead, window, position) {
+            if (position.isFor(selectedFolderId, opening)) {
+                if (position.window == window) return@LaunchedEffect
+                // Another window shows other rows. A folder above it that was collapsed since stays so.
+                if (selectedItem < 0) {
+                    position.window = window
+                    return@LaunchedEffect
+                }
+            }
+            snapshotFlow { selectedItem }.first { it >= 0 }
+            // The layout seen before the next frame can be that of the rows, or of the pane, before this one.
+            withFrameNanos { }
+            val item = snapshotFlow { selectedItem }.first { it >= 0 }
+            val layout = listState.layoutInfo
+            val shown = layout.visibleItemsInfo.firstOrNull { it.index == item }
+            try {
+                if (shown == null) {
+                    listState.animateScrollToItem(item)
+                } else {
+                    // A row cut off at an edge, which may just have been tapped, moves only as far as it has to.
+                    val above = shown.offset - layout.viewportStartOffset
+                    val below = shown.offset + shown.size - layout.viewportEndOffset
+                    if (above < 0) listState.animateScrollBy(above.toFloat()) else if (below > 0) listState.animateScrollBy(below.toFloat())
+                }
+            } catch (_: CancellationException) {
+                // The user's own scroll ends this one for good. A pane that goes away does not: it scrolls when it is back.
+                currentCoroutineContext().ensureActive()
+            }
+            position.set(selectedFolderId, opening, window)
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isCompactHeight) {
-                LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, openRootAddFolderDialog)
+                LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected)
                 Spacer(modifier = Modifier.height(8.dp))
             }
-            val folderTree = remember(folders, collapsedFolderIds) {
-                buildSidebarFolderTree(folders, collapsedFolderIds)
-            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -383,33 +383,30 @@ internal fun FolderPane(
             ) {
                 if (isCompactHeight) {
                     item(key = "places") {
-                        Column { LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, openRootAddFolderDialog) }
+                        Column { LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected) }
                     }
                 }
-                items(folderTree, key = { it.folder.id }) { node ->
+                itemsIndexed(folderTree, key = { _, node -> node.folder.id }) { index, node ->
+                    val id = node.folder.id
+                    val isExpanded = id in expandedFolderIds.orEmpty()
                     FolderTreeRow(
                         node = node,
-                        isCollapsed = node.folder.id in collapsedFolderIds,
-                        selected = selectedFolderId == node.folder.id,
-                        onToggleExpanded = {
-                            onCollapsedFolderIdsChange(
-                                if (node.folder.id in collapsedFolderIds) {
-                                    collapsedFolderIds - node.folder.id
-                                } else {
-                                    collapsedFolderIds + node.folder.id
-                                },
-                            )
-                        },
-                        onClick = { onFolderSelected(node.folder.id) },
-                        onLongClick = { onFolderLongClick(node.folder) },
-                        onAddSubfolder = if (node.depth < 9) {
-                            {
-                                addFolderParentId = node.folder.id
-                                showAddFolderDialog = true
+                        isExpanded = isExpanded,
+                        selected = index == selectedIndex,
+                        onToggleExpanded = { onFolderExpandedChange(id, !isExpanded) },
+                        onClick = {
+                            if (index != selectedIndex) {
+                                onFolderSelected(id)
+                                if (node.hasChildren && !isExpanded) onFolderExpandedChange(id, true)
+                            } else if (node.hasChildren) {
+                                onFolderExpandedChange(id, !isExpanded)
+                            } else {
+                                onFolderSelected(id)
                             }
-                        } else {
-                            null
                         },
+                        onLongClick = { onFolderLongClick(node.folder) },
+                        selectedGuideLevels = selectedGuideLevels(folderTree, index, selectedIndex),
+                        selectedGuideColor = selectedGuideColor,
                     )
                 }
                 if (isCompactHeight) {
@@ -422,117 +419,4 @@ internal fun FolderPane(
             }
         }
     }
-
-    if (showAddFolderDialog) {
-        AddFolderDialog(
-            folders = folders,
-            initialParentId = addFolderParentId,
-            onDismiss = { showAddFolderDialog = false },
-            onAddFolder = { name, parentId, iconName, iconColor ->
-                onAddFolder(name, parentId, iconName, iconColor)
-                showAddFolderDialog = false
-            },
-        )
-    }
-}
-
-@Composable
-private fun AddFolderDialog(
-    folders: List<FolderEntity>,
-    initialParentId: Long?,
-    onDismiss: () -> Unit,
-    onAddFolder: (String, Long?, String, String) -> Unit,
-) {
-    var newFolderName by remember { mutableStateOf("") }
-    var selectedParentId by remember(initialParentId) { mutableStateOf(initialParentId) }
-    var selectedIconName by remember { mutableStateOf(DEFAULT_FOLDER_ICON_NAME) }
-    var selectedIconColor by remember { mutableStateOf(DEFAULT_FOLDER_ICON_COLOR) }
-    val folderTree = remember(folders) { buildFolderTree(folders) }
-    val trimmedName = newFolderName.trim()
-    val nameCodePoints = trimmedName.codePointCount(0, trimmedName.length)
-    val selectedParentDepth = folderTree.firstOrNull { it.folder.id == selectedParentId }?.depth ?: -1
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_new_folder)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .heightIn(max = folderDialogContentMaxHeight())
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    placeholder = { Text(stringResource(R.string.home_folder_name)) },
-                    singleLine = true,
-                    supportingText = {
-                        Text(
-                            stringResource(
-                                R.string.home_name_code_points,
-                                nameCodePoints,
-                                30,
-                            )
-                        )
-                    },
-                    isError = nameCodePoints > 30,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(stringResource(R.string.home_parent), style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { selectedParentId = null },
-                    verticalAlignment = Alignment.CenterVertically
-                    ) {
-                    RadioButton(selected = selectedParentId == null, onClick = { selectedParentId = null })
-                    Text(stringResource(R.string.home_top_level))
-                }
-                folderTree.forEach { node ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = (node.depth * 16).dp)
-                            .clickable(enabled = node.depth < 9) { selectedParentId = node.folder.id },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selectedParentId == node.folder.id,
-                            onClick = { if (node.depth < 9) selectedParentId = node.folder.id },
-                            enabled = node.depth < 9,
-                        )
-                        Icon(
-                            folderIconOption(node.folder.iconName).icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = folderIconColor(node.folder.iconColor),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(node.folder.name)
-                    }
-                }
-                FolderAppearancePicker(
-                    selectedIconName = selectedIconName,
-                    selectedIconColor = selectedIconColor,
-                    onIconSelected = { selectedIconName = it },
-                    onColorSelected = { selectedIconColor = it },
-                )
-            }
-        },
-        confirmButton = {
-            LavaButton(
-                onClick = { onAddFolder(trimmedName, selectedParentId, selectedIconName, selectedIconColor) },
-                style = LavaButtonStyle.Text,
-                enabled = trimmedName.isNotBlank() && nameCodePoints <= 30 && selectedParentDepth < 9,
-            ) {
-                Text(stringResource(R.string.home_create))
-            }
-        },
-        dismissButton = {
-            LavaButton(onClick = onDismiss, style = LavaButtonStyle.Text) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        }
-    )
 }
