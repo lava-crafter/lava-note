@@ -171,7 +171,16 @@ internal fun HomeSidebar(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shadowElevation = 6.dp,
                     ) {
-                        Pane(onSelected = onFolderSelected, onDropped = { isFolderPaneExpanded = false })
+                        Pane(
+                            onSelected = onFolderSelected,
+                            // As in the drawer: what the action opens or tells of is behind the pane.
+                            actions = { folder ->
+                                folderActions(folder).map { action ->
+                                    action.copy(onClick = { action.onClick(); isFolderPaneExpanded = false })
+                                }
+                            },
+                            onDropped = { isFolderPaneExpanded = false },
+                        )
                     }
                 }
             }
