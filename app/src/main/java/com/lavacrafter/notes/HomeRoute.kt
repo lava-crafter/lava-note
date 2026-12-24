@@ -36,8 +36,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +56,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -80,6 +81,7 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
+import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
@@ -99,6 +101,7 @@ import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -158,14 +161,12 @@ fun HomeRoute(
             } else snackbarHostState.showSnackbar(failure.message ?: operationFailureMessage)
         }
     }
-    var noteForOptions by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
     var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
-    var folderForOptions by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForRename by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
@@ -212,15 +213,25 @@ fun HomeRoute(
     LaunchedEffect(selectedFolderId, searchQuery) { viewModel.syncNoteSelectionScope(selectedFolderId, searchQuery) }
     LaunchedEffect(selectableNoteIds) { viewModel.retainSelectableNotes(selectableNoteIds) }
     LaunchedEffect(viewModel) {
-        viewModel.noteBatchEvents.collect { event ->
-            val message = when (event) {
-                is NoteBatchEvent.Completed -> resources.getQuantityString(
-                    if (event.action == NoteBatchAction.TRASH) R.plurals.home_notes_trashed else R.plurals.home_notes_moved,
-                    event.count, event.count,
-                )
-                is NoteBatchEvent.Failed -> resources.getString(event.failure.messageRes())
+        // The next message takes the place of the one that is showing.
+        viewModel.messages.collectLatest { message ->
+            when (message) {
+                is LibraryMessage.Done -> {
+                    val text = when (message.action) {
+                        LibraryAction.MOVE_NOTES -> resources.getQuantityString(R.plurals.home_notes_moved, message.count, message.count)
+                        LibraryAction.TRASH_NOTES -> resources.getQuantityString(R.plurals.home_notes_trashed, message.count, message.count)
+                        LibraryAction.MOVE_FOLDER -> resources.getString(R.string.home_folder_moved)
+                        LibraryAction.TRASH_FOLDER -> resources.getString(R.string.home_folder_trashed)
+                    }
+                    val result = snackbarHostState.showSnackbar(
+                        text, actionLabel = resources.getString(R.string.home_undo), duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) viewModel.undo(message)
+                }
+                is LibraryMessage.NotesFailed -> snackbarHostState.showSnackbar(resources.getString(message.failure.messageRes()))
+                LibraryMessage.FolderNotMoved -> snackbarHostState.showSnackbar(resources.getString(R.string.home_folder_not_moved, MAX_FOLDER_DEPTH))
+                LibraryMessage.NothingUndone -> snackbarHostState.showSnackbar(resources.getString(R.string.home_nothing_undone))
             }
-            snackbarHostState.showSnackbar(message)
         }
     }
 
@@ -265,6 +276,8 @@ fun HomeRoute(
         )
     }
 
+    val folderHierarchy = remember(folders) { FolderHierarchy(folders) }
+
     @Composable
     fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
         listOf(
@@ -299,7 +312,9 @@ fun HomeRoute(
         )
     }
     @Composable
-    fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOf(
+    fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOfNotNull(
+        LavaContextAction("new-subfolder", stringResource(R.string.home_new_subfolder), { folderForSubfolder = folder })
+            .takeIf { (folderHierarchy.depth(folder.id) ?: 0) < MAX_FOLDER_DEPTH - 1 },
         LavaContextAction("rename", stringResource(R.string.home_rename), { folderForRename = folder }),
         LavaContextAction("appearance", stringResource(R.string.home_change_icon_color), { folderForAppearance = folder }),
         LavaContextAction("move", stringResource(R.string.home_move), { folderForMove = folder }),
@@ -312,6 +327,8 @@ fun HomeRoute(
             confirmation = null,
         ),
     )
+
+    val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID && selectedFolderId != TRASH_FOLDER_ID
 
     val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
         Scaffold(
@@ -338,22 +355,17 @@ fun HomeRoute(
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
                     folderActions = if (selectingNotes) emptyList() else shownFolder?.let { folderContextActions(it) }.orEmpty(),
                 )
-                if (selectingNotes) com.lavacrafter.notes.library.ui.HomeNoteSelectionBar(
-                    count = noteSelection.noteIds.size, busy = batchBusy,
-                    onSelectAll = { viewModel.setSelectedNotes(selectableNoteIds) }, onClear = { viewModel.setSelectedNotes(emptySet()) },
-                    onMove = { viewModel.openNoteBatch(NoteBatchAction.MOVE) }, onDelete = { viewModel.openNoteBatch(NoteBatchAction.TRASH) },
-                    onClose = viewModel::exitNoteSelection,
-                )
-                if (selectingNotes && noteSelection.pendingAction == null) noteSelection.error?.let {
-                    Text(stringResource(it.messageRes()), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-                }
                 }
             },
             // The scaffold already keeps it above the system bars, so only the rest of the keyboard counts.
             snackbarHost = {
-                SnackbarHost(
+                // It would lie over the open create menu; it comes back, with its whole time, once that is closed.
+                if (!(showCreateMenu && canCreateInCurrentLocation && !selectingNotes)) SnackbarHost(
                     snackbarHostState,
-                    Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding().testTag("home-snackbars"),
+                    Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
+                        // Above the create button and the selection bar, which stay in use meanwhile.
+                        .padding(bottom = if (selectingNotes || canCreateInCurrentLocation) FloatingControlsHeight else 0.dp)
+                        .testTag("home-snackbars"),
                 )
             },
         ) { padding ->
@@ -364,8 +376,6 @@ fun HomeRoute(
                     .consumeWindowInsets(padding)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
-                val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID &&
-                    selectedFolderId != TRASH_FOLDER_ID
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val compactWorkspaceLayout = maxHeight <= 400.dp
                     val density = LocalDensity.current
@@ -436,6 +446,7 @@ fun HomeRoute(
                         location = selectedFolderId to trashFolderId,
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
+                        bottomInset = if (selectingNotes) FloatingControlsHeight else 0.dp,
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
@@ -464,6 +475,18 @@ fun HomeRoute(
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
                 }
                 }
+                if (selectingNotes) HomeNoteSelectionBar(
+                    count = noteSelection.noteIds.size,
+                    allSelected = noteSelection.noteIds.size == selectableNoteIds.size,
+                    busy = batchBusy,
+                    error = noteSelection.error?.takeUnless { noteSelection.choosingDestination }?.let { stringResource(it.messageRes()) },
+                    onSelectAll = { viewModel.setSelectedNotes(selectableNoteIds) },
+                    onClear = { viewModel.setSelectedNotes(emptySet()) },
+                    onMove = { viewModel.setChoosingDestination(true) },
+                    onDelete = { scope.launch { viewModel.trashSelectedNotes() } },
+                    onClose = viewModel::exitNoteSelection,
+                    modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp),
+                )
                 if (canCreateInCurrentLocation && !selectingNotes) {
                     LavaFabMenu(
                         expanded = showCreateMenu,
@@ -516,7 +539,7 @@ fun HomeRoute(
             paneShown = folderPaneShown,
             onPaneShownChange = viewModel::setFolderPaneShown,
             onFolderSelected = viewModel::selectFolder,
-            onFolderLongClick = { folderForOptions = it },
+            folderActions = { folderContextActions(it) },
             showAllNotes = showAllNotes,
             opening = folderOpening,
             content = screen,
@@ -526,22 +549,10 @@ fun HomeRoute(
     }
 
     val batchErrorMessage = noteSelection.error?.let { stringResource(it.messageRes()) }
-    if (noteSelection.pendingAction == NoteBatchAction.MOVE && selectingNotes) FolderPickerDialog(
-        folders = folders, onDismiss = { viewModel.openNoteBatch(null) },
+    if (noteSelection.choosingDestination && selectingNotes) FolderPickerDialog(
+        folders = folders, onDismiss = { viewModel.setChoosingDestination(false) },
         onFolderSelected = { scope.launch { viewModel.moveSelectedNotes(it) } }, busy = batchBusy, error = batchErrorMessage,
     )
-    if (noteSelection.pendingAction == NoteBatchAction.TRASH && selectingNotes) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { viewModel.openNoteBatch(null) },
-        title = { Text(stringResource(R.string.home_move_to_trash)) },
-        text = { Column {
-            val count = noteSelection.noteIds.size
-            Text(pluralStringResource(R.plurals.home_notes_trash_confirm, count, count))
-            batchErrorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        } },
-        confirmButton = { androidx.compose.material3.TextButton(enabled = !batchBusy && noteSelection.noteIds.isNotEmpty(), onClick = { scope.launch { viewModel.trashSelectedNotes() } }) { Text(stringResource(R.string.home_move_to_trash)) } },
-        dismissButton = { androidx.compose.material3.TextButton(enabled = !batchBusy, onClick = { viewModel.openNoteBatch(null) }) { Text(stringResource(R.string.common_cancel)) } },
-    )
-
     permanentFolder?.let { folder -> PermanentFolderDeleteDialog(folder, { permanentFolder = null }) {
         viewModel.permanentlyDeleteTrashFolder(folder.id); permanentFolder = null
     } }
@@ -563,43 +574,6 @@ fun HomeRoute(
         restoreNote?.let { viewModel.restoreNote(it, target) }
         restoreFolder = null; restoreNote = null; showRestorePicker = false
     }
-    folderForOptions?.let { pendingFolder ->
-        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
-        FolderOptionsDialog(
-            folder = folder,
-            duplicateInProgress = folder.id in duplicatingFolderIds,
-            onDismiss = { folderForOptions = null },
-            onRename = {
-                folderForRename = folder
-                folderForOptions = null
-            },
-            onChangeAppearance = {
-                folderForAppearance = folder
-                folderForOptions = null
-            },
-            onMove = {
-                folderForMove = folder
-                folderForOptions = null
-            },
-            onDuplicate = {
-                viewModel.duplicateFolder(folder.id)
-                folderForOptions = null
-            },
-            onDelete = {
-                folderForDelete = folder
-                folderForOptions = null
-            },
-            onNewSubfolder = if ((FolderHierarchy(folders).depth(folder.id) ?: 0) < MAX_FOLDER_DEPTH - 1) {
-                {
-                    folderForSubfolder = folder
-                    folderForOptions = null
-                }
-            } else {
-                null
-            },
-        )
-    }
-
     folderForRename?.let { pendingFolder ->
         val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
         FolderNameDialog(
@@ -646,19 +620,6 @@ fun HomeRoute(
                 viewModel.deleteFolder(folder)
                 folderForDelete = null
             },
-        )
-    }
-
-    noteForOptions?.let { note ->
-        NoteOptionsDialog(
-            note = note,
-            onDismiss = { noteForOptions = null },
-            onDuplicate = { viewModel.duplicateNote(note); noteForOptions = null },
-            onRename = { noteForRename = note; noteForOptions = null },
-            onDelete = { viewModel.deleteNote(note); noteForOptions = null },
-            onRestore = { viewModel.restoreNote(note); noteForOptions = null },
-            onMove = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Move; showFolderPicker = true },
-            onCopy = { noteForFolderPicker = note; noteForOptions = null; folderPickerMode = PickerMode.Copy; showFolderPicker = true },
         )
     }
 
@@ -750,6 +711,9 @@ fun HomeRoute(
         )
     }
 }
+
+/** What the create button or the selection bar takes at the bottom, with its margins. */
+private val FloatingControlsHeight = 80.dp
 
 /** Returns the persisted workspaces belonging to the currently selected Home scope. */
 internal fun homeWorkspaceScope(

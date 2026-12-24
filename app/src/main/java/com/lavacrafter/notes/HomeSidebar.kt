@@ -49,6 +49,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import kotlinx.coroutines.launch
 
 /**
@@ -67,27 +68,32 @@ fun HomeSidebar(
     paneShown: Boolean?,
     onPaneShownChange: (Boolean) -> Unit,
     onFolderSelected: (Long?) -> Unit,
-    onFolderLongClick: (FolderEntity) -> Unit,
     showAllNotes: Boolean = false,
     /** Another number each time a folder is opened, also when it is the open one. */
     opening: Int = 0,
+    /** What the menu of a folder in the tree offers. */
+    folderActions: @Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
     content: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
 ) {
     // The pane comes and goes; where it was scrolled to stays.
     val position = rememberFolderTreePosition(expandedFolderIds != null)
 
     @Composable
-    fun Pane(onSelected: (Long?) -> Unit, onLongClick: (FolderEntity) -> Unit, modifier: Modifier = Modifier) = FolderPane(
+    fun Pane(
+        onSelected: (Long?) -> Unit,
+        modifier: Modifier = Modifier,
+        actions: @Composable (FolderEntity) -> List<LavaContextAction> = folderActions,
+    ) = FolderPane(
         folders = folders,
         selectedFolderId = selectedFolderId,
         expandedFolderIds = expandedFolderIds,
         onFolderExpandedChange = onFolderExpandedChange,
         onFolderSelected = onSelected,
-        onFolderLongClick = onLongClick,
         modifier = modifier,
         showAllNotes = showAllNotes,
         opening = opening,
         position = position,
+        folderActions = actions,
     )
 
     when (windowClass.navigation) {
@@ -112,9 +118,11 @@ fun HomeSidebar(
                                 onFolderSelected(folderId)
                                 scope.launch { drawerState.close() }
                             },
-                            onLongClick = { folder ->
-                                onFolderLongClick(folder)
-                                scope.launch { drawerState.close() }
+                            // The drawer would stay over what the action opens or changes.
+                            actions = { folder ->
+                                folderActions(folder).map { action ->
+                                    action.copy(onClick = { action.onClick(); scope.launch { drawerState.close() } })
+                                }
                             },
                         )
                     }
@@ -156,7 +164,15 @@ fun HomeSidebar(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shadowElevation = 6.dp,
                     ) {
-                        Pane(onSelected = onFolderSelected, onLongClick = onFolderLongClick)
+                        Pane(
+                            onSelected = onFolderSelected,
+                            // As in the drawer: what the action opens or tells of is behind the pane.
+                            actions = { folder ->
+                                folderActions(folder).map { action ->
+                                    action.copy(onClick = { action.onClick(); isFolderPaneExpanded = false })
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -165,7 +181,6 @@ fun HomeSidebar(
             if (paneShown == true) {
                 Pane(
                     onSelected = onFolderSelected,
-                    onLongClick = onFolderLongClick,
                     modifier = Modifier
                         .width(FolderPaneWidth)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)

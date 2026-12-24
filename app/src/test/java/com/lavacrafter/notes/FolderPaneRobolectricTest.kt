@@ -31,6 +31,13 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.rightClick
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
@@ -62,7 +69,7 @@ class FolderPaneRobolectricTest {
     private var selected by mutableStateOf<Long?>(HOME_FOLDER_ID)
     private var expanded by mutableStateOf<Set<Long>?>(emptySet())
     private val opened = mutableListOf<Long?>()
-    private val longPressed = mutableListOf<Long>()
+    private val renamed = mutableListOf<Long>()
     private val tree = listOf(
         FolderEntity(id = 1, name = "Root A"),
         FolderEntity(id = 2, name = "Child", parentId = 1),
@@ -101,9 +108,30 @@ class FolderPaneRobolectricTest {
         row(3).performTouchInput { longClick() }
         compose.waitForIdle()
         assertEquals(emptyList<Long?>(), opened)
-        assertEquals(listOf(3L), longPressed)
+        compose.onNodeWithTag("lava-menu-header", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("lava-menu-item:rename").performClick()
+        assertEquals(listOf(3L), renamed)
         val arrow = compose.onNodeWithContentDescription("Collapse Root A").getUnclippedBoundsInRoot()
         assertTrue("$arrow", arrow.right - arrow.left >= 48.dp && arrow.bottom - arrow.top >= 48.dp)
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun theMenuOpensWithoutTouchToo() {
+        showPane(tree)
+        fun closeMenu() {
+            compose.onNodeWithTag("lava-menu-item:rename").performClick()
+            compose.waitForIdle()
+        }
+        row(1).performMouseInput { rightClick() }
+        closeMenu()
+        row(1).requestFocus()
+        row(1).performKeyInput { pressKey(Key.Menu) }
+        closeMenu()
+        row(1).performSemanticsAction(SemanticsActions.OnLongClick)
+        closeMenu()
+        assertEquals(listOf(1L, 1L, 1L), renamed)
+        assertEquals(emptyList<Long?>(), opened)
     }
 
     @Test
@@ -153,7 +181,7 @@ class FolderPaneRobolectricTest {
                     folders = tree, selectedFolderId = HOME_FOLDER_ID, windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     expandedFolderIds = null, onFolderExpandedChange = { _, _ -> },
                     paneShown = null, onPaneShownChange = { asked += it },
-                    onFolderSelected = {}, onFolderLongClick = {},
+                    onFolderSelected = {},
                 ) { toggle -> Button(onClick = { toggle?.invoke() }) { Text("Toggle") } }
             }
         }
@@ -196,7 +224,7 @@ class FolderPaneRobolectricTest {
                 HomeSidebar(
                     folders = folders, selectedFolderId = selected, windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     expandedFolderIds = expanded, onFolderExpandedChange = { _, _ -> },
-                    paneShown = shown, onPaneShownChange = {}, onFolderSelected = {}, onFolderLongClick = {},
+                    paneShown = shown, onPaneShownChange = {}, onFolderSelected = {},
                     opening = opening,
                 ) {}
             }
@@ -246,7 +274,7 @@ class FolderPaneRobolectricTest {
                         // As a phone that is turned: a drawer, then a pane.
                         windowClass = LavaWindowClass(if (height > 480.dp) LavaWindowWidthClass.COMPACT else LavaWindowWidthClass.EXPANDED),
                         expandedFolderIds = emptySet(), onFolderExpandedChange = { _, _ -> },
-                        paneShown = true, onPaneShownChange = {}, onFolderSelected = {}, onFolderLongClick = {},
+                        paneShown = true, onPaneShownChange = {}, onFolderSelected = {},
                     ) {}
                 } }
             }
@@ -302,7 +330,7 @@ class FolderPaneRobolectricTest {
                 HomeSidebar(
                     folders = folders, selectedFolderId = selected, windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     expandedFolderIds = expanded, onFolderExpandedChange = { _, _ -> },
-                    paneShown = shown, onPaneShownChange = {}, onFolderSelected = {}, onFolderLongClick = {}, opening = 1,
+                    paneShown = shown, onPaneShownChange = {}, onFolderSelected = {}, opening = 1,
                 ) {}
             }
         }
@@ -351,7 +379,7 @@ class FolderPaneRobolectricTest {
                     folders = tree, selectedFolderId = HOME_FOLDER_ID, windowClass = LavaWindowClass(LavaWindowWidthClass.EXPANDED),
                     expandedFolderIds = emptySet(), onFolderExpandedChange = { _, _ -> },
                     paneShown = shown, onPaneShownChange = { shown = it },
-                    onFolderSelected = {}, onFolderLongClick = {},
+                    onFolderSelected = {},
                 ) { toggle -> Button(onClick = { toggle?.invoke() }) { Text("Toggle") } }
             }
         }
@@ -383,7 +411,7 @@ class FolderPaneRobolectricTest {
             expandedFolderIds = expanded,
             onFolderExpandedChange = { id, open -> expanded = expanded.orEmpty().let { if (open) it + id else it - id } },
             onFolderSelected = { opened += it; selected = it },
-            onFolderLongClick = { longPressed += it.id },
+            folderActions = { folder -> listOf(LavaContextAction("rename", "Rename", { renamed += folder.id })) },
             modifier = Modifier.width(260.dp).height(600.dp),
             position = position,
         )

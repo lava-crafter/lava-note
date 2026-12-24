@@ -59,6 +59,7 @@ fun LavaContextActions(
     overflowModifier: Modifier = Modifier,
     showOverflow: Boolean = true,
     openOnClick: Boolean = false,
+    menuHeader: LavaMenuHeader? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     var menuSource by remember { mutableStateOf<LavaContextMenuSource?>(null) }
@@ -105,6 +106,7 @@ fun LavaContextActions(
                     onDismissRequest = { menuSource = null },
                     actions = actions,
                     modifier = Modifier.testTag("lava-context-menu-long-press"),
+                    header = menuHeader,
                 )
             }
         }
@@ -135,6 +137,7 @@ fun LavaContextActions(
                     onDismissRequest = { menuSource = null },
                     actions = actions,
                     modifier = Modifier.testTag("lava-context-menu-overflow"),
+                    header = menuHeader,
                 )
             }
         }
@@ -142,7 +145,7 @@ fun LavaContextActions(
 }
 
 /** The mouse and keyboard counterparts of a long press. */
-private fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
+internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
     .onKeyEvent { event ->
         (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
     }

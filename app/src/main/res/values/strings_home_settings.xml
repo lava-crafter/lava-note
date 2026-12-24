@@ -69,8 +69,6 @@
     <string name="home_rename_workspace">Rename Workspace</string>
     <string name="home_folder_fallback">Folder</string>
 
-    <string name="home_trash_options">Trash Options</string>
-    <string name="home_note_options">Note Options</string>
     <string name="home_duplicate">Duplicate</string>
     <string name="home_move">Move</string>
     <string name="home_copy_to_folder">Copy to folder</string>
@@ -80,11 +78,8 @@
     <string name="home_delete_permanently_confirmation_title">Delete note permanently?</string>
     <string name="home_delete_permanently_confirmation_message">This note will be permanently deleted and cannot be restored.</string>
     <string name="home_delete_permanently_confirmation_confirm">Delete permanently</string>
-    <string name="home_folder_options">Folder Options</string>
     <string name="home_folder_options_for">Folder options for %1$s</string>
     <string name="home_change_icon_color">Change icon/color</string>
-    <string name="home_in_progress">In progress</string>
-    <string name="home_action_description">Action %1$s</string>
     <string name="home_note_name">Note name</string>
     <string name="home_rename_folder">Rename Folder</string>
     <string name="home_change_folder_appearance">Change Folder Appearance</string>
