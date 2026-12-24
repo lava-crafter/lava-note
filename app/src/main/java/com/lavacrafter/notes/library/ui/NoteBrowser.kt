@@ -67,7 +67,7 @@ fun NoteBrowser(
     revealNoteId: String? = currentNoteId,
     activationKey: String? = revealNoteId,
     expansionState: NoteBrowserExpansionState = rememberNoteBrowserExpansionState(),
-    /** Come first, a few of them until all are asked for, and are not repeated among the recent notes. */
+    /** Come first, a few of them until all are asked for. Those shown are not repeated among the recent notes. */
     related: List<NoteBrowserRelated> = emptyList(),
     /** Shows the recent notes by their first pages in one row. */
     recentAsCovers: Boolean = false,
@@ -85,13 +85,15 @@ fun NoteBrowser(
     val visibleTree = model.tree.filter { node -> node.ancestorIds.all { id -> expanded(id) } }
     val drag = NoteBrowserDrag(onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
     val scope = rememberCoroutineScope()
-    var allRelated by rememberSaveable(currentNoteId) { mutableStateOf(false) }
+    // For which note: what is saved outlives a change of the note while this is closed.
+    var allRelatedFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val allRelated = currentNoteId != null && allRelatedFor == currentNoteId
     val notesById = remember(model) { model.notes.associateBy { it.id } }
     val foldersById = remember(model) { model.tree.associate { it.folder.id to it.folder } }
     // Only what can still be opened here.
     val relatedHere = related.filter { item -> item.noteId?.let { it in notesById } ?: (item.folderId in foldersById) }
     val shownRelated = if (allRelated) relatedHere else relatedHere.take(RELATED_SHOWN)
-    val relatedNoteIds = relatedHere.mapNotNullTo(hashSetOf()) { it.noteId }
+    val relatedNoteIds = shownRelated.mapNotNullTo(hashSetOf()) { it.noteId }
     val recent = model.recent(recentNoteIds.filterNot { it.toString() in relatedNoteIds })
     val searching = query.isNotBlank()
     // Folder search is a flat result list: no indentation or expansion controls that would act on hidden rows.
@@ -130,6 +132,25 @@ fun NoteBrowser(
         } ?: return@LaunchedEffect
         val recentIndex = keys.indexOf("recent:$currentNoteId")
         listState.scrollToItem(if (recentIndex >= 0) recentIndex else keys.indexOf("note:$currentNoteId"))
+    }
+    if (recentAsCovers) {
+        // The list remembers where it was scrolled to, also for another note and when it was closed meanwhile.
+        LaunchedEffect(currentNoteId) { if (query.isBlank()) listState.scrollToItem(0) }
+        // Other rows come with another query, and with none again.
+        var shownQuery by rememberSaveable { mutableStateOf(query) }
+        LaunchedEffect(query) {
+            if (shownQuery != query) listState.scrollToItem(0)
+            shownQuery = query
+        }
+        // What is related is known a little later. The list would keep its first row in place and leave it out of sight above.
+        val firstKey = visibleKeys.firstOrNull()
+        val shownFirstKey = remember { arrayOf(firstKey) }
+        SideEffect {
+            if (shownFirstKey[0] != firstKey && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
+            }
+            shownFirstKey[0] = firstKey
+        }
     }
     Column(modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -175,7 +196,7 @@ fun NoteBrowser(
                     }
                     if (shownRelated.size < relatedHere.size) item(key = "related-more") {
                         val more = relatedHere.size - shownRelated.size
-                        LavaButton(onClick = { allRelated = true }, style = LavaButtonStyle.Text, modifier = Modifier.testTag("note-browser-related-more")) {
+                        LavaButton(onClick = { allRelatedFor = currentNoteId }, style = LavaButtonStyle.Text, modifier = Modifier.testTag("note-browser-related-more")) {
                             Text(pluralStringResource(R.plurals.note_browser_related_more, more, more))
                         }
                     }
@@ -261,8 +282,10 @@ private fun BrowserNoteRow(
         Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Text(note.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // What a note is related by can be long: every task it shares.
             if (path != null) Text(path.ifEmpty { stringResource(R.string.task_editor_library_root) },
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (section == "related") 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         }
     }
 }

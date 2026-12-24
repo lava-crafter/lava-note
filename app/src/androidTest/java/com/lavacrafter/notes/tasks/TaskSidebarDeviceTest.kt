@@ -119,6 +119,11 @@ class TaskSidebarDeviceTest {
         inSidebar(a, hasText("Completed related $suffix")).assertIsDisplayed()
         inSidebar(a, hasTestTag("task-sidebar-toggle:${tasks.last()}")).performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { !it.isCompleted(tasks.last()) } } }
+        // The button is off until the change is done, which the list learns of after the store.
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasTestTag("task-sidebar-toggle:${tasks.last()}") and isEnabled() and hasContentDescription(text(R.string.task_actions_complete)))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("task-sidebar-toggle:${tasks.last()}").performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { it.isCompleted(tasks.last()) } } }
         // Closing B via the workspace model must not leave B's sidebar entries registered.

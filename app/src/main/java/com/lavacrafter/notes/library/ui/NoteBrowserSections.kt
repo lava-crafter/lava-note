@@ -19,17 +19,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,8 +86,18 @@ internal fun Modifier.noteBrowserDrag(note: BrowserNote, drag: NoteBrowserDrag):
 /** Recent notes by their first pages, in one row. */
 @Composable
 internal fun RecentNoteCovers(notes: List<BrowserNote>, currentNoteId: String?, onSelect: (String) -> Unit, drag: NoteBrowserDrag) {
+    val listState = rememberLazyListState()
+    // The note opened last comes to the front. The row would keep the cover in place that was there before.
+    val order = "${notes.firstOrNull()?.id} $currentNoteId"
+    // Saved, or the row would also go back to its start each time the list above and below it is scrolled.
+    var shownOrder by rememberSaveable { mutableStateOf(order) }
+    LaunchedEffect(order) {
+        if (shownOrder != order) listState.scrollToItem(0)
+        shownOrder = order
+    }
     LazyRow(
         Modifier.testTag("note-browser-recent-covers"),
+        state = listState,
         contentPadding = PaddingValues(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
