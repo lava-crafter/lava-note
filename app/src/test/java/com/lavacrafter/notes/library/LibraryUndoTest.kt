@@ -132,6 +132,38 @@ class LibraryUndoTest {
         assertNotNull("deleted before the folder", get(before).deletedAt)
     }
 
+    /** Eight folders inside each other, and a folder with a chain of five in it that is in Trash. */
+    private suspend fun deepPlaceAndFolderWithTrash(): Pair<Long, Long> {
+        var deepest = folder("Level 1")
+        repeat(7) { deepest = folder("Level ${it + 2}", deepest) }
+        val moved = folder("Moved")
+        val trashed = folder("Trashed", moved)
+        var inside = trashed
+        repeat(4) { inside = folder("Trashed ${it + 2}", inside) }
+        requireNotNull(repository.trashFolder(trashed))
+        return deepest to moved
+    }
+
+    @Test
+    fun foldersInTrashDoNotKeepAMovedFolderFromGoingBack() = runBlocking {
+        val (deepest, moved) = deepPlaceAndFolderWithTrash()
+        repository.moveFolder(moved, deepest) as FolderMoveResult.Moved
+        val undo = (repository.moveFolder(moved, null) as FolderMoveResult.Moved).undo
+        assertEquals(1, repository.undo(undo))
+        assertEquals(deepest, database.noteDao().getFolderById(moved)?.parentId)
+    }
+
+    @Test
+    fun foldersThatStayInTrashDoNotKeepADeletedFolderFromItsOldPlace() = runBlocking {
+        val (deepest, moved) = deepPlaceAndFolderWithTrash()
+        repository.moveFolder(moved, deepest) as FolderMoveResult.Moved
+        val undo = requireNotNull(repository.trashFolder(moved)).undo
+        assertEquals(1, repository.undo(undo))
+        val restored = requireNotNull(database.noteDao().getFolderById(moved))
+        assertNull(restored.deletedAt)
+        assertEquals(deepest, restored.parentId)
+    }
+
     private suspend fun folder(name: String, parent: Long? = null) = database.noteDao().insertFolder(FolderEntity(name = name, parentId = parent))
     private suspend fun note(folder: Long?) = repository.createNote("Note", folder)
     private suspend fun get(id: Long): NoteEntity = requireNotNull(database.noteDao().getNoteById(id))
