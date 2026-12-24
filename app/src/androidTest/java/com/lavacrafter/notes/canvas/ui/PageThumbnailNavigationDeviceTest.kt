@@ -43,7 +43,7 @@ class PageThumbnailNavigationDeviceTest {
                         mathWidgets = emptyList(), mathRenderConfig = com.lavacrafter.notes.math.MathRenderConfig.Default,
                         canvasConfig = com.lavacrafter.notes.model.CanvasConfig(), noteContentFileStore = null, reader = null),
                         1100, { selected = it }, com.lavacrafter.notes.data.NotePageDefaults(), false,
-                        { _, _ -> }, { _, _ -> }, {}, { _, _, _, _ -> }, {})
+                        { _, _ -> }, { _, _ -> }, {}, { _, _ -> false }, {})
                 }
             }
         }
@@ -63,7 +63,7 @@ class PageThumbnailNavigationDeviceTest {
         val current = mutableStateOf<Long?>(1100)
         var opened: Long? = null
         compose.setContent {
-            PageThumbnailColumn(ids, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings", Modifier.height(73.dp)) }) { id ->
+            PageThumbnailGrid(ids, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings", Modifier.height(73.dp)) }) { id, _, _ ->
                 Text("Page $id", Modifier.fillMaxWidth().height(if (id % 2L == 0L) 140.dp else 210.dp).testTag("test-page:$id").clickable { opened = id; current.value = id })
             }
         }
@@ -78,18 +78,20 @@ class PageThumbnailNavigationDeviceTest {
         assertEquals(1150L, opened)
         compose.onNodeWithTag("test-page:1100").assertDoesNotExist()
     }
-    @Test fun reopenCentersLatestPageAndReorderUsesStableId() {
+    @Test fun reopenCentersLatestPageAndReorderLeavesTheGridWhereItIs() {
         val shown = mutableStateOf(true)
         val current = mutableStateOf<Long?>(1100)
         val order = mutableStateOf(ids)
         compose.setContent {
-            if (shown.value) PageThumbnailColumn(order.value, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings") }) { id ->
+            if (shown.value) PageThumbnailGrid(order.value, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings") }) { id, _, _ ->
                 Text("Page $id", Modifier.fillMaxWidth().height(140.dp).testTag("test-page:$id"))
             }
         }
         compose.waitForIdle(); centered(1100)
         compose.runOnIdle { order.value = ids.filter { it != 1100L }.toMutableList().apply { add(170, 1100L) } }
-        compose.waitForIdle(); centered(1100)
+        compose.waitForIdle()
+        compose.onNodeWithTag("test-page:1100").assertDoesNotExist()
+        compose.onNodeWithTag("test-page:1101").assertIsDisplayed()
         compose.runOnIdle { shown.value = false; current.value = 1050 }
         compose.runOnIdle { shown.value = true }
         compose.waitForIdle(); centered(1050)
@@ -97,7 +99,7 @@ class PageThumbnailNavigationDeviceTest {
     @Test fun edgePagesClampAndScrollbarTapDragDoNotOpenCanvasPages() {
         var opened = 0
         compose.setContent {
-            PageThumbnailColumn(ids, 1001L, Modifier.width(280.dp).height(360.dp), header = { Text("Settings", Modifier.testTag("settings")) }) { id ->
+            PageThumbnailGrid(ids, 1001L, Modifier.width(280.dp).height(360.dp), header = { Text("Settings", Modifier.testTag("settings")) }) { id, _, _ ->
                 Text("Page $id", Modifier.fillMaxWidth().height(140.dp).testTag("test-page:$id").clickable { opened++ })
             }
         }
@@ -115,7 +117,7 @@ class PageThumbnailNavigationDeviceTest {
         val order = mutableStateOf(ids)
         val current = mutableStateOf<Long?>(1200L)
         compose.setContent {
-            PageThumbnailColumn(order.value, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings") }) { id ->
+            PageThumbnailGrid(order.value, current.value, Modifier.width(280.dp).height(360.dp), header = { Text("Settings") }) { id, _, _ ->
                 Text("Page $id", Modifier.fillMaxWidth().height(140.dp).testTag("test-page:$id"))
             }
         }

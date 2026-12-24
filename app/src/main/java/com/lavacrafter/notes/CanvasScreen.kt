@@ -3401,9 +3401,7 @@ internal fun CanvasScreen(
                 onDeletePage = { pageId ->
                     pageActions.deletePage(pageId)
                 },
-                onMovePageAfter = { sourcePageId, sourcePageIndex, targetPageId, targetPageIndex ->
-                    pageActions.movePageAfter(sourcePageId, sourcePageIndex, targetPageId, targetPageIndex)
-                },
+                onMovePage = pageActions::movePage,
                 onUpdatePageDefaults = { defaults ->
                     pageActions.updatePageDefaults(defaults)
                 },

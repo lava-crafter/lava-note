@@ -135,6 +135,8 @@
     <string name="canvas_new_page_defaults">新页面默认设置</string>
     <string name="canvas_page_thumbnail_description">第 %1$d 页缩略图</string>
     <string name="canvas_page_actions">页面操作</string>
+    <string name="canvas_page_move_earlier">前移</string>
+    <string name="canvas_page_move_later">后移</string>
     <string name="canvas_insert_page_after">在此页后插入页面</string>
     <string name="canvas_duplicate">复制</string>
     <string name="canvas_page_label">第 %1$d 页</string>

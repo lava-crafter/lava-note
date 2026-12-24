@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -140,12 +141,14 @@ class StorageSmokeRestartTest {
         composeRule.onAllNodesWithText(text(R.string.canvas_delete))[0].performClick()
         waitPages(noteId, "delete $inserted") { it.size == 5 && inserted !in it }
 
-        // Drag the first page's thumbnail below the second.
+        // Drag the first page's thumbnail onto the second, beside or below it.
         val beforeMove = pageIds(noteId)
-        thumbnail(beforeMove[0]).performTouchInput {
+        val from = thumbnail(beforeMove[0]).fetchSemanticsNode().boundsInRoot
+        val onto = composeRule.onNodeWithTag("page-thumbnail:${beforeMove[1]}").fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithTag("page-thumbnail:${beforeMove[0]}").performTouchInput {
             down(center)
             advanceEventTime(viewConfiguration.longPressTimeoutMillis + 200)
-            repeat(12) { moveBy(Offset(0f, height * 0.12f)); advanceEventTime(16) }
+            repeat(12) { moveBy((onto.center - from.center) / 12f); advanceEventTime(16) }
             up()
         }
         waitPages(noteId, "move ${beforeMove[0]} below ${beforeMove[1]}") { it[0] == beforeMove[1] && it[1] == beforeMove[0] }
@@ -316,9 +319,7 @@ class StorageSmokeRestartTest {
             screenshot("failed-$action")
             throw AssertionError("$action: no thumbnail for page $pageId", timeout)
         }
-        composeRule.onNode(
-            hasContentDescription(text(R.string.canvas_page_actions)) and hasAnyAncestor(hasTestTag("page-thumbnail:$pageId")),
-        ).performClick()
+        composeRule.onNodeWithTag("page-thumbnail:$pageId").performTouchInput { longClick() }
         composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithTag("lava-menu-item:$action").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("lava-menu-item:$action").performClick()
     }
