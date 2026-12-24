@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.canvas.ui
 
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.ui.design.component.dragScrollSpeed
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

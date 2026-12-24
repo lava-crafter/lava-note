@@ -72,3 +72,11 @@ internal fun Modifier.longPressMenuOrDrag(
         }
     }
 }
+
+/** How far to scroll in a second while something is held at [y]: faster nearer to an edge, and beyond it. */
+internal fun dragScrollSpeed(y: Float, height: Float, edge: Float, maxSpeed: Float): Float = when {
+    height <= 0f || edge <= 0f -> 0f
+    y < edge -> -maxSpeed * ((edge - y) / edge).coerceAtMost(1f)
+    y > height - edge -> maxSpeed * ((y - height + edge) / edge).coerceAtMost(1f)
+    else -> 0f
+}

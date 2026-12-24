@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.ui.design.component.dragScrollSpeed
 import com.lavacrafter.notes.ui.design.component.longPressMenuOrDrag
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -47,14 +48,6 @@ internal fun pageGridColumns(width: Dp): Int =
 /** [pageIds] with [pageId] at [index] of the result, which is where a move puts it. */
 internal fun pageOrderWith(pageIds: List<Long>, pageId: Long, index: Int): List<Long> =
     pageIds.filterTo(ArrayList(pageIds.size)) { it != pageId }.apply { add(index.coerceIn(0, size), pageId) }
-
-/** How far to scroll in a second while a page is held at [y]: faster nearer to an edge, and beyond it. */
-internal fun dragScrollSpeed(y: Float, height: Float, edge: Float, maxSpeed: Float): Float = when {
-    height <= 0f || edge <= 0f -> 0f
-    y < edge -> -maxSpeed * ((edge - y) / edge).coerceAtMost(1f)
-    y > height - edge -> maxSpeed * ((y - height + edge) / edge).coerceAtMost(1f)
-    else -> 0f
-}
 
 /** A page that follows the finger. [order] is how the pages would be if it were dropped now. */
 private class PageDrag(val pageId: Long, val grabbedAt: Offset, val size: IntSize, position: Offset, order: List<Long>) {
