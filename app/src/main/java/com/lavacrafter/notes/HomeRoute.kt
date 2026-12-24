@@ -129,6 +129,8 @@ fun HomeRoute(
     onOpenSettings: (() -> Unit)? = null,
     /** Where the empty Recent view sends the user: the home destination. */
     onOpenHome: () -> Unit = {},
+    /** Opens a note that was just made, and returns once it is open or cannot be. */
+    onOpenNewNote: suspend (Long) -> Unit = { onNavigateToCanvas(it) },
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
@@ -340,13 +342,13 @@ fun HomeRoute(
         ),
     )
 
-    /** Makes the note and opens it. A second tap meanwhile makes no second note. */
+    /** Makes the note and opens it. A second tap before it is open makes no second note. */
     fun createNote(title: String, folderId: Long?, paper: NotePageDefaults? = null, keepAs: CanvasConfig? = null) {
         if (creatingNote) return
         creatingNote = true
         scope.launch {
             try {
-                viewModel.createNote(title.ifBlank { newNoteTitle(context) }, folderId, paper, keepAs).collect(onNavigateToCanvas)
+                viewModel.createNote(title.ifBlank { newNoteTitle(context) }, folderId, paper, keepAs).collect { onOpenNewNote(it) }
             } finally {
                 creatingNote = false
             }
