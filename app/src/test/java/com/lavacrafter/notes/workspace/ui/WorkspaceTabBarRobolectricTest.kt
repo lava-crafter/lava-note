@@ -47,6 +47,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The tab bar over the editor: switching, its menu, moving tabs, and the collapsed button. */
 @RunWith(RobolectricTestRunner::class)
@@ -149,6 +150,26 @@ class WorkspaceTabBarRobolectricTest {
         tab("a1").assertIsDisplayed()
         compose.onNodeWithTag(AutomationTags.workspaceActionCollapseTabs).performClick()
         assertEquals(true, collapsed)
+    }
+
+    /** With real text widths. */
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test
+    fun titlesAreShortenedOnlyWhereTheyDoNotFit() {
+        var barWidth by mutableStateOf(480.dp)
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                val state = workspace("a", "a1", "a1" to "Lecture on waves 10", "a2" to "Lecture on waves 12")
+                WorkspaceTabBar(
+                    state = state, managerState = WorkspaceManagerState(state.workspaceId, mapOf(state.workspaceId to state)), collapsed = false,
+                    onActivate = {}, onClose = {}, onDuplicate = {}, onTabDragStart = { _, _, _ -> }, onTabDrag = {}, onTabDragEnd = {},
+                    onTabDragCancel = {}, onCollapsedChange = {}, maxWidth = barWidth,
+                )
+            }
+        }
+        compose.onNodeWithText("Lecture on waves 10", useUnmergedTree = true).assertIsDisplayed()
+        compose.runOnIdle { barWidth = 200.dp }
+        compose.onNodeWithText("…10", useUnmergedTree = true).assertIsDisplayed()
     }
 
     /** The page keeps its place with the tabs shown, collapsed and gone; only another kind of page gives them a row. */

@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -287,7 +288,10 @@ private fun TabRow(
     val titles = groups.flatMap { (workspace, group) ->
         group.map { tab -> workspace.tabs[tab.tabId]?.title?.takeIf(String::isNotBlank) ?: stringResource(fallback, tab.noteId) }
     }
-    val labels = workspaceTabLabels(titles)
+    val shortened = workspaceTabLabels(titles)
+    val measurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelLarge
+    val fullWidths = remember(titles, labelStyle, measurer) { titles.map { measurer.measure(it, labelStyle, maxLines = 1).size.width } }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     // A tab opened or chosen from elsewhere comes into view.
@@ -320,7 +324,8 @@ private fun TabRow(
                     WorkspaceTab(
                         tab = tab,
                         title = titles[index],
-                        label = labels[index],
+                        // The whole title where it fits, with room for the padding and the pane's dot.
+                        label = if (with(density) { (widths[index] - 24.dp).toPx() } >= fullWidths[index]) titles[index] else shortened[index],
                         width = widths[index],
                         focused = tab == focused,
                         shown = shown,
