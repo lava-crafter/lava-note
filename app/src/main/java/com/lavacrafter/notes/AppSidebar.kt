@@ -200,18 +200,7 @@ internal fun FolderTreeRow(
             .libraryDropTarget(drag, LibraryDropTarget.Folder(node.folder.id), inPane = true)
             .background(rowBackground, MaterialTheme.shapes.large)
             // Before the clip, whose corners would break the lines between two rows.
-            .drawBehind {
-                repeat(folderTreeIndentLevels(node.depth)) { level ->
-                    val fromStart = folderTreeGuideX(level).toPx()
-                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - fromStart else fromStart
-                    drawLine(
-                        color = if (level < selectedGuideLevels) selectedGuideColor else guideColor,
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
-                    )
-                }
-            }
+            .folderTreeGuides(node.depth, guideColor, selectedGuideLevels, selectedGuideColor)
             .clip(MaterialTheme.shapes.large)
             .automationTag(AutomationTags.folderItem(node.folder.id))
             .lavaFocusIndicator()
@@ -224,7 +213,7 @@ internal fun FolderTreeRow(
             .semantics { if (actions.isNotEmpty()) onLongClick(optionsLabel) { onMenuOpenChange(true); true } }
             .clickableWithHeldKey(onClick, { onMenuOpenChange(true) }.takeIf { actions.isNotEmpty() })
             .heightIn(min = 48.dp)
-            .padding(start = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(node.depth)),
+            .padding(start = folderTreeRowStart(node.depth)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -250,22 +239,45 @@ internal fun FolderTreeRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (node.hasChildren) {
-            LavaIconButton(
-                onClick = onToggleExpanded,
-                contentDescription = stringResource(
-                    if (isExpanded) R.string.home_collapse_folder else R.string.home_expand_folder,
-                    node.folder.name,
-                ),
-                contentColor = contentColor,
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).lavaFocusIndicator(),
-            ) {
-                Icon(
-                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            FolderExpandButton(node.folder.name, isExpanded, contentColor, onToggleExpanded)
         }
+    }
+}
+
+/** The lines from the folders above a row at [depth] down through it. */
+internal fun Modifier.folderTreeGuides(
+    depth: Int,
+    color: Color,
+    selectedLevels: Int = 0,
+    selectedColor: Color = Color.Unspecified,
+): Modifier = drawBehind {
+    repeat(folderTreeIndentLevels(depth)) { level ->
+        val fromStart = folderTreeGuideX(level).toPx()
+        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - fromStart else fromStart
+        drawLine(
+            color = if (level < selectedLevels) selectedColor else color,
+            start = Offset(x, 0f),
+            end = Offset(x, size.height),
+            strokeWidth = FolderTreeGuideStrokeWidth.toPx(),
+        )
+    }
+}
+
+internal fun folderTreeRowStart(depth: Int): Dp = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(depth)
+
+@Composable
+internal fun FolderExpandButton(folderName: String, expanded: Boolean, contentColor: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    LavaIconButton(
+        onClick = onClick,
+        contentDescription = stringResource(if (expanded) R.string.home_collapse_folder else R.string.home_expand_folder, folderName),
+        contentColor = contentColor,
+        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).lavaFocusIndicator(),
+    ) {
+        Icon(
+            imageVector = if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 

@@ -126,6 +126,7 @@ fun LavaMenu(
 
     val ungrouped = resolvedSections.size == 1 && resolvedSections.single().label.isBlank()
 
+    RecordMenuAnchor(expanded)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = ::dismissHierarchy,
