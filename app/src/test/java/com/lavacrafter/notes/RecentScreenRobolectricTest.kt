@@ -136,6 +136,24 @@ class RecentScreenRobolectricTest {
         compose.onAllNodesWithTag("library-search-input").assertCountEquals(0)
     }
 
+    /** Its place among the results is not the one it has in the whole list. */
+    @Test
+    fun aNoteIsBroughtIntoViewAlsoWhenTheSearchOnHomeHadFoundIt() {
+        val note = runBlocking {
+            repeat(60) { container.noteDao.insertNote(NoteEntity(title = "A %03d".format(it), folderId = null)) }
+            container.noteDao.insertNote(NoteEntity(title = "Physics", folderId = null))
+        }
+        val library = show(LibraryRoot.Home)
+        waitFor("library-action-search")
+        compose.onNodeWithTag("library-action-search").performClick()
+        compose.onNodeWithTag("library-search-input").performTextInput("phys")
+        waitFor("library-entry:note:$note")
+        compose.runOnUiThread { library.showNote(null, note) }
+        waitUntilIdle { library.noteToShow.value == null }
+        compose.onAllNodesWithTag("library-search-input").assertCountEquals(0)
+        compose.onNodeWithTag("library-entry:note:$note").assertIsDisplayed()
+    }
+
     @Test
     fun aNewNoteThatCannotBeOpenedIsFirstOnRecent() {
         runBlocking { repeat(25) { container.appPreferences.recordNoteOpened(container.noteDao.insertNote(NoteEntity(title = "Old $it", folderId = null))) } }

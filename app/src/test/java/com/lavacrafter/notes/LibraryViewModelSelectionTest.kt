@@ -6,6 +6,9 @@ package com.lavacrafter.notes
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Looper
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
@@ -22,6 +25,7 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -31,6 +35,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -101,6 +107,18 @@ class LibraryViewModelSelectionTest {
 
         assertEquals(TRASH_FOLDER_ID, viewModel.selectedFolderId.value)
         assertEquals(LibraryBackNavigation.Select(null), viewModel.homeBackNavigation.value)
+    }
+
+    /** Reported as failed, the user would make it again. */
+    @Test
+    fun aNoteIsMadeAlsoWhenItCannotBeRecordedAsOpened() = runBlocking {
+        val stored = object : DataStore<Preferences> {
+            override val data = flowOf(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException("full")
+        }
+        preferences = AppPreferences(context, stored)
+        val made = createViewModel().createNote("Plan", null).toList()
+        assertEquals(listOf("Plan"), made.map { database.noteDao().getNoteById(it)?.title })
     }
 
     @Test

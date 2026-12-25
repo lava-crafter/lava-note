@@ -395,7 +395,12 @@ class LibraryViewModel internal constructor(
             if (paper != null && keepAs != null) repository.setDefaultPaper(paper, keepAs)
             val noteId = if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite)
             // Also when it cannot be opened, as with too many notes open: recent would not have it otherwise.
-            repository.recordOpened(noteId)
+            try {
+                repository.recordOpened(noteId)
+            } catch (failure: java.io.IOException) {
+                // The note is there: reported as failed, it would be made again.
+                android.util.Log.w("LibraryViewModel", "cannot record the new note as opened noteId=$noteId", failure)
+            }
             emit(noteId)
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure

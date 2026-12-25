@@ -6,6 +6,7 @@ package com.lavacrafter.notes.library.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.InputMode
@@ -13,6 +14,7 @@ import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -147,6 +149,26 @@ class WorkspaceTilesTest {
         compose.onNodeWithText("One").assertExists()
         compose.onAllNodes(hasText("1 tab"), useUnmergedTree = true).assertCountEquals(2)
         compose.onAllNodesWithTag("workspace-tiles").assertCountEquals(1)
+    }
+
+    @Test
+    fun aTitleWiderThanCanBeMeasuredIsCut() {
+        show(workspace("w", title = "W".repeat(40_000)))
+        val tile = compose.onNodeWithTag(tile("w")).getUnclippedBoundsInRoot()
+        assertEquals(240f, (tile.right - tile.left).value, 1f)
+    }
+
+    @Test
+    fun aWorkspaceThatIsPinnedIsShownFirst() {
+        val ids = listOf("a", "b", "c", "d", "e", "f")
+        val shown = mutableStateOf(ids.map { workspace(it, title = "The notes of workspace $it") })
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) { Box(Modifier.width(384.dp)) { WorkspaceTiles(shown.value, {}, { _, _ -> }, {}, {}) } }
+        }
+        compose.onNodeWithTag(tile("b")).assertIsDisplayed()
+        shown.value = shown.value.sortedBy { it.workspaceId.value != "b" }
+        compose.waitForIdle()
+        assertEquals(16f, compose.onNodeWithTag(tile("b")).getUnclippedBoundsInRoot().left.value, 1f)
     }
 
     private fun tile(id: String) = "workspace-card:$id"

@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +55,8 @@ import com.lavacrafter.notes.workspace.WorkspaceMetadata
 import com.lavacrafter.notes.workspace.WorkspaceState
 import java.text.DateFormat
 import java.util.Date
+
+private const val MAX_NAME_LENGTH = 80
 
 /** The workspaces that have tabs: pinned ones first, and each kind by when it was last saved, latest first. */
 internal fun List<WorkspaceState>.inTileOrder(): List<WorkspaceState> = filter { it.tabs.isNotEmpty() }.sortedWith(
@@ -103,7 +107,16 @@ internal fun WorkspaceTiles(
     onRename: (WorkspaceState) -> Unit,
     onDelete: (WorkspaceId) -> Unit,
 ) {
+    val state = rememberLazyListState()
+    // The row keeps its first tile in place when another comes before it; at its start it stays there instead.
+    val first = workspaces.firstOrNull()?.workspaceId
+    val shownFirst = remember { arrayOf(first) }
+    SideEffect {
+        if (shownFirst[0] != first && state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0)
+        shownFirst[0] = first
+    }
     LazyRow(
+        state = state,
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.testTag("workspace-tiles"),
@@ -125,7 +138,8 @@ private fun WorkspaceTile(
     val pinned = workspace.metadata.isPinned
     val separator = stringResource(R.string.home_workspace_notes_separator)
     val name = remember(workspace, separator) {
-        workspace.metadata.givenName() ?: workspace.noteTitles().joinToString(separator)
+        // Titles have no limit, but a text can only be measured up to a width.
+        (workspace.metadata.givenName() ?: workspace.noteTitles().joinToString(separator)).take(MAX_NAME_LENGTH)
     }.ifBlank { stringResource(R.string.workspace_default_name) }
     LavaContextActions(
         actions = listOf(

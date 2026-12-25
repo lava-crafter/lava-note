@@ -559,7 +559,8 @@ fun HomeRoute(
                         onEmptyAction = { if (canCreateInCurrentLocation) createNoteHere() else viewModel.selectFolder(HOME_FOLDER_ID) },
                         // Only then the first note is the one that was last worked on.
                         largeFirstNote = inRecent && sort == LibrarySort.RECENTLY_OPENED && searchQuery.isBlank(),
-                        scrollTo = noteToShow?.let { "note:$it" },
+                        // The place of the note among search results is not the one it has once the search is closed.
+                        scrollTo = noteToShow?.takeIf { !endsSearch && searchQuery.isBlank() }?.let { "note:$it" },
                         onScrolledTo = viewModel::onNoteShown,
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
