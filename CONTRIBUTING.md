@@ -68,8 +68,9 @@ ANDROID_SERIAL=<serial> ./gradlew connectedDebugAndroidTest
 
 The device tasks in this section install and drive only the debug package
 `com.lavacrafter.notes.debug` and **clear its data** (the `profile*` tasks
-below do the same to `com.lavacrafter.notes.profile`). The one exception is
-`-Psuite=task-draft-recovery`, which keeps data between its runs on purpose.
+below do the same to `com.lavacrafter.notes.profile`). They clear it once,
+before the suite: `-Psuite=task-draft-recovery` and the other suites that stop
+the process keep it between their steps on purpose.
 Do not keep notes you care about in the debug or profile builds. The release
 package is never touched.
 

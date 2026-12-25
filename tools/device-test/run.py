@@ -1995,6 +1995,43 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
     return args
 
 
+def instrumentation_status_codes(transcript: str) -> list[int]:
+    """
+    The status of every test in order: 1 when it starts, then 0, or -1 and -2 failed, -3 and -4 skipped.
+    A test can send a status of its own as well; only those of the runner say how many tests there are.
+    """
+    codes = []
+    of_runner = False
+    for line in transcript.splitlines():
+        if line.startswith("INSTRUMENTATION_STATUS: numtests="):
+            of_runner = True
+        elif match := re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*", line):
+            if of_runner:
+                codes.append(int(match[1]))
+            of_runner = False
+    return codes
+
+
+def instrumentation_failure_count(transcript: str) -> int:
+    return sum(code in (-1, -2) for code in instrumentation_status_codes(transcript))
+
+
+def instrumentation_transcript_passed(transcript: str) -> bool:
+    """
+    Decide from the status of the single tests. The summary at the end cannot be relied on alone: with
+    many failures it is cut off before "FAILURES!!!".
+    """
+    if any(marker in transcript for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED", "shortMsg=Process crashed")):
+        return False
+    codes = instrumentation_status_codes(transcript)
+    if any(code in (-1, -2) for code in codes):
+        return False
+    started = codes.count(1)
+    finished = sum(code <= 0 for code in codes)
+    announced = [int(count) for count in re.findall(r"^INSTRUMENTATION_STATUS: numtests=(\d+)\s*$", transcript, re.MULTILINE)]
+    return started == finished and finished >= max(announced, default=0)
+
+
 def run_instrumentation(
     adb: str,
     serial: str,
@@ -2028,8 +2065,7 @@ def run_instrumentation(
         return False
     transcript = result.stdout + result.stderr
     output.write_text(transcript, encoding="utf-8")
-    failed_markers = ("FAILURES!!!", "INSTRUMENTATION_FAILED", "shortMsg=Process crashed")
-    return result.returncode == 0 and not any(marker in transcript for marker in failed_markers)
+    return result.returncode == 0 and instrumentation_transcript_passed(transcript)
 
 
 def _measurement_file_path(path: object, run_id: str, iteration: int) -> bool:
@@ -3565,8 +3601,9 @@ def main() -> int:
             settings=device_settings,
             applied_settings=applied_device_settings,
         )
-        if args.suite != "task-draft-recovery":
-            command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
+        # Once, before the suite: what the last one left can break the next, and the steps of a suite that
+        # stops the process in between need what the step before them wrote.
+        command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
         command(args.adb, serial, "logcat", "-c", check=False)
         uid = resolve_uid(args.adb, serial)
 
@@ -3922,7 +3959,7 @@ def main() -> int:
         "passed": final_passed,
         "durationSeconds": round(time.monotonic() - started, 3),
         "videoRecorded": False,
-        "failureCount": instrumentation.count("INSTRUMENTATION_STATUS_CODE: -2"),
+        "failureCount": instrumentation_failure_count(instrumentation),
         "hasCrash": has_crash,
         "crashCount": 1 if has_crash else 0,
         "anrCount": anr_count,

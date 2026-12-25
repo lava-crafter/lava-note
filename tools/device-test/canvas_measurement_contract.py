@@ -17,7 +17,8 @@ SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 STATUSES = ("completed", "superseded", "suspended", "closed", "timeout")
 CACHE_STATES = ("first-open", "cold-raster", "warm-raster")
 STAGES = ("demand", "queued", "raster-start", "raster-end", "output-allocated", "admitted", "rejected", "ui-notified",
-          "ui-applied", "stale", "native-start", "native-end", "notify-dispatched")
+          "ui-applied", "ui-rejected", "stale", "native-start", "native-end", "notify-dispatched",
+          "transition-pending", "transition-finished")
 CAPACITY_KEYS = ("visibleTargetTileCount", "estimatedTargetBytes", "localCacheCapBytes", "residentBytes",
                  "actualDisplayedBytes", "displayProtectedBytes", "inFlightBytes", "delayedRetirementBytes",
                    "processCapBytes", "allocatorGrantedBytes", "nextReplacementBytes", "observedTwoLayerPeakBytes",

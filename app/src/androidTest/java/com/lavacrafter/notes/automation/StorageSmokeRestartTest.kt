@@ -78,17 +78,6 @@ class StorageSmokeRestartTest {
     fun prepare() {
         val testId = "STORAGE-SMOKE-PREPARE"
         fixture.reset(TestRun.runId, testId)
-        // reset() clears every table, including the task configuration a real install always has;
-        // the library backup refuses to export without it.
-        fixture.database.openHelper.writableDatabase.run {
-            beginTransaction()
-            try {
-                com.lavacrafter.notes.data.tasks.TaskSchema.initialize(this)
-                setTransactionSuccessful()
-            } finally {
-                endTransaction()
-            }
-        }
         val noteId = fixture.seedNote(TestRun.runId, testId, "Storage smoke")
         runBlocking {
             val repository = NoteContentRepository(fixture.context, StrokeManager())

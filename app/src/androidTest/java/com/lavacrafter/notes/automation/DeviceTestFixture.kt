@@ -14,6 +14,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.SharedNoteContentStore
 import com.lavacrafter.notes.data.initializeTestNote
+import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.ImageObjectData
 import com.lavacrafter.notes.data.PointData
@@ -86,7 +87,7 @@ class DeviceTestFixture(
 
     fun reset(runId: String, testId: String) = runBlocking {
         database.noteDao().getAllNotesSnapshot().forEach { fileStore.deleteNoteFiles(it.id) }
-        database.clearAllTables()
+        clearDatabase(database)
         DebugTestDiagnostics.reset()
         DebugTestDiagnostics.record(context, runId, testId, "fixture", "reset")
     }
@@ -441,4 +442,18 @@ class DeviceTestFixture(
         val directory = File(context.filesDir, "test-artifacts/state").apply { mkdirs() }
         File(directory, "$name.json").apply { writeText(payload.toString(2)) }
     }
+}
+
+/**
+ * Leaves [database] as a new install has it. In one transaction, as the app may be running: it never fills
+ * empty task tables by itself, and what observes them would end for good if it saw them empty.
+ */
+internal fun clearDatabase(database: AppDatabase) = database.runInTransaction {
+    val db = database.openHelper.writableDatabase
+    db.execSQL("PRAGMA defer_foreign_keys = TRUE")
+    val tables = db.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('android_metadata', 'room_master_table')",
+    ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    tables.forEach { db.execSQL("DELETE FROM `$it`") }
+    TaskSchema.initialize(db)
 }
