@@ -42,6 +42,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -82,11 +86,16 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
+import com.lavacrafter.notes.library.ui.LibraryDragItem
+import com.lavacrafter.notes.library.ui.LibraryDragOverlay
+import com.lavacrafter.notes.library.ui.LibraryDragState
+import com.lavacrafter.notes.library.ui.LibraryDropTarget
 import com.lavacrafter.notes.data.NotePageDefaults
 import com.lavacrafter.notes.library.ui.NewNotePanel
 import com.lavacrafter.notes.library.ui.NewNoteFormState
 import com.lavacrafter.notes.library.ui.newNoteTitle
 import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.library.ui.coversLibraryDropTargets
 import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
@@ -353,6 +362,42 @@ fun HomeRoute(
         ),
     )
 
+    val drag = remember { LibraryDragState() }
+    SideEffect {
+        drag.hierarchy = folderHierarchy
+        drag.onDrop = { item, target ->
+            when (item) {
+                is LibraryDragItem.Folder -> when (target) {
+                    is LibraryDropTarget.Folder -> viewModel.moveFolder(item.folder.id, target.id)
+                    LibraryDropTarget.Trash -> folderForDelete = item.folder
+                }
+                is LibraryDragItem.Notes -> {
+                    // As with the bar's own actions, the selection ends once that is done, and stays if it fails.
+                    if (selectingNotes) {
+                        viewModel.setSelectedNotes(item.ids)
+                        scope.launch {
+                            when (target) {
+                                is LibraryDropTarget.Folder -> viewModel.moveSelectedNotes(target.id)
+                                LibraryDropTarget.Trash -> viewModel.trashSelectedNotes()
+                            }
+                        }
+                    } else when (target) {
+                        is LibraryDropTarget.Folder -> viewModel.moveNotes(item.ids, target.id)
+                        LibraryDropTarget.Trash -> viewModel.trashNotes(item.ids)
+                    }
+                }
+            }
+        }
+    }
+    // Trash has its own rules for putting things back, and recent has nowhere to drop.
+    val dragHere = drag.takeIf { showFolderPane && selectedFolderId != TRASH_FOLDER_ID && !batchBusy }
+    fun dragItem(entry: LibraryEntryUiModel): LibraryDragItem? {
+        entry.folder?.let { return LibraryDragItem.Folder(it) }
+        val note = entry.note ?: return null
+        val ids = if (selectingNotes) noteSelection.noteIds + note.id else setOf(note.id)
+        return LibraryDragItem.Notes(ids, notes.filter { it.id in ids }.mapTo(hashSetOf()) { it.folderId }, note.title)
+    }
+
     /** Makes the note and opens it. A second tap before it is open makes no second note. One of [onMade] and [onFailed] follows. */
     fun createNote(
         title: String,
@@ -419,6 +464,7 @@ fun HomeRoute(
                     Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
                         // Above the create button and the selection bar, which stay in use meanwhile.
                         .padding(bottom = floatingHeight)
+                        .coversLibraryDropTargets(drag)
                         .testTag("home-snackbars"),
                 )
             },
@@ -501,6 +547,8 @@ fun HomeRoute(
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
                         bottomInset = floatingHeight,
+                        drag = dragHere,
+                        dragItem = { dragItem(it) },
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
@@ -539,7 +587,7 @@ fun HomeRoute(
                     onMove = { viewModel.setChoosingDestination(true) },
                     onDelete = { scope.launch { viewModel.trashSelectedNotes() } },
                     onClose = viewModel::exitNoteSelection,
-                    modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp).coversLibraryDropTargets(drag),
                 )
                 if (canCreateInCurrentLocation && !selectingNotes) {
                     Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
@@ -584,6 +632,7 @@ fun HomeRoute(
                         fabContentDescription = stringResource(R.string.home_create_more),
                         expandedStateDescription = stringResource(R.string.home_create_menu_expanded),
                         collapsedStateDescription = stringResource(R.string.home_create_menu_collapsed),
+                        modifier = Modifier.coversLibraryDropTargets(drag),
                         fabTestTag = "library-create-more",
                         primary = LavaFabMenuAction(
                             id = "create",
@@ -622,7 +671,8 @@ fun HomeRoute(
             }
         }
     }
-    if (showFolderPane) {
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    if (showFolderPane) Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         HomeSidebar(
             folders = folders,
             selectedFolderId = selectedFolderId,
@@ -633,10 +683,12 @@ fun HomeRoute(
             onPaneShownChange = viewModel::setFolderPaneShown,
             onFolderSelected = viewModel::selectFolder,
             folderActions = { folderContextActions(it) },
+            drag = drag,
             showAllNotes = showAllNotes,
             opening = folderOpening,
             content = screen,
         )
+        LibraryDragOverlay(drag) { origin }
     } else {
         screen(null)
     }

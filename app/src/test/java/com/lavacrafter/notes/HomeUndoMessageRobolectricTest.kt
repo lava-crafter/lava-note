@@ -90,14 +90,14 @@ class HomeUndoMessageRobolectricTest {
             compose.runOnUiThread { library.deleteFolder(library.folders.value.first { it.id == folder }) }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty() }
 
-            compose.onNodeWithTag("library-create-fab").performClick()
+            compose.onNodeWithTag("library-create-more").performClick()
             compose.onNodeWithTag("library-create-action:import-pdf").assertIsDisplayed()
             compose.onAllNodesWithText("Undo").assertCountEquals(0)
-            compose.onNodeWithTag("library-create-fab").performClick()
+            compose.onNodeWithTag("library-create-more").performClick()
             compose.onNodeWithText("Undo").assertIsDisplayed()
 
             // Trash has no create menu that could be in the way, also when it was left open.
-            compose.onNodeWithTag("library-create-fab").performClick()
+            compose.onNodeWithTag("library-create-more").performClick()
             compose.onAllNodesWithText("Undo").assertCountEquals(0)
             compose.runOnUiThread { library.selectFolder(TRASH_FOLDER_ID) }
             compose.onNodeWithText("Undo").assertIsDisplayed()

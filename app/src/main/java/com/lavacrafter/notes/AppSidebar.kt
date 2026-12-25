@@ -5,7 +5,6 @@ package com.lavacrafter.notes
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,6 +43,12 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -57,6 +62,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.lavacrafter.notes.ui.design.component.clickableWithHeldKey
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -88,6 +95,13 @@ import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaMenu
 import com.lavacrafter.notes.ui.design.component.LavaMenuHeader
 import com.lavacrafter.notes.ui.design.component.opensContextMenu
+import com.lavacrafter.notes.library.ui.LibraryDragItem
+import com.lavacrafter.notes.library.ui.LibraryDragState
+import com.lavacrafter.notes.library.ui.LibraryDropTarget
+import com.lavacrafter.notes.library.ui.ScrollAtEdgesWhileDragging
+import com.lavacrafter.notes.library.ui.libraryDropTarget
+import com.lavacrafter.notes.ui.design.component.longPressMenuOrDrag
+import kotlinx.coroutines.delay
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 
@@ -97,13 +111,14 @@ private fun LibraryPlacesTop(
     selectedFolderId: Long?,
     showAllNotes: Boolean,
     onFolderSelected: (Long?) -> Unit,
+    drag: LibraryDragState?,
 ) {
     LibraryPlaceItem(
         label = stringResource(R.string.home_folder),
         icon = Icons.Default.Home,
         selected = selectedFolderId == HOME_FOLDER_ID,
         onClick = { onFolderSelected(HOME_FOLDER_ID) },
-        modifier = Modifier.automationTag(AutomationTags.homeFolder),
+        modifier = Modifier.libraryDropTarget(drag, LibraryDropTarget.Folder(null), inPane = true).automationTag(AutomationTags.homeFolder),
     )
     // Also while it is what the library shows, so the pane always marks the current place.
     if (showAllNotes || selectedFolderId == null) LibraryPlaceItem(
@@ -116,13 +131,13 @@ private fun LibraryPlacesTop(
 }
 
 @Composable
-private fun LibraryTrashItem(selectedFolderId: Long?, onFolderSelected: (Long?) -> Unit) {
+private fun LibraryTrashItem(selectedFolderId: Long?, onFolderSelected: (Long?) -> Unit, drag: LibraryDragState?) {
     LibraryPlaceItem(
         label = stringResource(R.string.home_trash),
         icon = Icons.Default.Delete,
         selected = selectedFolderId == TRASH_FOLDER_ID,
         onClick = { onFolderSelected(TRASH_FOLDER_ID) },
-        modifier = Modifier.testTag("home-scope-trash"),
+        modifier = Modifier.libraryDropTarget(drag, LibraryDropTarget.Trash, inPane = true).testTag("home-scope-trash"),
     )
 }
 
@@ -147,6 +162,7 @@ private fun LibraryPlaceItem(
 }
 
 private val CompactSidebarHeight = 480.dp
+private const val FOLDER_HOVER_EXPAND_MILLIS = 600L
 
 /** The open folder's row: its own colour, light enough for the name to stay readable on it. */
 internal fun selectedFolderRowColor(folderColor: Color, paneColor: Color): Color =
@@ -165,10 +181,13 @@ internal fun FolderTreeRow(
     onToggleExpanded: () -> Unit,
     onClick: () -> Unit,
     actions: List<LavaContextAction> = emptyList(),
+    menuOpen: Boolean = false,
+    onMenuOpenChange: (Boolean) -> Unit = {},
+    drag: LibraryDragState? = null,
     selectedGuideLevels: Int = 0,
     selectedGuideColor: Color = Color.Unspecified,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val optionsLabel = stringResource(R.string.home_folder_options_for, node.folder.name)
     val colors = MaterialTheme.colorScheme
     val folderColor = folderIconColor(node.folder.iconColor)
     val contentColor = if (selected) colors.onSurface else colors.onSurfaceVariant
@@ -178,6 +197,7 @@ internal fun FolderTreeRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
+            .libraryDropTarget(drag, LibraryDropTarget.Folder(node.folder.id), inPane = true)
             .background(rowBackground, MaterialTheme.shapes.large)
             // Before the clip, whose corners would break the lines between two rows.
             .drawBehind {
@@ -199,12 +219,10 @@ internal fun FolderTreeRow(
                 role = Role.Button
                 this.selected = selected
             }
-            .then(if (actions.isEmpty()) Modifier else Modifier.opensContextMenu { menuOpen = true })
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = { menuOpen = true }.takeIf { actions.isNotEmpty() },
-                onLongClickLabel = stringResource(R.string.home_folder_options_for, node.folder.name),
-            )
+            .then(if (actions.isEmpty()) Modifier else Modifier.opensContextMenu { onMenuOpenChange(true) })
+            // By touch the tree tells a long press from a drag.
+            .semantics { if (actions.isNotEmpty()) onLongClick(optionsLabel) { onMenuOpenChange(true); true } }
+            .clickableWithHeldKey(onClick, { onMenuOpenChange(true) }.takeIf { actions.isNotEmpty() })
             .heightIn(min = 48.dp)
             .padding(start = FolderTreeRowPadding + FolderTreeIndent * folderTreeIndentLevels(node.depth)),
         verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +236,7 @@ internal fun FolderTreeRow(
             )
             LavaMenu(
                 expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
+                onDismissRequest = { onMenuOpenChange(false) },
                 actions = actions,
                 header = folderMenuHeader(node.folder),
             )
@@ -332,6 +350,12 @@ internal fun FolderPane(
     position: FolderTreePosition = rememberFolderTreePosition(expandedFolderIds != null),
     /** What the menu of a folder offers. */
     folderActions: @Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
+    /** With it folders can be dragged, and dropped on like Home and Trash. */
+    drag: LibraryDragState? = null,
+    /** The pane lies over the content, so a drag from it stays in it. */
+    coversContent: Boolean = false,
+    /** A folder of the tree was dropped where it goes. */
+    onDropped: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -391,9 +415,31 @@ internal fun FolderPane(
             }
             position.set(selectedFolderId, opening, window)
         }
+        var menuFolderId by remember { mutableStateOf<Long?>(null) }
+        var pressed by remember { mutableStateOf<FolderEntity?>(null) }
+        var listCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        fun inRoot(position: Offset) = listCoordinates?.takeIf { it.isAttached }?.localToRoot(position) ?: position
+        fun nodeAt(position: Offset): SidebarFolderTreeNode? {
+            val layout = listState.layoutInfo
+            val y = position.y + layout.viewportStartOffset
+            val key = layout.visibleItemsInfo.firstOrNull { y >= it.offset && y < it.offset + it.size }?.key
+            return folderTree.firstOrNull { it.folder.id == key }
+        }
+        // The button that expands a folder, at the end of its row and with the row's own padding.
+        val arrowWidth = with(LocalDensity.current) { 56.dp.toPx() }
+        val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
+        ScrollAtEdgesWhileDragging(drag, listState, inPane = true) { listCoordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: Rect.Zero }
+        // Holding over a collapsed folder shows what is in it.
+        val held = drag?.heldPaneFolder
+        LaunchedEffect(held) {
+            val node = folderTree.firstOrNull { it.folder.id == held } ?: return@LaunchedEffect
+            if (!node.hasChildren || node.folder.id in expandedFolderIds.orEmpty()) return@LaunchedEffect
+            delay(FOLDER_HOVER_EXPAND_MILLIS)
+            onFolderExpandedChange(node.folder.id, true)
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isCompactHeight) {
-                LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected)
+                LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, drag)
                 Spacer(modifier = Modifier.height(8.dp))
             }
             LazyColumn(
@@ -401,11 +447,27 @@ internal fun FolderPane(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .onGloballyPositioned { listCoordinates = it }
+                    .longPressMenuOrDrag(
+                        canPress = { position ->
+                            val fromEnd = if (rightToLeft) position.x else (listCoordinates?.size?.width ?: 0) - position.x
+                            !listState.isScrollInProgress && !(nodeAt(position)?.hasChildren == true && fromEnd < arrowWidth)
+                        },
+                        onLongPress = { position ->
+                            pressed = nodeAt(position)?.folder
+                            pressed != null
+                        },
+                        onMenu = { menuFolderId = pressed?.id },
+                        onDragStart = { position -> pressed?.let { drag?.start(LibraryDragItem.Folder(it), inRoot(position), coversContent) } },
+                        onDrag = { drag?.move(inRoot(it)) },
+                        onDragEnd = { if (drag?.end() == true) onDropped() },
+                        onDragCancel = { drag?.cancel() },
+                    )
                     .automationTag(AutomationTags.homeFolderList),
             ) {
                 if (isCompactHeight) {
                     item(key = "places") {
-                        Column { LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected) }
+                        Column { LibraryPlacesTop(selectedFolderId, showAllNotes, onFolderSelected, drag) }
                     }
                 }
                 itemsIndexed(folderTree, key = { _, node -> node.folder.id }) { index, node ->
@@ -427,17 +489,20 @@ internal fun FolderPane(
                             }
                         },
                         actions = folderActions(node.folder),
+                        menuOpen = menuFolderId == id,
+                        onMenuOpenChange = { menuFolderId = if (it) id else null },
+                        drag = drag,
                         selectedGuideLevels = selectedGuideLevels(folderTree, index, selectedIndex),
                         selectedGuideColor = selectedGuideColor,
                     )
                 }
                 if (isCompactHeight) {
-                    item(key = "trash") { LibraryTrashItem(selectedFolderId, onFolderSelected) }
+                    item(key = "trash") { LibraryTrashItem(selectedFolderId, onFolderSelected, drag) }
                 }
             }
             if (!isCompactHeight) {
                 Spacer(modifier = Modifier.height(8.dp))
-                LibraryTrashItem(selectedFolderId, onFolderSelected)
+                LibraryTrashItem(selectedFolderId, onFolderSelected, drag)
             }
         }
     }

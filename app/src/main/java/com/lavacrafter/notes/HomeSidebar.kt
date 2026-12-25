@@ -49,6 +49,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.ui.adaptive.LavaNavigationLayout
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.LocalLavaMotion
+import com.lavacrafter.notes.library.ui.LibraryDragState
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import kotlinx.coroutines.launch
 
@@ -59,7 +60,7 @@ import kotlinx.coroutines.launch
  * around the whole screen.
  */
 @Composable
-fun HomeSidebar(
+internal fun HomeSidebar(
     folders: List<FolderEntity>,
     selectedFolderId: Long?,
     windowClass: LavaWindowClass,
@@ -73,6 +74,7 @@ fun HomeSidebar(
     opening: Int = 0,
     /** What the menu of a folder in the tree offers. */
     folderActions: @Composable (FolderEntity) -> List<LavaContextAction> = { emptyList() },
+    drag: LibraryDragState? = null,
     content: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit,
 ) {
     // The pane comes and goes; where it was scrolled to stays.
@@ -83,6 +85,7 @@ fun HomeSidebar(
         onSelected: (Long?) -> Unit,
         modifier: Modifier = Modifier,
         actions: @Composable (FolderEntity) -> List<LavaContextAction> = folderActions,
+        onDropped: () -> Unit = {},
     ) = FolderPane(
         folders = folders,
         selectedFolderId = selectedFolderId,
@@ -94,6 +97,9 @@ fun HomeSidebar(
         opening = opening,
         position = position,
         folderActions = actions,
+        drag = drag,
+        coversContent = windowClass.navigation != LavaNavigationLayout.PERMANENT,
+        onDropped = onDropped,
     )
 
     when (windowClass.navigation) {
@@ -124,6 +130,7 @@ fun HomeSidebar(
                                     action.copy(onClick = { action.onClick(); scope.launch { drawerState.close() } })
                                 }
                             },
+                            onDropped = { scope.launch { drawerState.close() } },
                         )
                     }
                 },
@@ -172,6 +179,7 @@ fun HomeSidebar(
                                     action.copy(onClick = { action.onClick(); isFolderPaneExpanded = false })
                                 }
                             },
+                            onDropped = { isFolderPaneExpanded = false },
                         )
                     }
                 }
