@@ -236,4 +236,23 @@ class CanvasPageControllerTest {
         override fun onRealtimeInputStarted() = Unit
         override fun onRealtimeInputEnded() = Unit
     }
+
+    @Test
+    fun aMoveGoesToTheGivenIndexAndIsRefusedWhileTheNoteCannotChange() {
+        nextResult = PageOperationResult(pages, 1L)
+        var blocked = true
+        val actions = CanvasRoutePageActions(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            pageController = controller(pageSessionActive = true),
+            notifyIfDocumentMutationBlocked = { blocked },
+            clearPageMutationUi = {},
+            onPageDefaultsChanged = {},
+        )
+        assertEquals(false, actions.movePage(1L, 0))
+        assertEquals(emptyList<String>(), calls)
+        blocked = false
+        assertEquals(true, actions.movePage(1L, 0))
+        assertEquals(listOf("movePage"), calls)
+        assertEquals("ended", false, actions.inFlight)
+    }
 }

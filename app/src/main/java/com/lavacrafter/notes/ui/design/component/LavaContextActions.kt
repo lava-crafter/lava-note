@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,18 +146,23 @@ fun LavaContextActions(
 }
 
 /** The mouse and keyboard counterparts of a long press. */
-internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier = this
-    .onKeyEvent { event ->
-        (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
-    }
-    .pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                    event.changes.forEach { it.consume() }
-                    open()
+@Composable
+internal fun Modifier.opensContextMenu(open: () -> Unit): Modifier {
+    // The gesture outlives the composition it began with, and so would what that captured.
+    val open by rememberUpdatedState(open)
+    return this
+        .onKeyEvent { event ->
+            (event.key == Key.Menu && event.type == KeyEventType.KeyUp).also { if (it) open() }
+        }
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                        event.changes.forEach { it.consume() }
+                        open()
+                    }
                 }
             }
         }
-    }
+}

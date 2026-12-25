@@ -135,6 +135,8 @@
     <string name="canvas_new_page_defaults">New page defaults</string>
     <string name="canvas_page_thumbnail_description">Page %1$d thumbnail</string>
     <string name="canvas_page_actions">Page actions</string>
+    <string name="canvas_page_move_earlier">Move earlier</string>
+    <string name="canvas_page_move_later">Move later</string>
     <string name="canvas_insert_page_after">Insert page after</string>
     <string name="canvas_duplicate">Duplicate</string>
     <string name="canvas_page_label">Page %1$d</string>

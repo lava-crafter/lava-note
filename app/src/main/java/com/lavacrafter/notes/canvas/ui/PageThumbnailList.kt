@@ -7,54 +7,55 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInParent
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.BuildConfig
 import com.lavacrafter.notes.R
-import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.NotePageDefaults
-import com.lavacrafter.notes.data.PageBackgroundKind
-import com.lavacrafter.notes.data.PageContentData
 import com.lavacrafter.notes.model.PageSpec
 import com.lavacrafter.notes.ui.design.component.LavaCard
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaDialog
-import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaMenu
+import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
+import com.lavacrafter.notes.ui.design.component.opensContextMenu
 
+/** The note's pages in the sidebar. [onMovePage] takes the index the page will have, and returns whether the move began. */
 @Composable
 internal fun PageThumbnailList(
     source: PageThumbnailSource?,
@@ -65,7 +66,7 @@ internal fun PageThumbnailList(
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
     onDeletePage: (pageId: Long) -> Unit,
-    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onMovePage: (pageId: Long, index: Int) -> Boolean,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
 ) {
     if (source == null) return
@@ -74,9 +75,7 @@ internal fun PageThumbnailList(
     val pageContentById = source.pageContents.associateBy { it.pageId }
     var deleteTargetId by remember { mutableStateOf<Long?>(null) }
     var editDefaults by remember { mutableStateOf(false) }
-    var draggedPageId by remember { mutableStateOf<Long?>(null) }
-    var dropTargetPageId by remember { mutableStateOf<Long?>(null) }
-    val thumbnailBounds = remember { mutableStateMapOf<Long, Rect>() }
+    var menuPageId by remember { mutableStateOf<Long?>(null) }
 
     val deleteTarget = deleteTargetId?.let(pageContentById::get)
 
@@ -115,8 +114,14 @@ internal fun PageThumbnailList(
 
     val specsById = pageLayout.pageSpecs.associateBy { it.pageId }
     key(source.noteId, source.branchId) {
-        PageThumbnailColumn(
-            pageIds = pageLayout.pageSpecs.map { it.pageId }, currentPageId = currentPageId,
+        PageThumbnailGrid(
+            pageIds = pageLayout.pageSpecs.map { it.pageId },
+            currentPageId = currentPageId,
+            modifier = Modifier.padding(start = 12.dp),
+            actionsEnabled = !pageActionInFlight,
+            moveInFlight = pageActionInFlight,
+            onPageMenu = { menuPageId = it },
+            onMovePage = onMovePage,
             header = {
                 LavaCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -130,48 +135,40 @@ internal fun PageThumbnailList(
                     )
                 }
             },
-        ) { pageId ->
-                val spec = specsById.getValue(pageId)
-                PageThumbnailItem(
-                    spec = spec,
-                    source = source,
-                    onPageSelected = onPageSelected,
-                    pageContent = pageContentById[spec.pageId],
-                    pageActionInFlight = pageActionInFlight,
-                    isDragged = draggedPageId == spec.pageId,
-                    isCurrent = currentPageId == spec.pageId,
-                    isDropTarget = dropTargetPageId == spec.pageId && draggedPageId != spec.pageId,
-                    onBoundsChanged = { thumbnailBounds[spec.pageId] = it },
-                    onDragStart = { startY ->
-                        draggedPageId = spec.pageId
-                        dropTargetPageId = spec.pageId
-                        thumbnailBounds[spec.pageId]?.let { bounds ->
-                            dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY)
-                        }
-                    },
-                    onDrag = { startY, dragY ->
-                        thumbnailBounds[spec.pageId]?.let { bounds ->
-                            dropTargetPageId = nearestPageIdForY(thumbnailBounds, bounds.top + startY + dragY)
-                        }
-                    },
-                    onDragEnd = {
-                        val sourceId = draggedPageId
-                        val targetId = dropTargetPageId
-                        val targetSpec = pageLayout.pageSpecById(targetId ?: -1L)
-                        if (sourceId != null && targetId != null && sourceId != targetId && targetSpec != null) {
-                            onMovePageAfter(sourceId, spec.index, targetId, targetSpec.index)
-                        }
-                        draggedPageId = null
-                        dropTargetPageId = null
-                    },
-                    onDragCancel = {
-                        draggedPageId = null
-                        dropTargetPageId = null
-                    },
-                    onInsertAfter = { onInsertPageAfter(spec.pageId, spec.index) },
-                    onDuplicate = { onDuplicatePage(spec.pageId, spec.index) },
-                    onDelete = { deleteTargetId = spec.pageId },
-                )
+            footer = pageLayout.pageSpecs.lastOrNull()?.let { last ->
+                { cellWidth ->
+                    AddPageTile(
+                        width = cellWidth,
+                        pageRatio = last.heightPx / last.widthPx,
+                        enabled = !pageActionInFlight,
+                        onClick = { onInsertPageAfter(last.pageId, last.index) },
+                    )
+                }
+            },
+            draggedPage = { pageId, cellWidth ->
+                specsById[pageId]?.let { spec ->
+                    PagePicture(source, spec, cellWidth, isCurrent = currentPageId == pageId, elevation = 8.dp)
+                }
+            },
+        ) { pageId, index, cellWidth ->
+            // A page that was just deleted is still laid out until the grid has the new list.
+            val spec = specsById[pageId] ?: return@PageThumbnailGrid
+            PageThumbnailItem(
+                spec = spec,
+                shownIndex = index,
+                pageCount = pageLayout.pageCount,
+                source = source,
+                cellWidth = cellWidth,
+                enabled = !pageActionInFlight,
+                isCurrent = currentPageId == pageId,
+                menuExpanded = menuPageId == pageId,
+                onMenuExpandedChange = { menuPageId = if (it) pageId else null },
+                onPageSelected = onPageSelected,
+                onMoveTo = { onMovePage(pageId, it) },
+                onInsertAfter = { onInsertPageAfter(pageId, spec.index) },
+                onDuplicate = { onDuplicatePage(pageId, spec.index) },
+                onDelete = { deleteTargetId = pageId },
+            )
         }
     }
 }
@@ -179,136 +176,132 @@ internal fun PageThumbnailList(
 @Composable
 private fun PageThumbnailItem(
     spec: PageSpec,
+    shownIndex: Int,
+    pageCount: Int,
     source: PageThumbnailSource,
-    onPageSelected: (Int) -> Unit,
-    pageContent: PageContentData?,
-    pageActionInFlight: Boolean,
-    isDragged: Boolean,
+    cellWidth: Dp,
+    enabled: Boolean,
     isCurrent: Boolean,
-    isDropTarget: Boolean,
-    onBoundsChanged: (Rect) -> Unit,
-    onDragStart: (Float) -> Unit,
-    onDrag: (startY: Float, dragY: Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
+    menuExpanded: Boolean,
+    onMenuExpandedChange: (Boolean) -> Unit,
+    onPageSelected: (Int) -> Unit,
+    onMoveTo: (Int) -> Boolean,
     onInsertAfter: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val bitmap = rememberPageThumbnail(source, spec, widthPx = with(LocalDensity.current) { 120.dp.roundToPx() })
-
+    val actionsLabel = stringResource(R.string.canvas_page_actions)
+    val moveEarlier = stringResource(R.string.canvas_page_move_earlier)
+    val moveLater = stringResource(R.string.canvas_page_move_later)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("page-thumbnail:${spec.pageId}")
-            .semantics { selected = isCurrent }
-            .onGloballyPositioned { onBoundsChanged(it.boundsInParent()) }
-            .pointerInput(spec.pageId, pageActionInFlight) {
-                var startY = 0f
-                var accumulatedDragY = 0f
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset ->
-                        if (!pageActionInFlight) {
-                            startY = offset.y
-                            accumulatedDragY = 0f
-                            onDragStart(startY)
-                        }
-                    },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragCancel,
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        accumulatedDragY += dragAmount.y
-                        onDrag(startY, accumulatedDragY)
-                    },
-                )
-            }
-            .clickable(enabled = !pageActionInFlight && !isDragged) { onPageSelected(spec.index) },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .height(120.dp * (spec.heightPx / spec.widthPx))
-                .background(ComposeColor(0xFFF0F0F0), MaterialTheme.shapes.extraSmall)
-                .border(
-                    if (isDropTarget || isCurrent) 3.dp else 1.dp,
-                    if (isDropTarget || isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                    MaterialTheme.shapes.extraSmall,
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = stringResource(R.string.canvas_page_thumbnail_description, spec.index + 1),
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    Icons.Default.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-            Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-                var menuExpanded by remember(spec.pageId) { mutableStateOf(false) }
-                LavaIconButton(
-                    onClick = { menuExpanded = true },
-                    enabled = !pageActionInFlight && !isDragged,
-                    modifier = Modifier.automationTag("page-thumbnail-actions:${spec.pageId}"),
-                    contentDescription = stringResource(R.string.canvas_page_actions),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Icon(Icons.Default.MoreVert, contentDescription = null)
+            .lavaFocusIndicator()
+            .opensContextMenu { if (enabled) onMenuExpandedChange(true) }
+            .semantics {
+                selected = isCurrent
+                // The long press and the drag themselves are the grid's.
+                if (enabled) {
+                    onLongClick(actionsLabel) { onMenuExpandedChange(true); true }
+                    customActions = buildList {
+                        if (spec.index > 0) add(CustomAccessibilityAction(moveEarlier) { onMoveTo(spec.index - 1) })
+                        if (spec.index < pageCount - 1) add(CustomAccessibilityAction(moveLater) { onMoveTo(spec.index + 1) })
+                    }
                 }
-                LavaMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    actions = listOf(
-                        LavaContextAction("insert-after", stringResource(R.string.canvas_insert_page_after), onInsertAfter),
-                        LavaContextAction("duplicate", stringResource(R.string.canvas_duplicate), onDuplicate),
-                        LavaContextAction(
-                            id = "delete",
-                            label = stringResource(R.string.canvas_delete),
-                            onClick = onDelete,
-                            destructive = true,
-                            confirmation = null,
-                        ),
-                    ),
-                )
             }
-        }
-        Text(
-            text = stringResource(R.string.canvas_page_label, spec.index + 1),
-            style = MaterialTheme.typography.labelSmall,
-        )
-        if (BuildConfig.DEBUG) {
-            Text(
-                text = buildString {
-                    append("id=${spec.pageId} · ${pageContent?.pageKind} · ")
-                    append("${pageContent?.pageSize?.width?.toInt()}×${pageContent?.pageSize?.height?.toInt()} · ")
-                    append(pageContent?.background?.kind ?: PageBackgroundKind.BLANK)
-                    pageContent?.background?.pdfSourcePageIndex?.let { append(" · pdfSource=$it") }
-                },
-                style = MaterialTheme.typography.labelSmall,
+            .clickable(enabled = enabled) { onPageSelected(spec.index) },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box {
+            PagePicture(source, spec, cellWidth, isCurrent, elevation = 1.dp)
+            LavaMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { onMenuExpandedChange(false) },
+                actions = listOf(
+                    LavaContextAction("insert-after", stringResource(R.string.canvas_insert_page_after), onInsertAfter),
+                    LavaContextAction("duplicate", stringResource(R.string.canvas_duplicate), onDuplicate),
+                    LavaContextAction(
+                        id = "delete",
+                        label = stringResource(R.string.canvas_delete),
+                        onClick = onDelete,
+                        destructive = true,
+                        confirmation = null,
+                    ),
+                ),
             )
         }
-        if (isDropTarget) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(MaterialTheme.colorScheme.primary),
+        PageNumber(shownIndex + 1, isCurrent)
+    }
+}
+
+@Composable
+private fun PageNumber(number: Int, isCurrent: Boolean) {
+    val label = stringResource(R.string.canvas_page_label, number)
+    Text(
+        text = number.toString(),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (isCurrent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .background(if (isCurrent) MaterialTheme.colorScheme.primary else ComposeColor.Transparent, MaterialTheme.shapes.small)
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .semantics { contentDescription = label },
+    )
+}
+
+/** The page as a sheet of paper in its own proportions. */
+@Composable
+private fun PagePicture(source: PageThumbnailSource, spec: PageSpec, width: Dp, isCurrent: Boolean, elevation: Dp) {
+    val bitmap = rememberPageThumbnail(source, spec, widthPx = with(LocalDensity.current) { width.roundToPx() })
+    val shape = MaterialTheme.shapes.extraSmall
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(width * (spec.heightPx / spec.widthPx))
+            .shadow(elevation, shape)
+            .background(ComposeColor(0xFFF0F0F0), shape)
+            .border(
+                if (isCurrent) 3.dp else 1.dp,
+                if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.canvas_page_thumbnail_description, spec.index + 1),
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                Icons.Default.Description,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
             )
         }
     }
 }
 
-private fun nearestPageIdForY(
-    bounds: Map<Long, Rect>,
-    y: Float,
-): Long? {
-    return bounds.minByOrNull { (_, rect) -> kotlin.math.abs(rect.center.y - y) }?.key
+/** Adds a page after the last one, whose proportions a new page takes. */
+@Composable
+private fun AddPageTile(width: Dp, pageRatio: Float, enabled: Boolean, onClick: () -> Unit) {
+    val label = stringResource(R.string.canvas_tool_add_page)
+    val shape = MaterialTheme.shapes.extraSmall
+    Box(
+        modifier = Modifier
+            .width(width)
+            // A very long page would make a tile that is mostly out of sight.
+            .height(width * pageRatio.coerceIn(0.5f, 1.5f))
+            .testTag("pages-action-add-page")
+            .lavaFocusIndicator()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
