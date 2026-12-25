@@ -6,6 +6,8 @@ package com.lavacrafter.notes.canvas
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -21,8 +23,8 @@ internal fun CanvasLifecyclePersistenceBridge(
     persistenceScope: CoroutineScope,
     compactNow: () -> Job?,
     flushJournal: () -> Job,
-    /** Redraws the note's preview if it is out of date, without holding up anything. */
-    refreshStalePreview: () -> Unit = {},
+    /** Redraws the note's cover if it is out of date, without holding up anything. */
+    refreshStaleCover: () -> Unit = {},
     flushViewport: suspend () -> Unit = {},
     flushPendingShapeStrokes: (String) -> Unit,
     onNavigateBack: () -> Unit,
@@ -42,14 +44,17 @@ internal fun CanvasLifecyclePersistenceBridge(
         }
     }
 
+    // Another branch brings other ones while the observer stays.
+    val currentFlushJournal by rememberUpdatedState(flushJournal)
+    val currentRefreshStaleCover by rememberUpdatedState(refreshStaleCover)
     DisposableEffect(lifecycleOwner, noteId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 flushPendingShapeStrokes("lifecycle-${event.name}")
                 persistenceScope.launchCanvasPersistenceWork {
                     flushViewport()
-                    flushJournal().join()
-                    if (event == Lifecycle.Event.ON_STOP) refreshStalePreview()
+                    currentFlushJournal().join()
+                    if (event == Lifecycle.Event.ON_STOP) currentRefreshStaleCover()
                 }
             }
         }

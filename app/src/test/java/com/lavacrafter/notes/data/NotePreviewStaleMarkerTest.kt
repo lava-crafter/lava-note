@@ -170,7 +170,7 @@ class NotePreviewStaleMarkerTest {
 
     /** What a version left behind that did not mark the preview stale for strokes. */
     @Test
-    fun aPreviewOlderThanTheStrokesOfItsPageIsStaleOnceInAProcess() = runBlocking {
+    fun aPreviewOlderThanTheStrokesOfItsPageIsStaleUntilItIsRedrawn() = runBlocking {
         val page = repository.loadPageContents(noteId, DEFAULT_NOTE_BRANCH_ID).single()
         repository.saveStrokes(noteId, listOf(add(stroke(1, page))))
         fileStore.previewStaleMarkerFile(noteId).delete()
@@ -185,6 +185,9 @@ class NotePreviewStaleMarkerTest {
         preview.setLastModified(System.currentTimeMillis() - 60_000)
         val opened = newRepository()
         assertTrue(opened.isPreviewStale(noteId))
+        assertTrue("the redraw may have been cut short", opened.isPreviewStale(noteId))
+        opened.appendRemoveMany(noteId, DEFAULT_NOTE_BRANCH_ID, listOf(1))
+        opened.refreshPreview(noteId, DEFAULT_NOTE_BRANCH_ID)
         assertFalse(opened.isPreviewStale(noteId))
     }
 

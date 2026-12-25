@@ -71,7 +71,8 @@ internal class CanvasPersistenceController(
     private val flushPendingAppendsRunnable = Runnable { flushPendingAppendMutations() }
     private val autoCompactRunnable = Runnable { runAutoCompactIfEligible() }
 
-    private var requestedPreview: Pair<String, String>? = null
+    /** The branch, null for the active one, and what for. */
+    private var requestedPreview: Pair<String?, String>? = null
     private var previewRefreshRunning = false
     private var appendFlushScheduled = false
     private var autoCompactScheduled = false
@@ -94,7 +95,15 @@ internal class CanvasPersistenceController(
      * time; however many changes ask meanwhile, one more follows. Strokes changed together with an image
      * are saved first, so that one redraw shows both.
      */
-    fun refreshStalePreview(branchId: String, label: String) {
+    fun refreshStalePreview(branchId: String, label: String) = requestStalePreview(branchId, label)
+
+    /**
+     * As [refreshStalePreview] when nobody writes here any more. The cover is that of the note's active branch,
+     * which another tab of the note can have changed to since.
+     */
+    fun refreshStaleCover(label: String) = requestStalePreview(null, label)
+
+    private fun requestStalePreview(branchId: String?, label: String) {
         synchronized(schedulingLock) {
             requestedPreview = branchId to label
             if (previewRefreshRunning) return
@@ -110,9 +119,9 @@ internal class CanvasPersistenceController(
                 } ?: break
                 flushPendingAppendMutations()
                 persistenceQueue.flush().join()
-                if (currentBranchId() == requestedBranchId && contentRepository.isPreviewStale(noteId)) {
-                    refreshPreviewWork(requestedBranchId, requestedLabel)
-                }
+                if (requestedBranchId != null && currentBranchId() != requestedBranchId || !contentRepository.isPreviewStale(noteId)) continue
+                val shownBranchId = requestedBranchId ?: contentRepository.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
+                refreshPreviewWork(shownBranchId ?: currentBranchId(), requestedLabel)
             }
         }.invokeOnCompletion { failure ->
             if (failure != null) synchronized(schedulingLock) { previewRefreshRunning = false }
@@ -159,7 +168,7 @@ internal class CanvasPersistenceController(
         // and if it is cut short, the stale marker stays for the next load.
         persistenceScope.launch {
             job.join()
-            refreshStalePreview(currentBranchId(), "left noteId=$noteId")
+            refreshStaleCover("left noteId=$noteId")
         }
         // A scope that is already cancelled never runs the job. Its strokes still have to be handed over.
         job.invokeOnCompletion { cancelled -> if (cancelled != null) flushPendingAppendMutations() }

@@ -673,6 +673,29 @@ class CanvasPersistenceControllerTest {
         }
     }
 
+    /** Two tabs can show two branches of a note; the one that is left need not be the one on the cover. */
+    @Test
+    fun theCoverIsThatOfTheActiveBranchWhicheverIsLeft() = runBlocking<Unit> {
+        val drawn = CompletableDeferred<String>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun loadNoteBranches(noteId: Long) = listOf(
+                com.lavacrafter.notes.data.NoteBranchMeta(branchId = "main", displayName = "Main", createdAt = 0, updatedAt = 0),
+                com.lavacrafter.notes.data.NoteBranchMeta(branchId = "other", displayName = "Other", createdAt = 0, updatedAt = 0, isActive = true),
+            )
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                drawn.complete(branchId)
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        controller(repository, FakePersistenceCallbackDispatcher()).retire()
+        assertEquals("other", kotlinx.coroutines.withTimeout(5_000) { drawn.await() })
+    }
+
     /** Strokes wait for their batch; a preview read before it would show the image moved and its label not. */
     @Test
     fun strokesChangedWithAnImageAreSavedBeforeThePreviewIsRead() = runBlocking<Unit> {

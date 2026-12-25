@@ -1458,15 +1458,18 @@ class NoteContentRepository internal constructor(
 
     /**
      * Whether the preview was drawn before the last strokes of the first page. Older versions did not mark
-     * it stale for strokes. Looked at once: since then, the marker tells.
+     * it stale for strokes. Looked at once: if it was, it is marked now, and since then the marker tells.
      */
     private suspend fun isOlderThanStrokes(noteId: Long): Boolean {
         val preview = fileStore.previewFile(noteId)
-        if (!preview.exists() || !previewTimesCompared.add(noteId)) return false
+        if (!preview.exists() || noteId in previewTimesCompared) return false
         return try {
             mutexFor(noteId).readLocked {
                 val active = branchStore.readBranchesWithoutWrite(noteId)?.firstOrNull { it.isActive }
-                active != null && branchPageStore.firstPageStrokesChangedAt(noteId, active.branchId) > preview.lastModified()
+                val older = active != null && branchPageStore.firstPageStrokesChangedAt(noteId, active.branchId) > preview.lastModified()
+                if (older) markPreviewStaleLocked(noteId)
+                previewTimesCompared += noteId
+                older
             }
         } catch (error: IOException) {
             android.util.Log.w(TAG, "Cannot compare the preview's time noteId=$noteId", error)
