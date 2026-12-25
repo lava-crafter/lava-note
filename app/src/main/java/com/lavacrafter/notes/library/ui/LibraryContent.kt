@@ -219,6 +219,9 @@ internal fun LibraryContent(
     }
 }
 
+/** Not that of the note it becomes: the grid would follow the card to the note's place in the list. */
+private fun importKey(entry: LibraryEntryUiModel) = "importing:${entry.id}"
+
 /** Calls [onChange] when [place] is another one than before, also before the screen was restored; never while it is not [known]. */
 @Composable
 internal fun OnPlaceChange(place: Pair<Long?, Long?>, known: Boolean, onChange: () -> Unit) {
@@ -322,11 +325,11 @@ private fun LibraryEntries(
         }
         if (folders.isNotEmpty() && importing.size + notes.size > 0) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
         if (mode == LibraryContentMode.GRID) {
-            items(importing, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, null) }
+            items(importing, key = ::importKey) { entry -> LibraryGridCard(entry, null) }
             if (inLargeRows > 0) item(key = "large-rows", span = wholeRow) { LargeFirstRows(notes.take(inLargeRows), columns, ::menuOf) }
             items(notes.drop(inLargeRows), key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
         } else {
-            items(importing, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, null) }
+            items(importing, key = ::importKey, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, null) }
             items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, menuOf(entry)) }
         }
     }

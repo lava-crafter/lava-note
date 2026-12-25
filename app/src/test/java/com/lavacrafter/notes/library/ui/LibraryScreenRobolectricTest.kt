@@ -42,6 +42,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -195,6 +196,23 @@ class LibraryScreenRobolectricTest {
             val (first, second) = listOf(1, 2).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
             assertEquals("$dp", first.top, second.top)
             assertTrue("$dp", second.left > first.right)
+        }
+    }
+
+    @Test
+    fun theListStaysWhereItIsWhenAnImportFinishes() {
+        val others = (1L..40L).map { note(it) }
+        val imported = note(41)
+        var entries by mutableStateOf(others + imported.copy(importing = true))
+        compose.setContent { LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, entries, Modifier.width(width).height(600.dp)) } }
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown; entries = others + imported.copy(importing = true) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10f) }
+            compose.runOnIdle { entries = others + imported }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:2").assertIsDisplayed()
+            compose.onAllNodesWithTag("library-entry:note:41").assertCountEquals(0)
         }
     }
 

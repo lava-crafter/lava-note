@@ -148,7 +148,7 @@ class RecentScreenRobolectricTest {
         compose.onNodeWithTag("library-action-search").performClick()
         compose.onNodeWithTag("library-search-input").performTextInput("phys")
         waitFor("library-entry:note:$note")
-        compose.runOnUiThread { library.showNote(null, note) }
+        compose.runOnUiThread { library.showInFolder(null, note) }
         waitUntilIdle { library.noteToShow.value == null }
         compose.onAllNodesWithTag("library-search-input").assertCountEquals(0)
         compose.onNodeWithTag("library-entry:note:$note").assertIsDisplayed()
