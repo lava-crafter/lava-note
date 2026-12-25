@@ -42,6 +42,7 @@ class LibraryPdfImportViewModelTest {
             override suspend fun createNote(title: String, folderId: Long?) = nextId++.also { createdIn += folderId }
             override suspend fun discardCreatedNote(noteId: Long) { discarded += noteId }
             override suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult) = Unit
+            override suspend fun recordOpened(noteId: Long) = Unit
         },
         gateway = object : LibraryPdfImportGateway {
             override suspend fun activeBranchId(noteId: Long) = "main"

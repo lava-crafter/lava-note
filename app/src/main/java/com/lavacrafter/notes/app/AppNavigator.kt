@@ -74,6 +74,9 @@ internal data class TaskShortcutDelivery(val request: Long, val taskId: String?)
 @Serializable
 internal data class TaskShortcutState(val lastRequest: Long = 0, val delivery: TaskShortcutDelivery? = null)
 
+/** A note that home should show in its folder; no [folderId] is the top level. */
+internal data class NoteInHome(val folderId: Long?, val noteId: Long)
+
 /** Called before leaving a top-level destination; it calls `proceed` once leaving may go on, or never. */
 internal typealias LeaveGuard = (proceed: () -> Unit) -> Unit
 
@@ -119,6 +122,10 @@ internal class AppNavigator(
 
     /** Top-level destinations selected again while shown, whose screens have not gone back to their start yet. */
     private var reselectedTabs by mutableStateOf(emptySet<TopLevel>())
+
+    /** The note that home still has to show. In memory only: it is taken as soon as home is on screen. */
+    var noteForHome by mutableStateOf<NoteInHome?>(null)
+        private set
 
     /**
      * Runs after the workspace leaves the stacks without having been closed itself, as when its
@@ -191,6 +198,18 @@ internal class AppNavigator(
         reselectedTabs = reselectedTabs - tab
         return true
     }
+
+    /** Shows home at its root, and there the folder of a note ([takeNoteForHome]). */
+    fun showInHome(note: NoteInHome) {
+        droppingWorkspace {
+            popToRoot(TopLevel.Home)
+            noteForHome = note
+            switchTo(TopLevel.Home)
+        }
+    }
+
+    /** The note that home has to show, once. */
+    fun takeNoteForHome(): NoteInHome? = noteForHome.also { noteForHome = null }
 
     /**
      * Shows [key]. A top-level root selects its destination ([selectTab]). Any other key: nothing if

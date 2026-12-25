@@ -85,6 +85,9 @@ class LibraryViewModel internal constructor(
     private val _folderOpening = MutableStateFlow(0)
     /** Goes up each time a folder is opened, also when it is the open one. */
     val folderOpening: StateFlow<Int> = _folderOpening.asStateFlow()
+    private val _noteToShow = MutableStateFlow<Long?>(null)
+    /** A note of the open folder that the list should scroll to, until [onNoteShown]. */
+    val noteToShow: StateFlow<Long?> = _noteToShow.asStateFlow()
     private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
     /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
@@ -222,6 +225,17 @@ class LibraryViewModel internal constructor(
         _selectedFolderId.value = if (trashFolders.value.any { it.id == folderId }) _folderRootScope.value.selectionId else folderId
         _folderOpening.value++
         _trashFolderId.value = null
+        _noteToShow.value = null
+    }
+
+    /** Opens the folder of a note, null for the top level, and has the list scroll to the note. */
+    fun showNote(folderId: Long?, noteId: Long) {
+        selectFolder(folderId ?: HOME_FOLDER_ID)
+        _noteToShow.value = noteId
+    }
+
+    fun onNoteShown() {
+        _noteToShow.value = null
     }
 
     /** Goes back to where this library starts, as when its destination is selected again. */
@@ -236,6 +250,7 @@ class LibraryViewModel internal constructor(
 
     fun selectTrashFolder(folderId: Long?) {
         hasExplicitSelection = true
+        _noteToShow.value = null
         _selectedFolderId.value = TRASH_FOLDER_ID
         _trashFolderId.value = folderId
     }

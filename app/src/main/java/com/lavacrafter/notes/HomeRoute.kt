@@ -123,8 +123,8 @@ fun HomeRoute(
     rootTag: String? = AutomationTags.homeRoot,
     /** Settings at the top end, for windows where the bottom bar has no room for it. */
     onOpenSettings: (() -> Unit)? = null,
-    /** Where the empty Recent view sends the user: the home destination. */
-    onOpenHome: () -> Unit = {},
+    /** On recent: shows a note in its folder, null for the top level, on home. */
+    onShowInHome: ((folderId: Long?, noteId: Long) -> Unit)? = null,
     /** Opens a note that was just made, and returns once it is open or cannot be. */
     onOpenNewNote: suspend (Long) -> Unit = { onNavigateToCanvas(it) },
 ) {
@@ -136,6 +136,7 @@ fun HomeRoute(
     val folderOpening by viewModel.folderOpening.collectAsState()
     val folderPaneShown by viewModel.folderPaneShown.collectAsState()
     val selectedFolderId by viewModel.selectedFolderId.collectAsState()
+    val noteToShow by viewModel.noteToShow.collectAsState()
     val trashFolderId by viewModel.trashFolderId.collectAsState()
     val trashFolders by viewModel.trashFolders.collectAsState()
     val homeBackNavigation by viewModel.homeBackNavigation.collectAsState()
@@ -300,8 +301,9 @@ fun HomeRoute(
 
     @Composable
     fun noteContextActions(note: NoteEntity): List<LavaContextAction> = if (note.deletedAt == null) {
-        listOf(
+        listOfNotNull(
             LavaContextAction("select", stringResource(R.string.home_select_notes), { viewModel.startNoteSelection(setOf(note.id)); showCreateMenu = false }),
+            onShowInHome?.let { show -> LavaContextAction("show-in-home", stringResource(R.string.home_show_in_home), { show(note.folderId, note.id) }) },
             LavaContextAction("rename", stringResource(R.string.home_rename), { noteForRename = note }),
             LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
             LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
@@ -412,7 +414,7 @@ fun HomeRoute(
     }
     fun createNoteHere() = createNote("", selectedFolderId?.takeIf { it >= 0L })
 
-    val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID && selectedFolderId != TRASH_FOLDER_ID
+    val canCreateInCurrentLocation = selectedFolderId != TRASH_FOLDER_ID
     val floatingHeight = if (selectingNotes) FloatingControlsHeight else if (canCreateInCurrentLocation) CreateButtonsHeight else 0.dp
 
     val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
@@ -544,17 +546,11 @@ fun HomeRoute(
                             )
                         }),
                         emptyActionLabel = stringResource(
-                            when {
-                                canCreateInCurrentLocation -> R.string.home_new_note
-                                inRecent -> R.string.app_nav_home
-                                else -> R.string.home_folder
-                            },
+                            if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_folder,
                         ),
-                        onEmptyAction = when {
-                            canCreateInCurrentLocation -> { { createNoteHere() } }
-                            inRecent -> onOpenHome
-                            else -> { { viewModel.selectFolder(HOME_FOLDER_ID) } }
-                        },
+                        onEmptyAction = { if (canCreateInCurrentLocation) createNoteHere() else viewModel.selectFolder(HOME_FOLDER_ID) },
+                        scrollTo = noteToShow?.let { "note:$it" },
+                        onScrolledTo = viewModel::onNoteShown,
                     )
                     if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
                 }
@@ -576,7 +572,7 @@ fun HomeRoute(
                     LavaFabMenu(
                         expanded = showCreateMenu,
                         onExpandedChange = { showCreateMenu = it },
-                        actions = listOf(
+                        actions = listOfNotNull(
                             LavaFabMenuAction(
                                 id = "new-note",
                                 label = stringResource(R.string.home_new_note_with),
@@ -599,7 +595,8 @@ fun HomeRoute(
                                 icon = Icons.Default.CreateNewFolder,
                                 onClick = { showCreateFolderDialog = true },
                                 modifier = Modifier.testTag("library-create-action:new-folder"),
-                            ),
+                                // Recent has no place for it.
+                            ).takeUnless { inRecent },
                             LavaFabMenuAction(
                                 id = "import-pdf",
                                 label = stringResource(R.string.home_import_pdf),

@@ -158,6 +158,9 @@ internal fun LibraryContent(
     /** With it the entries that [dragItem] gives something for can be dragged, and folders can be dropped on. */
     drag: LibraryDragState? = null,
     dragItem: (LibraryEntryUiModel) -> LibraryDragItem? = { null },
+    /** The id of a note to bring into view; [onScrolledTo] is called once it is. */
+    scrollTo: String? = null,
+    onScrolledTo: () -> Unit = {},
     header: (@Composable () -> Unit)? = null,
 ) {
     if (entries.isEmpty()) {
@@ -195,7 +198,7 @@ internal fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem)
+                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
             }
         }
     }
@@ -224,6 +227,8 @@ private fun LibraryEntries(
     bottomInset: Dp,
     drag: LibraryDragState?,
     dragItem: (LibraryEntryUiModel) -> LibraryDragItem?,
+    scrollTo: String?,
+    onScrolledTo: () -> Unit,
 ) {
     var showAllFolders by rememberSaveable { mutableStateOf(false) }
     // The button of a deleted folder would leave its name no room in a single column.
@@ -243,6 +248,14 @@ private fun LibraryEntries(
             state.requestScrollToItem(0)
         }
         shownFirstKey[0] = firstKey
+    }
+    val target = if (scrollTo == null) -1 else notes.indexOfFirst { it.id == scrollTo }
+    LaunchedEffect(scrollTo, target >= 0) {
+        if (target < 0) return@LaunchedEffect
+        // What comes before the notes in the grid below.
+        val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty()).count { it } + shownFolders
+        state.scrollToItem(before + target)
+        onScrolledTo()
     }
     if (onScrolledChange != null) ReportScrolled(state, onScrolledChange)
     val wholeRow: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }

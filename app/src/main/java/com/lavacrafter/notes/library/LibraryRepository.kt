@@ -520,6 +520,8 @@ class LibraryRepository(
         library.transaction { it.publishPreview(noteId, result) }
     }
 
+    override suspend fun recordOpened(noteId: Long) = appPreferences.recordNoteOpened(noteId)
+
     suspend fun restoreNote(note: NoteEntity) = restoreNoteAt(note.id, null, useOriginal = true)
     suspend fun restoreNote(note: NoteEntity, targetFolderId: Long?) = restoreNoteAt(note.id, targetFolderId, useOriginal = false)
 

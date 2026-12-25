@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelStore
+import com.lavacrafter.notes.app.AppContainer
+import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.data.NoteEntity
+import com.lavacrafter.notes.library.LibraryRoot
+import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
+import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
+import com.lavacrafter.notes.workspace.OpenNoteResult
+import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** What recent has that the rest of the library has not, on the real library. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w800dp-h900dp-mdpi")
+class RecentScreenRobolectricTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private lateinit var container: AppContainer
+    private lateinit var workspaces: WorkspaceViewModel
+    private val store = ViewModelStore()
+    private val opened = mutableListOf<Long>()
+    private val shownInHome = mutableListOf<Pair<Long?, Long>>()
+
+    @Before
+    fun setUp() {
+        container = AppContainer(compose.activity.applicationContext)
+    }
+
+    @After
+    fun tearDown() = compose.runOnUiThread { store.clear() }
+
+    @Test
+    fun anEmptyRecentOffersANewNoteAtTheTopLevel() {
+        show(LibraryRoot.Recent)
+        waitFor("library-create-fab")
+        compose.onNodeWithText(compose.activity.getString(R.string.home_new_note)).performClick()
+        compose.waitUntil(10_000) { opened.size == 1 }
+        assertNull(runBlocking { container.noteDao.getNoteById(opened.single()) }?.folderId)
+    }
+
+    @Test
+    fun recentMakesNotesAndImportsButHasNoPlaceForAFolder() {
+        show(LibraryRoot.Recent)
+        waitFor("library-create-more")
+        compose.onNodeWithTag("library-create-more", useUnmergedTree = true).performClick()
+        waitFor("library-create-action:new-note")
+        compose.onAllNodesWithTag("library-create-action:import-pdf", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithTag("library-create-action:new-folder", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun aNoteCanBeShownInItsFolderFromRecentOnly() {
+        val (folder, note) = noteInAFolder()
+        show(LibraryRoot.Recent)
+        waitFor("library-entry:note:$note")
+        compose.onNodeWithTag("library-entry:note:$note").performTouchInput { longClick() }
+        compose.onNodeWithTag("lava-menu-item:show-in-home", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(listOf<Pair<Long?, Long>>(folder to note), shownInHome) }
+    }
+
+    @Test
+    fun homeOpensTheFolderOfTheNoteItIsAskedToShow() {
+        val (folder, note) = noteInAFolder()
+        val library = show(LibraryRoot.Home)
+        waitFor("library-entry:folder:$folder")
+        compose.runOnUiThread { library.showNote(folder, note) }
+        waitFor("library-entry:note:$note")
+        compose.waitUntil(10_000) { library.noteToShow.value == null }
+        assertEquals(folder, library.selectedFolderId.value)
+    }
+
+    @Test
+    fun aPinnedWorkspaceIsOnRecentAndNotOnHome() {
+        val (_, note) = noteInAFolder()
+        val library = show(LibraryRoot.Recent)
+        runBlocking { assertEquals(OpenNoteResult.Opened, workspaces.openStandaloneNote(note)) }
+        val id = workspaces.state.value.workspaceId
+        compose.runOnUiThread { workspaces.setWorkspacePinned(id, true) }
+        waitFor("workspace-card:${id.value}")
+
+        compose.runOnUiThread { library.selectFolder(null) }
+        compose.waitUntil(10_000) { library.selectedFolderId.value == null }
+        waitFor("library-entry:note:$note")
+        compose.onAllNodesWithTag("workspace-card:${id.value}").assertCountEquals(0)
+    }
+
+    private fun noteInAFolder(): Pair<Long, Long> = runBlocking {
+        val folder = container.noteDao.insertFolder(FolderEntity(name = "Physics"))
+        folder to container.noteDao.insertNote(NoteEntity(title = "In a folder", folderId = folder))
+    }
+
+    private fun waitFor(tag: String) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun show(root: LibraryRoot): LibraryViewModel {
+        val library = container.viewModelFactory.libraryFactory(root).create(LibraryViewModel::class.java)
+        workspaces = container.viewModelFactory.create(WorkspaceViewModel::class.java)
+        store.put("library", library)
+        store.put("workspace", workspaces)
+        val recent = root == LibraryRoot.Recent
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                HomeRoute(
+                    onNavigateToCanvas = {}, windowClass = LavaWindowClass(LavaWindowWidthClass.COMPACT), viewModel = library,
+                    pdfImportCoordinator = container.libraryPdfImportCoordinator, stagePdfImportPreview = { null },
+                    workspaceViewModel = workspaces, onNavigateToWorkspace = {}, showFolderPane = !recent, onOpenNewNote = { opened += it },
+                    onShowInHome = if (recent) ({ folderId, noteId -> shownInHome += folderId to noteId }) else null,
+                )
+            }
+        }
+        return library
+    }
+}

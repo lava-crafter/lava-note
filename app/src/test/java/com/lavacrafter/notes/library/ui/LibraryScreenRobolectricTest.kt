@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.library.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -168,6 +169,8 @@ class LibraryScreenRobolectricTest {
         try {
             val picture = Bitmap.createBitmap(21, 30, Bitmap.Config.ARGB_8888)
             file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            // Robolectric's graphics find their classes only on the test's thread; the app decodes on another.
+            BitmapFactory.decodeFile(file.path)
             fun withPreview(id: Long, path: String) = note(id).let { it.copy(note = it.note?.copy(previewPath = path, previewRevision = 1)) }
             showContent(listOf(note(1), withPreview(2, file.path), withPreview(3, file.path + ".missing")))
             fun icons(id: Int) = compose.onAllNodesWithTag("library-note-no-preview:note:$id", useUnmergedTree = true).fetchSemanticsNodes().size
@@ -252,6 +255,25 @@ class LibraryScreenRobolectricTest {
         compose.waitForIdle()
         compose.onNodeWithText("Header").assertIsDisplayed()
         compose.runOnIdle { assertFalse(scrolled) }
+    }
+
+    @Test
+    fun aNoteIsBroughtIntoViewOnceItIsThere() {
+        var notes by mutableStateOf(emptyList<LibraryEntryUiModel>())
+        var shown = 0
+        var target by mutableStateOf<String?>("note:70")
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, (1L..9L).map(::folder) + notes, Modifier.width(width).height(600.dp), scrollTo = target, onScrolledTo = { shown++; target = null }) {
+                    Text("Header")
+                }
+            }
+        }
+        compose.runOnIdle { assertEquals("not read yet", 0, shown); notes = (1L..80L).map { note(it) } }
+        compose.onNodeWithTag("library-entry:note:70").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, shown); mode = LibraryContentMode.DETAILS; target = "note:40" }
+        compose.onNodeWithTag("library-entry:note:40").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, shown) }
     }
 
     @Test

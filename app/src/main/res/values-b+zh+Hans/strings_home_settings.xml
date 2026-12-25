@@ -67,6 +67,7 @@
     <string name="home_rename">重命名</string>
     <string name="home_delete">删除</string>
     <string name="home_rename_note">重命名笔记</string>
+    <string name="home_show_in_home">在主目录中显示</string>
     <string name="home_rename_workspace">重命名工作区</string>
     <string name="home_folder_fallback">文件夹</string>
 

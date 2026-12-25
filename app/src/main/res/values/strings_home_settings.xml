@@ -69,6 +69,7 @@
     <string name="home_rename">Rename</string>
     <string name="home_delete">Delete</string>
     <string name="home_rename_note">Rename Note</string>
+    <string name="home_show_in_home">Show in Home</string>
     <string name="home_rename_workspace">Rename Workspace</string>
     <string name="home_folder_fallback">Folder</string>
 
