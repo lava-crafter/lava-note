@@ -139,6 +139,18 @@ class LibrarySearchRobolectricTest {
         compose.runOnIdle { assertEquals(listOf<Pair<Long?, Long?>>(waves to null), shownInHome) }
     }
 
+    /** The place stays the same, so only the tap itself can end the search. */
+    @Test
+    fun theOpenFolderAsAResultEndsTheSearch() {
+        show(LibraryRoot.Folder(waves))
+        search("wave")
+        waitFor("library-entry:folder:$waves")
+        compose.onNodeWithTag("library-entry:folder:$waves").performClick()
+        waitFor("library-action-search")
+        compose.onAllNodesWithTag("library-entry:note:$inWaves").assertCountEquals(1)
+        compose.onAllNodesWithTag("library-entry:note:$atTop").assertCountEquals(0)
+    }
+
     @Test
     fun trashIsSearchedAsAWholeAndAlone() {
         val inFolder = runBlocking {

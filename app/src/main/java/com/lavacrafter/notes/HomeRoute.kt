@@ -92,6 +92,7 @@ import com.lavacrafter.notes.library.ui.LibraryPathItem
 import com.lavacrafter.notes.library.ui.LibrarySearchScope
 import com.lavacrafter.notes.library.ui.LibraryTitleBar
 import com.lavacrafter.notes.library.ui.OnPlaceChange
+import com.lavacrafter.notes.library.ui.currentMinute
 import com.lavacrafter.notes.library.ui.WorkspaceTiles
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.library.ui.givenName
@@ -526,7 +527,8 @@ fun HomeRoute(
                         inTrash -> trashChildren(trashFolders, trashFolderId)
                         else -> childFolders
                     }.let { shown -> if (inTrash) shown.sortedByDescending { it.deletedAt } else shown }
-                    val now = remember(shownNotes, displayedFolders) { System.currentTimeMillis() }
+                    // The days left go down while Trash stays open, and while the app is away.
+                    val now by currentMinute(running = inTrash)
                     fun daysLeft(deletedAt: Long?): String? = deletedAt?.takeIf { inTrash }?.let { trashDaysLeft(it, now) }?.let { days ->
                         if (days == 0) resources.getString(R.string.home_trash_deleted_soon) else resources.getQuantityString(R.plurals.home_trash_days_left, days, days)
                     }
@@ -553,6 +555,8 @@ fun HomeRoute(
                                         inRecent -> onShowInHome?.invoke(folder.id, null)
                                         else -> viewModel.selectFolder(folder.id)
                                     }
+                                    // The result can be the folder that is open, and then the place does not change.
+                                    if (hasQuery && !inRecent) closeSearch()
                                 },
                             )
                         } + shownNotes.map { note ->
