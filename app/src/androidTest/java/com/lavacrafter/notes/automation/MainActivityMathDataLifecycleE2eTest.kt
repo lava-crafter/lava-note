@@ -82,7 +82,7 @@ class MainActivityMathDataLifecycleE2eTest {
         // Trash the original (the library menu's action), then restore it.
         runBlocking { library.deleteNote(notes.getNoteById(s.noteId)!!) }
         assertTrue(runBlocking { notes.getNoteById(s.noteId) }!!.deletedAt != null)
-        runBlocking { library.restoreNote(notes.getNoteById(s.noteId)!!) }
+        runBlocking { library.restoreNote(s.noteId) }
         assertEquals(null, runBlocking { notes.getNoteById(s.noteId) }!!.deletedAt)
 
         assertEquals(embeds.map { it.id to it.bounds }.toSet(), fixture.mathWidgets(s.noteId).map { it.id to it.bounds }.toSet())

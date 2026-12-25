@@ -8,17 +8,13 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,7 +26,6 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -45,6 +40,7 @@ import com.lavacrafter.notes.model.CanvasOrientation
 import com.lavacrafter.notes.ui.design.component.LavaButton
 import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaFloatingPanel
+import com.lavacrafter.notes.ui.design.component.LavaPanelForm
 import com.lavacrafter.notes.ui.design.component.LavaPanelSide
 import com.lavacrafter.notes.ui.paper.PaperPagePreview
 import com.lavacrafter.notes.ui.paper.PaperPicker
@@ -131,62 +127,48 @@ internal fun NewNoteForm(
 ) {
     val picker = state.picker
     val paper = picker.paper
-    val buttons = @Composable {
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+    LavaPanelForm(
+        title = stringResource(R.string.home_new_note),
+        buttons = {
             LavaButton(onClick = onDismiss, style = LavaButtonStyle.Text) { Text(stringResource(R.string.common_cancel)) }
             LavaButton(
                 onClick = { paper?.let { onCreate(state.title.trim(), it, state.keepPaper && picker.config != null) } },
                 enabled = paper != null && !creating,
                 modifier = Modifier.testTag("new-note-create"),
             ) { Text(stringResource(R.string.home_create)) }
+        },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
+                PaperPagePreview(paper ?: state.defaults, side = 104.dp, modifier = Modifier.testTag("new-note-preview"))
+            }
+            Column(Modifier.weight(1f)) {
+                OutlinedTextField(
+                    value = state.title,
+                    onValueChange = { state.title = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.new_note_name)) },
+                    placeholder = { Text(stringResource(R.string.new_note_name_automatic), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.fillMaxWidth().testTag("new-note-name"),
+                )
+                LavaButton(onClick = onChooseFolder, style = LavaButtonStyle.Text, modifier = Modifier.testTag("new-note-folder")) {
+                    Text(stringResource(R.string.new_note_in, folderName), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        PaperPicker(picker)
+        // The settings only know the sizes with a name.
+        val canKeep = picker.config != null
+        if (picker.advanced) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(state.keepPaper && canKeep, enabled = canKeep, role = Role.Checkbox) { state.keepPaper = it }
+                    .testTag("new-note-keep-paper"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = state.keepPaper && canKeep, onCheckedChange = null, enabled = canKeep, modifier = Modifier.padding(12.dp))
+                Text(stringResource(if (canKeep) R.string.new_note_keep_paper else R.string.new_note_keep_paper_named_only))
+            }
         }
     }
-    BoxWithConstraints { Column(Modifier.padding(horizontal = 20.dp, vertical = if (maxHeight < leastHeightForFixedButtons()) 8.dp else 20.dp)) {
-        // Above the keyboard of a phone on its side there is only room for the field that is typed in.
-        val low = this@BoxWithConstraints.maxHeight < leastHeightForFixedButtons()
-        Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!low) Text(stringResource(R.string.home_new_note), style = MaterialTheme.typography.titleLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(104.dp), contentAlignment = Alignment.Center) {
-                    PaperPagePreview(paper ?: state.defaults, side = 104.dp, modifier = Modifier.testTag("new-note-preview"))
-                }
-                Column(Modifier.weight(1f)) {
-                    OutlinedTextField(
-                        value = state.title,
-                        onValueChange = { state.title = it },
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.new_note_name)) },
-                        placeholder = { Text(stringResource(R.string.new_note_name_automatic), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        modifier = Modifier.fillMaxWidth().testTag("new-note-name"),
-                    )
-                    LavaButton(onClick = onChooseFolder, style = LavaButtonStyle.Text, modifier = Modifier.testTag("new-note-folder")) {
-                        Text(stringResource(R.string.new_note_in, folderName), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            PaperPicker(picker)
-            // The settings only know the sizes with a name.
-            val canKeep = picker.config != null
-            if (picker.advanced) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .toggleable(state.keepPaper && canKeep, enabled = canKeep, role = Role.Checkbox) { state.keepPaper = it }
-                        .testTag("new-note-keep-paper"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = state.keepPaper && canKeep, onCheckedChange = null, enabled = canKeep, modifier = Modifier.padding(12.dp))
-                    Text(stringResource(if (canKeep) R.string.new_note_keep_paper else R.string.new_note_keep_paper_named_only))
-                }
-            }
-            if (low) buttons()
-        }
-        if (!low) buttons()
-    } }
 }
-
-/** With less the buttons would leave no room for the name. */
-@Composable
-private fun leastHeightForFixedButtons() = 220.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)

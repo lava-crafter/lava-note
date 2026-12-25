@@ -106,6 +106,7 @@ fun TaskEditorRoute(
             onAddTarget = { identity, role, replacing -> viewModel.addTarget(identity, role, replacing) },
             onRemoveLink = viewModel::removeLink,
             onCreateLinkedNote = viewModel::createLinkedNote,
+            onCreateFolder = { name, parentId -> viewModel.createFolder(name, parentId) },
             linkPolicy = viewModel.linkPolicy,
             onBeginEdit = viewModel::beginEditing, onFinishEdit = viewModel::finishEditing, onAction = viewModel::performTaskAction,
             notes = notes, recentNoteIds = recentNoteIds, appDueReminderLeadMinutes = appDueReminderLead,

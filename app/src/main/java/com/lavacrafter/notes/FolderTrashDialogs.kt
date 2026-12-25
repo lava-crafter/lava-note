@@ -6,6 +6,10 @@ package com.lavacrafter.notes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderDestinations
+import com.lavacrafter.notes.library.ui.FolderPickerAction
+import com.lavacrafter.notes.library.ui.FolderPickerDialog
 import com.lavacrafter.notes.ui.design.component.LavaDialog
 
 internal fun trashChildren(folders: List<FolderEntity>, parentId: Long?): List<FolderEntity> {
@@ -34,13 +38,23 @@ internal fun PermanentFolderDeleteDialog(folder: FolderEntity, onDismiss: () -> 
         onConfirm = onConfirm, confirmLabel = stringResource(R.string.home_delete_permanently), destructive = true)
 }
 
-/** Same searchable tree and explicit confirm as Home move/copy. */
+/** The folder picker for what comes back from Trash. */
 @Composable
 internal fun TrashRestoreDestinationDialog(
     folders: List<FolderEntity>,
     onDismiss: () -> Unit,
+    allowed: FolderDestinations = FolderDestinations { true },
+    placed: Any? = null,
+    onCreateFolder: CreateFolder? = null,
     onSelect: (Long?) -> Unit,
 ) {
-    FolderPickerDialog(folders = folders, onDismiss = onDismiss, onFolderSelected = onSelect,
-        title = stringResource(R.string.trash_restore_to))
+    FolderPickerDialog(
+        folders = folders,
+        actions = listOf(FolderPickerAction("restore", stringResource(R.string.home_restore_here), onChosen = onSelect)),
+        onDismiss = onDismiss,
+        onCreateFolder = onCreateFolder,
+        title = stringResource(R.string.trash_restore_to),
+        allowed = allowed,
+        placed = placed,
+    )
 }

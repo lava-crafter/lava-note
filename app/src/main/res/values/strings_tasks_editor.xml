@@ -18,7 +18,7 @@
     <string name="task_editor_reload_title">Discard this draft?</string><string name="task_editor_reload_message">Reloading replaces the current edits with the latest saved task.</string>
     <string name="task_editor_invalid_date">Enter a valid date and time (HH:MM).</string><string name="task_editor_apply_date">Apply due date</string><string name="task_editor_clear">Clear</string>
     <string name="task_editor_existing_disabled">existing, disabled</string><string name="task_editor_disabled">disabled</string>
-    <string name="task_editor_cancel">Cancel</string><string name="task_editor_note_title">Note title</string><string name="task_editor_library_root">Library root</string><string name="task_editor_create">Create</string>
+    <string name="task_editor_cancel">Cancel</string><string name="task_editor_note_title">Note title</string><string name="task_editor_create">Create</string>
     <string name="task_editor_leave_message">Save changes before leaving?</string>
     <string name="task_editor_format">Format:</string><string name="task_editor_plain">Plain text</string><string name="task_editor_markdown">Markdown</string>
     <string name="task_editor_title_label">Title</string><string name="task_editor_description_text">Description text</string><string name="task_editor_materials_text">Materials text</string>

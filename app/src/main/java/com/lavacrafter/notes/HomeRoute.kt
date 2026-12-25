@@ -34,9 +34,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -50,10 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.roundToIntRect
 import com.lavacrafter.notes.app.PdfImportPreviewUiState
 import com.lavacrafter.notes.app.PdfImportPreviewViewModel
 import com.lavacrafter.notes.automation.AutomationTags
@@ -73,7 +78,17 @@ import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
 import com.lavacrafter.notes.library.trashDaysLeft
+import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderEditPanel
+import com.lavacrafter.notes.library.ui.FolderFormState
+import com.lavacrafter.notes.library.ui.FolderPickerAction
+import com.lavacrafter.notes.library.ui.FolderPickerDialog
+import com.lavacrafter.notes.library.ui.FolderPlace
 import com.lavacrafter.notes.library.ui.LibraryDragItem
+import com.lavacrafter.notes.library.ui.NameFormState
+import com.lavacrafter.notes.library.ui.NamePanel
+import com.lavacrafter.notes.library.ui.folderDestinations
+import com.lavacrafter.notes.library.ui.FolderDestinations
 import com.lavacrafter.notes.library.ui.LibraryDragOverlay
 import com.lavacrafter.notes.library.ui.LibraryDragState
 import com.lavacrafter.notes.library.ui.LibraryDropTarget
@@ -103,11 +118,15 @@ import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
 import com.lavacrafter.notes.ui.design.component.LavaFabMenu
 import com.lavacrafter.notes.ui.design.component.LavaFabMenuAction
+import com.lavacrafter.notes.ui.design.component.LavaMenuAnchor
+import com.lavacrafter.notes.ui.design.component.LavaPanelAnchor
+import com.lavacrafter.notes.ui.design.component.LocalLavaMenuAnchor
 import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.util.Locale
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -170,8 +189,16 @@ fun HomeRoute(
             } else snackbarHostState.showSnackbar(failure.message ?: operationFailureMessage)
         }
     }
-    var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
-    var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
+    val menuAnchor = remember { LavaMenuAnchor() }
+    // Where the open panel belongs. In a window of another size that is another place.
+    val windowSize = LocalWindowInfo.current.containerSize
+    var panelBounds by remember(windowSize) { mutableStateOf<IntRect?>(null) }
+    var createButtonBounds by remember { mutableStateOf<IntRect?>(null) }
+    var noteRename by rememberSaveable(stateSaver = NameFormState.Saver) { mutableStateOf<NameFormState?>(null) }
+    var workspaceRename by rememberSaveable(stateSaver = NameFormState.Saver) { mutableStateOf<NameFormState?>(null) }
+    var folderForm by rememberSaveable(stateSaver = FolderFormState.Saver) { mutableStateOf<FolderFormState?>(null) }
+    var noteToPlaceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var folderToMoveId by rememberSaveable { mutableStateOf<Long?>(null) }
     // Here and saved, as the panel does not outlive a change of the window's form, nor the activity every one.
     var showNewNotePanel by rememberSaveable { mutableStateOf(false) }
     var newNoteForm by rememberSaveable(stateSaver = NewNoteFormState.Saver) { mutableStateOf<NewNoteFormState?>(null) }
@@ -181,15 +208,7 @@ fun HomeRoute(
     var newNoteFolderChosen by rememberSaveable { mutableStateOf(false) }
     var choosingNewNoteFolder by rememberSaveable { mutableStateOf(false) }
     var creatingNote by remember { mutableStateOf(false) }
-    var showFolderPicker by remember { mutableStateOf(false) }
-    var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
-    var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
-    var folderForRename by remember { mutableStateOf<FolderEntity?>(null) }
-    var folderForAppearance by remember { mutableStateOf<FolderEntity?>(null) }
-    var folderForMove by remember { mutableStateOf<FolderEntity?>(null) }
     var folderForDelete by remember { mutableStateOf<FolderEntity?>(null) }
-    var folderForSubfolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateMenu by remember { mutableStateOf(false) }
     val searchTextFieldState = rememberTextFieldState()
     // Starts with a restored search, whose results then keep their place.
@@ -225,9 +244,9 @@ fun HomeRoute(
     val pdfImportState by pdfImports.state.collectAsState()
     val importingNoteIds by pdfImportCoordinator.importingNoteIds.collectAsState()
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
-    var showRestorePicker by remember { mutableStateOf(false) }
+    var restoreFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var restoreNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showRestorePicker by rememberSaveable { mutableStateOf(false) }
     val noteSelection by viewModel.noteSelection.collectAsState()
     val defaultPaper by viewModel.defaultPaper.collectAsState()
     val defaultCanvasConfig by viewModel.defaultCanvasConfig.collectAsState()
@@ -284,6 +303,8 @@ fun HomeRoute(
                 is LibraryMessage.Restored -> snackbarHostState.showSnackbar(
                     resources.getString(R.string.home_restored_to, message.folderName ?: resources.getString(R.string.home_folder)),
                 )
+                LibraryMessage.FolderNotAdded -> snackbarHostState.showSnackbar(resources.getString(R.string.home_folder_not_added, MAX_FOLDER_DEPTH))
+                LibraryMessage.NoteCopied -> snackbarHostState.showSnackbar(resources.getString(R.string.home_note_copied))
                 LibraryMessage.NothingUndone -> snackbarHostState.showSnackbar(resources.getString(R.string.home_nothing_undone))
             }
         }
@@ -337,10 +358,9 @@ fun HomeRoute(
         listOfNotNull(
             LavaContextAction("select", stringResource(R.string.home_select_notes), { viewModel.startNoteSelection(setOf(note.id)); showCreateMenu = false }),
             onShowInHome?.let { show -> LavaContextAction("show-in-home", stringResource(R.string.home_show_in_home), { show(note.folderId, note.id) }) },
-            LavaContextAction("rename", stringResource(R.string.home_rename), { noteForRename = note }),
+            LavaContextAction("rename", stringResource(R.string.home_rename), { panelBounds = menuAnchor.bounds; noteRename = NameFormState(note.id.toString(), note.title) }),
             LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateNote(note) }),
-            LavaContextAction("move", stringResource(R.string.home_move), { noteForFolderPicker = note; folderPickerMode = PickerMode.Move; showFolderPicker = true }),
-            LavaContextAction("copy", stringResource(R.string.home_copy_to_folder), { noteForFolderPicker = note; folderPickerMode = PickerMode.Copy; showFolderPicker = true }),
+            LavaContextAction("move", stringResource(R.string.home_move_or_copy_to), { noteToPlaceId = note.id }),
             LavaContextAction(
                 id = "trash",
                 label = stringResource(R.string.home_move_to_trash),
@@ -351,8 +371,8 @@ fun HomeRoute(
         )
     } else {
         listOf(
-            LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note) }),
-            LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreNote = note; showRestorePicker = true }),
+            LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note.id) }),
+            LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreNoteId = note.id; showRestorePicker = true }),
             LavaContextAction(
                 id = "delete",
                 label = stringResource(R.string.home_delete_permanently),
@@ -368,12 +388,11 @@ fun HomeRoute(
     }
     @Composable
     fun folderContextActions(folder: FolderEntity): List<LavaContextAction> = listOfNotNull(
-        LavaContextAction("new-subfolder", stringResource(R.string.home_new_subfolder), { folderForSubfolder = folder })
+        LavaContextAction("edit", stringResource(R.string.home_edit), { panelBounds = menuAnchor.bounds; folderForm = FolderFormState.edit(folder) }),
+        LavaContextAction("new-subfolder", stringResource(R.string.home_new_subfolder), { panelBounds = menuAnchor.bounds; folderForm = FolderFormState.new(folder) })
             .takeIf { (folderHierarchy.depth(folder.id) ?: 0) < MAX_FOLDER_DEPTH - 1 },
-        LavaContextAction("rename", stringResource(R.string.home_rename), { folderForRename = folder }),
-        LavaContextAction("appearance", stringResource(R.string.home_change_icon_color), { folderForAppearance = folder }),
-        LavaContextAction("move", stringResource(R.string.home_move), { folderForMove = folder }),
         LavaContextAction("duplicate", stringResource(R.string.home_duplicate), { viewModel.duplicateFolder(folder.id) }, enabled = folder.id !in duplicatingFolderIds),
+        LavaContextAction("move", stringResource(R.string.home_move_to), { folderToMoveId = folder.id }),
         LavaContextAction(
             id = "delete",
             label = stringResource(R.string.home_delete),
@@ -545,7 +564,7 @@ fun HomeRoute(
                                 deleted = selectedFolderId == TRASH_FOLDER_ID,
                                 contextActions = if (selectedFolderId == TRASH_FOLDER_ID) listOf(
                                     LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreTrashFolder(folder.id) }),
-                                    LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolder = folder; showRestorePicker = true }),
+                                    LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolderId = folder.id; showRestorePicker = true }),
                                     LavaContextAction("delete-permanently", stringResource(R.string.home_delete_permanently), { permanentFolder = folder }, destructive = true),
                                 ) else folderContextActions(folder),
                                 onOpen = {
@@ -610,7 +629,10 @@ fun HomeRoute(
                                     workspaces = workspaces,
                                     onOpen = onNavigateToWorkspace,
                                     onSetPinned = workspaceViewModel::setWorkspacePinned,
-                                    onRename = { workspaceForRename = it },
+                                    onRename = {
+                                        panelBounds = menuAnchor.bounds
+                                        workspaceRename = NameFormState(it.workspaceId.value, it.metadata.givenName().orEmpty())
+                                    },
                                     onDelete = workspaceViewModel::deleteWorkspace,
                                 )
                             })
@@ -640,7 +662,7 @@ fun HomeRoute(
                     modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp).coversLibraryDropTargets(drag),
                 )
                 if (canCreateInCurrentLocation && !selectingNotes) {
-                    Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+                    Box(Modifier.align(Alignment.BottomEnd).padding(16.dp).onGloballyPositioned { createButtonBounds = it.boundsInWindow().roundToIntRect() }) {
                     LavaFabMenu(
                         expanded = showCreateMenu,
                         onExpandedChange = { showCreateMenu = it },
@@ -665,7 +687,10 @@ fun HomeRoute(
                                 id = "new-folder",
                                 label = stringResource(R.string.home_new_folder),
                                 icon = Icons.Default.CreateNewFolder,
-                                onClick = { showCreateFolderDialog = true },
+                                onClick = {
+                                    panelBounds = createButtonBounds
+                                    folderForm = FolderFormState.new(folders.firstOrNull { it.id == selectedFolderId })
+                                },
                                 modifier = Modifier.testTag("library-create-action:new-folder"),
                                 // Recent has no place for it.
                             ).takeUnless { inRecent },
@@ -723,8 +748,8 @@ fun HomeRoute(
         }
     }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    if (showFolderPane) Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
-        HomeSidebar(
+    CompositionLocalProvider(LocalLavaMenuAnchor provides menuAnchor) { Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+        if (showFolderPane) HomeSidebar(
             folders = folders,
             selectedFolderId = selectedFolderId,
             windowClass = windowClass,
@@ -738,59 +763,92 @@ fun HomeRoute(
             showAllNotes = showAllNotes,
             opening = folderOpening,
             content = screen,
-        )
-        LibraryDragOverlay(drag) { origin }
-    } else {
-        screen(null)
-    }
+        ) else screen(null)
+        if (showFolderPane) LibraryDragOverlay(drag) { origin }
+        LavaPanelAnchor(panelBounds) {
+            NamePanel(
+                state = noteRename,
+                title = stringResource(R.string.home_rename_note),
+                onDismiss = { noteRename = null },
+                onConfirm = { title ->
+                    noteRename?.let { viewModel.renameNote(it.id.toLong(), title) }
+                    noteRename = null
+                },
+            )
+            NamePanel(
+                state = workspaceRename,
+                title = stringResource(R.string.home_rename_workspace),
+                onDismiss = { workspaceRename = null },
+                onConfirm = { name ->
+                    workspaceRename?.let { workspaceViewModel.renameWorkspace(WorkspaceId(it.id), name) }
+                    workspaceRename = null
+                },
+            )
+            FolderEditPanel(
+                state = folderForm,
+                onDismiss = { folderForm = null },
+                onSave = { form ->
+                    val id = form.folderId
+                    if (id == null) viewModel.addFolder(form.name, form.parentId, form.iconName, form.iconColor)
+                    else viewModel.editFolder(id, form.changedName, form.changedIconName, form.changedIconColor)
+                    folderForm = null
+                },
+            )
+        }
+    } }
+    val createFolder: CreateFolder = { name, parentId -> viewModel.createFolder(name, parentId) }
 
     val batchErrorMessage = noteSelection.error?.let { stringResource(it.messageRes()) }
-    if (noteSelection.choosingDestination && selectingNotes) FolderPickerDialog(
-        folders = folders, onDismiss = { viewModel.setChoosingDestination(false) },
-        onFolderSelected = { scope.launch { viewModel.moveSelectedNotes(it) } }, busy = batchBusy, error = batchErrorMessage,
-    )
+    if (noteSelection.choosingDestination && selectingNotes) {
+        val from = notes.filter { it.id in noteSelection.noteIds }.mapTo(hashSetOf()) { FolderPlace(it.folderId) }.singleOrNull()
+        FolderPickerDialog(
+            folders = folders,
+            actions = listOf(
+                FolderPickerAction("move", stringResource(R.string.home_move_here), { it != from }) { scope.launch { viewModel.moveSelectedNotes(it) } },
+            ),
+            onDismiss = { viewModel.setChoosingDestination(false) },
+            onCreateFolder = createFolder,
+            current = from,
+            placed = noteSelection.noteIds,
+            busy = batchBusy,
+            error = batchErrorMessage,
+        )
+    }
     permanentFolder?.let { folder -> PermanentFolderDeleteDialog(folder, { permanentFolder = null }) {
         viewModel.permanentlyDeleteTrashFolder(folder.id); permanentFolder = null
     } }
-    if (showRestorePicker) TrashRestoreDestinationDialog(folders, onDismiss = { showRestorePicker = false; restoreFolder = null; restoreNote = null }) { target ->
-        restoreFolder?.let { viewModel.restoreTrashFolder(it.id, target) }
-        restoreNote?.let { viewModel.restoreNote(it, target) }
-        restoreFolder = null; restoreNote = null; showRestorePicker = false
+    val restorePlaces = remember(folders, trashFolders, restoreFolderId) {
+        restoreFolderId?.let { folderDestinations(folders, trashFolders, it) } ?: FolderDestinations { true }
     }
-    folderForRename?.let { pendingFolder ->
-        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
-        FolderNameDialog(
-            folder = folder,
-            onDismiss = { folderForRename = null },
-            onConfirm = { name ->
-                viewModel.renameFolder(folder.id, name)
-                folderForRename = null
-            },
-        )
+    if (showRestorePicker) TrashRestoreDestinationDialog(
+        folders,
+        onDismiss = { showRestorePicker = false; restoreFolderId = null; restoreNoteId = null },
+        allowed = restorePlaces,
+        placed = "$restoreFolderId $restoreNoteId",
+        onCreateFolder = createFolder,
+    ) { target ->
+        restoreFolderId?.let { viewModel.restoreTrashFolder(it, target) }
+        restoreNoteId?.let { viewModel.restoreNote(it, target) }
+        restoreFolderId = null; restoreNoteId = null; showRestorePicker = false
     }
-
-    folderForAppearance?.let { pendingFolder ->
-        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
-        FolderAppearanceDialog(
-            folder = folder,
-            onDismiss = { folderForAppearance = null },
-            onConfirm = { iconName, iconColor ->
-                viewModel.updateFolderAppearance(folder.id, iconName, iconColor)
-                folderForAppearance = null
-            },
-        )
-    }
-
-    folderForMove?.let { pendingFolder ->
-        val folder = folders.firstOrNull { it.id == pendingFolder.id } ?: pendingFolder
-        MoveFolderDialog(
-            folder = folder,
+    // It would open the picker again when it comes back from Trash.
+    LaunchedEffect(contentLoaded, folders) { if (contentLoaded && folders.none { it.id == folderToMoveId }) folderToMoveId = null }
+    folders.firstOrNull { it.id == folderToMoveId }?.let { folder ->
+        val from = FolderPlace(folder.parentId)
+        FolderPickerDialog(
             folders = folders,
-            onDismiss = { folderForMove = null },
-            onConfirm = { targetParentId ->
-                viewModel.moveFolder(folder.id, targetParentId)
-                folderForMove = null
-            },
+            actions = listOf(
+                FolderPickerAction("move", stringResource(R.string.home_move_here), { it != from }) { target ->
+                    viewModel.moveFolder(folder.id, target)
+                    folderToMoveId = null
+                },
+            ),
+            onDismiss = { folderToMoveId = null },
+            onCreateFolder = createFolder,
+            title = stringResource(R.string.home_move_named, folder.name),
+            current = from,
+            placed = folder.id,
+            allowed = remember(folders, folder.id) { folderDestinations(folders, emptyList(), folder.id) },
         )
     }
 
@@ -808,71 +866,35 @@ fun HomeRoute(
 
     if (choosingNewNoteFolder) FolderPickerDialog(
         folders = folders,
+        actions = listOf(
+            FolderPickerAction("choose", stringResource(R.string.common_confirm)) {
+                newNoteFolderId = it
+                newNoteFolderChosen = true
+                choosingNewNoteFolder = false
+            },
+        ),
         onDismiss = { choosingNewNoteFolder = false },
-        onFolderSelected = {
-            newNoteFolderId = it
-            newNoteFolderChosen = true
-            choosingNewNoteFolder = false
-        },
+        onCreateFolder = createFolder,
+        current = FolderPlace(newNoteFolderId),
     )
 
-    folderForSubfolder?.let { parent ->
-        NewFolderNameDialog(
-            onDismiss = { folderForSubfolder = null },
-            onConfirm = { name ->
-                viewModel.addFolder(name, parent.id)
-                folderForSubfolder = null
-            },
-        )
-    }
-
-    if (showCreateFolderDialog) {
-        NewFolderNameDialog(
-            onDismiss = { showCreateFolderDialog = false },
-            onConfirm = { name ->
-                viewModel.addFolder(name, selectedFolderId?.takeIf { it >= 0L })
-                showCreateFolderDialog = false
-            },
-        )
-    }
-
-    noteForRename?.let { note ->
-        NoteNameDialog(
-            title = stringResource(R.string.home_rename_note),
-            initialName = note.title,
-            confirmLabel = stringResource(R.string.home_rename),
-            onDismiss = { noteForRename = null },
-            onConfirm = { title -> viewModel.renameNote(note, title); noteForRename = null },
-        )
-    }
-
-    if (showFolderPicker) {
-        noteForFolderPicker?.let { note ->
-            FolderPickerDialog(
-                folders = folders,
-                onDismiss = { showFolderPicker = false; noteForFolderPicker = null },
-                onFolderSelected = { targetFolderId ->
-                    if (folderPickerMode == PickerMode.Move) {
-                        viewModel.moveNote(note, targetFolderId)
-                    } else {
-                        viewModel.copyNoteToFolder(note, targetFolderId)
-                    }
-                    showFolderPicker = false
-                    noteForFolderPicker = null
-                },
-            )
-        }
-    }
-    workspaceForRename?.let { workspace ->
-        NoteNameDialog(
-            title = stringResource(R.string.home_rename_workspace),
-            initialName = workspace.metadata.givenName().orEmpty(),
-            confirmLabel = stringResource(R.string.home_rename),
-            onDismiss = { workspaceForRename = null },
-            onConfirm = { name ->
-                workspaceViewModel.renameWorkspace(workspace.workspaceId, name)
-                workspaceForRename = null
-            },
+    // Not from the notes shown: after a restart another place may be open.
+    val noteToPlace by remember(noteToPlaceId) {
+        noteToPlaceId?.let { id -> viewModel.note(id).onEach { if (it == null) noteToPlaceId = null } } ?: flowOf(null)
+    }.collectAsState(null)
+    noteToPlace?.let { note ->
+        val from = FolderPlace(note.folderId)
+        FolderPickerDialog(
+            folders = folders,
+            actions = listOf(
+                FolderPickerAction("copy", stringResource(R.string.home_copy_here)) { viewModel.copyNoteToFolder(note, it); noteToPlaceId = null },
+                FolderPickerAction("move", stringResource(R.string.home_move_here), { it != from }) { viewModel.moveNote(note, it); noteToPlaceId = null },
+            ),
+            onDismiss = { noteToPlaceId = null },
+            onCreateFolder = createFolder,
+            title = stringResource(R.string.home_move_or_copy_named, note.title),
+            current = from,
+            placed = note.id,
         )
     }
     if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) {

@@ -48,11 +48,11 @@ class FolderTrashComposeUiTest {
         var selected: Long? = -1L
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                TrashRestoreDestinationDialog(listOf(FolderEntity(id = 10, name = "Active")) + tree, {}, { selected = it })
+                TrashRestoreDestinationDialog(listOf(FolderEntity(id = 10, name = "Active")) + tree, onDismiss = {}) { selected = it }
             }
         }
-        val confirm = composeRule.activity.getString(R.string.common_confirm)
-        composeRule.onNodeWithTag("note-browser-root").assertIsDisplayed().performClick()
+        val confirm = composeRule.activity.getString(R.string.home_restore_here)
+        composeRule.onNodeWithTag("folder-picker-root").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(-1L, selected) }
         composeRule.onNodeWithText(confirm).performClick()
         composeRule.runOnIdle { assertEquals(null, selected) }

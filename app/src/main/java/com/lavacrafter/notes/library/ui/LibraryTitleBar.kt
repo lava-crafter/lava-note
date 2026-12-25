@@ -83,6 +83,7 @@ import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.LavaMenuSection
 import com.lavacrafter.notes.ui.design.component.LavaSelectableIconButton
 import com.lavacrafter.notes.ui.design.component.LavaTooltip
+import com.lavacrafter.notes.ui.design.component.RecordMenuAnchor
 import kotlinx.coroutines.flow.collect
 
 /** A place above the one the library shows. */
@@ -400,6 +401,7 @@ private fun LibraryToolbarMenu(
     sections: List<LavaMenuSection> = emptyList(),
 ) {
     val groups = sections.ifEmpty { listOf(LavaMenuSection("", actions)) }
+    RecordMenuAnchor(expanded)
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,

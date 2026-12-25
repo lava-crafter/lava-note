@@ -14,16 +14,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.FolderPickerDialog
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderPickerAction
+import com.lavacrafter.notes.library.ui.FolderPickerDialog
 import kotlinx.coroutines.delay
 
 private const val EXTERNAL_PDF_PLACEMENT_ACTION_TIMEOUT_MS = 5_000L
@@ -35,10 +37,11 @@ internal fun ExternalPdfPlacementAction(
     onFolderSelected: (Long, Long?) -> Unit,
     onDismiss: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    onCreateFolder: CreateFolder? = null,
 ) {
-    var pickerNoteId by remember { mutableStateOf<Long?>(null) }
+    var pickerNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(pendingNoteId) { pickerNoteId = null }
+    LaunchedEffect(pendingNoteId) { if (pickerNoteId != pendingNoteId) pickerNoteId = null }
     // The auto-dismiss pauses while the folder picker is open and restarts in full if it is cancelled.
     LaunchedEffect(pendingNoteId, pickerNoteId) {
         val noteId = pendingNoteId ?: return@LaunchedEffect
@@ -76,10 +79,14 @@ internal fun ExternalPdfPlacementAction(
         FolderPickerDialog(
             folders = folders,
             onDismiss = { pickerNoteId = null },
-            onFolderSelected = { folderId ->
-                pickerNoteId = null
-                onFolderSelected(noteId, folderId)
-            },
+            onCreateFolder = onCreateFolder,
+            placed = noteId,
+            actions = listOf(
+                FolderPickerAction("choose", stringResource(R.string.common_confirm)) { folderId ->
+                    pickerNoteId = null
+                    onFolderSelected(noteId, folderId)
+                },
+            ),
         )
     }
 }

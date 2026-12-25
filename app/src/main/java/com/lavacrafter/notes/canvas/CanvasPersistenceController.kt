@@ -71,7 +71,8 @@ internal class CanvasPersistenceController(
     private val flushPendingAppendsRunnable = Runnable { flushPendingAppendMutations() }
     private val autoCompactRunnable = Runnable { runAutoCompactIfEligible() }
 
-    private var requestedPreview: Pair<String, String>? = null
+    /** The branch, null for the active one, and what for. */
+    private var requestedPreview: Pair<String?, String>? = null
     private var previewRefreshRunning = false
     private var appendFlushScheduled = false
     private var autoCompactScheduled = false
@@ -92,9 +93,17 @@ internal class CanvasPersistenceController(
     /**
      * Redraws the preview if it is stale, outside the queue: saves do not wait for it. One redraw runs at a
      * time; however many changes ask meanwhile, one more follows. Strokes changed together with an image
-     * are saved first, because the redraw clears the stale marker and a stroke save does not set it.
+     * are saved first, so that one redraw shows both.
      */
-    fun refreshStalePreview(branchId: String, label: String) {
+    fun refreshStalePreview(branchId: String, label: String) = requestStalePreview(branchId, label)
+
+    /**
+     * As [refreshStalePreview] when nobody writes here any more. The cover is that of the note's active branch,
+     * which another tab of the note can have changed to since.
+     */
+    fun refreshStaleCover(label: String) = requestStalePreview(null, label)
+
+    private fun requestStalePreview(branchId: String?, label: String) {
         synchronized(schedulingLock) {
             requestedPreview = branchId to label
             if (previewRefreshRunning) return
@@ -110,13 +119,26 @@ internal class CanvasPersistenceController(
                 } ?: break
                 flushPendingAppendMutations()
                 persistenceQueue.flush().join()
-                if (currentBranchId() == requestedBranchId && contentRepository.isPreviewStale(noteId)) {
-                    refreshPreviewWork(requestedBranchId, requestedLabel)
-                }
+                if (requestedBranchId != null && currentBranchId() != requestedBranchId || !contentRepository.isPreviewStale(noteId)) continue
+                if (requestedBranchId != null) refreshPreviewWork(requestedBranchId, requestedLabel) else refreshCover(requestedLabel)
             }
         }.invokeOnCompletion { failure ->
             if (failure != null) synchronized(schedulingLock) { previewRefreshRunning = false }
         }
+    }
+
+    /**
+     * Draws the note's active branch, whichever branch is open here. Runs in the caller, as [refreshDerivedPreview].
+     * When the branches cannot be read the preview stays as it is, and stale, for the next load.
+     */
+    suspend fun refreshCover(reason: String) {
+        val activeBranchId = try {
+            contentRepository.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
+        } catch (failure: IOException) {
+            android.util.Log.w("CanvasScreen", "cannot read the branches for the preview noteId=$noteId reason=$reason", failure)
+            return
+        }
+        refreshPreviewWork(activeBranchId ?: currentBranchId(), reason)
     }
 
     private fun enqueue(label: String, onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit): Job {
@@ -155,6 +177,12 @@ internal class CanvasPersistenceController(
         // Keep the durable journal; disposal is not a new compaction trigger.
         // Existing requested/native work must finish rather than being cancelled.
         job.start()
+        // The library shows the note as it was left. Whoever waits for the saves does not wait for this,
+        // and if it is cut short, the stale marker stays for the next load.
+        persistenceScope.launch {
+            job.join()
+            refreshStaleCover("left noteId=$noteId")
+        }
         // A scope that is already cancelled never runs the job. Its strokes still have to be handed over.
         job.invokeOnCompletion { cancelled -> if (cancelled != null) flushPendingAppendMutations() }
         return job

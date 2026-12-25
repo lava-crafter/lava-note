@@ -115,7 +115,7 @@ class TaskPhase8DeviceTest {
         repo.reopen(dualTask); assertFalse(repo.snapshot().isCompleted(dualTask))
         sourceLibrary.deleteFolderSubtree(folder)
         assertEquals(TargetAvailability.IN_TRASH, libraryTargetResolvers(db.noteDao()).resolve(noteIdentity).availability)
-        sourceLibrary.restoreNote(requireNotNull(db.noteDao().getNoteById(extracted)), null)
+        sourceLibrary.restoreNote(extracted, null)
         val sourceSnapshot = repo.snapshot()
         val bytes = ByteArrayOutputStream().also { NoteLibraryBackupService(context, db, files()).exportTo(it) }.toByteArray()
         val targetName = "$name-imported"

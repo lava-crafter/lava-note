@@ -23,6 +23,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.activity.compose.BackHandler
 import com.lavacrafter.notes.library.BrowserNote
+import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderPicker
+import com.lavacrafter.notes.library.ui.FolderPlace
+import com.lavacrafter.notes.library.ui.rememberFolderPickerState
+import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.ui.NoteBrowserDialog
 import com.lavacrafter.notes.library.ui.NoteBrowser
 import com.lavacrafter.notes.data.NoteEntity
@@ -61,6 +66,7 @@ fun TaskEditorScreen(
     onAction: (TaskDetailAction) -> Unit = {},
     /** The app's due reminder lead ([DueReminder.OFF] when off), shown on the "follow settings" choice; null when unknown. */
     appDueReminderLeadMinutes: Int? = null,
+    onCreateFolder: CreateFolder? = null,
 ) {
     var showReloadConfirm by remember { mutableStateOf(false) }
     val session = state.session
@@ -70,7 +76,13 @@ fun TaskEditorScreen(
     var replacing by remember { mutableStateOf<EditorLink?>(null) }
     var createRole by remember { mutableStateOf<String?>(null) }
     var newTitle by remember { mutableStateOf("") }
-    var folderId by remember { mutableStateOf<Long?>(null) }
+    val newNotePlace = rememberFolderPickerState(folders, FolderPlace(null))
+    val newNoteFolder = remember(folders, newNotePlace.selected) { newNotePlace.chosen(FolderHierarchy(folders)) }
+    // The dialog keeps the chosen folder for the next note, but not one that is gone, nor a name that was left behind.
+    LaunchedEffect(createRole) {
+        if (createRole == null) newNotePlace.newName = null
+        else if (newNoteFolder == null) newNotePlace.selected = FolderPlace(null)
+    }
     val browserState = rememberSaveableStateHolder()
     val requestLeaveSafely = onRequestLeave
     BackHandler { requestLeaveSafely(EditorAction.Close) }
@@ -208,22 +220,19 @@ fun TaskEditorScreen(
                 actions = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { createRole = null; newTitle = "" }) { Text(stringResource(R.string.task_editor_cancel)) }
-                        Button(enabled = enabled && newTitle.isNotBlank(), onClick = {
-                            onCreateLinkedNote(newTitle, folderId, role); createRole = null; newTitle = ""
+                        Button(enabled = enabled && newTitle.isNotBlank() && newNotePlace.newName == null && newNoteFolder != null, onClick = {
+                            onCreateLinkedNote(newTitle, newNoteFolder?.folderId, role); createRole = null; newTitle = ""
                         }) { Text(stringResource(R.string.task_editor_create)) }
                     }
                 },
-            ) {
+            ) { tight ->
                 val focusManager = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
-                OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(R.string.task_editor_note_title)) }, singleLine = true,
+                // There is room for one field, and that is the one of the new folder.
+                if (!tight || newNotePlace.newName == null) OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(R.string.task_editor_note_title)) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
-                browserState.SaveableStateProvider("create-folder") {
-                    NoteBrowser(folders = folders, notes = emptyList(), onNoteSelected = {},
-                        foldersOnly = true, selectedFolderId = folderId, onFolderSelected = { folderId = it },
-                        modifier = Modifier.weight(1f))
-                }
+                FolderPicker(folders, newNotePlace, Modifier.weight(1f), onCreateFolder = onCreateFolder)
             } }
         }
         extensionContent()

@@ -26,5 +26,14 @@ sealed interface FolderMoveResult {
     data object NotAllowed : FolderMoveResult
 }
 
+sealed interface FolderAddResult {
+    data class Added(val folderId: Long) : FolderAddResult
+
+    /** The tree would get deeper than [MAX_FOLDER_DEPTH]. */
+    data object TooDeep : FolderAddResult
+
+    data object InvalidName : FolderAddResult
+}
+
 /** The folders that went to Trash together. */
 data class TrashedFolder(val folderIds: Set<Long>, val undo: LibraryUndo.FolderTrashed)
