@@ -20,7 +20,8 @@ class TrashWorkspacePrepareTest {
             TestRun.runId,
             testId,
             title = "Deleted workspace note",
-            deletedAt = 1_700_000_001_000L,
+            // Not longer ago than Trash keeps things: the app deletes those when it starts.
+            deletedAt = System.currentTimeMillis(),
         )
         fixture.seedWorkspace(TestRun.runId, testId, "Trash workspace", listOf(noteId))
     }
