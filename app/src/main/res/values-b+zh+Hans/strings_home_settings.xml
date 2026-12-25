@@ -266,4 +266,20 @@
     <string name="settings_pressure_width_preview">从最小到最大粗细的笔迹预览</string>
     <string name="settings_pressure_scale_description">粗细使用画布单位。笔记中的粗细数值为 1 时，使用这里的粗细；其他数值按比例缩放两端粗细。更改只影响这支笔之后写下的新笔迹。</string>
     <string name="settings_pressure_reset">恢复默认</string>
+    <string name="home_new_note_with">新建笔记…</string>
+    <string name="home_create_more">更多新建方式</string>
+    <string name="new_note_name">名称</string>
+    <string name="new_note_name_automatic">日期和时间</string>
+    <string name="new_note_in">位置：%1$s</string>
+    <string name="new_note_keep_paper">以后都这样新建</string>
+    <string name="new_note_keep_paper_named_only">只有 A4、Letter、Legal 能用作以后的默认尺寸</string>
+    <string name="paper_portrait">竖向</string>
+    <string name="paper_landscape">横向</string>
+    <string name="paper_advanced">高级</string>
+    <string name="paper_line_spacing">行距</string>
+    <string name="paper_millimetres">%1$s 毫米</string>
+    <string name="paper_a4">A4</string>
+    <string name="paper_us_letter">Letter</string>
+    <string name="paper_us_legal">Legal</string>
+    <string name="settings_line_spacing_description">新笔记里横线、方格或点阵的间距</string>
 </resources>

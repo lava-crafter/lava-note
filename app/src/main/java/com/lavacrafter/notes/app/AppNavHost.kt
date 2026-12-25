@@ -30,6 +30,7 @@ import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.lavacrafter.notes.tasks.TasksViewModel
 import com.lavacrafter.notes.tasks.ui.TasksRoute
@@ -84,7 +85,7 @@ internal fun AppNavHost(
         workspaceViewModel.activateWorkspace(workspaceId)
         navigator.open(AppKey.Workspace)
     }
-    val openNote: (Long) -> Unit = { noteId ->
+    val startOpeningNote: (Long) -> Job = { noteId ->
         Log.d("LavaNote", "Opening workspace note: $noteId")
         scope.launch {
             when (workspaceViewModel.openStandaloneNote(noteId)) {
@@ -93,6 +94,8 @@ internal fun AppNavHost(
             }
         }
     }
+    val openNote: (Long) -> Unit = { startOpeningNote(it) }
+    val openNewNote: suspend (Long) -> Unit = { startOpeningNote(it).join() }
     // Below 600dp the bottom bar has no room for settings; the top-level screens show it at their top end.
     val openSettings: (() -> Unit)? = if (appNavigationForm(windowClass) == AppNavigationForm.BAR) {
         { navigator.selectTab(TopLevel.Settings) }
@@ -116,6 +119,7 @@ internal fun AppNavHost(
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = openWorkspace,
                 onNavigateToCanvas = openNote,
+                onOpenNewNote = openNewNote,
                 showFolderPane = false,
                 rootTag = AutomationTags.recentRoot,
                 onOpenSettings = openSettings,
@@ -134,6 +138,7 @@ internal fun AppNavHost(
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = openWorkspace,
                 onNavigateToCanvas = openNote,
+                onOpenNewNote = openNewNote,
                 onOpenSettings = openSettings,
             )
         }
@@ -164,6 +169,7 @@ internal fun AppNavHost(
                 workspaceViewModel = workspaceViewModel,
                 onNavigateToWorkspace = openWorkspace,
                 onNavigateToCanvas = openNote,
+                onOpenNewNote = openNewNote,
             )
         }
         entry<AppKey.Settings>(metadata = topLevelRoot(TopLevel.Settings)) { key ->

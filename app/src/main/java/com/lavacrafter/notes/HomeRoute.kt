@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Card
@@ -81,6 +82,12 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
+import com.lavacrafter.notes.data.NotePageDefaults
+import com.lavacrafter.notes.library.ui.NewNotePanel
+import com.lavacrafter.notes.library.ui.NewNoteFormState
+import com.lavacrafter.notes.library.ui.newNoteTitle
+import com.lavacrafter.notes.model.CanvasConfig
+import com.lavacrafter.notes.model.CanvasFormat
 import com.lavacrafter.notes.library.ui.HomeNoteSelectionBar
 import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
@@ -123,6 +130,8 @@ fun HomeRoute(
     onOpenSettings: (() -> Unit)? = null,
     /** Where the empty Recent view sends the user: the home destination. */
     onOpenHome: () -> Unit = {},
+    /** Opens a note that was just made, and returns once it is open or cannot be. */
+    onOpenNewNote: suspend (Long) -> Unit = { onNavigateToCanvas(it) },
 ) {
     val folders by viewModel.folders.collectAsState()
     val notes by viewModel.notes.collectAsState()
@@ -163,7 +172,15 @@ fun HomeRoute(
     }
     var noteForFolderPicker by remember { mutableStateOf<NoteEntity?>(null) }
     var noteForRename by remember { mutableStateOf<NoteEntity?>(null) }
-    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    // Here and saved, as the panel does not outlive a change of the window's form, nor the activity every one.
+    var showNewNotePanel by rememberSaveable { mutableStateOf(false) }
+    var newNoteForm by rememberSaveable(stateSaver = NewNoteFormState.Saver) { mutableStateOf<NewNoteFormState?>(null) }
+    var keepNewNoteForm by rememberSaveable { mutableStateOf(false) }
+    // Where the panel puts the note, until another folder is chosen that of the screen.
+    var newNoteFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var newNoteFolderChosen by rememberSaveable { mutableStateOf(false) }
+    var choosingNewNoteFolder by rememberSaveable { mutableStateOf(false) }
+    var creatingNote by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf(PickerMode.Move) }
     var workspaceForRename by remember { mutableStateOf<com.lavacrafter.notes.workspace.WorkspaceState?>(null) }
@@ -203,9 +220,17 @@ fun HomeRoute(
     var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
     var showRestorePicker by remember { mutableStateOf(false) }
     val noteSelection by viewModel.noteSelection.collectAsState()
+    val defaultPaper by viewModel.defaultPaper.collectAsState()
+    val defaultCanvasConfig by viewModel.defaultCanvasConfig.collectAsState()
+    fun emptyNewNoteForm() = defaultPaper?.let { paper -> defaultCanvasConfig?.let { NewNoteFormState(paper, it) } }
+    // Opened before the settings were read.
+    LaunchedEffect(showNewNotePanel, defaultPaper, defaultCanvasConfig) {
+        if (showNewNotePanel && newNoteForm == null) newNoteForm = emptyNewNoteForm()
+    }
     val selectingNotes = noteSelection.active
     val batchBusy = noteSelection.busy
-    val resources = LocalContext.current.resources
+    val context = LocalContext.current
+    val resources = context.resources
     val selectableNoteIds = remember(notes, importingNoteIds, searchQuery) {
         val query = searchQuery.trim()
         notes.filter { it.deletedAt == null && it.id !in importingNoteIds && it.title.contains(query, ignoreCase = true) }.mapTo(hashSetOf()) { it.id }
@@ -328,7 +353,36 @@ fun HomeRoute(
         ),
     )
 
+    /** Makes the note and opens it. A second tap before it is open makes no second note. One of [onMade] and [onFailed] follows. */
+    fun createNote(
+        title: String,
+        folderId: Long?,
+        paper: NotePageDefaults? = null,
+        keepAs: CanvasConfig? = null,
+        infinite: Boolean = false,
+        onMade: () -> Unit = {},
+        onFailed: () -> Unit = {},
+    ) {
+        if (creatingNote) return
+        creatingNote = true
+        var made = false
+        scope.launch {
+            try {
+                viewModel.createNote(title.ifBlank { newNoteTitle(context) }, folderId, paper, keepAs, infinite).collect {
+                    made = true
+                    onMade()
+                    onOpenNewNote(it)
+                }
+                if (!made) onFailed()
+            } finally {
+                creatingNote = false
+            }
+        }
+    }
+    fun createNoteHere() = createNote("", selectedFolderId?.takeIf { it >= 0L })
+
     val canCreateInCurrentLocation = selectedFolderId != RECENT_FOLDER_ID && selectedFolderId != TRASH_FOLDER_ID
+    val floatingHeight = if (selectingNotes) FloatingControlsHeight else if (canCreateInCurrentLocation) CreateButtonsHeight else 0.dp
 
     val screen: @Composable (onToggleSidebar: (() -> Unit)?) -> Unit = { onToggleSidebar ->
         Scaffold(
@@ -364,7 +418,7 @@ fun HomeRoute(
                     snackbarHostState,
                     Modifier.consumeWindowInsets(ScaffoldDefaults.contentWindowInsets).imePadding()
                         // Above the create button and the selection bar, which stay in use meanwhile.
-                        .padding(bottom = if (selectingNotes || canCreateInCurrentLocation) FloatingControlsHeight else 0.dp)
+                        .padding(bottom = floatingHeight)
                         .testTag("home-snackbars"),
                 )
             },
@@ -446,7 +500,7 @@ fun HomeRoute(
                         location = selectedFolderId to trashFolderId,
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
-                        bottomInset = if (selectingNotes) FloatingControlsHeight else 0.dp,
+                        bottomInset = floatingHeight,
                         header = if (onlyResults || searchQuery.isNotBlank() || workspaces.none { it.tabs.isNotEmpty() }) null else ({
                             Column {
                                 HomeWorkspaceSection(
@@ -467,7 +521,7 @@ fun HomeRoute(
                             },
                         ),
                         onEmptyAction = when {
-                            canCreateInCurrentLocation -> { { showCreateNoteDialog = true } }
+                            canCreateInCurrentLocation -> { { createNoteHere() } }
                             inRecent -> onOpenHome
                             else -> { { viewModel.selectFolder(HOME_FOLDER_ID) } }
                         },
@@ -488,15 +542,25 @@ fun HomeRoute(
                     modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 12.dp),
                 )
                 if (canCreateInCurrentLocation && !selectingNotes) {
+                    Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                     LavaFabMenu(
                         expanded = showCreateMenu,
                         onExpandedChange = { showCreateMenu = it },
                         actions = listOf(
                             LavaFabMenuAction(
                                 id = "new-note",
-                                label = stringResource(R.string.home_new_note),
+                                label = stringResource(R.string.home_new_note_with),
                                 icon = Icons.Default.NoteAdd,
-                                onClick = { showCreateNoteDialog = true },
+                                onClick = {
+                                    // A folder that is gone by now is left out when the note is made.
+                                    if (!keepNewNoteForm) {
+                                        newNoteFolderChosen = false
+                                        newNoteForm = emptyNewNoteForm()
+                                    }
+                                    if (!newNoteFolderChosen) newNoteFolderId = selectedFolderId?.takeIf { it >= 0L }
+                                    keepNewNoteForm = false
+                                    showNewNotePanel = true
+                                },
                                 modifier = Modifier.testTag("library-create-action:new-note"),
                             ),
                             LavaFabMenuAction(
@@ -517,14 +581,43 @@ fun HomeRoute(
                                 modifier = Modifier.testTag("library-create-action:import-pdf"),
                             ),
                         ),
-                        fabContentDescription = stringResource(R.string.home_create),
+                        fabContentDescription = stringResource(R.string.home_create_more),
                         expandedStateDescription = stringResource(R.string.home_create_menu_expanded),
                         collapsedStateDescription = stringResource(R.string.home_create_menu_collapsed),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(16.dp),
-                        fabTestTag = "library-create-fab",
+                        fabTestTag = "library-create-more",
+                        primary = LavaFabMenuAction(
+                            id = "create",
+                            label = stringResource(R.string.home_new_note),
+                            icon = Icons.Default.Add,
+                            onClick = { createNoteHere() },
+                            modifier = Modifier.testTag("library-create-fab"),
+                        ),
                     )
+                    newNoteForm?.let { form ->
+                        NewNotePanel(
+                            expanded = showNewNotePanel,
+                            state = form,
+                            folderName = folders.firstOrNull { it.id == newNoteFolderId }?.name ?: stringResource(R.string.home_folder),
+                            onChooseFolder = { choosingNewNoteFolder = true },
+                            onDismiss = { showNewNotePanel = false },
+                            creating = creatingNote,
+                            onCreate = { title, chosen, keep ->
+                                val config = form.picker.config
+                                createNote(
+                                    title,
+                                    // It may have been deleted since.
+                                    newNoteFolderId?.takeIf { id -> folders.any { it.id == id } },
+                                    chosen,
+                                    config.takeIf { keep },
+                                    infinite = config?.format == CanvasFormat.INFINITE,
+                                    onMade = { showNewNotePanel = false },
+                                    // The message is behind the panel. What was typed is there again when it is opened next.
+                                    onFailed = { showNewNotePanel = false; keepNewNoteForm = true },
+                                )
+                            },
+                        )
+                    }
+                    }
                 }
             }
         }
@@ -623,21 +716,15 @@ fun HomeRoute(
         )
     }
 
-    if (showCreateNoteDialog) {
-        NoteNameDialog(
-            title = stringResource(R.string.home_new_note),
-            initialName = stringResource(R.string.home_new_note),
-            confirmLabel = stringResource(R.string.home_create),
-            onDismiss = { showCreateNoteDialog = false },
-            onConfirm = { noteTitle ->
-                showCreateNoteDialog = false
-                scope.launch {
-                    val targetFolderId = selectedFolderId?.takeIf { it >= 0L }
-                    viewModel.createNote(noteTitle, targetFolderId).collect(onNavigateToCanvas)
-                }
-            },
-        )
-    }
+    if (choosingNewNoteFolder) FolderPickerDialog(
+        folders = folders,
+        onDismiss = { choosingNewNoteFolder = false },
+        onFolderSelected = {
+            newNoteFolderId = it
+            newNoteFolderChosen = true
+            choosingNewNoteFolder = false
+        },
+    )
 
     folderForSubfolder?.let { parent ->
         NewFolderNameDialog(
@@ -712,8 +799,11 @@ fun HomeRoute(
     }
 }
 
-/** What the create button or the selection bar takes at the bottom, with its margins. */
+/** What the selection bar takes at the bottom, with its margins. */
 private val FloatingControlsHeight = 80.dp
+
+/** The same for the create button with the small one above it. */
+private val CreateButtonsHeight = 132.dp
 
 /** Returns the persisted workspaces belonging to the currently selected Home scope. */
 internal fun homeWorkspaceScope(

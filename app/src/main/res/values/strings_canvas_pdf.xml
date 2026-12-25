@@ -142,7 +142,6 @@
     <string name="canvas_page_label">Page %1$d</string>
     <string name="canvas_new_page_defaults_description">Only future standard pages use these values. A new page takes the size of the page before it; this size is only for a new first page. Existing pages are unchanged.</string>
     <string name="canvas_size">Size</string>
-    <string name="canvas_selected_option">✓ %1$s</string>
     <string name="canvas_custom">Custom</string>
     <string name="canvas_default_width">Default width (canvas px)</string>
     <string name="canvas_default_height">Default height (canvas px)</string>
@@ -152,12 +151,6 @@
     <string name="canvas_template_dots">Dots</string>
     <string name="canvas_template_lined">Lined</string>
     <string name="canvas_template_graph">Graph</string>
-    <string name="canvas_size_a4_portrait">A4 portrait</string>
-    <string name="canvas_size_a4_landscape">A4 landscape</string>
-    <string name="canvas_size_us_letter_portrait">US Letter portrait</string>
-    <string name="canvas_size_us_letter_landscape">US Letter landscape</string>
-    <string name="canvas_size_us_legal_portrait">US Legal portrait</string>
-    <string name="canvas_size_us_legal_landscape">US Legal landscape</string>
 
     <string name="canvas_pdf_import_title">Import PDF</string>
     <string name="canvas_pdf_import_location_description">Choose where to insert the imported pages.</string>
