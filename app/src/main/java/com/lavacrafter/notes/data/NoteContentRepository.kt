@@ -1449,7 +1449,29 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {
-        fileStore.previewStaleMarkerFile(noteId).exists() || isLegacyNotePreview(fileStore.previewFile(noteId))
+        fileStore.previewStaleMarkerFile(noteId).exists() || isLegacyNotePreview(fileStore.previewFile(noteId)) ||
+            isOlderThanStrokes(noteId)
+    }
+
+    /** Notes whose preview was compared with the strokes' times in this process. */
+    private val previewTimesCompared: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Whether the preview was drawn before the last strokes of the first page. Older versions did not mark
+     * it stale for strokes. Looked at once: since then, the marker tells.
+     */
+    private suspend fun isOlderThanStrokes(noteId: Long): Boolean {
+        val preview = fileStore.previewFile(noteId)
+        if (!preview.exists() || !previewTimesCompared.add(noteId)) return false
+        return try {
+            mutexFor(noteId).readLocked {
+                val active = branchStore.readBranchesWithoutWrite(noteId)?.firstOrNull { it.isActive }
+                active != null && branchPageStore.firstPageStrokesChangedAt(noteId, active.branchId) > preview.lastModified()
+            }
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot compare the preview's time noteId=$noteId", error)
+            false
+        }
     }
 
     /** A preview is derived data: failing to record that it is stale must not fail the content write. */
@@ -1667,7 +1689,7 @@ class NoteContentRepository internal constructor(
     private fun appendLocked(noteId: Long, mutations: List<BranchNoteMutation>) {
         mutations.groupBy(BranchNoteMutation::branchId).forEach { (branchId, batch) ->
                 withPageStoreRecoveryLocked(noteId, branchId) {
-                branchPageStore.appendMutations(noteId, branchId, batch)
+                branchPageStore.appendMutations(noteId, branchId, batch) { markPreviewStaleLocked(noteId) }
             }
         }
     }

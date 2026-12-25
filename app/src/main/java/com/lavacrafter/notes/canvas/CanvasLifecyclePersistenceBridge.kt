@@ -21,6 +21,8 @@ internal fun CanvasLifecyclePersistenceBridge(
     persistenceScope: CoroutineScope,
     compactNow: () -> Job?,
     flushJournal: () -> Job,
+    /** Redraws the note's preview if it is out of date, without holding up anything. */
+    refreshStalePreview: () -> Unit = {},
     flushViewport: suspend () -> Unit = {},
     flushPendingShapeStrokes: (String) -> Unit,
     onNavigateBack: () -> Unit,
@@ -47,6 +49,7 @@ internal fun CanvasLifecyclePersistenceBridge(
                 persistenceScope.launchCanvasPersistenceWork {
                     flushViewport()
                     flushJournal().join()
+                    if (event == Lifecycle.Event.ON_STOP) refreshStalePreview()
                 }
             }
         }

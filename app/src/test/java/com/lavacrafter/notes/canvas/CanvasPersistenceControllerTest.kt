@@ -640,6 +640,39 @@ class CanvasPersistenceControllerTest {
         assertEquals(2, refreshes.get())
     }
 
+    @Test
+    fun leavingTheNoteRedrawsAStalePreviewWithoutHoldingUpTheRetirement() = runBlocking<Unit> {
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val drawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = "strokes" in events
+            override suspend fun saveStrokes(noteId: Long, mutations: List<BranchNoteMutation>) {
+                events += "strokes"
+            }
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                drawing.complete(Unit)
+                release.await()
+                return NotePreviewGenerationResult.Generated("/preview.png").also(onCommitted)
+            }
+        }
+        val published = CompletableDeferred<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(), onPreviewPathUpdated = { published.complete(it) })
+        controller.persistStrokesRemoved("main", listOf(1))
+
+        kotlinx.coroutines.withTimeout(5_000) {
+            controller.retire().join()
+            assertFalse("the redraw is not waited for", published.isCompleted)
+            drawing.await()
+            release.complete(Unit)
+            assertEquals(NotePreviewGenerationResult.Generated("/preview.png"), published.await())
+        }
+    }
+
     /** Strokes wait for their batch; a preview read before it would show the image moved and its label not. */
     @Test
     fun strokesChangedWithAnImageAreSavedBeforeThePreviewIsRead() = runBlocking<Unit> {

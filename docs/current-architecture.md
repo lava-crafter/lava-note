@@ -230,6 +230,9 @@ A preview shows the first page with its images, in the page's proportions, 1024
 pixels on its longer side. Older versions drew a 512 × 512 square with transparent
 margins and no images: such a file is read without its margins and drawn again
 when its note is opened.
+A change to the first page, strokes included, marks the preview stale with a file in
+the note's directory. It is drawn again when the note is left or the app is stopped,
+and otherwise when the note is opened next.
 
 `NoteDocumentLoader` owns branch load/reconciliation, current page-index
 resolution, pending-operation reporting, and runtime stroke-ID advancement.

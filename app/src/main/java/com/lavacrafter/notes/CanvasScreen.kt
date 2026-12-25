@@ -1483,6 +1483,7 @@ internal fun CanvasScreen(
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
         flushJournal = persistenceController::flush,
+        refreshStalePreview = { persistenceController.refreshStalePreview(documentState.activeNoteBranchId, "app stopped noteId=$noteId") },
         flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,

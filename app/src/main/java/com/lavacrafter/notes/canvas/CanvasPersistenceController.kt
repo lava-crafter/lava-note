@@ -92,7 +92,7 @@ internal class CanvasPersistenceController(
     /**
      * Redraws the preview if it is stale, outside the queue: saves do not wait for it. One redraw runs at a
      * time; however many changes ask meanwhile, one more follows. Strokes changed together with an image
-     * are saved first, because the redraw clears the stale marker and a stroke save does not set it.
+     * are saved first, so that one redraw shows both.
      */
     fun refreshStalePreview(branchId: String, label: String) {
         synchronized(schedulingLock) {
@@ -155,6 +155,12 @@ internal class CanvasPersistenceController(
         // Keep the durable journal; disposal is not a new compaction trigger.
         // Existing requested/native work must finish rather than being cancelled.
         job.start()
+        // The library shows the note as it was left. Whoever waits for the saves does not wait for this,
+        // and if it is cut short, the stale marker stays for the next load.
+        persistenceScope.launch {
+            job.join()
+            refreshStalePreview(currentBranchId(), "left noteId=$noteId")
+        }
         // A scope that is already cancelled never runs the job. Its strokes still have to be handed over.
         job.invokeOnCompletion { cancelled -> if (cancelled != null) flushPendingAppendMutations() }
         return job
