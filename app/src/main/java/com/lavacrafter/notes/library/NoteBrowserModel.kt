@@ -5,7 +5,15 @@ package com.lavacrafter.notes.library
 
 import com.lavacrafter.notes.data.FolderEntity
 
-data class BrowserNote(val id: String, val title: String, val folderId: Long?)
+data class BrowserNote(
+    val id: String,
+    val title: String,
+    val folderId: Long?,
+    val previewPath: String? = null,
+    val previewRevision: Long? = null,
+    /** Width to height of the first page, for a cover without a preview. */
+    val pageRatio: Float = 0.707f,
+)
 
 internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<BrowserNote>) {
     private val hierarchy = FolderHierarchy(folders)
@@ -16,6 +24,8 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
     fun ancestors(noteId: String?): Set<Long> = notes.firstOrNull { it.id == noteId }?.folderId?.let { id ->
         (hierarchy.ancestors(id).map { it.id } + id).toSet()
     }.orEmpty()
+
+    fun folderAncestors(id: Long): List<Long> = hierarchy.ancestors(id).map { it.id }
 
     fun path(note: BrowserNote): String = note.folderId?.let(::folderPath).orEmpty()
 

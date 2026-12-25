@@ -34,6 +34,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.tasks.domain.TaskSnapshot
+import kotlinx.coroutines.flow.Flow
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.CanvasScreen
 import com.lavacrafter.notes.MathPageScreen
@@ -96,6 +98,7 @@ internal fun WorkspacePaneHost(
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
     taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
     noteExpansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
+    taskSnapshots: Flow<TaskSnapshot>? = null,
 ) {
     val pane = state.panes[paneId] ?: return
     val tabId = pane.activeTabId
@@ -233,6 +236,7 @@ internal fun WorkspacePaneHost(
                                         activationKey = state.panes[state.focusedPaneId]?.activeTabId?.value,
                                         expansionState = noteExpansionState,
                                         recentNoteIds = recentNoteIds,
+                                        taskSnapshots = taskSnapshots,
                                         onNoteSelected = { selectedNoteId ->
                                             workspaceSidebarState.close(SidebarCloseReason.NoteOpened)
                                             scope.launch { workspaceViewModel.openNote(selectedNoteId) }

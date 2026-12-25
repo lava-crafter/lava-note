@@ -13,6 +13,5 @@
     <string name="task_sidebar_role_description">Description</string>
     <string name="task_sidebar_role_materials">Material</string>
     <string name="task_sidebar_board_choice">Create in board</string>
-    <string name="task_sidebar_board_hint">Also included in the global board. This note is linked as the description.</string>
     <string name="task_sidebar_error">Unable to complete this operation.</string>
 </resources>
