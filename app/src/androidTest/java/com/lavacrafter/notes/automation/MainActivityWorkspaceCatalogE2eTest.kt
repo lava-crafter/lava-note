@@ -6,12 +6,10 @@ package com.lavacrafter.notes.automation
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
-import com.lavacrafter.notes.R
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -44,18 +42,9 @@ class MainActivityWorkspaceCatalogE2eTest {
             runBlocking { fixture.database.workspaceDao().getWorkspacesSnapshot().isEmpty() }
         }
 
-        showRecent()
-        composeRule.onAllNodesWithText(composeRule.activity.getString(R.string.home_workspaces)).assertCountEquals(0)
+        composeRule.showRecent()
+        composeRule.onAllNodesWithTag("workspace-tiles").assertCountEquals(0)
         fixture.writeStateSnapshot(TestRun.runId, testId, "workspace-catalog-standalone")
-    }
-
-    /** Recent, where unpinned workspaces show, is a top-level destination of its own. */
-    private fun showRecent() {
-        composeRule.onNodeWithTag(AutomationTags.appNavRecent).performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithTag(AutomationTags.recentRoot).fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isEmpty()
-        }
     }
 
     private fun waitForHome() {

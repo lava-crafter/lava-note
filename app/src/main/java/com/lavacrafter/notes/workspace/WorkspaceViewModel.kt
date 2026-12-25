@@ -227,7 +227,6 @@ class WorkspaceViewModel(
         if (_managerState.value.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()
         val standalone = WorkspaceController(
             WorkspaceState(
-                metadata = WorkspaceMetadata(name = java.text.DateFormat.getDateTimeInstance().format(java.util.Date())),
                 workspaceOrderKey = (_managerState.value.workspaces.values.maxOfOrNull { it.workspaceOrderKey } ?: -1L) + 1L,
             )
         )

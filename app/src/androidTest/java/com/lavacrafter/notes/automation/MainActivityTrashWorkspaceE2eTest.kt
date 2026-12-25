@@ -28,6 +28,7 @@ class MainActivityTrashWorkspaceE2eTest {
         val fixture = DeviceTestFixture()
         val testId = "WORKSPACE-TRASH-E2E-01"
         val workspaceId = "test-workspace-trash-workspace"
+        composeRule.showRecent()
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             composeRule.onAllNodesWithTag("workspace-card:$workspaceId").fetchSemanticsNodes().isNotEmpty()
         }
