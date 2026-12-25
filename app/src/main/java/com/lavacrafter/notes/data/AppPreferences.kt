@@ -235,6 +235,7 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_FAMILY = stringPreferencesKey("color_family")
         val GRID_TYPE = stringPreferencesKey("grid_type")
+        val LINE_SPACING_PX = floatPreferencesKey("line_spacing_px")
         val DEFAULT_CANVAS_CONFIG = stringPreferencesKey("default_canvas_config")
         val BRUSH_SETTINGS = stringPreferencesKey("brush_settings")
         private val MIN_PRESSURE = floatPreferencesKey("advanced_min_pressure")
@@ -287,6 +288,9 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         .map { preferences ->
             PaperStyle.fromStored(preferences[GRID_TYPE]).displayName
         }
+
+    /** Between the lines, squares or dots of the pages of new notes. */
+    val lineSpacingPx: Flow<Float> = preferencesStore.data.map { it[LINE_SPACING_PX] ?: DEFAULT_LINE_SPACING_PX }
 
     val defaultCanvasConfig: Flow<CanvasConfig> = preferencesStore.data
         .map { preferences ->
@@ -413,6 +417,19 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     suspend fun setGridType(type: String) {
         preferencesStore.edit { preferences ->
             preferences[GRID_TYPE] = PaperStyle.fromStored(type).storageId
+        }
+    }
+
+    suspend fun setLineSpacingPx(spacing: Float) {
+        preferencesStore.edit { preferences -> preferences[LINE_SPACING_PX] = spacing }
+    }
+
+    /** The paper of new notes, all of it at once. */
+    suspend fun setDefaultPaper(style: PaperStyle, config: CanvasConfig, spacing: Float) {
+        preferencesStore.edit { preferences ->
+            preferences[GRID_TYPE] = style.storageId
+            preferences[DEFAULT_CANVAS_CONFIG] = config.toPreferenceValue()
+            preferences[LINE_SPACING_PX] = spacing
         }
     }
 

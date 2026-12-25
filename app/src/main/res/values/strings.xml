@@ -42,6 +42,11 @@
     <string name="home_retry_cleanup">Retry cleanup</string>
     <string name="home_operation_failed">Operation failed.</string>
     <string name="note_browser_search">Find a note</string>
+    <string name="note_browser_related">Related</string>
+    <plurals name="note_browser_related_more">
+        <item quantity="one">Show %1$d more</item>
+        <item quantity="other">Show %1$d more</item>
+    </plurals>
     <string name="note_browser_recent">Recently opened</string>
     <string name="note_browser_empty">No matching notes</string>
     <string name="note_browser_expand">Expand %1$s</string>

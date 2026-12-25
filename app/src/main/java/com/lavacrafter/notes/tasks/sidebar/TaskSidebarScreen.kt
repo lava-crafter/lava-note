@@ -13,6 +13,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.ui.design.component.LavaSplitButton
+import com.lavacrafter.notes.ui.design.component.LavaIconButton
+import com.lavacrafter.notes.ui.design.component.LavaContextAction
+import com.lavacrafter.notes.tasks.domain.TaskBoard
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.references.*
 import com.lavacrafter.notes.tasks.domain.*
@@ -35,12 +45,14 @@ internal fun TaskSidebarScreen(
     onOpen: (String) -> Unit,
     onComplete: (String) -> Unit,
     onReopen: (String) -> Unit,
-    onNew: () -> Unit,
+    /** Null is the global board, which every task is on. */
+    onNew: (boardId: String?) -> Unit,
     onExpand: (String, Boolean) -> Unit,
     onOpenTarget: (ObjectReference) -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier,
     onWebLink: (String) -> Unit = {},
+    boards: List<TaskBoard> = emptyList(),
 ) {
     LazyColumn(modifier.fillMaxSize().testTag("task-sidebar:${state.noteId}"),
         contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -54,9 +66,18 @@ internal fun TaskSidebarScreen(
                     Checkbox(state.includeCompleted, onIncludeCompleted, Modifier.testTag("task-sidebar-include-completed"))
                     Text(stringResource(R.string.task_sidebar_include_completed))
                 }
-                Button(onClick = onNew, enabled = state.noteId != null, modifier = Modifier.testTag("task-sidebar-new")) {
-                    Text(stringResource(R.string.task_sidebar_new))
-                }
+                var choosingBoard by remember { mutableStateOf(false) }
+                LavaSplitButton(
+                    label = stringResource(R.string.task_sidebar_new),
+                    onClick = { onNew(null) },
+                    menuDescription = stringResource(R.string.task_sidebar_board_choice),
+                    menuExpanded = choosingBoard,
+                    onMenuExpandedChange = { choosingBoard = it },
+                    menuActions = boards.map { board -> LavaContextAction("board:${board.id}", board.name, { onNew(board.id) }) },
+                    enabled = state.noteId != null,
+                    buttonModifier = Modifier.testTag("task-sidebar-new"),
+                    menuModifier = Modifier.testTag("task-sidebar-new-in"),
+                )
                 if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 state.error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error)
@@ -66,34 +87,29 @@ internal fun TaskSidebarScreen(
             }
         }
         items(state.entries, key = { it.task.id }) { entry ->
-            Card(Modifier.fillMaxWidth().testTag("task-sidebar-card:${entry.task.id}")) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(entry.task.title, style = MaterialTheme.typography.titleMedium)
-                    if (entry.completed) Text(stringResource(R.string.task_browser_completed), style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        entry.tags.forEach { tag -> Text(tag.name + if (tag.enabled) "" else " (${stringResource(R.string.task_editor_disabled)})",
-                            style = MaterialTheme.typography.labelMedium) }
+            Surface(
+                Modifier.fillMaxWidth().testTag("task-sidebar-card:${entry.task.id}"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.Top) {
+                        LavaIconButton(
+                            onClick = { if (entry.completed) onReopen(entry.task.id) else onComplete(entry.task.id) },
+                            enabled = entry.task.id !in state.busy,
+                            contentDescription = stringResource(if (entry.completed) R.string.task_actions_reopen else R.string.task_actions_complete),
+                            contentColor = if (entry.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("task-sidebar-toggle:${entry.task.id}"),
+                        ) { Icon(if (entry.completed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked, contentDescription = null) }
+                        TaskSummary(
+                            entry, time,
+                            Modifier.weight(1f).testTag("task-sidebar-open:${entry.task.id}")
+                                .clickable(onClickLabel = stringResource(R.string.task_browser_open), role = Role.Button) { onOpen(entry.task.id) }
+                                .heightIn(min = 48.dp).padding(end = 12.dp, top = 12.dp, bottom = 10.dp),
+                        )
                     }
-                    entry.task.dueAtUtcMillis?.let { due ->
-                        val local = Instant.ofEpochMilli(due).atZone(time.zone())
-                        val date = if (entry.task.dueDateOnly) local.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-                            else local.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT))
-                        Text("${stringResource(R.string.task_editor_due)}: $date", style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (entry.roles.isNotEmpty()) Text(entry.roles.map { role ->
-                        // Only the task-source adapter owns these roles; target kinds remain extensible.
-                        roleLabel(role)
-                    }.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.task_sidebar_boards, entry.boards.joinToString { it.name }), style = MaterialTheme.typography.bodySmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { onOpen(entry.task.id) }, modifier = Modifier.testTag("task-sidebar-open:${entry.task.id}")) {
-                            Text(stringResource(R.string.task_browser_open))
-                        }
-                        TextButton(onClick = { if (entry.completed) onReopen(entry.task.id) else onComplete(entry.task.id) },
-                            enabled = entry.task.id !in state.busy, modifier = Modifier.testTag("task-sidebar-toggle:${entry.task.id}")) {
-                            Text(stringResource(if (entry.completed) R.string.task_actions_reopen else R.string.task_actions_complete))
-                        }
-                    }
+                    Column(Modifier.padding(start = 36.dp, end = 12.dp)) {
                     if (entry.materialCount > 0 || entry.task.materials.isNotBlank()) {
                         val expanded = entry.task.id in state.expandedTaskIds
                         TextButton(onClick = { onExpand(entry.task.id, !expanded) }, modifier = Modifier.testTag("task-sidebar-materials:${entry.task.id}")) {
@@ -110,9 +126,36 @@ internal fun TaskSidebarScreen(
                             }
                         }
                     }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TaskSummary(entry: TaskSidebarEntry, time: TaskTime, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            entry.task.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (entry.completed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+            textDecoration = if (entry.completed) TextDecoration.LineThrough else null,
+        )
+        val due = entry.task.dueAtUtcMillis?.let {
+            val local = Instant.ofEpochMilli(it).atZone(time.zone())
+            val date = if (entry.task.dueDateOnly) local.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+                else local.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT))
+            "${stringResource(R.string.task_editor_due)}: $date"
+        }
+        val tags = entry.tags.map { tag -> tag.name + if (tag.enabled) "" else " (${stringResource(R.string.task_editor_disabled)})" }
+        val details = listOfNotNull(due) + tags
+        val style = MaterialTheme.typography.bodySmall
+        val color = MaterialTheme.colorScheme.onSurfaceVariant
+        if (details.isNotEmpty()) Text(details.joinToString(" · "), style = style, color = color)
+        // Only the task-source adapter owns these roles; target kinds remain extensible.
+        if (entry.roles.isNotEmpty()) Text(entry.roles.map { roleLabel(it) }.joinToString(" · "), style = style, color = color)
+        if (entry.boards.isNotEmpty()) Text(stringResource(R.string.task_sidebar_boards, entry.boards.joinToString { it.name }), style = style, color = color)
     }
 }
 

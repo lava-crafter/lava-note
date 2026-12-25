@@ -119,6 +119,28 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun aNoteTakesTheChosenPaperAndItCanBecomeTheDefault() = runBlocking {
+        val paper = com.lavacrafter.notes.data.NotePageDefaults(
+            com.lavacrafter.notes.data.PageSizeData(1056f, 816f),
+            com.lavacrafter.notes.data.PageBackgroundData(com.lavacrafter.notes.data.PageBackgroundKind.GRID, params = mapOf("spacingPx" to "26.0")),
+        )
+        val before = repository.defaultPaper.first()
+        val chosen = repository.createNote("Chosen", null, paper)
+        assertEquals(1056f to 816f, database.noteDao().getNoteById(chosen)?.let { it.canvasWidth to it.canvasPageHeight })
+        val metadata = com.lavacrafter.notes.data.PageMetadataStore(fileStore)
+        assertEquals(paper, metadata.readDefaults(chosen))
+        assertEquals("one note does not change the settings", before, repository.defaultPaper.first())
+        val infinite = repository.createNote("Infinite", null, paper, infinite = true)
+        assertEquals(null to null, database.noteDao().getNoteById(infinite)?.let { it.canvasWidth to it.canvasPageHeight })
+        assertEquals("its pages have the paper", paper, metadata.readDefaults(infinite))
+
+        repository.setDefaultPaper(paper, requireNotNull(com.lavacrafter.notes.ui.paper.paperConfigOf(paper.defaultPageSize)))
+        assertEquals(paper, repository.defaultPaper.first())
+        assertEquals(paper, metadata.readDefaults(repository.createNote("Later", null)))
+        repository.setDefaultPaper(before, requireNotNull(com.lavacrafter.notes.ui.paper.paperConfigOf(before.defaultPageSize)))
+    }
+
+    @Test
     fun createNoteInitializesMetadataAndDefaultBranchFiles() = runBlocking {
         val noteId = repository.createNote("Created", folderId = null)
         val note = requireNotNull(database.noteDao().getNoteById(noteId))

@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import kotlin.math.roundToInt
+import com.lavacrafter.notes.tasks.domain.TaskSnapshot
+import kotlinx.coroutines.flow.Flow
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.canvas.tools.CanvasBrushController
@@ -94,6 +96,7 @@ internal fun WorkspaceLayoutHost(
     onReadingModeChanged: (TabId, Boolean) -> Unit = { _, _ -> },
     taskSidebarContent: (@Composable (PaneId, Long) -> Unit)? = null,
     noteExpansionState: com.lavacrafter.notes.library.ui.NoteBrowserExpansionState = com.lavacrafter.notes.library.ui.rememberNoteBrowserExpansionState(),
+    taskSnapshots: Flow<TaskSnapshot>? = null,
 ) {
     when (node) {
         is WorkspaceLayoutNode.Pane -> WorkspacePaneHost(
@@ -101,7 +104,7 @@ internal fun WorkspaceLayoutHost(
             brushController, noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
             workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
-            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
+            onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
         )
         is WorkspaceLayoutNode.Split -> {
             val first: @Composable BoxScope.() -> Unit = {
@@ -110,7 +113,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
                 )
             }
             val second: @Composable BoxScope.() -> Unit = {
@@ -119,7 +122,7 @@ internal fun WorkspaceLayoutHost(
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
                     workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
-                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState,
+                    onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
                 )
             }
             WorkspaceSplitContainer(

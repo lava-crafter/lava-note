@@ -38,21 +38,24 @@ class TaskSidebarScreenTest {
 
     @Test fun relatedControlsRolesBoardsAndTaskActionsAreReachable() {
         var opened: String? = null; var completed: String? = null; var reopened: String? = null
-        var created = false
+        val created = mutableListOf<String?>()
         val state = mutableStateOf(TaskSidebarState(noteId = 1, entries = listOf(entry)))
         compose.setContent { LavaNoteTheme(SettingsUiState()) {
             TaskSidebarScreen(state.value, TaskTime(), presentations,
                 onMode = { state.value = state.value.copy(mode = it) },
                 onIncludeCompleted = { state.value = state.value.copy(includeCompleted = it) },
                 onOpen = { opened = it }, onComplete = { completed = it }, onReopen = { reopened = it },
-                onNew = { created = true }, onExpand = { _, _ -> }, onOpenTarget = {}, onDismissError = {})
+                onNew = { created += it }, onExpand = { _, _ -> }, onOpenTarget = {}, onDismissError = {}, boards = entry.boards)
         } }
-        compose.onNodeWithTag("task-sidebar-new").performClick(); assertTrue(created)
+        compose.onNodeWithTag("task-sidebar-new").performClick()
+        compose.onNodeWithTag("task-sidebar-new-in").performClick()
+        compose.onNodeWithTag("lava-menu-item:board:school").performClick()
+        assertEquals("at once on the global board, or on the one chosen", listOf(null, "school"), created)
         compose.onNodeWithTag("task-sidebar-include-completed").performClick()
         assertTrue(state.value.includeCompleted)
         compose.onNodeWithText("Description · Material").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Boards: Global board, School board").assertExists()
-        compose.onNodeWithText("Old tag (disabled)").assertExists()
+        compose.onNodeWithText("ready · Old tag (disabled)").assertExists()
         compose.onNodeWithTag("task-sidebar-open:one").performScrollTo().performClick(); assertEquals("one", opened)
         compose.onNodeWithTag("task-sidebar-toggle:one").performClick(); assertEquals("one", completed)
         compose.runOnIdle { state.value = state.value.copy(entries = listOf(entry.copy(completed = true))) }

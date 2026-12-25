@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.CornerSize
@@ -21,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -91,6 +94,8 @@ internal fun BoxScope.LavaFloatingPanel(
     focusable: Boolean = false,
     dismissOnClickOutside: Boolean = false,
     closeWithoutAnimation: Boolean = false,
+    /** A sheet stays on the bottom edge even if there is room for it above the control. */
+    sheetCoversControl: Boolean = false,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -125,14 +130,20 @@ internal fun BoxScope.LavaFloatingPanel(
     val windowHeight = with(density) { window.height.toDp() }
     val sheet = windowWidth < LavaFloatingPanelDefaults.sheetBelowWindowWidth
     val margin = LavaFloatingPanelDefaults.windowMargin
+    // Of the window below: the panel's own is only as large as the panel. The keyboard takes room from the bottom.
+    val keyboard by rememberUpdatedState(WindowInsets.ime.getBottom(density))
+    val windowBottom by rememberUpdatedState(window.height)
+    val freeHeight = (windowHeight - with(density) { keyboard.toDp() }).coerceAtLeast(0.dp)
     var transformOrigin by remember { mutableStateOf(TransformOrigin.Center) }
-    val positionProvider = remember(side, sheet, density) {
+    val positionProvider = remember(side, sheet, sheetCoversControl, density) {
         FloatingPanelPositionProvider(
             side = side,
             sheet = sheet,
+            sheetCoversControl = sheetCoversControl,
             marginPx = with(density) { margin.roundToPx() },
             gapPx = with(density) { LavaFloatingPanelDefaults.anchorGap.roundToPx() },
             visibleAnchor = { visibleAnchor },
+            freeHeight = { windowBottom - keyboard },
             onPlaced = { transformOrigin = it },
         )
     }
@@ -141,11 +152,11 @@ internal fun BoxScope.LavaFloatingPanel(
     val shape: Shape
     if (sheet) {
         panelWidth = min(windowWidth, LavaFloatingPanelDefaults.sheetMaxWidth)
-        maxHeight = (windowHeight - margin * 4).coerceAtLeast(0.dp)
+        maxHeight = (freeHeight - margin * 4).coerceAtLeast(0.dp)
         shape = MaterialTheme.shapes.extraLarge.topOnly()
     } else {
         panelWidth = min(LavaFloatingPanelDefaults.cardWidth, windowWidth - margin * 2)
-        maxHeight = (windowHeight - margin * 2).coerceAtLeast(0.dp)
+        maxHeight = (freeHeight - margin * 2).coerceAtLeast(0.dp)
         shape = MaterialTheme.shapes.extraLarge
     }
 
@@ -232,9 +243,12 @@ internal fun Shape.topOnly(): Shape =
 private class FloatingPanelPositionProvider(
     private val side: LavaPanelSide,
     private val sheet: Boolean,
+    private val sheetCoversControl: Boolean,
     private val marginPx: Int,
     private val gapPx: Int,
     private val visibleAnchor: () -> IntRect?,
+    /** The part of the window above the keyboard. */
+    private val freeHeight: () -> Int,
     private val onPlaced: (TransformOrigin) -> Unit,
 ) : PopupPositionProvider {
     override fun calculatePosition(
@@ -246,7 +260,7 @@ private class FloatingPanelPositionProvider(
         val anchor = visibleAnchor()?.let { visible ->
             if (visible.overlaps(anchorBounds)) visible.intersect(anchorBounds) else null
         } ?: anchorBounds
-        val placement = floatingPanelPlacement(anchor, windowSize, popupContentSize, side, layoutDirection, marginPx, gapPx, sheet)
+        val placement = floatingPanelPlacement(anchor, IntSize(windowSize.width, minOf(windowSize.height, freeHeight())), popupContentSize, side, layoutDirection, marginPx, gapPx, sheet, sheetCoversControl)
         onPlaced(placement.transformOrigin)
         return placement.offset
     }
@@ -259,7 +273,7 @@ internal data class FloatingPanelPlacement(val offset: IntOffset, val transformO
  * on [side] of the control, or on the opposite side when only that one has room, lined up with the
  * control's start edge, and is pushed inside the window by at least [margin]. A sheet sits centered
  * on the bottom edge, or just above the control when it would cover the control and there is room
- * above (a toolbar docked at the bottom). The transform origin is the point of the panel nearest the
+ * above (a toolbar docked at the bottom), unless [sheetCoversControl]. The transform origin is the point of the panel nearest the
  * control.
  */
 internal fun floatingPanelPlacement(
@@ -271,10 +285,11 @@ internal fun floatingPanelPlacement(
     margin: Int,
     gap: Int,
     sheet: Boolean,
+    sheetCoversControl: Boolean = false,
 ): FloatingPanelPlacement {
     if (sheet) {
         val aboveControl = anchor.top - gap - panel.height
-        val y = if (anchor.bottom > window.height - panel.height && aboveControl >= 0) aboveControl else window.height - panel.height
+        val y = if (!sheetCoversControl && anchor.bottom > window.height - panel.height && aboveControl >= 0) aboveControl else window.height - panel.height
         return FloatingPanelPlacement(IntOffset((window.width - panel.width) / 2, y), TransformOrigin(0.5f, 1f))
     }
     fun clampX(x: Int) = x.coerceIn(margin, (window.width - margin - panel.width).coerceAtLeast(margin))

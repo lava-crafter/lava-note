@@ -119,6 +119,11 @@ class TaskSidebarDeviceTest {
         inSidebar(a, hasText("Completed related $suffix")).assertIsDisplayed()
         inSidebar(a, hasTestTag("task-sidebar-toggle:${tasks.last()}")).performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { !it.isCompleted(tasks.last()) } } }
+        // The button is off until the change is done, which the list learns of after the store.
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasTestTag("task-sidebar-toggle:${tasks.last()}") and isEnabled() and hasContentDescription(text(R.string.task_actions_complete)))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("task-sidebar-toggle:${tasks.last()}").performClick()
         compose.waitUntil(15_000) { runBlocking { container.taskRepository.snapshot().let { it.isCompleted(tasks.last()) } } }
         // Closing B via the workspace model must not leave B's sidebar entries registered.
@@ -139,9 +144,9 @@ class TaskSidebarDeviceTest {
         compose.runOnIdle { workspace.focusPane(workspace.state.value.panes.values.first { workspace.state.value.tabs[it.activeTabId]?.noteId == a }.paneId) }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-sidebar:$a").fetchSemanticsNodes().isNotEmpty() }
         val paneCount = workspace.state.value.panes.size
-        compose.onNodeWithTag("task-sidebar-new").performClick()
-        compose.onNodeWithText("Sidebar board $suffix").performClick()
-        compose.onNodeWithTag("task-sidebar-create").performClick()
+        compose.onNodeWithTag("task-sidebar-new-in").performClick()
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("lava-menu-item:board:$boardId").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("lava-menu-item:board:$boardId").performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("task-editor-title").fetchSemanticsNodes().isNotEmpty() }
         val title = "Sidebar created $suffix"
         compose.onNodeWithTag("task-editor-title").performTextInput(title)

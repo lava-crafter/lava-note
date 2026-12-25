@@ -62,6 +62,8 @@ class AppViewModelFactory(
             }
         }
 
+    fun taskSnapshots(): kotlinx.coroutines.flow.Flow<com.lavacrafter.notes.tasks.domain.TaskSnapshot> = taskRepository.observe()
+
     fun taskEditorFactory(request: com.lavacrafter.notes.tasks.TaskEditorRequest): ViewModelProvider.Factory = TaskEditorFactory(request)
 
     private inner class TaskEditorFactory(

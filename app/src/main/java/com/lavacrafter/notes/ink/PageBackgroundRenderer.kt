@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.lavacrafter.notes.BuildConfig
+import com.lavacrafter.notes.data.lineSpacingPx
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.PageContentType
 import com.lavacrafter.notes.data.PageBackgroundData
@@ -1346,7 +1347,7 @@ class PageBackgroundRenderer internal constructor(
     }
 
     private fun drawPageTemplate(canvas: Canvas, pageRect: RectF, background: PageBackgroundData) {
-        val spacing = background.params["spacingPx"]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: 32f
+        val spacing = background.lineSpacingPx()
         when (background.kind) {
             PageBackgroundKind.LINED -> drawHorizontalLines(canvas, pageRect, spacing)
             PageBackgroundKind.GRID -> {

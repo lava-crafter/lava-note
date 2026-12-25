@@ -2042,6 +2042,48 @@ class StorageUpgradeSuiteTest(unittest.TestCase):
         self.assertEqual(str(old / "t.apk"), args.upgrade_from_test_apk)
 
 
+class InstrumentationResultTest(unittest.TestCase):
+    @staticmethod
+    def transcript(*results, numtests=None, end="OK (1 test)\n\nINSTRUMENTATION_CODE: -1\n"):
+        """A test per result; None is one that starts and does not finish."""
+        lines = []
+        for index, result in enumerate(results):
+            for code in (1, result) if result is not None else (1,):
+                lines += [f"INSTRUMENTATION_STATUS: numtests={numtests or len(results)}",
+                          f"INSTRUMENTATION_STATUS: test=test{index}", f"INSTRUMENTATION_STATUS_CODE: {code}"]
+        return "\n".join(lines) + "\n" + end
+
+    def test_passed_and_skipped_tests_pass(self):
+        self.assertTrue(run.instrumentation_transcript_passed(self.transcript(0, -3, -4, 0)))
+
+    def test_a_failure_counts_when_the_summary_is_cut_off(self):
+        for code in (-1, -2):
+            transcript = self.transcript(0, code, code, end="There were 2 failures:\n\tat androidx.test.internal.runner.TestExecut\n\nINSTRUMENTATION_CODE: -1\n")
+            self.assertNotIn("FAILURES!!!", transcript)
+            self.assertFalse(run.instrumentation_transcript_passed(transcript), code)
+            self.assertEqual(2, run.instrumentation_failure_count(transcript))
+
+    def test_tests_that_did_not_finish_or_run_fail(self):
+        self.assertFalse(run.instrumentation_transcript_passed(self.transcript(0, None)))
+        self.assertFalse(run.instrumentation_transcript_passed(self.transcript(0, 0, numtests=3)))
+
+    def test_a_status_that_a_test_sends_is_no_result(self):
+        own = "INSTRUMENTATION_STATUS: measured=12\nINSTRUMENTATION_STATUS_CODE: 0\n"
+        self.assertTrue(run.instrumentation_transcript_passed(own + self.transcript(0)))
+        self.assertFalse(run.instrumentation_transcript_passed(own + self.transcript(None)))
+
+    def test_the_markers_still_count_without_any_status(self):
+        for marker in ("FAILURES!!!", "INSTRUMENTATION_FAILED: x", "INSTRUMENTATION_RESULT: shortMsg=Process crashed."):
+            self.assertFalse(run.instrumentation_transcript_passed(marker))
+        self.assertTrue(run.instrumentation_transcript_passed("OK (1 test)"))
+
+    def test_the_run_uses_it(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            run, "command", return_value=SimpleNamespace(returncode=0, stdout=self.transcript(0, -2, end=""), stderr=""),
+        ):
+            self.assertFalse(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", Path(directory) / "instrumentation.txt"))
+
+
 class InstrumentationTimeoutTest(unittest.TestCase):
     def test_a_run_that_takes_too_long_is_stopped_and_recorded(self):
         calls = []

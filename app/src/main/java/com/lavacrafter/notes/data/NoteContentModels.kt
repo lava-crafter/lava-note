@@ -166,6 +166,13 @@ data class PageBackgroundData(
     val pdfSourceMetricsVersion: Int = 0,
 )
 
+internal const val LINE_SPACING_PARAM = "spacingPx"
+internal const val DEFAULT_LINE_SPACING_PX = 32f
+
+/** How far the lines, squares or dots of the page are apart, as it is drawn. */
+internal fun PageBackgroundData.lineSpacingPx(): Float =
+    params[LINE_SPACING_PARAM]?.toFloatOrNull()?.coerceIn(8f, 256f) ?: DEFAULT_LINE_SPACING_PX
+
 /** Metadata is usable only when it came from the referenced PDF and matches its page geometry. */
 fun PageBackgroundData.hasVerifiedPdfSourceMetrics(pageWidth: Float, pageHeight: Float): Boolean {
     val width = pdfSourceWidth

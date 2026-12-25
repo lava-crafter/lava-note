@@ -271,4 +271,20 @@
     <string name="workspace_next_tab">下一个标签</string>
     <string name="workspace_previous_tab">上一个标签</string>
     <string name="workspace_tab_position">第 %1$d 个标签，共 %2$d 个</string>
+    <string name="home_new_note_with">新建笔记…</string>
+    <string name="home_create_more">更多新建方式</string>
+    <string name="new_note_name">名称</string>
+    <string name="new_note_name_automatic">日期和时间</string>
+    <string name="new_note_in">位置：%1$s</string>
+    <string name="new_note_keep_paper">以后都这样新建</string>
+    <string name="new_note_keep_paper_named_only">只有 A4、Letter、Legal 能用作以后的默认尺寸</string>
+    <string name="paper_portrait">竖向</string>
+    <string name="paper_landscape">横向</string>
+    <string name="paper_advanced">高级</string>
+    <string name="paper_line_spacing">行距</string>
+    <string name="paper_millimetres">%1$s 毫米</string>
+    <string name="paper_a4">A4</string>
+    <string name="paper_us_letter">Letter</string>
+    <string name="paper_us_legal">Legal</string>
+    <string name="settings_line_spacing_description">新笔记里横线、方格或点阵的间距</string>
 </resources>

@@ -5,6 +5,7 @@ package com.lavacrafter.notes
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.lavacrafter.notes.data.DEFAULT_LINE_SPACING_PX
 import com.lavacrafter.notes.data.AppPreferences
 import com.lavacrafter.notes.data.ColorFamily
 import com.lavacrafter.notes.data.HomeLanding
@@ -28,6 +29,7 @@ data class SettingsUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val gridType: String = "Blank",
     val defaultCanvasConfig: CanvasConfig = CanvasConfig(CanvasFormat.A4, CanvasOrientation.PORTRAIT),
+    val lineSpacingPx: Float = DEFAULT_LINE_SPACING_PX,
     val toolbarConfig: ToolbarLayoutConfig = ToolbarLayoutConfig(),
     val colorFamily: ColorFamily = ColorFamily.ORANGE,
     val postStrokeCorrectionEnabled: Boolean = false,
@@ -62,6 +64,7 @@ class SettingsViewModel(
         appPreferences.readingScreenOnTimeoutMinutes,
         appPreferences.taskDueReminderLeadMinutes,
         appPreferences.showAllNotes,
+        appPreferences.lineSpacingPx,
     ) { args ->
         SettingsUiState(
             isStylusOnly = args[0] as Boolean,
@@ -80,6 +83,7 @@ class SettingsViewModel(
             readingScreenOnTimeoutMinutes = args[13] as Int,
             taskDueReminderLeadMinutes = args[14] as Int,
             showAllNotes = args[15] as Boolean,
+            lineSpacingPx = args[16] as Float,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,6 +107,10 @@ class SettingsViewModel(
         viewModelScope.launch {
             appPreferences.setGridType(gridType)
         }
+    }
+
+    fun setLineSpacing(spacingPx: Float) {
+        viewModelScope.launch { appPreferences.setLineSpacingPx(spacingPx) }
     }
 
     fun setDefaultCanvasConfig(config: CanvasConfig) {
