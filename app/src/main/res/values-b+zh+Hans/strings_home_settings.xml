@@ -13,6 +13,11 @@
     <string name="home_recent">最近</string>
     <string name="home_trash">回收站</string>
     <string name="home_trash_retention_notice">回收站中的项目将在 7 天后永久删除。</string>
+    <plurals name="home_trash_days_left">
+        <item quantity="other">还剩 %1$d 天</item>
+    </plurals>
+    <string name="home_trash_deleted_soon">即将删除</string>
+    <string name="home_restored_to">已恢复到 %1$s</string>
     <string name="home_folders">文件夹</string>
     <string name="home_notes">笔记</string>
     <string name="home_unfiled_notes">未分类笔记</string>
@@ -58,10 +63,9 @@
     <plurals name="home_more_folders">
         <item quantity="other">还有 %1$d 个</item>
     </plurals>
-    <string name="home_search_notes">搜索笔记</string>
-    <string name="home_search_home_folder">搜索主目录</string>
     <string name="home_search_in_folder">在 %1$s 中搜索</string>
-    <string name="home_search_recent">搜索最近笔记</string>
+    <string name="home_search_scope_all">全部</string>
+    <string name="home_search_scope_folder">此文件夹</string>
     <string name="home_search_trash">搜索回收站</string>
     <string name="home_sort_library">排序资料库</string>
     <string name="home_library_actions">资料库视图和排序</string>
@@ -73,6 +77,7 @@
     <string name="home_sort_created">创建时间</string>
     <string name="home_sort_recently_opened">最近打开</string>
     <string name="home_import_pdf">导入 PDF</string>
+    <string name="home_importing">正在导入…</string>
     <string name="home_import_summary">%1$d 个已导入，%2$d 个失败</string>
     <string name="home_toggle_sidebar">切换侧边栏</string>
     <string name="home_new_note">新建笔记</string>

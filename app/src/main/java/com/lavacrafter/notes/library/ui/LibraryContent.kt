@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -62,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -140,6 +142,8 @@ internal fun libraryPageRatio(width: Float?, height: Float?): Float {
 internal fun largeRowsNoteCount(noteCount: Int, columns: Int): Int =
     if (columns < 3) 0 else minOf(noteCount, 1 + LARGE_NOTE_ROWS * (columns - LARGE_NOTE_COLUMNS))
 
+/** For the pictures of what is in Trash; its text stays as readable as elsewhere. */
+private const val DELETED_ALPHA = 0.5f
 /** A lower window, as a phone in landscape, would show little but a part of the large note. */
 private val LeastWindowHeightForLargeNote = 480.dp
 private const val LARGE_NOTE_COLUMNS = 2
@@ -199,7 +203,7 @@ internal fun LibraryContent(
         return
     }
     val folders = entries.filter { it.kind == LibraryEntryKind.FOLDER }
-    val notes = entries.filter { it.kind == LibraryEntryKind.NOTE }
+    val (importing, notes) = entries.filter { it.kind == LibraryEntryKind.NOTE }.partition { it.importing }
     val motion = LocalLavaMotion.current
     BoxWithConstraints(modifier = modifier) {
         val columns = resolveLibraryGridCellLayout(maxWidth, resolveLibraryGridMinCellWidth(maxWidth), ContentPadding, CellSpacing).columns
@@ -212,11 +216,14 @@ internal fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, largeFirstNote, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
+                LibraryEntries(currentMode, folders, importing, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, largeFirstNote, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
             }
         }
     }
 }
+
+/** Not that of the note it becomes: the grid would follow the card to the note's place in the list. */
+private fun importKey(entry: LibraryEntryUiModel) = "importing:${entry.id}"
 
 /** Calls [onChange] when [place] is another one than before, also before the screen was restored; never while it is not [known]. */
 @Composable
@@ -233,6 +240,8 @@ internal fun OnPlaceChange(place: Pair<Long?, Long?>, known: Boolean, onChange: 
 private fun LibraryEntries(
     mode: LibraryContentMode,
     folders: List<LibraryEntryUiModel>,
+    /** They come before the notes, whatever the order of those. */
+    importing: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     columns: Int,
     query: String,
@@ -256,7 +265,7 @@ private fun LibraryEntries(
         shownQuery = query
     }
     // The grid keeps its first entry in place when others come before it; a list at its top stays there instead.
-    val firstKey = if (header != null) "header" else (folders.firstOrNull() ?: notes.firstOrNull())?.id
+    val firstKey = if (header != null) "header" else (folders.firstOrNull() ?: importing.firstOrNull() ?: notes.firstOrNull())?.id
     val shownFirstKey = remember { arrayOf(firstKey) }
     SideEffect {
         if (shownFirstKey[0] != firstKey && state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) {
@@ -271,7 +280,7 @@ private fun LibraryEntries(
     LaunchedEffect(scrollTo, target >= 0) {
         if (target < 0) return@LaunchedEffect
         // What comes before the notes in the grid below.
-        val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty()).count { it } + shownFolders
+        val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty() && importing.size + notes.size > 0).count { it } + shownFolders + importing.size
         state.scrollToItem(before + if (inLargeRows == 0) target else (target - inLargeRows + 1).coerceAtLeast(0))
         onScrolledTo()
     }
@@ -318,11 +327,13 @@ private fun LibraryEntries(
         if (shownFolders < folders.size) item(key = "more-folders", span = { GridItemSpan(folderSpan) }) {
             MoreFoldersTile(folders.size - shownFolders) { showAllFolders = true }
         }
-        if (folders.isNotEmpty() && notes.isNotEmpty()) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
+        if (folders.isNotEmpty() && importing.size + notes.size > 0) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
         if (mode == LibraryContentMode.GRID) {
+            items(importing, key = ::importKey) { entry -> LibraryGridCard(entry, null) }
             if (inLargeRows > 0) item(key = "large-rows", span = wholeRow) { LargeFirstRows(notes.take(inLargeRows), columns, ::menuOf) }
             items(notes.drop(inLargeRows), key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
         } else {
+            items(importing, key = ::importKey, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, null) }
             items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, menuOf(entry)) }
         }
     }
@@ -411,15 +422,19 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel, menuState: LavaContext
                 imageVector = icon.icon,
                 contentDescription = null,
                 tint = folderIconColor(folder.iconColor),
-                modifier = Modifier.size(24.dp).testTag("library-folder-icon:${folder.id}:${icon.name}"),
+                modifier = Modifier.size(24.dp).alpha(if (entry.deleted) DELETED_ALPHA else 1f).testTag("library-folder-icon:${folder.id}:${icon.name}"),
             )
-            Text(
-                entry.title,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 10.dp).testTag("library-folder-title:${entry.id}"),
-            )
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(
+                    entry.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("library-folder-title:${entry.id}"),
+                )
+                EntryDetails(entry, Modifier)
+                EntryPath(entry, Modifier)
+            }
         }
     }
 }
@@ -460,7 +475,7 @@ private fun LibraryGridCard(
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
         menuState = menuState,
-        onClick = entry.onOpen,
+        onClick = entry.onOpen.takeUnless { entry.importing },
         showOverflow = false,
         openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
@@ -487,7 +502,9 @@ private fun LibraryGridCard(
                     .padding(start = 4.dp, top = 8.dp, end = 4.dp)
                     .testTag("library-grid-title:${entry.id}"),
             )
-            EntryDetails(entry, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))
+            EntryDetails(entry, Modifier.padding(horizontal = 4.dp))
+            EntryPath(entry, Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -511,7 +528,7 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
     val (image, lookedFor) = preview.value
     val ratio = if (image != null) libraryPageRatio(image.width.toFloat(), image.height.toFloat())
     else libraryPageRatio(note?.canvasWidth, note?.canvasPageHeight)
-    Box(modifier = modifier, contentAlignment = alignment) {
+    Box(modifier = modifier.alpha(if (entry.deleted) DELETED_ALPHA else 1f), contentAlignment = alignment) {
         Box(
             Modifier
                 .aspectRatio(ratio, matchHeightConstraintsFirst = ratio < PREVIEW_FRAME_RATIO)
@@ -521,7 +538,8 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
                 .testTag("library-note-sheet:${entry.id}"),
             contentAlignment = Alignment.Center,
         ) {
-            if (image != null) androidx.compose.foundation.Image(
+            if (entry.importing) CircularProgressIndicator(Modifier.fillMaxWidth(0.4f).aspectRatio(1f).testTag("library-note-importing:${entry.id}"))
+            else if (image != null) androidx.compose.foundation.Image(
                 bitmap = image.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
@@ -544,7 +562,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContext
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
         menuState = menuState,
-        onClick = entry.onOpen,
+        onClick = entry.onOpen.takeUnless { entry.importing },
         showOverflow = false,
         openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
@@ -565,12 +583,13 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContext
                     modifier = Modifier.testTag("library-details-title:${entry.id}"),
                 )
                 EntryDetails(entry, Modifier.testTag("library-details-date:${entry.id}"))
+                EntryPath(entry, Modifier)
             }
         }
     }
 }
 
-/** The date, and the folder where that is not the one shown. */
+/** The date, and the folder where that is not the one shown; in Trash the days that are left. */
 @Composable
 private fun EntryDetails(entry: LibraryEntryUiModel, modifier: Modifier) {
     val date = entry.createdAt?.let { remember(it) { DateFormat.getDateInstance().format(Date(it)) } }
@@ -583,6 +602,19 @@ private fun EntryDetails(entry: LibraryEntryUiModel, modifier: Modifier) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
+    )
+}
+
+/** A long path shows its end, the folders nearest to the entry. */
+@Composable
+private fun EntryPath(entry: LibraryEntryUiModel, modifier: Modifier) {
+    Text(
+        entry.path ?: return,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.StartEllipsis,
+        modifier = modifier.testTag("library-entry-path:${entry.id}"),
     )
 }
 

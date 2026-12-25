@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -69,6 +70,8 @@ class LibraryRepository(
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val trashFolders: Flow<List<FolderEntity>> = noteDao.getTrashFolders()
     val allNotes: Flow<List<NoteEntity>> = noteDao.getAllNotes()
+    /** Every note in Trash, also those in its folders, latest deleted first. */
+    val trashNotes: Flow<List<NoteEntity>> = noteDao.getTrashNotes()
 
     fun notesForSelection(folderId: Long?): Flow<List<NoteEntity>> = when (folderId) {
         null -> noteDao.getAllNotes()
@@ -77,6 +80,10 @@ class LibraryRepository(
         TRASH_FOLDER_ID -> notesForTrashFolder(null)
         else -> noteDao.getNotesInFolder(folderId)
     }
+
+    /** The active notes among [ids]. */
+    fun notesWithIds(ids: Set<Long>): Flow<List<NoteEntity>> =
+        if (ids.isEmpty()) flowOf(emptyList()) else noteDao.observeRecentCandidates(ids.toList(), createdLimit = 0)
 
     /** Recently opened notes first, filled up with recently created ones; see [recentNotesInOpenOrder]. */
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -258,8 +265,9 @@ class LibraryRepository(
     }
 
     /** Default restoration preserves the original location when valid, otherwise safely falls back to root. */
-    suspend fun restoreFolderSubtree(folderId: Long) = restoreFolder(folderId, null, useOriginal = true)
-    suspend fun restoreFolderSubtree(folderId: Long, targetParentId: Long?) = restoreFolder(folderId, targetParentId, useOriginal = false)
+    /** Restores to the folder it was in, or the top level when that is gone or too deep; returns where, null being the top level. */
+    suspend fun restoreFolderSubtree(folderId: Long): Long? = restoreFolder(folderId, null, useOriginal = true)
+    suspend fun restoreFolderSubtree(folderId: Long, targetParentId: Long?): Long? = restoreFolder(folderId, targetParentId, useOriginal = false)
 
     private suspend fun restoreFolder(folderId: Long, requestedParentId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
@@ -282,6 +290,7 @@ class LibraryRepository(
         if (batch != null) noteDao.getAllNotesSnapshot().filter { it.folderId in restoredIds && it.deletedAt != null && it.deletionBatchId == batch }.forEach {
             tx.updateNote(it.copy(deletedAt = null, deletionBatchId = null))
         }
+        parent
     }
 
     suspend fun permanentlyDeleteFolderSubtree(folderId: Long) { purgeFolderSubtree(folderId, expiredBefore = null) }
@@ -515,8 +524,9 @@ class LibraryRepository(
 
     override suspend fun recordOpened(noteId: Long) = appPreferences.recordNoteOpened(noteId)
 
-    suspend fun restoreNote(noteId: Long) = restoreNoteAt(noteId, null, useOriginal = true)
-    suspend fun restoreNote(noteId: Long, targetFolderId: Long?) = restoreNoteAt(noteId, targetFolderId, useOriginal = false)
+    /** As [restoreFolderSubtree], for a note. */
+    suspend fun restoreNote(noteId: Long): Long? = restoreNoteAt(noteId, null, useOriginal = true)
+    suspend fun restoreNote(noteId: Long, targetFolderId: Long?): Long? = restoreNoteAt(noteId, targetFolderId, useOriginal = false)
 
     private suspend fun restoreNoteAt(noteId: Long, requestedFolderId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val current = requireNotNull(noteDao.getNoteById(noteId)) { "Note no longer exists" }
@@ -525,6 +535,7 @@ class LibraryRepository(
             else requestedFolderId
         requireActiveDestination(target)
         tx.updateNote(current.copy(folderId = target, deletedAt = null, deletionBatchId = null))
+        target
     }
 
     suspend fun renameNote(note: NoteEntity, title: String) = renameNote(note.id, title)

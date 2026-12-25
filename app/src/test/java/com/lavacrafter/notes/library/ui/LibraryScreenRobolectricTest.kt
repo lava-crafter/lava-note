@@ -42,6 +42,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -199,6 +200,23 @@ class LibraryScreenRobolectricTest {
     }
 
     @Test
+    fun theListStaysWhereItIsWhenAnImportFinishes() {
+        val others = (1L..40L).map { note(it) }
+        val imported = note(41)
+        var entries by mutableStateOf(others + imported.copy(importing = true))
+        compose.setContent { LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, entries, Modifier.width(width).height(600.dp)) } }
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown; entries = others + imported.copy(importing = true) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10f) }
+            compose.runOnIdle { entries = others + imported }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:2").assertIsDisplayed()
+            compose.onAllNodesWithTag("library-entry:note:41").assertCountEquals(0)
+        }
+    }
+
+    @Test
     fun theLargeNoteLeavesRoomForTwoRowsBesideIt() {
         assertEquals("two columns", 0, largeRowsNoteCount(20, 2))
         assertEquals(listOf(3, 5, 7, 9), (3..6).map { largeRowsNoteCount(20, it) })
@@ -314,6 +332,34 @@ class LibraryScreenRobolectricTest {
         compose.waitForIdle()
         compose.onNodeWithText("Header").assertIsDisplayed()
         compose.runOnIdle { assertFalse(scrolled) }
+    }
+
+    @Test
+    fun aNoteThatIsImportedComesFirstAndCannotBeUsedYet() {
+        var importing by mutableStateOf(true)
+        width = 800.dp
+        fun imported() = note(9).copy(importing = importing, contextActions = if (importing) emptyList() else listOf(rename()))
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, listOf(folder(1), note(1), note(2), imported()), Modifier.width(width).height(900.dp), largeFirstNote = true)
+            }
+        }
+        fun card(id: Int) = compose.onNodeWithTag("library-entry:note:$id")
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown }
+            compose.waitForIdle()
+            assertTrue(card(9).getUnclippedBoundsInRoot().bottom <= card(1).getUnclippedBoundsInRoot().top)
+            compose.onNodeWithTag("library-note-importing:note:9", useUnmergedTree = true).assertExists()
+            card(9).performClick()
+            card(9).performTouchInput { longClick() }
+            compose.onAllNodesWithTag("lava-menu-item:rename", useUnmergedTree = true).assertCountEquals(0)
+            compose.runOnIdle { assertEquals(emptyList<String>(), events) }
+        }
+        compose.runOnIdle { importing = false }
+        compose.onAllNodesWithTag("library-note-importing:note:9", useUnmergedTree = true).assertCountEquals(0)
+        assertTrue("in its place", card(9).getUnclippedBoundsInRoot().top > card(2).getUnclippedBoundsInRoot().top)
+        card(9).performClick()
+        compose.runOnIdle { assertEquals(listOf("open note:9"), events) }
     }
 
     @Test

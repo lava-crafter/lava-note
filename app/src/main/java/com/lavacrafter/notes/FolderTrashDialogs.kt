@@ -3,14 +3,7 @@
 
 package com.lavacrafter.notes
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.ui.CreateFolder
@@ -37,21 +30,6 @@ internal fun trashBreadcrumb(folders: List<FolderEntity>, folderId: Long?): List
 
 internal fun canOpenLibraryNote(note: com.lavacrafter.notes.data.NoteEntity, selectedFolderId: Long?): Boolean =
     note.deletedAt == null && selectedFolderId != com.lavacrafter.notes.library.TRASH_FOLDER_ID
-
-@Composable
-internal fun TrashBreadcrumb(folders: List<FolderEntity>, folderId: Long?, onSelect: (Long?) -> Unit) {
-    val path = trashBreadcrumb(folders, folderId)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        TextButton(onClick = { onSelect(null) }) { Text(stringResource(R.string.home_trash)) }
-        path.forEach { folder ->
-            Text(" / ")
-            TextButton(onClick = { onSelect(folder.id) }) { Text(folder.name) }
-        }
-        if (folderId != null) TextButton(onClick = {
-            onSelect(path.getOrNull(path.lastIndex - 1)?.id)
-        }) { Text(stringResource(R.string.trash_parent)) }
-    }
-}
 
 @Composable
 internal fun PermanentFolderDeleteDialog(folder: FolderEntity, onDismiss: () -> Unit, onConfirm: () -> Unit) {

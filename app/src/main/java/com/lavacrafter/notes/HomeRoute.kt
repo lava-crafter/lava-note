@@ -32,7 +32,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInWindow
@@ -78,6 +77,7 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.library.handlesBackInLibrary
+import com.lavacrafter.notes.library.trashDaysLeft
 import com.lavacrafter.notes.library.ui.CreateFolder
 import com.lavacrafter.notes.library.ui.FolderEditPanel
 import com.lavacrafter.notes.library.ui.FolderFormState
@@ -104,12 +104,15 @@ import com.lavacrafter.notes.library.ui.LibraryContent
 import com.lavacrafter.notes.library.ui.LibraryEntryKind
 import com.lavacrafter.notes.library.ui.LibraryEntryUiModel
 import com.lavacrafter.notes.library.ui.LibraryPathItem
+import com.lavacrafter.notes.library.ui.LibrarySearchScope
 import com.lavacrafter.notes.library.ui.LibraryTitleBar
 import com.lavacrafter.notes.library.ui.OnPlaceChange
+import com.lavacrafter.notes.library.ui.currentMinute
 import com.lavacrafter.notes.library.ui.WorkspaceTiles
 import com.lavacrafter.notes.library.ui.filteredAndSorted
 import com.lavacrafter.notes.library.ui.givenName
 import com.lavacrafter.notes.library.ui.inTileOrder
+import com.lavacrafter.notes.library.ui.pathText
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.design.component.LavaActionConfirmation
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
@@ -143,8 +146,8 @@ fun HomeRoute(
     rootTag: String? = AutomationTags.homeRoot,
     /** Settings at the top end, for windows where the bottom bar has no room for it. */
     onOpenSettings: (() -> Unit)? = null,
-    /** On recent: shows a note in its folder, null for the top level, on home. */
-    onShowInHome: ((folderId: Long?, noteId: Long) -> Unit)? = null,
+    /** On recent: opens a folder on home, null for the top level, and shows the note in it if there is one. */
+    onShowInHome: ((folderId: Long?, noteId: Long?) -> Unit)? = null,
     /** Opens a note that was just made, and returns once it is open or cannot be. */
     onOpenNewNote: suspend (Long) -> Unit = { onNavigateToCanvas(it) },
 ) {
@@ -215,6 +218,7 @@ fun HomeRoute(
         searching = false
         searchTextFieldState.clearText()
         searchQuery = ""
+        viewModel.setSearchesHere(false)
     }
     // A search belongs to the place it was made in. Until the landing place is read, home is not where the user is.
     OnPlaceChange(selectedFolderId to trashFolderId, known = homeBackNavigation != LibraryBackNavigation.Pending, closeSearch)
@@ -255,11 +259,28 @@ fun HomeRoute(
     val batchBusy = noteSelection.busy
     val context = LocalContext.current
     val resources = context.resources
-    val selectableNoteIds = remember(notes, importingNoteIds, searchQuery) {
-        val query = searchQuery.trim()
-        notes.filter { it.deletedAt == null && it.id !in importingNoteIds && it.title.contains(query, ignoreCase = true) }.mapTo(hashSetOf()) { it.id }
+    val searchesHere by viewModel.searchesHere.collectAsState()
+    val searchable by viewModel.searchable.collectAsState()
+    val hasQuery = searchQuery.isNotBlank()
+    LaunchedEffect(hasQuery) { viewModel.setSearching(hasQuery) }
+    // What a search finds, null while there is none and until the library is read for it.
+    val found = remember(searchable, searchQuery, importingNoteIds) {
+        searchable?.takeIf { hasQuery }?.matching(searchQuery)?.let { all -> all.copy(notes = all.notes.filterNot { it.id in importingNoteIds }) }
     }
-    LaunchedEffect(selectedFolderId, searchQuery) { viewModel.syncNoteSelectionScope(selectedFolderId, searchQuery) }
+    val shownNotes = remember(notes, found, hasQuery, importingNoteIds) {
+        if (hasQuery) found?.notes.orEmpty() else notes.filterNot { it.id in importingNoteIds }
+    }
+    // On recent the new note can be too far down the list to be in it.
+    val importing by remember(viewModel, importingNoteIds, inRecent) {
+        if (inRecent) viewModel.notesWithIds(importingNoteIds) else flowOf(emptyList())
+    }.collectAsState(emptyList())
+    val importingNotes = when {
+        hasQuery -> emptyList()
+        inRecent -> importing.filter { it.id in importingNoteIds }
+        else -> notes.filter { it.id in importingNoteIds }
+    }
+    val selectableNoteIds = remember(shownNotes) { shownNotes.filter { it.deletedAt == null }.mapTo(hashSetOf()) { it.id } }
+    LaunchedEffect(selectedFolderId, searchQuery, searchesHere) { viewModel.syncNoteSelectionScope(selectedFolderId, searchQuery, searchesHere) }
     LaunchedEffect(selectableNoteIds) { viewModel.retainSelectableNotes(selectableNoteIds) }
     LaunchedEffect(viewModel) {
         // The next message takes the place of the one that is showing.
@@ -279,6 +300,9 @@ fun HomeRoute(
                 }
                 is LibraryMessage.NotesFailed -> snackbarHostState.showSnackbar(resources.getString(message.failure.messageRes()))
                 LibraryMessage.FolderNotMoved -> snackbarHostState.showSnackbar(resources.getString(R.string.home_folder_not_moved, MAX_FOLDER_DEPTH))
+                is LibraryMessage.Restored -> snackbarHostState.showSnackbar(
+                    resources.getString(R.string.home_restored_to, message.folderName ?: resources.getString(R.string.home_folder)),
+                )
                 LibraryMessage.FolderNotAdded -> snackbarHostState.showSnackbar(resources.getString(R.string.home_folder_not_added, MAX_FOLDER_DEPTH))
                 LibraryMessage.NoteCopied -> snackbarHostState.showSnackbar(resources.getString(R.string.home_note_copied))
                 LibraryMessage.NothingUndone -> snackbarHostState.showSnackbar(resources.getString(R.string.home_nothing_undone))
@@ -347,7 +371,7 @@ fun HomeRoute(
         )
     } else {
         listOf(
-            LavaContextAction("restore", stringResource(R.string.home_restore), { restoreNoteId = note.id }),
+            LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreNote(note.id) }),
             LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreNoteId = note.id; showRestorePicker = true }),
             LavaContextAction(
                 id = "delete",
@@ -411,7 +435,7 @@ fun HomeRoute(
         entry.folder?.let { return LibraryDragItem.Folder(it) }
         val note = entry.note ?: return null
         val ids = if (selectingNotes) noteSelection.noteIds + note.id else setOf(note.id)
-        return LibraryDragItem.Notes(ids, notes.filter { it.id in ids }.mapTo(hashSetOf()) { it.folderId }, note.title)
+        return LibraryDragItem.Notes(ids, shownNotes.filter { it.id in ids }.mapTo(hashSetOf()) { it.folderId }, note.title)
     }
 
     /** Makes the note and opens it. A second tap before it is open makes no second note. One of [onMade] and [onFailed] follows. */
@@ -451,20 +475,23 @@ fun HomeRoute(
             topBar = {
                 Column {
                 val shownFolder = folders.firstOrNull { it.id == selectedFolderId }
+                val trashPath = if (selectedFolderId == TRASH_FOLDER_ID) trashBreadcrumb(trashFolders, trashFolderId) else emptyList()
                 LibraryTitleBar(
-                    title = homeScopeTitle(selectedFolderId, folders),
-                    path = shownFolder?.let { homePath(it, folders, viewModel::selectFolder) }.orEmpty(),
-                    folder = shownFolder,
+                    title = trashPath.lastOrNull()?.name ?: homeScopeTitle(selectedFolderId, folders),
+                    path = if (trashPath.isEmpty()) shownFolder?.let { homePath(it, folders, viewModel::selectFolder) }.orEmpty()
+                        else listOf(LibraryPathItem(stringResource(R.string.home_trash)) { viewModel.selectTrashFolder(null) }) +
+                            trashPath.dropLast(1).map { folder -> LibraryPathItem(folder.name) { viewModel.selectTrashFolder(folder.id) } },
+                    folder = shownFolder ?: trashPath.lastOrNull(),
                     collapsed = { contentScrolled },
                     queryState = searchTextFieldState,
                     searching = searching,
                     onSearchingChange = { if (it) searching = true else closeSearch() },
-                    searchPlaceholder = homeSearchPlaceholder(selectedFolderId, folders),
+                    searchPlaceholder = homeSearchPlaceholder(selectedFolderId, shownFolder.takeIf { searchesHere }),
                     onQueryChange = { searchQuery = it },
                     mode = contentMode,
                     onModeChange = viewModel::setContentMode,
                     sort = sort,
-                    onSortChange = { if (inRecent) recentSort = it else viewModel.setSort(it) },
+                    onSortChange = if (selectedFolderId == TRASH_FOLDER_ID) null else ({ if (inRecent) recentSort = it else viewModel.setSort(it) }),
                     onToggleSidebar = onToggleSidebar,
                     onOpenSettings = onOpenSettings,
                     onSelectNotes = if (!selectingNotes && selectedFolderId != TRASH_FOLDER_ID && selectableNoteIds.isNotEmpty()) ({ viewModel.startNoteSelection(); showCreateMenu = false }) else null,
@@ -503,11 +530,6 @@ fun HomeRoute(
                     }
                     // The search is typed with its results below, so they end above the keyboard.
                     Column(modifier = Modifier.fillMaxSize().imePadding()) {
-                    if (selectedFolderId == TRASH_FOLDER_ID && trashFolderId != null) TrashBreadcrumb(
-                        folders = trashFolders,
-                        folderId = trashFolderId,
-                        onSelect = viewModel::selectTrashFolder,
-                    )
                     val workspaces = remember(inRecent, catalogWorkspaces) { if (inRecent) catalogWorkspaces.inTileOrder() else emptyList() }
                     val selectedFolder = selectedFolderId
                     val childFolders = folders
@@ -518,29 +540,51 @@ fun HomeRoute(
                                 else -> false
                             }
                         }
-                    val displayedFolders = if (selectedFolder == TRASH_FOLDER_ID) {
-                        trashChildren(trashFolders, trashFolderId)
-                    } else childFolders
+                    val inTrash = selectedFolder == TRASH_FOLDER_ID
+                    val displayedFolders = when {
+                        hasQuery -> found?.folders.orEmpty()
+                        inTrash -> trashChildren(trashFolders, trashFolderId)
+                        else -> childFolders
+                    }.let { shown -> if (inTrash) shown.sortedByDescending { it.deletedAt } else shown }
+                    // The days left go down while Trash stays open, and while the app is away.
+                    val now by currentMinute(running = inTrash)
+                    fun daysLeft(deletedAt: Long?): String? = deletedAt?.takeIf { inTrash }?.let { trashDaysLeft(it, now) }?.let { days ->
+                        if (days == 0) resources.getString(R.string.home_trash_deleted_soon) else resources.getQuantityString(R.plurals.home_trash_days_left, days, days)
+                    }
+                    // Results come from everywhere, so each tells where it is.
+                    val rootName = stringResource(if (inTrash) R.string.home_trash else R.string.home_folder)
+                    val trashHierarchy = remember(trashFolders) { FolderHierarchy(trashFolders) }
+                    fun pathOf(folderId: Long?) = if (hasQuery) (if (inTrash) trashHierarchy else folderHierarchy).pathText(rootName, folderId) else null
                     val folderNames = remember(folders) { folders.associate { it.id to it.name } }
                     val entries = (
                         displayedFolders.map { folder ->
                             LibraryEntryUiModel(
                                 id = "folder:${folder.id}", kind = LibraryEntryKind.FOLDER, title = folder.name,
-                                createdAt = null, secondaryInfo = null, folder = folder,
+                                createdAt = null, secondaryInfo = daysLeft(folder.deletedAt), path = pathOf(folder.parentId), folder = folder,
                                 deleted = selectedFolderId == TRASH_FOLDER_ID,
                                 contextActions = if (selectedFolderId == TRASH_FOLDER_ID) listOf(
-                                    LavaContextAction("restore", stringResource(R.string.home_restore), { restoreFolderId = folder.id }),
+                                    LavaContextAction("restore", stringResource(R.string.home_restore), { viewModel.restoreTrashFolder(folder.id) }),
                                     LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolderId = folder.id; showRestorePicker = true }),
                                     LavaContextAction("delete-permanently", stringResource(R.string.home_delete_permanently), { permanentFolder = folder }, destructive = true),
                                 ) else folderContextActions(folder),
-                                onOpen = { if (selectedFolderId == TRASH_FOLDER_ID) viewModel.selectTrashFolder(folder.id) else viewModel.selectFolder(folder.id) },
+                                onOpen = {
+                                    when {
+                                        selectedFolderId == TRASH_FOLDER_ID -> viewModel.selectTrashFolder(folder.id)
+                                        // Recent has no folders of its own.
+                                        inRecent -> onShowInHome?.invoke(folder.id, null)
+                                        else -> viewModel.selectFolder(folder.id)
+                                    }
+                                    // The result can be the folder that is open, and then the place does not change.
+                                    if (hasQuery && !inRecent) closeSearch()
+                                },
                             )
-                        } + notes.filterNot { it.id in importingNoteIds }.map { note ->
+                        } + shownNotes.map { note ->
                             LibraryEntryUiModel(
                                 id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title,
-                                createdAt = note.createdAt, note = note,
+                                createdAt = note.createdAt.takeUnless { inTrash }, path = pathOf(note.folderId), note = note,
                                 // Only where the notes come from different folders.
-                                secondaryInfo = if (selectedFolderId == null || inRecent) folderNames[note.folderId] else null,
+                                secondaryInfo = daysLeft(note.deletedAt)
+                                    ?: if (!hasQuery && (selectedFolderId == null || inRecent)) folderNames[note.folderId] else null,
                                 contextActions = noteContextActions(note),
                                 onOpen = {
                                     if (selectingNotes) viewModel.toggleNoteSelected(note.id)
@@ -551,42 +595,58 @@ fun HomeRoute(
                                 deleted = selectedFolderId == TRASH_FOLDER_ID,
                             )
                         }
-                    ).filteredAndSorted(searchQuery, sort, openedOrder.takeUnless { inRecent })
+                    ).let { all ->
+                        // Trash is in the order of deletion, as it comes.
+                        if (inTrash) all else all.filteredAndSorted(searchQuery, sort, openedOrder.takeUnless { inRecent && !hasQuery })
+                    } + importingNotes.map { note ->
+                        LibraryEntryUiModel(
+                            id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title, createdAt = null,
+                            secondaryInfo = stringResource(R.string.home_importing), note = note, contextActions = emptyList(), onOpen = {}, importing = true,
+                        )
+                    }
                     LibraryContent(
                         mode = contentMode,
                         entries = entries,
                         modifier = Modifier.weight(1f).testTag("library-content"),
-                        loading = !contentLoaded,
-                        isSearchResult = searchQuery.isNotBlank(),
+                        loading = !contentLoaded || hasQuery && found == null,
+                        isSearchResult = hasQuery,
                         location = selectedFolderId to trashFolderId,
                         query = searchQuery,
                         onScrolledChange = { contentScrolled = it },
                         bottomInset = floatingHeight,
                         drag = dragHere,
                         dragItem = { dragItem(it) },
-                        header = if (onlyResults || searchQuery.isNotBlank() || workspaces.isEmpty()) null else ({
-                            WorkspaceTiles(
-                                workspaces = workspaces,
-                                onOpen = onNavigateToWorkspace,
-                                onSetPinned = workspaceViewModel::setWorkspacePinned,
-                                onRename = {
-                                    panelBounds = menuAnchor.bounds
-                                    workspaceRename = NameFormState(it.workspaceId.value, it.metadata.givenName().orEmpty())
-                                },
-                                onDelete = workspaceViewModel::deleteWorkspace,
-                            )
-                        }),
+                        header = when {
+                            // Also with a keyboard over a phone, and without results: it can lead to some.
+                            hasQuery -> if (selectedFolder == null || selectedFolder < 0L) null else ({
+                                LibrarySearchScope(searchesHere, viewModel::setSearchesHere)
+                            })
+                            onlyResults -> null
+                            inTrash -> ({ TrashRetentionNotice() })
+                            workspaces.isEmpty() -> null
+                            else -> ({
+                                WorkspaceTiles(
+                                    workspaces = workspaces,
+                                    onOpen = onNavigateToWorkspace,
+                                    onSetPinned = workspaceViewModel::setWorkspacePinned,
+                                    onRename = {
+                                        panelBounds = menuAnchor.bounds
+                                        workspaceRename = NameFormState(it.workspaceId.value, it.metadata.givenName().orEmpty())
+                                    },
+                                    onDelete = workspaceViewModel::deleteWorkspace,
+                                )
+                            })
+                        },
                         emptyActionLabel = stringResource(
                             if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_folder,
                         ),
                         onEmptyAction = { if (canCreateInCurrentLocation) createNoteHere() else viewModel.selectFolder(HOME_FOLDER_ID) },
                         // Only then the first note is the one that was last worked on.
-                        largeFirstNote = inRecent && sort == LibrarySort.RECENTLY_OPENED && searchQuery.isBlank(),
+                        largeFirstNote = inRecent && sort == LibrarySort.RECENTLY_OPENED && !hasQuery,
                         // The place of the note among search results is not the one it has once the search is closed.
-                        scrollTo = noteToShow?.takeIf { !endsSearch && searchQuery.isBlank() }?.let { "note:$it" },
+                        scrollTo = noteToShow?.takeIf { !endsSearch && !hasQuery }?.let { "note:$it" },
                         onScrolledTo = viewModel::onNoteShown,
                     )
-                    if (selectedFolderId == TRASH_FOLDER_ID) TrashRetentionNotice()
                 }
                 }
                 if (selectingNotes) HomeNoteSelectionBar(
@@ -757,19 +817,6 @@ fun HomeRoute(
     permanentFolder?.let { folder -> PermanentFolderDeleteDialog(folder, { permanentFolder = null }) {
         viewModel.permanentlyDeleteTrashFolder(folder.id); permanentFolder = null
     } }
-    (restoreFolderId != null || restoreNoteId != null).let { pending ->
-        if (pending && !showRestorePicker) androidx.compose.material3.AlertDialog(
-            onDismissRequest = { restoreFolderId = null; restoreNoteId = null },
-            title = { Text(stringResource(R.string.home_restore)) },
-            text = { Text(stringResource(R.string.trash_restore_default_prompt)) },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = {
-                restoreFolderId?.let { viewModel.restoreTrashFolder(it) }
-                restoreNoteId?.let { viewModel.restoreNote(it) }
-                restoreFolderId = null; restoreNoteId = null
-            }) { Text(stringResource(R.string.home_restore)) } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { showRestorePicker = true }) { Text(stringResource(R.string.trash_restore_to)) } },
-        )
-    }
     val restorePlaces = remember(folders, trashFolders, restoreFolderId) {
         restoreFolderId?.let { folderDestinations(folders, trashFolders, it) } ?: FolderDestinations { true }
     }
@@ -898,20 +945,12 @@ private fun homeScopeTitle(
         ?: stringResource(R.string.home_folder_fallback)
 }
 
+/** [folder] is the one that the search is limited to, if it is. */
 @Composable
-private fun homeSearchPlaceholder(
-    selectedFolderId: Long?,
-    folders: List<com.lavacrafter.notes.data.FolderEntity>,
-): String = when (selectedFolderId) {
-    null -> stringResource(R.string.home_search_notes)
-    HOME_FOLDER_ID -> stringResource(R.string.home_search_home_folder)
-    RECENT_FOLDER_ID -> stringResource(R.string.home_search_recent)
-    TRASH_FOLDER_ID -> stringResource(R.string.home_search_trash)
-    else -> stringResource(
-        R.string.home_search_in_folder,
-        folders.find { it.id == selectedFolderId }?.name
-            ?: stringResource(R.string.home_folder_fallback),
-    )
+private fun homeSearchPlaceholder(selectedFolderId: Long?, folder: FolderEntity?): String = when {
+    selectedFolderId == TRASH_FOLDER_ID -> stringResource(R.string.home_search_trash)
+    folder != null -> stringResource(R.string.home_search_in_folder, folder.name)
+    else -> stringResource(R.string.home_search_library)
 }
 
 private fun NoteBatchFailure.messageRes(): Int = when (this) {
