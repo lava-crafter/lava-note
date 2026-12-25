@@ -18,7 +18,7 @@
     <string name="task_editor_reload_title">丢弃此草稿？</string><string name="task_editor_reload_message">重新加载将以最新保存的任务替换当前编辑内容。</string>
     <string name="task_editor_invalid_date">请输入有效的日期和时间（HH:MM）。</string><string name="task_editor_apply_date">应用截止日期</string><string name="task_editor_clear">清除</string>
     <string name="task_editor_existing_disabled">已有，已停用</string><string name="task_editor_disabled">已停用</string>
-    <string name="task_editor_cancel">取消</string><string name="task_editor_note_title">笔记标题</string><string name="task_editor_library_root">资料库根目录</string><string name="task_editor_create">创建</string>
+    <string name="task_editor_cancel">取消</string><string name="task_editor_note_title">笔记标题</string><string name="task_editor_create">创建</string>
     <string name="task_editor_leave_message">离开前保存更改？</string>
     <string name="task_editor_format">格式：</string><string name="task_editor_plain">纯文本</string><string name="task_editor_markdown">Markdown</string>
     <string name="task_editor_title_label">标题</string><string name="task_editor_description_text">描述文本</string><string name="task_editor_materials_text">材料文本</string>

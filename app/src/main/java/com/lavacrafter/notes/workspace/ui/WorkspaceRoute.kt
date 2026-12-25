@@ -436,6 +436,7 @@ internal fun WorkspaceRoute(
             folders = folders,
             onFolderSelected = onPlaceExternalNote,
             onDismiss = onDismissExternalNote,
+            onCreateFolder = { name, parentId -> libraryViewModel.createFolder(name, parentId) },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(24.dp)

@@ -114,7 +114,7 @@ class FolderTrashTest {
         val extractedChildNote = note("Child", b); val extractedNote = note("Extract", c); val retained = note("Retained", c)
         repository.deleteFolderSubtree(a)
         repository.restoreFolderSubtree(b, destination)
-        repository.restoreNote(current(extractedNote.id), null)
+        repository.restoreNote(extractedNote.id, null)
         assertEquals(destination, currentFolder(b).parentId)
         assertNull(currentFolder(b).deletedAt)
         assertNull(current(extractedChildNote.id).deletedAt)
@@ -153,7 +153,7 @@ class FolderTrashTest {
     @Test fun individualTrashNoteExtractionDoesNotRestoreItsFolderAndPermanentDeleteDoesNotDeleteOtherNotes() = runBlocking {
         val a = folder("A"); val first = note("First", a); val second = note("Second", a)
         repository.deleteFolderSubtree(a)
-        repository.restoreNote(current(first.id))
+        repository.restoreNote(first.id)
         assertNull(current(first.id).folderId)
         assertNotNull(currentFolder(a).deletedAt)
         repository.permanentlyDeleteNote(second.id)
@@ -199,7 +199,7 @@ class FolderTrashTest {
         repository.deleteNote(n)
         repository.renameNote(n, "Stale")
         assertEquals(trash, current(n.id))
-        repository.restoreNote(trash)
+        repository.restoreNote(trash.id)
         fails { repository.deleteNote(trash) }
         assertNull(current(n.id).deletedAt)
         assertTrue(files.noteDir(n.id).exists())
@@ -261,7 +261,7 @@ class FolderTrashTest {
         repository.deleteNote(n)
         // Emulate an older-version folder removal, preserving a standalone note tombstone.
         db.noteDao().deleteFoldersByIds(listOf(a))
-        repository.restoreNote(current(n.id))
+        repository.restoreNote(n.id)
         assertNull(current(n.id).folderId)
         assertNull(current(n.id).deletedAt)
         assertNull(db.noteDao().getFolderById(a))

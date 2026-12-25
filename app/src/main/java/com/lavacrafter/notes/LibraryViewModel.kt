@@ -13,10 +13,9 @@ import com.lavacrafter.notes.data.LibraryLocationKey
 import com.lavacrafter.notes.data.LibrarySort
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.NotePageDefaults
-import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_COLOR
-import com.lavacrafter.notes.library.DEFAULT_FOLDER_ICON_NAME
 import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.FolderMoveResult
+import com.lavacrafter.notes.library.FolderAddResult
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
@@ -282,27 +281,35 @@ class LibraryViewModel internal constructor(
         launchOperation { appPreferences.setLibrarySort(sort) }
     }
 
-    /** Also expands the parent, so the new folder shows in the tree. */
+    /** Says so when the tree would get too deep. */
     fun addFolder(
         name: String,
         parentId: Long? = null,
-        iconName: String = DEFAULT_FOLDER_ICON_NAME,
-        iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
+        iconName: String? = null,
+        iconColor: String? = null,
     ) {
         launchOperation {
-            repository.addFolder(name, parentId, iconName, iconColor)
+            if (createFolder(name, parentId, iconName, iconColor) == FolderAddResult.TooDeep) _messages.send(LibraryMessage.FolderNotAdded)
+        }
+    }
+
+    /** Also expands the parent, so the new folder shows in the tree. For a caller that needs the result. */
+    suspend fun createFolder(
+        name: String,
+        parentId: Long?,
+        iconName: String? = null,
+        iconColor: String? = null,
+    ): FolderAddResult = repository.addFolder(name, parentId, iconName, iconColor).also {
+        if (it is FolderAddResult.Added) try {
             setFoldersExpanded(listOfNotNull(parentId), expanded = true)
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            // The folder is there. A failure would have the caller make it once more.
         }
     }
 
-    fun renameFolder(folderId: Long, name: String) {
-        launchOperation { repository.renameFolder(folderId, name) }
-    }
-
-    fun updateFolderAppearance(folderId: Long, iconName: String, iconColor: String) {
-        launchOperation {
-            repository.updateFolderAppearance(folderId, iconName, iconColor)
-        }
+    fun editFolder(folderId: Long, name: String? = null, iconName: String? = null, iconColor: String? = null) {
+        launchOperation { repository.editFolder(folderId, name, iconName, iconColor) }
     }
 
     fun moveFolder(folderId: Long, targetParentId: Long?) {
@@ -387,11 +394,11 @@ class LibraryViewModel internal constructor(
         if (_selectedFolderId.value == _folderRootScope.value.selectionId) selectFolder(folderId)
     }
 
-    fun restoreNote(note: NoteEntity) {
-        launchOperation { repository.restoreNote(note) }
+    fun restoreNote(noteId: Long) {
+        launchOperation { repository.restoreNote(noteId) }
     }
 
-    fun restoreNote(note: NoteEntity, targetFolderId: Long?) = launchOperation { repository.restoreNote(note, targetFolderId) }
+    fun restoreNote(noteId: Long, targetFolderId: Long?) = launchOperation { repository.restoreNote(noteId, targetFolderId) }
     fun restoreTrashFolder(folderId: Long) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
         repository.restoreFolderSubtree(folderId)
@@ -425,9 +432,13 @@ class LibraryViewModel internal constructor(
         _trashFolderId.value = parentId?.takeIf { id -> trashFolders.value.any { it.id == id } }
     }
 
-    fun renameNote(note: NoteEntity, title: String) {
-        launchOperation { repository.renameNote(note, title) }
+    /** By ID, as the note may be in another place than the one shown. */
+    fun renameNote(noteId: Long, title: String) {
+        launchOperation { repository.renameNote(noteId, title) }
     }
+
+    /** The note wherever it is, null in Trash. */
+    fun note(noteId: Long): Flow<NoteEntity?> = repository.allNotes.map { notes -> notes.firstOrNull { it.id == noteId } }.distinctUntilChanged()
 
     fun duplicateNote(note: NoteEntity) {
         launchOperation { repository.duplicateNote(note) }
@@ -533,7 +544,10 @@ class LibraryViewModel internal constructor(
     }
 
     fun copyNoteToFolder(note: NoteEntity, targetFolderId: Long?) {
-        launchOperation { repository.copyNoteToFolder(note, targetFolderId) }
+        launchOperation {
+            repository.copyNoteToFolder(note, targetFolderId)
+            _messages.send(LibraryMessage.NoteCopied)
+        }
     }
 }
 
@@ -553,6 +567,9 @@ sealed interface LibraryMessage {
     data class NotesFailed(val failure: NoteBatchFailure) : LibraryMessage
     /** The tree would get too deep. */
     data object FolderNotMoved : LibraryMessage
+    /** The same for a new folder. */
+    data object FolderNotAdded : LibraryMessage
+    data object NoteCopied : LibraryMessage
     /** Everything was changed again after the action. */
     data object NothingUndone : LibraryMessage
 }

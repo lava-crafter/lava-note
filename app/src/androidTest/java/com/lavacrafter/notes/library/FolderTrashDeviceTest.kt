@@ -55,7 +55,7 @@ class FolderTrashDeviceTest {
         library.deleteFolderSubtree(root)
         assertEquals(previousState, db.noteDao().getNoteById(previous))
         assertTrue(files.noteDir(extracted).exists())
-        library.restoreNote(requireNotNull(db.noteDao().getNoteById(extracted)), null)
+        library.restoreNote(extracted, null)
         library.restoreFolderSubtree(root)
         assertEquals(previousState, db.noteDao().getNoteById(previous))
         assertNull(db.noteDao().getFolderById(child)?.deletedAt)

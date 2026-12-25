@@ -194,7 +194,7 @@ class CreateNoteRobolectricTest {
             compose.onNodeWithTag("new-note-name").performTextInput("Lecture 3")
             if (chooseFolder) {
                 compose.onNodeWithTag("new-note-folder").performClick()
-                compose.onNodeWithTag("note-browser-select-folder:$physics").performClick()
+                compose.onNodeWithTag("folder-picker-folder:$physics").performClick()
                 compose.onNodeWithText(compose.activity.getString(R.string.common_confirm)).performClick()
             }
             compose.waitForIdle()
