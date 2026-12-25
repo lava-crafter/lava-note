@@ -5,6 +5,7 @@ package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.LibraryRoot
@@ -22,10 +24,12 @@ import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.workspace.OpenNoteResult
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -48,7 +52,10 @@ class RecentScreenRobolectricTest {
 
     @Before
     fun setUp() {
-        container = AppContainer(compose.activity.applicationContext)
+        // The database is one for all test classes of a process.
+        val context = compose.activity.applicationContext
+        runBlocking(Dispatchers.IO) { AppDatabase.getDatabase(context).clearAllTables() }
+        container = AppContainer(context)
     }
 
     @After
@@ -107,6 +114,22 @@ class RecentScreenRobolectricTest {
         compose.waitUntil(10_000) { library.selectedFolderId.value == null }
         waitFor("library-entry:note:$note")
         compose.onAllNodesWithTag("workspace-card:${id.value}").assertCountEquals(0)
+    }
+
+    @Test
+    fun theNoteOpenedLastIsLargeOnlyWhereItComesFirst() {
+        val ids = runBlocking {
+            (1..5).map { container.noteDao.insertNote(NoteEntity(title = "Note $it", folderId = null)) }.also { container.appPreferences.recordNoteOpened(it[2]) }
+        }
+        show(LibraryRoot.Recent)
+        fun width(id: Long) = compose.onNodeWithTag("library-entry:note:$id").getUnclippedBoundsInRoot().let { it.right - it.left }
+        waitFor("library-entry:note:${ids[2]}")
+        assertTrue(width(ids[2]) > width(ids[0]) * 1.9f)
+
+        compose.onNodeWithTag("library-action-sort").performClick()
+        compose.onNodeWithTag("lava-menu-item:sort-name", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        ids.forEach { assertEquals(width(ids[0]).value, width(it).value, 1.01f) }
     }
 
     private fun noteInAFolder(): Pair<Long, Long> = runBlocking {

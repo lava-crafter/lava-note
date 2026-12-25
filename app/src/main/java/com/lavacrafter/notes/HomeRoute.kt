@@ -549,6 +549,8 @@ fun HomeRoute(
                             if (canCreateInCurrentLocation) R.string.home_new_note else R.string.home_folder,
                         ),
                         onEmptyAction = { if (canCreateInCurrentLocation) createNoteHere() else viewModel.selectFolder(HOME_FOLDER_ID) },
+                        // Only then the first note is the one that was last worked on.
+                        largeFirstNote = inRecent && sort == LibrarySort.RECENTLY_OPENED && searchQuery.isBlank(),
                         scrollTo = noteToShow?.let { "note:$it" },
                         onScrolledTo = viewModel::onNoteShown,
                     )

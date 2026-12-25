@@ -47,6 +47,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -195,6 +196,53 @@ class LibraryScreenRobolectricTest {
             assertEquals("$dp", first.top, second.top)
             assertTrue("$dp", second.left > first.right)
         }
+    }
+
+    @Test
+    fun theLargeNoteLeavesRoomForTwoRowsBesideIt() {
+        assertEquals("two columns", 0, largeRowsNoteCount(20, 2))
+        assertEquals(listOf(3, 5, 7, 9), (3..6).map { largeRowsNoteCount(20, it) })
+        assertEquals("fewer notes than places", 4, largeRowsNoteCount(4, 6))
+        assertEquals(0, largeRowsNoteCount(0, 6))
+    }
+
+    @Test
+    fun theLargeFirstNoteIsAsHighAsTheTwoRowsBesideItAndTheGridGoesOnBelow() {
+        var notes by mutableStateOf(listOf(note(1), note(2), note(3).copy(title = "A title that is so long that it needs a second line")) + (4L..30L).map { note(it) })
+        width = 800.dp // Four columns.
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, notes, Modifier.width(width).height(900.dp), largeFirstNote = true) }
+        }
+        fun card(id: Int) = compose.onNodeWithTag("library-entry:note:$id").getUnclippedBoundsInRoot()
+        fun assertSame(what: String, expected: Dp, actual: Dp) = assertEquals(what, expected.value, actual.value, 1.01f)
+        val (first, second, third, fourth) = (1..4).map(::card)
+        val (fifth, sixth) = (5..6).map(::card)
+        assertSame("the rows beside it start with it", first.top, second.top)
+        assertSame("the third note is beside the second", second.top, third.top)
+        assertSame("the second row", second.left, fourth.left)
+        assertSame("ends with the second row", fourth.bottom, first.bottom)
+        assertSame("the columns go on", third.left, card(9).left)
+        assertSame("below it", first.left, sixth.left)
+        assertSame("two columns wide", card(7).right, first.right)
+        assertTrue("$fifth and $sixth", sixth.top > fifth.bottom)
+        // A tap on it opens it as before.
+        compose.onNodeWithTag("library-entry:note:1").performClick()
+        compose.runOnIdle { assertEquals(listOf("open note:1"), events) }
+
+        // Alone, and with one row beside it, it has its own height.
+        listOf(1, 3).forEach { count ->
+            compose.runOnIdle { notes = (1L..count).map { note(it) } }
+            compose.waitForIdle()
+            val large = card(1)
+            assertTrue("$count: $large", large.bottom - large.top > (large.right - large.left) * 1.3f)
+        }
+        // Not in the list, nor where there are two columns.
+        compose.runOnIdle { notes = (1L..9L).map { note(it) }; width = 384.dp }
+        compose.waitForIdle()
+        assertSame("two columns", card(1).bottom - card(1).top, card(2).bottom - card(2).top)
+        compose.runOnIdle { width = 800.dp; mode = LibraryContentMode.DETAILS }
+        compose.waitForIdle()
+        assertSame("list", card(1).bottom - card(1).top, card(2).bottom - card(2).top)
     }
 
     @Test

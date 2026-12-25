@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -74,6 +76,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.R
@@ -132,6 +135,12 @@ internal fun libraryPageRatio(width: Float?, height: Float?): Float {
     return (width / height).coerceIn(0.3f, 3f)
 }
 
+/** The notes that share the first rows of the grid with the large first one, itself included; 0 when there is no room for a large one. */
+internal fun largeRowsNoteCount(noteCount: Int, columns: Int): Int =
+    if (columns < 3) 0 else minOf(noteCount, 1 + LARGE_NOTE_ROWS * (columns - LARGE_NOTE_COLUMNS))
+
+private const val LARGE_NOTE_COLUMNS = 2
+private const val LARGE_NOTE_ROWS = 2
 private const val A4_RATIO = 210f / 297f
 private const val PREVIEW_FRAME_RATIO = 3f / 4f
 private val ContentPadding = 16.dp
@@ -158,6 +167,8 @@ internal fun LibraryContent(
     /** With it the entries that [dragItem] gives something for can be dragged, and folders can be dropped on. */
     drag: LibraryDragState? = null,
     dragItem: (LibraryEntryUiModel) -> LibraryDragItem? = { null },
+    /** Shows the first note of the grid as large as two rows of two, where there are three columns or more. */
+    largeFirstNote: Boolean = false,
     /** The id of a note to bring into view; [onScrolledTo] is called once it is. */
     scrollTo: String? = null,
     onScrolledTo: () -> Unit = {},
@@ -198,7 +209,7 @@ internal fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
+                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, largeFirstNote, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
             }
         }
     }
@@ -227,6 +238,7 @@ private fun LibraryEntries(
     bottomInset: Dp,
     drag: LibraryDragState?,
     dragItem: (LibraryEntryUiModel) -> LibraryDragItem?,
+    largeFirstNote: Boolean,
     scrollTo: String?,
     onScrolledTo: () -> Unit,
 ) {
@@ -249,12 +261,14 @@ private fun LibraryEntries(
         }
         shownFirstKey[0] = firstKey
     }
+    // One item of the grid, whose items cannot take more than one row.
+    val inLargeRows = if (largeFirstNote && mode == LibraryContentMode.GRID) largeRowsNoteCount(notes.size, columns) else 0
     val target = if (scrollTo == null) -1 else notes.indexOfFirst { it.id == scrollTo }
     LaunchedEffect(scrollTo, target >= 0) {
         if (target < 0) return@LaunchedEffect
         // What comes before the notes in the grid below.
         val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty()).count { it } + shownFolders
-        state.scrollToItem(before + target)
+        state.scrollToItem(before + if (inLargeRows == 0) target else (target - inLargeRows + 1).coerceAtLeast(0))
         onScrolledTo()
     }
     if (onScrolledChange != null) ReportScrolled(state, onScrolledChange)
@@ -302,9 +316,45 @@ private fun LibraryEntries(
         }
         if (folders.isNotEmpty() && notes.isNotEmpty()) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
         if (mode == LibraryContentMode.GRID) {
-            items(notes, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
+            if (inLargeRows > 0) item(key = "large-rows", span = wholeRow) { LargeFirstRows(notes.take(inLargeRows), columns, ::menuOf) }
+            items(notes.drop(inLargeRows), key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
         } else {
             items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, menuOf(entry)) }
+        }
+    }
+}
+
+/**
+ * The first of [notes] in the place of two rows of two cards, and the others beside it, in the grid's columns. The
+ * large card ends where the second row does; when that has no notes, it has the height its own page asks for.
+ */
+@Composable
+private fun LargeFirstRows(notes: List<LibraryEntryUiModel>, columns: Int, menuOf: (LibraryEntryUiModel) -> LavaContextMenuState?) {
+    val perRow = columns - LARGE_NOTE_COLUMNS
+    val rowsFull = notes.size > 1 + perRow
+    Layout(content = {
+        notes.forEachIndexed { index, entry ->
+            key(entry.id) { LibraryGridCard(entry, menuOf(entry), large = index == 0, fillHeight = index == 0 && rowsFull) }
+        }
+    }) { measurables, constraints ->
+        val gap = CellSpacing.roundToPx()
+        val forCells = constraints.maxWidth - gap * (columns - 1)
+        // As the grid does: what is left of the division goes to the first columns.
+        val widths = List(columns) { forCells / columns + if (it < forCells % columns) 1 else 0 }
+        val starts = widths.runningFold(0) { start, width -> start + width + gap }
+        val beside = measurables.drop(1).mapIndexed { index, card -> card.measure(Constraints.fixedWidth(widths[LARGE_NOTE_COLUMNS + index % perRow])) }
+        val rows = beside.chunked(perRow)
+        val rowHeights = rows.map { row -> row.maxOf { it.height } }
+        val besideHeight = rowHeights.sum() + gap * (rows.size - 1).coerceAtLeast(0)
+        val largeWidth = starts[LARGE_NOTE_COLUMNS] - gap
+        val large = measurables.first().measure(if (rowsFull) Constraints.fixed(largeWidth, besideHeight) else Constraints.fixedWidth(largeWidth))
+        layout(constraints.maxWidth, maxOf(large.height, besideHeight)) {
+            large.placeRelative(0, 0)
+            var top = 0
+            rows.forEachIndexed { row, cards ->
+                cards.forEachIndexed { index, card -> card.placeRelative(starts[LARGE_NOTE_COLUMNS + index], top) }
+                top += rowHeights[row] + gap
+            }
         }
     }
 }
@@ -394,7 +444,13 @@ private fun MoreFoldersTile(count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun LibraryGridCard(entry: LibraryEntryUiModel, menuState: LavaContextMenuState?) {
+private fun LibraryGridCard(
+    entry: LibraryEntryUiModel,
+    menuState: LavaContextMenuState?,
+    large: Boolean = false,
+    /** The height comes from outside, and the page takes what the title leaves of it. */
+    fillHeight: Boolean = false,
+) {
     LavaContextActions(
         actions = if (entry.selected == null) entry.contextActions else emptyList(),
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
@@ -407,10 +463,10 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel, menuState: LavaContextMe
             .testTag("library-entry:${entry.id}").semantics { entry.selected?.let { selected = it } },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box {
+            Box(if (fillHeight) Modifier.weight(1f) else Modifier) {
                 NoteSheet(
                     entry,
-                    Modifier.fillMaxWidth().aspectRatio(PREVIEW_FRAME_RATIO).testTag("library-note-preview:${entry.id}"),
+                    Modifier.fillMaxWidth().then(if (fillHeight) Modifier.fillMaxHeight() else Modifier.aspectRatio(PREVIEW_FRAME_RATIO)).testTag("library-note-preview:${entry.id}"),
                     Alignment.BottomCenter,
                 )
                 if (entry.selected != null) androidx.compose.material3.Surface(
@@ -419,7 +475,7 @@ private fun LibraryGridCard(entry: LibraryEntryUiModel, menuState: LavaContextMe
             }
             Text(
                 entry.title,
-                style = MaterialTheme.typography.titleSmall,
+                style = if (large) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
