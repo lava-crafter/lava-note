@@ -640,6 +640,88 @@ class CanvasPersistenceControllerTest {
         assertEquals(2, refreshes.get())
     }
 
+    @Test
+    fun leavingTheNoteRedrawsAStalePreviewWithoutHoldingUpTheRetirement() = runBlocking<Unit> {
+        val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val drawing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = "strokes" in events
+            override suspend fun saveStrokes(noteId: Long, mutations: List<BranchNoteMutation>) {
+                events += "strokes"
+            }
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                drawing.complete(Unit)
+                release.await()
+                return NotePreviewGenerationResult.Generated("/preview.png").also(onCommitted)
+            }
+        }
+        val published = CompletableDeferred<NotePreviewGenerationResult>()
+        val controller = controller(repository, FakePersistenceCallbackDispatcher(), onPreviewPathUpdated = { published.complete(it) })
+        controller.persistStrokesRemoved("main", listOf(1))
+
+        kotlinx.coroutines.withTimeout(5_000) {
+            controller.retire().join()
+            assertFalse("the redraw is not waited for", published.isCompleted)
+            drawing.await()
+            release.complete(Unit)
+            assertEquals(NotePreviewGenerationResult.Generated("/preview.png"), published.await())
+        }
+    }
+
+    /** Two tabs can show two branches of a note; the one that is left need not be the one on the cover. */
+    @Test
+    fun theCoverIsThatOfTheActiveBranchWhicheverIsLeft() = runBlocking<Unit> {
+        val drawn = CompletableDeferred<String>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun loadNoteBranches(noteId: Long) = listOf(
+                com.lavacrafter.notes.data.NoteBranchMeta(branchId = "main", displayName = "Main", createdAt = 0, updatedAt = 0),
+                com.lavacrafter.notes.data.NoteBranchMeta(branchId = "other", displayName = "Other", createdAt = 0, updatedAt = 0, isActive = true),
+            )
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult {
+                drawn.complete(branchId)
+                return NotePreviewGenerationResult.Empty.also(onCommitted)
+            }
+        }
+        controller(repository, FakePersistenceCallbackDispatcher()).retire()
+        assertEquals("other", kotlinx.coroutines.withTimeout(5_000) { drawn.await() })
+    }
+
+    @Test
+    fun branchesThatCannotBeReadLeaveTheCoverStaleAndFailNothing() = runBlocking<Unit> {
+        val asked = CompletableDeferred<Unit>()
+        val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun loadNoteBranches(noteId: Long): List<com.lavacrafter.notes.data.NoteBranchMeta> {
+                asked.complete(Unit)
+                throw java.io.IOException("unreadable")
+            }
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult = error("drew $branchId")
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined +
+                kotlinx.coroutines.CoroutineExceptionHandler { _, failure -> failures += failure },
+        )
+        controller(repository, FakePersistenceCallbackDispatcher(), scope = scope).retire().join()
+        kotlinx.coroutines.withTimeout(5_000) { asked.await() }
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() }
+        assertEquals(emptyList<Throwable>(), failures)
+    }
+
     /** Strokes wait for their batch; a preview read before it would show the image moved and its label not. */
     @Test
     fun strokesChangedWithAnImageAreSavedBeforeThePreviewIsRead() = runBlocking<Unit> {

@@ -705,11 +705,19 @@ internal class BranchPageStore(
 
     /**
      * Commits one transaction and leaves the manifest as it is: [readManifest] applies the commit,
-     * and the next write that needs the manifest stores the result.
+     * and the next write that needs the manifest stores the result. [beforeFirstPageChange] runs before
+     * a commit that changes what the first page shows.
      */
-    fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>) {
+    fun appendMutations(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>, beforeFirstPageChange: () -> Unit = {}) {
         if (mutations.isEmpty()) return
-        appendSplitting(noteId, branchId, mutations, mutations.size)
+        appendSplitting(noteId, branchId, mutations, mutations.size, beforeFirstPageChange)
+    }
+
+    /** When strokes of the first page were last added or removed since they were compacted; 0 when they were not. */
+    fun firstPageStrokesChangedAt(noteId: Long, branchId: String): Long {
+        val manifest = readManifestOrNull(noteId, branchId) ?: return 0L
+        val pageId = manifest.pages.minByOrNull(PageContentData::pageIndex)?.pageId ?: return 0L
+        return operationFile(noteId, branchId, manifest.storageGeneration, pageId).lastModified()
     }
 
     /**
@@ -717,14 +725,20 @@ internal class BranchPageStore(
      * several in order: each commit then holds a prefix of the batch, so a crash between them leaves
      * a state the batch passed through. [pendingOperationDelta] counts the user's operations once.
      */
-    private fun appendSplitting(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>, pendingOperationDelta: Int) {
+    private fun appendSplitting(
+        noteId: Long,
+        branchId: String,
+        mutations: List<BranchNoteMutation>,
+        pendingOperationDelta: Int,
+        beforeFirstPageChange: () -> Unit,
+    ) {
         try {
-            appendTransaction(noteId, branchId, mutations, pendingOperationDelta)
+            appendTransaction(noteId, branchId, mutations, pendingOperationDelta, beforeFirstPageChange)
         } catch (tooLarge: PageStoreCommitTooLargeException) {
             val (first, second) = splitForCommit(mutations) ?: throw tooLarge
             Log.w(TAG, "splitting a stroke batch of ${mutations.size} changes: ${tooLarge.message}")
-            appendSplitting(noteId, branchId, first, pendingOperationDelta)
-            appendSplitting(noteId, branchId, second, 0)
+            appendSplitting(noteId, branchId, first, pendingOperationDelta, beforeFirstPageChange)
+            appendSplitting(noteId, branchId, second, 0, beforeFirstPageChange)
         }
     }
 
@@ -737,7 +751,13 @@ internal class BranchPageStore(
         return listOf(only.copy(targetIds = only.targetIds.subList(0, half))) to listOf(only.copy(targetIds = only.targetIds.subList(half, only.targetIds.size)))
     }
 
-    private fun appendTransaction(noteId: Long, branchId: String, mutations: List<BranchNoteMutation>, pendingOperationDelta: Int) {
+    private fun appendTransaction(
+        noteId: Long,
+        branchId: String,
+        mutations: List<BranchNoteMutation>,
+        pendingOperationDelta: Int,
+        beforeFirstPageChange: () -> Unit,
+    ) {
         val manifest = readManifest(noteId, branchId)
         // An attempt that died before its commit was durable may have left records under this
         // sequence; nothing else marks them. The nonce keeps those records out of this transaction.
@@ -799,7 +819,14 @@ internal class BranchPageStore(
             }
         }
 
+        val firstPageId = manifest.pages.minByOrNull(PageContentData::pageIndex)?.pageId
+        // Strokes of the global shard can be on any page.
+        fun onFirstPage(pageId: Long) = pageId == firstPageId || pageId == GLOBAL_PAGE_ID
+        val firstPageChanges = records.any { onFirstPage(it.pageId) } ||
+            epoch != manifest.clearEpoch && manifest.strokePageIndex.values.any(::onFirstPage)
+
         commitTransaction(noteId, branchId, manifest, sequence, nonce, epoch, records, updates, pendingOperationDelta) {
+            if (firstPageChanges) beforeFirstPageChange()
             // First content of an unwritten page: its shard files go first, the transaction that
             // makes it written (applyTransactions) after them.
             records.mapTo(linkedSetOf(), RoutedPageOperation::pageId).filter { it in manifest.unwrittenPageIds }

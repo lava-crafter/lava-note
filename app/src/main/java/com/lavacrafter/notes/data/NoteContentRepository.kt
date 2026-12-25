@@ -989,7 +989,7 @@ class NoteContentRepository internal constructor(
 
     override suspend fun createEmptyNoteBranch(noteId: Long, displayName: String): NoteBranchMeta = withContext(Dispatchers.IO) {
         mutexFor(noteId).withLock {
-            noteBranchService.createEmpty(noteId, displayName)
+            markPreviewStaleIfActiveBranchChanges(noteId) { noteBranchService.createEmpty(noteId, displayName) }
         }
     }
 
@@ -1003,7 +1003,7 @@ class NoteContentRepository internal constructor(
         // As createNoteBranch.
         unsavedStrokes.retry(noteId)
         mutexFor(noteId).withLock {
-            noteBranchService.duplicate(noteId, sourceBranchId, displayName)
+            markPreviewStaleIfActiveBranchChanges(noteId) { noteBranchService.duplicate(noteId, sourceBranchId, displayName) }
         }
     }
 
@@ -1012,7 +1012,7 @@ class NoteContentRepository internal constructor(
         // A retry waiting for the note lock would write the branch back after it is gone.
         unsavedStrokes.withoutWriting(noteId) {
             mutexFor(noteId).withLock {
-                noteBranchService.delete(noteId, branchId).also { remaining ->
+                markPreviewStaleIfActiveBranchChanges(noteId) { noteBranchService.delete(noteId, branchId) }.also { remaining ->
                     branchPageStore.delete(noteId, branchId)
                     if (remaining.none { it.branchId == branchId }) unsavedStrokes.drop(noteId, branchId)
                 }
@@ -1023,7 +1023,7 @@ class NoteContentRepository internal constructor(
     override suspend fun setActiveNoteBranch(noteId: Long, branchId: String): List<NoteBranchMeta> = withContext(Dispatchers.IO) {
         // Panes call this on every interaction start; re-selecting the active branch writes nothing.
         mutexFor(noteId).withLockWritingIf({ (before, after) -> before != after }) {
-            branchStore.ensureBranches(noteId) to noteBranchService.setActive(noteId, branchId)
+            branchStore.ensureBranches(noteId) to markPreviewStaleIfActiveBranchChanges(noteId) { noteBranchService.setActive(noteId, branchId) }
         }.second
     }
 
@@ -1338,11 +1338,12 @@ class NoteContentRepository internal constructor(
             NotePreviewRender.Superseded -> requireNotNull(overtaken())
             is NotePreviewRender.Failed -> overtaken() ?: NotePreviewGenerationResult.Failed(rendered.cause)
             else -> mutexFor(noteId).readLocked {
+                val activeBranchId = activeBranchIdWithoutWrite(noteId)
                 // An uncontended lock is taken without suspending, so without this a caller
                 // cancelled during the encode would still publish and clear the stale marker,
                 // and nobody would tell the library about the new file.
                 currentCoroutineContext().ensureActive()
-                publishPreviewLocked(capture, rendered)
+                publishPreviewLocked(capture, rendered, activeBranchId)
             }
         }
         if (result is NotePreviewGenerationResult.Failed) {
@@ -1351,7 +1352,12 @@ class NoteContentRepository internal constructor(
         return result
     }
 
-    private fun publishPreviewLocked(capture: PreviewCapture, rendered: NotePreviewRender): NotePreviewGenerationResult {
+    /** The preview is the active branch's: one drawn from another branch, [activeBranchId] tells, stays stale. */
+    private fun publishPreviewLocked(
+        capture: PreviewCapture,
+        rendered: NotePreviewRender,
+        activeBranchId: String?,
+    ): NotePreviewGenerationResult {
         val noteId = capture.noteId
         val ledger = mutexFor(noteId).preview
         // A newer input was published while this one rendered: the file already shows newer content.
@@ -1363,7 +1369,11 @@ class NoteContentRepository internal constructor(
         val result = previewGenerator.publish(noteId, rendered)
         if (result !is NotePreviewGenerationResult.Failed) {
             ledger.lastPublished = PublishedPreview(capture.sequence, result)
-            if (capture.sequence >= ledger.staleMark) clearPreviewStaleLocked(noteId)
+            if (activeBranchId != null && activeBranchId != capture.branchId) {
+                markPreviewStaleLocked(noteId)
+            } else if (capture.sequence >= ledger.staleMark) {
+                clearPreviewStaleLocked(noteId)
+            }
         }
         return result
     }
@@ -1449,7 +1459,43 @@ class NoteContentRepository internal constructor(
     }
 
     override suspend fun isPreviewStale(noteId: Long): Boolean = withContext(Dispatchers.IO) {
-        fileStore.previewStaleMarkerFile(noteId).exists() || isLegacyNotePreview(fileStore.previewFile(noteId))
+        fileStore.previewStaleMarkerFile(noteId).exists() || isLegacyNotePreview(fileStore.previewFile(noteId)) ||
+            isOlderThanStrokes(noteId)
+    }
+
+    /** Notes whose preview was compared with the strokes' times in this process. */
+    private val previewTimesCompared: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Whether the preview was drawn before the last strokes of the first page. Older versions did not mark
+     * it stale for strokes. Looked at once: if it was, it is marked now, and since then the marker tells.
+     */
+    private suspend fun isOlderThanStrokes(noteId: Long): Boolean {
+        val preview = fileStore.previewFile(noteId)
+        if (!preview.exists() || noteId in previewTimesCompared) return false
+        return try {
+            mutexFor(noteId).readLocked {
+                val active = activeBranchIdWithoutWrite(noteId)
+                val older = active != null && branchPageStore.firstPageStrokesChangedAt(noteId, active) > preview.lastModified()
+                if (older) markPreviewStaleLocked(noteId)
+                previewTimesCompared += noteId
+                older
+            }
+        } catch (error: IOException) {
+            android.util.Log.w(TAG, "Cannot compare the preview's time noteId=$noteId", error)
+            false
+        }
+    }
+
+    /** Null when the registry is missing, unreadable or needs repair. */
+    private suspend fun activeBranchIdWithoutWrite(noteId: Long): String? =
+        branchStore.readBranchesWithoutWrite(noteId)?.firstOrNull { it.isActive }?.branchId
+
+    private suspend inline fun <T> markPreviewStaleIfActiveBranchChanges(noteId: Long, change: () -> T): T {
+        val before = activeBranchIdWithoutWrite(noteId)
+        val result = change()
+        if (before != null && activeBranchIdWithoutWrite(noteId) != before) markPreviewStaleLocked(noteId)
+        return result
     }
 
     /** A preview is derived data: failing to record that it is stale must not fail the content write. */
@@ -1667,7 +1713,7 @@ class NoteContentRepository internal constructor(
     private fun appendLocked(noteId: Long, mutations: List<BranchNoteMutation>) {
         mutations.groupBy(BranchNoteMutation::branchId).forEach { (branchId, batch) ->
                 withPageStoreRecoveryLocked(noteId, branchId) {
-                branchPageStore.appendMutations(noteId, branchId, batch)
+                branchPageStore.appendMutations(noteId, branchId, batch) { markPreviewStaleLocked(noteId) }
             }
         }
     }
