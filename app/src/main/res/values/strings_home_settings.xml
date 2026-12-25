@@ -26,6 +26,7 @@
     <string name="home_expand_folder">Expand %1$s</string>
     <string name="home_collapse_folder">Collapse %1$s</string>
     <string name="home_new_folder">New Folder</string>
+    <string name="home_new_folder_in">New folder in %1$s</string>
     <string name="home_edit">Edit</string>
     <string name="home_edit_folder">Edit folder</string>
     <string name="home_move_to">Move to…</string>

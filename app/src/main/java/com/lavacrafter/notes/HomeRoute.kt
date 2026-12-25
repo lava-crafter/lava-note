@@ -135,6 +135,8 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -715,7 +717,7 @@ fun HomeRoute(
                 title = stringResource(R.string.home_rename_note),
                 onDismiss = { noteRename = null },
                 onConfirm = { title ->
-                    notes.firstOrNull { it.id.toString() == noteRename?.id }?.let { viewModel.renameNote(it, title) }
+                    noteRename?.let { viewModel.renameNote(it.id.toLong(), title) }
                     noteRename = null
                 },
             )
@@ -734,7 +736,7 @@ fun HomeRoute(
                 onSave = { form ->
                     val id = form.folderId
                     if (id == null) viewModel.addFolder(form.name, form.parentId, form.iconName, form.iconColor)
-                    else viewModel.editFolder(id, form.name, form.iconName, form.iconColor)
+                    else viewModel.editFolder(id, form.changedName, form.changedIconName, form.changedIconColor)
                     folderForm = null
                 },
             )
@@ -786,6 +788,8 @@ fun HomeRoute(
         restoreNote?.let { viewModel.restoreNote(it, target) }
         restoreFolder = null; restoreNote = null; showRestorePicker = false
     }
+    // It would open the picker again when it comes back from Trash.
+    LaunchedEffect(contentLoaded, folders) { if (contentLoaded && folders.none { it.id == folderToMoveId }) folderToMoveId = null }
     folders.firstOrNull { it.id == folderToMoveId }?.let { folder ->
         val from = FolderPlace(folder.parentId)
         FolderPickerDialog(
@@ -830,7 +834,11 @@ fun HomeRoute(
         current = FolderPlace(newNoteFolderId),
     )
 
-    notes.firstOrNull { it.id == noteToPlaceId }?.let { note ->
+    // Not from the notes shown: after a restart another place may be open.
+    val noteToPlace by remember(noteToPlaceId) {
+        noteToPlaceId?.let { id -> viewModel.note(id).onEach { if (it == null) noteToPlaceId = null } } ?: flowOf(null)
+    }.collectAsState(null)
+    noteToPlace?.let { note ->
         val from = FolderPlace(note.folderId)
         FolderPickerDialog(
             folders = folders,

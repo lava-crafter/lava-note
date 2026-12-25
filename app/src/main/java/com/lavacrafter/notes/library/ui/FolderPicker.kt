@@ -52,7 +52,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.FolderExpandButton
 import com.lavacrafter.notes.R
@@ -115,7 +114,6 @@ internal class FolderPickerState(selected: FolderPlace?, expandedIds: Set<Long>)
 }
 
 private const val ROOT_KEY = "root"
-private const val NEW_KEY = "new"
 private fun folderRowKey(place: FolderPlace) = place.folderId?.let { "folder:$it" } ?: ROOT_KEY
 
 /** Starts at [initial], with the folders above it expanded. */
@@ -168,7 +166,7 @@ internal fun FolderPicker(
         createError = null
     }
     fun select(place: FolderPlace) {
-        // The row for a name belongs to the place it was opened in.
+        // The name belongs to the place it was typed for.
         stopAdding()
         state.selected = place
     }
@@ -176,9 +174,7 @@ internal fun FolderPicker(
         state.query = ""
         createError = null
         if (state.selected == null) state.selected = FolderPlace(null)
-        selectedNode?.let { state.expandedIds += it.ancestorIds + it.folder.id }
         state.newName = ""
-        state.reveal = NEW_KEY
     }
     fun add(create: CreateFolder) {
         val name = state.newName?.trim().orEmpty()
@@ -190,7 +186,7 @@ internal fun FolderPicker(
                 when (val result = create(name, parentId)) {
                     is FolderAddResult.Added -> {
                         stopAdding()
-                        parentId?.let { state.expandedIds += it }
+                        parentId?.let { id -> state.expandedIds += hierarchy.ancestors(id).map { it.id } + id }
                         state.selected = FolderPlace(result.folderId)
                         state.reveal = folderRowKey(FolderPlace(result.folderId))
                     }
@@ -206,15 +202,7 @@ internal fun FolderPicker(
         }
     }
 
-    val keys = buildList {
-        val adding = state.newName != null && !searching
-        if (!searching) add(ROOT_KEY)
-        if (adding && selectedNode == null) add(NEW_KEY)
-        shown.forEach {
-            add(folderRowKey(FolderPlace(it.folder.id)))
-            if (adding && it.folder.id == selectedId) add(NEW_KEY)
-        }
-    }
+    val keys = listOf(ROOT_KEY).filterNot { searching } + shown.map { folderRowKey(FolderPlace(it.folder.id)) }
     val nodes = shown.associateBy { folderRowKey(FolderPlace(it.folder.id)) }
     LaunchedEffect(state.reveal, keys) {
         val index = keys.indexOf(state.reveal ?: return@LaunchedEffect)
@@ -225,13 +213,20 @@ internal fun FolderPicker(
     }
 
     Column(modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        // In place of the search: with the keyboard over a low window there is no room for a second field.
+        val newName = state.newName
+        if (newName != null) NewFolderRow(
+            name = newName,
+            onNameChange = { state.newName = it; createError = null },
+            place = selectedNode?.folder?.name ?: stringResource(R.string.home_folder),
+            error = createError,
+            enabled = enabled && !creating,
+            onAdd = { onCreateFolder?.let(::add) },
+            onCancel = ::stopAdding,
+        ) else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             OutlinedTextField(
                 value = state.query,
-                onValueChange = {
-                    if (it.isNotBlank()) stopAdding()
-                    state.query = it
-                },
+                onValueChange = { state.query = it },
                 singleLine = true,
                 enabled = enabled,
                 label = { Text(stringResource(R.string.note_browser_search_folders)) },
@@ -256,15 +251,6 @@ internal fun FolderPicker(
             items(keys, key = { it }) { key ->
                 val node = nodes[key]
                 when {
-                    key == NEW_KEY -> NewFolderRow(
-                        name = state.newName.orEmpty(),
-                        onNameChange = { state.newName = it; createError = null },
-                        start = if (selectedNode == null) folderTreeRowStart(0) else folderTreeRowStart(selectedNode.depth + 1),
-                        error = createError,
-                        enabled = enabled && !creating,
-                        onAdd = { onCreateFolder?.let(::add) },
-                        onCancel = ::stopAdding,
-                    )
                     node == null -> FolderPlaceRow(
                         name = stringResource(R.string.home_folder),
                         icon = Icons.Default.Home,
@@ -364,19 +350,20 @@ private fun FolderPlaceRow(
 private fun NewFolderRow(
     name: String,
     onNameChange: (String) -> Unit,
-    start: Dp,
+    /** What the folder goes into. */
+    place: String,
     error: String?,
     enabled: Boolean,
     onAdd: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val valid = name.trim().isValidFolderName()
-    Row(Modifier.fillMaxWidth().padding(start = start, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = name,
             onValueChange = onNameChange,
             singleLine = true,
-            label = { Text(stringResource(R.string.home_folder_name)) },
+            label = { Text(stringResource(R.string.home_new_folder_in, place), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             isError = error != null || (name.isNotBlank() && !valid),
             supportingText = error?.let { { Text(it) } },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

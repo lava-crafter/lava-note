@@ -274,6 +274,18 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun editFolderLeavesAloneWhatIsNotGiven() = runBlocking {
+        // A name of an icon that this version does not know, as from a backup.
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original", iconName = "rocket", iconColor = "#ABCDEF"))
+
+        repository.editFolder(folderId, name = "Renamed")
+        repository.editFolder(folderId, iconColor = "#D32F2F")
+
+        val folder = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals(listOf("Renamed", "rocket", "#D32F2F"), listOf(folder.name, folder.iconName, folder.iconColor))
+    }
+
+    @Test
     fun addFolderReturnsTheNewFolderOrWhyThereIsNone() = runBlocking {
         var parent: Long? = null
         repeat(MAX_FOLDER_DEPTH) { level ->

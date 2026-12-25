@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -247,6 +248,24 @@ class FolderPanelsRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "w800dp-h240dp-land-mdpi")
+    fun theNameOfANewFolderIsInSightInALowWindow() {
+        showPicker(FolderPlace(2), create = { _, _ -> error("not made") })
+        tag("folder-picker-new").performClick()
+        tag("folder-picker-new-name").assertIsDisplayed()
+        tag("folder-picker-new-add").assertIsDisplayed()
+    }
+
+    @Test
+    fun theNameOfANewFolderStaysInSightWhenItsPlaceIsCollapsed() {
+        showPicker(FolderPlace(2), create = { _, _ -> error("not made") })
+        tag("folder-picker-new").performClick()
+        tag("folder-picker-toggle:1").performClick()
+        assertNone("folder-picker-folder:2")
+        tag("folder-picker-new-name").assertIsDisplayed()
+    }
+
+    @Test
     fun aFolderThatCannotBeMadeKeepsItsNameAndSaysWhy() {
         showPicker(FolderPlace(null), create = { _, _ -> FolderAddResult.TooDeep })
         tag("folder-picker-new").performClick()
@@ -331,6 +350,35 @@ class FolderPanelsRobolectricTest {
     private fun await(condition: () -> Boolean) = compose.waitUntil(10_000) {
         compose.waitForIdle()
         condition()
+    }
+
+    @Test
+    fun aNoteIsRenamedAndMovedWhileAnotherPlaceIsOpen() = onHome { container, library ->
+        val dao = container.noteDao
+        val (folder, note) = runBlocking { dao.insertFolder(FolderEntity(name = "Folder")).let { it to dao.insertNote(NoteEntity(title = "Note", folderId = it)) } }
+        fun openMenu(action: String) {
+            compose.runOnUiThread { library.selectFolder(folder) }
+            await { compose.onAllNodesWithTag("library-entry:note:$note").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("library-entry:note:$note")) and
+                androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick), useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.OnLongClick)
+            tag("lava-menu-item:$action").performClick()
+            compose.waitForIdle()
+            // As after a restart, which opens the start of the library.
+            compose.runOnUiThread { library.selectFolder(com.lavacrafter.notes.library.HOME_FOLDER_ID) }
+            await { compose.onAllNodesWithTag("library-entry:note:$note").fetchSemanticsNodes().isEmpty() }
+        }
+        openMenu("rename")
+        tag("name-panel-name").performTextReplacement("Renamed")
+        compose.onNodeWithText(text(R.string.home_rename)).performClick()
+        await { runBlocking { dao.getNoteById(note) }?.title == "Renamed" }
+
+        openMenu("move")
+        tag("folder-picker-folder:$folder").assertIsSelected()
+        tag("folder-picker-root").performClick()
+        tag("folder-picker-action:move").performClick()
+        await { runBlocking { dao.getNoteById(note) }.let { it != null && it.folderId == null } }
+        assertNone("folder-picker-list")
     }
 
     private fun onHome(test: (AppContainer, LibraryViewModel) -> Unit) {

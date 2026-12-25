@@ -303,7 +303,7 @@ class LibraryViewModel internal constructor(
         if (it is FolderAddResult.Added) setFoldersExpanded(listOfNotNull(parentId), expanded = true)
     }
 
-    fun editFolder(folderId: Long, name: String, iconName: String, iconColor: String) {
+    fun editFolder(folderId: Long, name: String? = null, iconName: String? = null, iconColor: String? = null) {
         launchOperation { repository.editFolder(folderId, name, iconName, iconColor) }
     }
 
@@ -427,9 +427,13 @@ class LibraryViewModel internal constructor(
         _trashFolderId.value = parentId?.takeIf { id -> trashFolders.value.any { it.id == id } }
     }
 
-    fun renameNote(note: NoteEntity, title: String) {
-        launchOperation { repository.renameNote(note, title) }
+    /** By ID, as the note may be in another place than the one shown. */
+    fun renameNote(noteId: Long, title: String) {
+        launchOperation { repository.renameNote(noteId, title) }
     }
+
+    /** The note wherever it is, null in Trash. */
+    fun note(noteId: Long): Flow<NoteEntity?> = repository.allNotes.map { notes -> notes.firstOrNull { it.id == noteId } }.distinctUntilChanged()
 
     fun duplicateNote(note: NoteEntity) {
         launchOperation { repository.duplicateNote(note) }

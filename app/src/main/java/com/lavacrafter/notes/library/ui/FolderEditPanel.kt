@@ -69,8 +69,13 @@ internal class FolderFormState private constructor(
     /** The colours to choose from: also that of the folder, when it is none of ours. */
     val colors: List<String> = FolderIconColors + listOf(initial[2]).filter { own -> FolderIconColors.none { it.equals(own, ignoreCase = true) } }
     val isNew get() = folderId == null
+
+    /** What was changed; null for what was not, so that saving leaves that alone. */
+    val changedName get() = name.trim().takeIf { it != initial[0] }
+    val changedIconName get() = iconName.takeIf { it != initial[1] }
+    val changedIconColor get() = iconColor.takeIf { it != initial[2] }
     val valid get() = name.trim().isValidFolderName()
-    val canSave get() = valid && (isNew || listOf(name.trim(), iconName, iconColor) != initial)
+    val canSave get() = valid && (isNew || changedName != null || changedIconName != null || changedIconColor != null)
 
     companion object {
         fun edit(folder: FolderEntity): FolderFormState {

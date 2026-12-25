@@ -26,6 +26,7 @@
     <string name="home_expand_folder">展开 %1$s</string>
     <string name="home_collapse_folder">折叠 %1$s</string>
     <string name="home_new_folder">新建文件夹</string>
+    <string name="home_new_folder_in">在“%1$s”中新建文件夹</string>
     <string name="home_edit">编辑</string>
     <string name="home_edit_folder">编辑文件夹</string>
     <string name="home_move_to">移动到…</string>

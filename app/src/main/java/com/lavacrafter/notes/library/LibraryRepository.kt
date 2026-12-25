@@ -120,16 +120,16 @@ class LibraryRepository(
     /** Returns the existing root-level folder with [name], or atomically creates it. */
     suspend fun ensureRootFolder(name: String): Long = library.transaction { it.ensureRootFolder(name) }
 
-    /** Name, icon and colour in one step. A name that is blank or too long changes nothing. */
-    suspend fun editFolder(folderId: Long, name: String, iconName: String, iconColor: String) {
-        val trimmedName = name.trim()
-        if (!trimmedName.isValidFolderName()) return
+    /** Name, icon and colour in one step; null leaves one as it is. A name that is blank or too long changes nothing. */
+    suspend fun editFolder(folderId: Long, name: String? = null, iconName: String? = null, iconColor: String? = null) {
+        val trimmedName = name?.trim()
+        if (trimmedName != null && !trimmedName.isValidFolderName()) return
         library.transaction { tx ->
             val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@transaction
             val edited = folder.copy(
-                name = trimmedName,
-                iconName = normalizedFolderIconName(iconName),
-                iconColor = normalizedFolderIconColor(iconColor),
+                name = trimmedName ?: folder.name,
+                iconName = iconName?.let(::normalizedFolderIconName) ?: folder.iconName,
+                iconColor = iconColor?.let(::normalizedFolderIconColor) ?: folder.iconColor,
             )
             if (edited != folder) tx.updateFolder(edited)
         }

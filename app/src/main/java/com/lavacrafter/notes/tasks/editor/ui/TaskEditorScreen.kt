@@ -76,6 +76,8 @@ fun TaskEditorScreen(
     var createRole by remember { mutableStateOf<String?>(null) }
     var newTitle by remember { mutableStateOf("") }
     val newNotePlace = rememberFolderPickerState(folders, FolderPlace(null))
+    // The dialog keeps the chosen folder for the next note, not a name that was left behind.
+    LaunchedEffect(createRole) { if (createRole == null) newNotePlace.newName = null }
     val browserState = rememberSaveableStateHolder()
     val requestLeaveSafely = onRequestLeave
     BackHandler { requestLeaveSafely(EditorAction.Close) }
