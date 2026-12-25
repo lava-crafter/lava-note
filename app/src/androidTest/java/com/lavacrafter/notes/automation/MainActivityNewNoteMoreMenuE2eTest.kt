@@ -9,7 +9,6 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.filters.LargeTest
@@ -31,20 +30,12 @@ class MainActivityNewNoteMoreMenuE2eTest {
         fixture.reset(TestRun.runId, "NEW-NOTE-MORE-MENU-E2E-01")
         composeRule.waitUntil(timeoutMillis = 30_000L) {
             runCatching {
-                composeRule.onNodeWithContentDescription(text(R.string.home_create)).fetchSemanticsNode()
+                composeRule.onNodeWithContentDescription(text(R.string.home_new_note)).fetchSemanticsNode()
             }.isSuccess
         }
 
-        composeRule.onNodeWithContentDescription(text(R.string.home_create))
-            .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
+        // One tap makes the note and opens it; nothing asks for a name.
         composeRule.onNodeWithContentDescription(text(R.string.home_new_note))
-            .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            runCatching {
-                composeRule.onNodeWithText(text(R.string.home_create)).assertIsDisplayed()
-            }.isSuccess
-        }
-        composeRule.onNodeWithText(text(R.string.home_create))
             .performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
 
         val noteId = composeRule.waitForSingleNoteId(fixture)

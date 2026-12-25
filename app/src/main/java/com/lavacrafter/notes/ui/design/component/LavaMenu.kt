@@ -18,6 +18,13 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +79,9 @@ data class LavaMenuSection(
     val actions: List<LavaContextAction>,
 )
 
+/** Says at the top of a menu what it acts on. */
+data class LavaMenuHeader(val title: String, val icon: (@Composable () -> Unit)? = null)
+
 /** Shared menu facade for context and overflow actions. */
 val LavaMenuItemIdKey = SemanticsPropertyKey<String>("LavaMenuItemId")
 val LavaSubmenuIdKey = SemanticsPropertyKey<String>("LavaSubmenuId")
@@ -83,11 +93,15 @@ fun LavaMenu(
     actions: List<LavaContextAction> = emptyList(),
     sections: List<LavaMenuSection> = emptyList(),
     modifier: Modifier = Modifier,
+    /** With a header the destructive actions of [actions] also stand apart from the others. */
+    header: LavaMenuHeader? = null,
 ) {
     var pendingConfirmation by remember { mutableStateOf<LavaContextAction?>(null) }
     var openSubmenuId by remember { mutableStateOf<String?>(null) }
     val resolvedSections = if (sections.isNotEmpty()) {
         sections.filter { it.actions.isNotEmpty() }
+    } else if (header != null) {
+        actions.partition { !it.destructive }.toList().filter { it.isNotEmpty() }.map { LavaMenuSection(label = "", actions = it) }
     } else {
         listOf(LavaMenuSection(label = "", actions = actions))
     }
@@ -121,6 +135,7 @@ fun LavaMenu(
         // group behind them the menu itself must have that color for the rows to match.
         containerColor = if (ungrouped) MenuDefaults.groupStandardContainerColor else MenuDefaults.containerColor,
     ) {
+        header?.let { MenuHeader(it) }
         if (ungrouped) {
             val section = resolvedSections.single()
             section.actions.forEachIndexed { actionIndex, action ->
@@ -183,6 +198,25 @@ fun LavaMenu(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun MenuHeader(header: LavaMenuHeader) {
+    Row(
+        // The width of the longest action, not of a long name.
+        modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 16.dp, vertical = 10.dp).testTag("lava-menu-header"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        header.icon?.invoke()
+        Text(
+            header.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

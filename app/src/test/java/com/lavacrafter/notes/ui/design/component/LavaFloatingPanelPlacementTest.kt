@@ -117,4 +117,14 @@ class LavaFloatingPanelPlacementTest {
 
         assertEquals(1200 - 1000, placement.offset.y)
     }
+
+    @Test
+    fun aSheetThatMayCoverItsControlStaysOnTheBottomEdge() {
+        fun y(covers: Boolean) = floatingPanelPlacement(
+            IntRect(300, 663, 400, 800), IntSize(412, 915), IntSize(412, 590), LavaPanelSide.ABOVE, LayoutDirection.Ltr, 8, 8,
+            sheet = true, sheetCoversControl = covers,
+        ).offset.y
+        assertEquals(65, y(covers = false))
+        assertEquals(325, y(covers = true))
+    }
 }

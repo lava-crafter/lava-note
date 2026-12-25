@@ -383,12 +383,12 @@ class LibraryViewModelSelectionTest {
         val viewModel = createViewModel()
         viewModel.syncNoteSelectionScope(HOME_FOLDER_ID, "")
         viewModel.startNoteSelection(setOf(Long.MAX_VALUE))
-        viewModel.openNoteBatch(NoteBatchAction.TRASH)
+        viewModel.setChoosingDestination(true)
         viewModel.trashSelectedNotes()
         val state = viewModel.noteSelection.value
         assertEquals(NoteBatchFailure.NOTE_UNAVAILABLE, state.error)
         assertEquals(setOf(Long.MAX_VALUE), state.noteIds)
-        assertEquals(NoteBatchAction.TRASH, state.pendingAction)
+        assertEquals(true, state.choosingDestination)
         assertEquals(false, state.busy)
     }
 
@@ -402,7 +402,42 @@ class LibraryViewModelSelectionTest {
         viewModel.syncNoteSelectionScope(RECENT_FOLDER_ID, "")
         batch.join()
         assertEquals(NoteSelectionState(), viewModel.noteSelection.value)
-        assertEquals(NoteBatchEvent.Failed(NoteBatchFailure.NOTE_UNAVAILABLE), withTimeout(5_000L) { viewModel.noteBatchEvents.first() })
+        assertEquals(LibraryMessage.NotesFailed(NoteBatchFailure.NOTE_UNAVAILABLE), withTimeout(5_000L) { viewModel.messages.first() })
+    }
+
+    @Test
+    fun undoingADeletedOpenFolderOpensItAgain() = runBlocking {
+        val dao = database.noteDao()
+        val parent = dao.insertFolder(FolderEntity(name = "Parent"))
+        val child = dao.insertFolder(FolderEntity(name = "Child", parentId = parent))
+        val viewModel = createViewModel()
+        viewModel.selectFolder(child)
+        viewModel.deleteFolder(requireNotNull(dao.getFolderById(parent)))
+        awaitMain { viewModel.selectedFolderId.value == HOME_FOLDER_ID }
+        awaitMain { viewModel.trashFolders.value.size == 2 }
+        val done = withTimeout(5_000L) { viewModel.messages.first() } as LibraryMessage.Done
+        assertEquals(LibraryAction.TRASH_FOLDER, done.action)
+
+        viewModel.undo(done)
+        awaitMain { viewModel.selectedFolderId.value == child }
+        assertEquals(null, dao.getFolderById(parent)?.deletedAt)
+
+        viewModel.undo(done)
+        settleMain()
+        assertEquals("a second undo", LibraryMessage.NothingUndone, withTimeout(5_000L) { viewModel.messages.first() })
+    }
+
+    @Test
+    fun aMoveThatWouldGetTooDeepSaysSo() = runBlocking {
+        val dao = database.noteDao()
+        var deepest: Long? = null
+        repeat(10) { level -> deepest = dao.insertFolder(FolderEntity(name = "Level $level", parentId = deepest)) }
+        val folder = dao.insertFolder(FolderEntity(name = "Folder"))
+        val viewModel = createViewModel()
+        viewModel.moveFolder(folder, deepest)
+        settleMain()
+        assertEquals(LibraryMessage.FolderNotMoved, withTimeout(5_000L) { viewModel.messages.first() })
+        assertEquals(null, dao.getFolderById(folder)?.parentId)
     }
 
     private fun createViewModel(root: LibraryRoot = LibraryRoot.Home): LibraryViewModel = LibraryViewModel(
