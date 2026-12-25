@@ -51,6 +51,15 @@ class CanvasContractTest(unittest.TestCase):
             for layer in ("pdf", "ink")]
         return value
 
+    def test_every_stage_that_the_app_records_is_known(self):
+        value = measurement()
+        task = value["tasks"][0]
+        value["tasks"] = [{**task, "layer": "ink", "taskId": index, "stage": stage}
+                          for index, stage in enumerate(("ui-rejected", "transition-pending", "transition-finished"))]
+        self.assertEqual([], contract.validate_measurement(value))
+        value["tasks"][0]["stage"] = "unknown"
+        self.assertTrue(contract.validate_measurement(value))
+
     def test_schema2_requires_exact_owner_layer_publications(self):
         value = self.publication_measurement()
         self.assertEqual([], contract.validate_measurement(value))
