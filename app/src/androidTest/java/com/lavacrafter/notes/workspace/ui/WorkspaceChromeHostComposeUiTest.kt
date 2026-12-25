@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -78,6 +80,7 @@ class WorkspaceChromeHostComposeUiTest {
     @Test
     fun tabsStayAtTheEndAndAvoidDockedToolbars() {
         var edge by mutableStateOf(ToolbarDockEdge.NONE)
+        var toolbarBounds by mutableStateOf<Rect?>(null)
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
                 WorkspaceChromeHost(
@@ -89,9 +92,10 @@ class WorkspaceChromeHostComposeUiTest {
                                 Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(64.dp).testTag("phase1-docked-toolbar")
                             } else {
                                 Modifier.fillMaxWidth().height(64.dp).testTag("phase1-docked-toolbar")
-                            })
+                            }.onGloballyPositioned { toolbarBounds = it.boundsInRoot() })
                         }, overlayContent = {},
                     ),
+                    toolbarBounds = toolbarBounds,
                     workspaceTabsContent = { Box(Modifier.size(48.dp).testTag("phase1-reveal")) },
                     modifier = Modifier.fillMaxSize().testTag("phase1-chrome-host"),
                     content = {},
