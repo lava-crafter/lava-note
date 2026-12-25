@@ -112,7 +112,8 @@ fun LibraryTitleBar(
     mode: LibraryContentMode,
     onModeChange: (LibraryContentMode) -> Unit,
     sort: LibrarySort,
-    onSortChange: (LibrarySort) -> Unit,
+    /** Null where the order is fixed, as in Trash. */
+    onSortChange: ((LibrarySort) -> Unit)?,
     modifier: Modifier = Modifier,
     path: List<LibraryPathItem> = emptyList(),
     /** The folder shown, for its icon and colour; null at the places that are not folders. */
@@ -274,7 +275,7 @@ private fun LibraryTitleActions(
     mode: LibraryContentMode,
     onModeChange: (LibraryContentMode) -> Unit,
     sort: LibrarySort,
-    onSortChange: (LibrarySort) -> Unit,
+    onSortChange: ((LibrarySort) -> Unit)?,
     onSelectNotes: (() -> Unit)?,
     folder: FolderEntity?,
     folderActions: List<LavaContextAction>,
@@ -285,11 +286,11 @@ private fun LibraryTitleActions(
     val detailsLabel = stringResource(R.string.home_details_view)
     @Composable
     fun sortAction(id: String, label: Int, value: LibrarySort) =
-        LavaContextAction(id, stringResource(label), { onSortChange(value) }, selectable = true, selected = sort == value)
+        LavaContextAction(id, stringResource(label), { onSortChange?.invoke(value) }, selectable = true, selected = sort == value)
     @Composable
     fun modeAction(id: String, label: String, value: LibraryContentMode) =
         LavaContextAction(id, label, { onModeChange(value) }, selectable = true, selected = mode == value)
-    val sortActions = listOf(
+    val sortActions = if (onSortChange == null) emptyList() else listOf(
         sortAction("sort-name", R.string.home_sort_name, LibrarySort.NAME),
         sortAction("sort-created", R.string.home_sort_created, LibrarySort.CREATED),
         sortAction("sort-recent-opened", R.string.home_sort_recently_opened, LibrarySort.RECENTLY_OPENED),
@@ -301,7 +302,7 @@ private fun LibraryTitleActions(
         if (!inline) {
             add(LavaMenuSection(stringResource(R.string.home_library_view_section),
                 listOf(modeAction("view-grid", gridLabel, LibraryContentMode.GRID), modeAction("view-details", detailsLabel, LibraryContentMode.DETAILS))))
-            add(LavaMenuSection(stringResource(R.string.home_library_sort_section), sortActions))
+            if (sortActions.isNotEmpty()) add(LavaMenuSection(stringResource(R.string.home_library_sort_section), sortActions))
         }
         if (folderActions.isNotEmpty()) add(LavaMenuSection(folder?.name.orEmpty(), folderActions))
     }
@@ -350,7 +351,7 @@ private fun LibraryActionButtons(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
-        Box(modifier = Modifier.testTag("library-menu-anchor-sort")) {
+        if (sortActions.isNotEmpty()) Box(modifier = Modifier.testTag("library-menu-anchor-sort")) {
             LavaTooltip(text = sortLabel) {
                 LavaIconButton(
                     onClick = onSortClick,

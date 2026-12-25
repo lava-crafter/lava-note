@@ -90,6 +90,20 @@ class FolderTrashTest {
         assertEquals(listOf(b), repository.trashFolders.first().map { it.id })
     }
 
+    @Test fun restoringTellsWhereThingsWent() = runBlocking {
+        val a = folder("A"); val b = folder("B", a)
+        val inB = note("In B", b)
+        repository.deleteNote(inB)
+        assertEquals("where it was", b, repository.restoreNote(current(inB.id)))
+        repository.deleteNote(current(inB.id))
+        repository.deleteFolderSubtree(b)
+        assertEquals("where it was", a, repository.restoreFolderSubtree(b))
+        repository.deleteFolderSubtree(b)
+        repository.deleteFolderSubtree(a)
+        assertEquals("its folder is in Trash", null, repository.restoreNote(current(inB.id)))
+        assertEquals("its parent is in Trash", null, repository.restoreFolderSubtree(b))
+    }
+
     @Test fun restoreOwnNotesButNotPreviouslyIndependentlyTrashedNotes() = runBlocking {
         val a = folder("A"); val b = folder("B", a)
         val own = note("Own", b); val old = note("Old", b)

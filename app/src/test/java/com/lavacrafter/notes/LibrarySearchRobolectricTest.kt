@@ -8,9 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -37,7 +40,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Searching the library from its different places, on a phone. */
+/** Searching the library from its different places, and Trash, on a phone. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w384dp-h832dp-mdpi")
 class LibrarySearchRobolectricTest {
@@ -142,6 +145,34 @@ class LibrarySearchRobolectricTest {
         waitFor("library-entry:note:$inFolder")
         compose.onAllNodesWithTag("library-entry:note:$deleted").assertCountEquals(1)
         compose.onAllNodesWithTag("library-entry:note:$atTop").assertCountEquals(0)
+    }
+
+    @Test
+    fun trashShowsTheDaysLeftAndRestoresAtOnce() {
+        val day = 24L * 60 * 60 * 1000
+        val folder = runBlocking { container.noteDao.insertFolder(FolderEntity(name = "Old folder", deletedAt = System.currentTimeMillis() - 30 * day)) }
+        val inOldFolder = runBlocking { container.noteDao.insertNote(NoteEntity(title = "Inside", folderId = folder, deletedAt = 5L)) }
+        val library = show(LibraryRoot.Home)
+        waitFor("library-action-search")
+        compose.runOnUiThread { library.selectFolder(TRASH_FOLDER_ID) }
+        waitFor("library-entry:note:$deleted")
+        val resources = compose.activity.resources
+        compose.onNodeWithText(resources.getQuantityString(R.plurals.home_trash_days_left, 7, 7), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(resources.getString(R.string.home_trash_deleted_soon), useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(resources.getString(R.string.home_trash_retention_notice)).assertExists()
+
+        // The path in the title bar leads back up.
+        compose.onNodeWithText("Old folder").performClick()
+        waitFor("library-entry:note:$inOldFolder")
+        compose.onNodeWithTag("library-scope-title").assertTextEquals("Old folder")
+        compose.onNodeWithText(resources.getString(R.string.home_trash)).performClick()
+        waitFor("library-entry:note:$deleted")
+
+        compose.onNodeWithTag("library-entry:note:$deleted").performClick()
+        compose.onNodeWithTag("lava-menu-item:restore", useUnmergedTree = true).performClick()
+        val message = resources.getString(R.string.home_restored_to, resources.getString(R.string.home_folder))
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(null, runBlocking { container.noteDao.getNoteById(deleted) }?.deletedAt)
     }
 
     private fun search(text: String) {

@@ -4,9 +4,6 @@
 package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.Modifier
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -29,29 +26,6 @@ class FolderTrashComposeUiTest {
         FolderEntity(id = 8, name = "Deleted child", parentId = 7, deletedAt = 1, deletionBatchId = "a"),
         FolderEntity(id = 9, name = "Independent root", deletedAt = 2, deletionBatchId = "b"),
     )
-
-    @Test fun breadcrumbBrowsesRootChildAndParentAndChildrenAreScoped() {
-        val selected = mutableStateOf<Long?>(null)
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                Column {
-                    TrashBreadcrumb(tree, selected.value) { selected.value = it }
-                    trashChildren(tree, selected.value).forEach { folder -> androidx.compose.material3.Text(folder.name, Modifier.clickable { selected.value = folder.id }) }
-                }
-            }
-        }
-        composeRule.onNodeWithText("Deleted root").assertIsDisplayed().performClick()
-        composeRule.runOnIdle { assertEquals(7L, selected.value) }
-        composeRule.onNodeWithText("Deleted child").assertIsDisplayed()
-        composeRule.onNodeWithText("Deleted child").performClick()
-        composeRule.runOnIdle { assertEquals(8L, selected.value) }
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.trash_parent)).performClick()
-        composeRule.runOnIdle { assertEquals(7L, selected.value) }
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.trash_parent)).performClick()
-        composeRule.runOnIdle { assertEquals(null, selected.value) }
-        composeRule.onNodeWithText("Independent root").assertIsDisplayed()
-        composeRule.runOnIdle { assertEquals(listOf(7L, 9L), trashChildren(tree, null).map { it.id }) }
-    }
 
     @Test fun permanentDeleteRequiresConfirmationAndCanBeCancelled() {
         var confirmed = false

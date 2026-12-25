@@ -267,8 +267,9 @@ class LibraryRepository(
     }
 
     /** Default restoration preserves the original location when valid, otherwise safely falls back to root. */
-    suspend fun restoreFolderSubtree(folderId: Long) = restoreFolder(folderId, null, useOriginal = true)
-    suspend fun restoreFolderSubtree(folderId: Long, targetParentId: Long?) = restoreFolder(folderId, targetParentId, useOriginal = false)
+    /** Restores to the folder it was in, or the top level when that is gone or too deep; returns where, null being the top level. */
+    suspend fun restoreFolderSubtree(folderId: Long): Long? = restoreFolder(folderId, null, useOriginal = true)
+    suspend fun restoreFolderSubtree(folderId: Long, targetParentId: Long?): Long? = restoreFolder(folderId, targetParentId, useOriginal = false)
 
     private suspend fun restoreFolder(folderId: Long, requestedParentId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val hierarchy = FolderHierarchy(noteDao.getAllFoldersSnapshot())
@@ -291,6 +292,7 @@ class LibraryRepository(
         if (batch != null) noteDao.getAllNotesSnapshot().filter { it.folderId in restoredIds && it.deletedAt != null && it.deletionBatchId == batch }.forEach {
             tx.updateNote(it.copy(deletedAt = null, deletionBatchId = null))
         }
+        parent
     }
 
     suspend fun permanentlyDeleteFolderSubtree(folderId: Long) { purgeFolderSubtree(folderId, expiredBefore = null) }
@@ -524,8 +526,9 @@ class LibraryRepository(
 
     override suspend fun recordOpened(noteId: Long) = appPreferences.recordNoteOpened(noteId)
 
-    suspend fun restoreNote(note: NoteEntity) = restoreNoteAt(note.id, null, useOriginal = true)
-    suspend fun restoreNote(note: NoteEntity, targetFolderId: Long?) = restoreNoteAt(note.id, targetFolderId, useOriginal = false)
+    /** As [restoreFolderSubtree], for a note. */
+    suspend fun restoreNote(note: NoteEntity): Long? = restoreNoteAt(note.id, null, useOriginal = true)
+    suspend fun restoreNote(note: NoteEntity, targetFolderId: Long?): Long? = restoreNoteAt(note.id, targetFolderId, useOriginal = false)
 
     private suspend fun restoreNoteAt(noteId: Long, requestedFolderId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val current = requireNotNull(noteDao.getNoteById(noteId)) { "Note no longer exists" }
@@ -534,6 +537,7 @@ class LibraryRepository(
             else requestedFolderId
         requireActiveDestination(target)
         tx.updateNote(current.copy(folderId = target, deletedAt = null, deletionBatchId = null))
+        target
     }
 
     suspend fun renameNote(note: NoteEntity, title: String) = renameNote(note.id, title)

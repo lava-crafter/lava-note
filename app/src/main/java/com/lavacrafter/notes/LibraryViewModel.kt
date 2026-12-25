@@ -458,18 +458,26 @@ class LibraryViewModel internal constructor(
     }
 
     fun restoreNote(note: NoteEntity) {
-        launchOperation { repository.restoreNote(note) }
+        launchOperation { tellRestored(repository.restoreNote(note)) }
     }
 
-    fun restoreNote(note: NoteEntity, targetFolderId: Long?) = launchOperation { repository.restoreNote(note, targetFolderId) }
+    fun restoreNote(note: NoteEntity, targetFolderId: Long?) = launchOperation { tellRestored(repository.restoreNote(note, targetFolderId)) }
+
+    private suspend fun tellRestored(folderId: Long?) {
+        val folder = folderId?.let { id -> repository.folders.first().firstOrNull { it.id == id } }
+        _messages.send(LibraryMessage.Restored(folder?.name))
+    }
+
     fun restoreTrashFolder(folderId: Long) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
-        repository.restoreFolderSubtree(folderId)
+        val restoredTo = repository.restoreFolderSubtree(folderId)
+        tellRestored(restoredTo)
         reconcileTrashSelection(folderId, parentId)
     }
     fun restoreTrashFolder(folderId: Long, targetParentId: Long?) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
-        repository.restoreFolderSubtree(folderId, targetParentId)
+        val restoredTo = repository.restoreFolderSubtree(folderId, targetParentId)
+        tellRestored(restoredTo)
         reconcileTrashSelection(folderId, parentId)
     }
     fun permanentlyDeleteTrashFolder(folderId: Long) = launchOperation {
@@ -624,6 +632,8 @@ sealed interface LibraryMessage {
     /** [reopenFolderId]: the open folder that the deletion closed. */
     data class Done(val action: LibraryAction, val count: Int, val undo: LibraryUndo, val reopenFolderId: Long? = null) : LibraryMessage
     data class NotesFailed(val failure: NoteBatchFailure) : LibraryMessage
+    /** Out of Trash, into the folder of this name; null is the top level. */
+    data class Restored(val folderName: String?) : LibraryMessage
     /** The tree would get too deep. */
     data object FolderNotMoved : LibraryMessage
     /** Everything was changed again after the action. */

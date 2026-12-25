@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -139,6 +140,8 @@ internal fun libraryPageRatio(width: Float?, height: Float?): Float {
 internal fun largeRowsNoteCount(noteCount: Int, columns: Int): Int =
     if (columns < 3) 0 else minOf(noteCount, 1 + LARGE_NOTE_ROWS * (columns - LARGE_NOTE_COLUMNS))
 
+/** For the pictures of what is in Trash; its text stays as readable as elsewhere. */
+private const val DELETED_ALPHA = 0.5f
 private const val LARGE_NOTE_COLUMNS = 2
 private const val LARGE_NOTE_ROWS = 2
 private const val A4_RATIO = 210f / 297f
@@ -407,7 +410,7 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel, menuState: LavaContext
                 imageVector = icon.icon,
                 contentDescription = null,
                 tint = folderIconColor(folder.iconColor),
-                modifier = Modifier.size(24.dp).testTag("library-folder-icon:${folder.id}:${icon.name}"),
+                modifier = Modifier.size(24.dp).alpha(if (entry.deleted) DELETED_ALPHA else 1f).testTag("library-folder-icon:${folder.id}:${icon.name}"),
             )
             Column(Modifier.padding(start = 10.dp)) {
                 Text(
@@ -417,6 +420,7 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel, menuState: LavaContext
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.testTag("library-folder-title:${entry.id}"),
                 )
+                EntryDetails(entry, Modifier)
                 EntryPath(entry, Modifier)
             }
         }
@@ -512,7 +516,7 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
     val (image, lookedFor) = preview.value
     val ratio = if (image != null) libraryPageRatio(image.width.toFloat(), image.height.toFloat())
     else libraryPageRatio(note?.canvasWidth, note?.canvasPageHeight)
-    Box(modifier = modifier, contentAlignment = alignment) {
+    Box(modifier = modifier.alpha(if (entry.deleted) DELETED_ALPHA else 1f), contentAlignment = alignment) {
         Box(
             Modifier
                 .aspectRatio(ratio, matchHeightConstraintsFirst = ratio < PREVIEW_FRAME_RATIO)
@@ -572,7 +576,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContext
     }
 }
 
-/** The date, and the folder where that is not the one shown. */
+/** The date, and the folder where that is not the one shown; in Trash the days that are left. */
 @Composable
 private fun EntryDetails(entry: LibraryEntryUiModel, modifier: Modifier) {
     val date = entry.createdAt?.let { remember(it) { DateFormat.getDateInstance().format(Date(it)) } }
