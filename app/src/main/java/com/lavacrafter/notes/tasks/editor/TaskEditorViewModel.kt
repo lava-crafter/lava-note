@@ -266,6 +266,7 @@ class TaskEditorViewModel(
             value.copy(links = if (links.any { it.target == identity && it.role == role }) links else links + link)
         }
     }
+    suspend fun createFolder(name: String, parentId: Long?) = library.addFolder(name, parentId)
     fun createLinkedNote(title: String, folderId: Long?, role: String) {
         if (_state.value.busy || closed || _state.value.session == null) return
         _state.value = _state.value.copy(busy = true)

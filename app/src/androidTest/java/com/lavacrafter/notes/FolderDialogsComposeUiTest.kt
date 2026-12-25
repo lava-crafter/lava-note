@@ -3,45 +3,32 @@
 
 package com.lavacrafter.notes
 
-import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.app.LavaNoteTheme
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.ui.FolderEditForm
+import com.lavacrafter.notes.library.ui.FolderFormState
+import com.lavacrafter.notes.library.ui.FolderPickerAction
+import com.lavacrafter.notes.library.ui.FolderPickerDialog
+import com.lavacrafter.notes.library.ui.FolderPlace
+import com.lavacrafter.notes.library.ui.folderDestinations
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -50,126 +37,58 @@ class FolderDialogsComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    private lateinit var state: FolderFormState
+
     @Test
-    fun folderAppearancePickerUsesAdaptiveIconGrid() {
+    fun theEditPanelFitsALowWindowAndSavesEverythingTogether() {
+        var saved: List<Any?>? = null
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                Box(modifier = Modifier.width(320.dp)) {
-                    FolderAppearancePicker(
-                        selectedIconName = "folder",
-                        selectedIconColor = "#1976D2",
-                        onIconSelected = {},
-                        onColorSelected = {},
-                    )
+                Box(Modifier.width(320.dp).height(332.dp)) {
+                    FolderEditForm(remember { FolderFormState.edit(FolderEntity(id = 1, name = "Original")) }.also { state = it }, onDismiss = {}) {
+                        saved = state.run { listOf(folderId, name, iconName, iconColor) }
+                    }
                 }
             }
         }
+        val folder = composeRule.onNodeWithTag("folder-edit-icon:folder").getUnclippedBoundsInRoot()
+        val school = composeRule.onNodeWithTag("folder-edit-icon:school").getUnclippedBoundsInRoot()
+        assertEquals("icons go side by side", folder.top.value, school.top.value, 0.5f)
+        composeRule.onNodeWithTag("folder-edit-done").assertIsNotEnabled()
+        composeRule.onNodeWithTag("folder-edit-name").performScrollTo().performTextReplacement("x".repeat(31))
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_name_code_points, 31, 30), useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("folder-edit-done").assertIsNotEnabled()
+        composeRule.onNodeWithTag("folder-edit-name").performTextReplacement("Renamed")
+        composeRule.onNodeWithTag("folder-edit-icon:psychology").performScrollTo().performClick()
+        composeRule.onNodeWithTag("folder-edit-color:#7B1FA2").performScrollTo().performClick()
+        composeRule.onNodeWithTag("folder-edit-done").assertIsEnabled().performClick()
 
-        val folderBounds = composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(
-                R.string.home_folder_icon_description,
-                composeRule.activity.getString(R.string.home_folder_icon_folder),
-            ),
-        ).getUnclippedBoundsInRoot()
-        val schoolBounds = composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(
-                R.string.home_folder_icon_description,
-                composeRule.activity.getString(R.string.home_folder_icon_school),
-            ),
-        ).getUnclippedBoundsInRoot()
-
-        assertEquals(folderBounds.top.value, schoolBounds.top.value, 0.5f)
+        composeRule.runOnIdle { assertEquals(listOf(1L, "Renamed", "psychology", "#7B1FA2"), saved) }
     }
 
     @Test
-    fun renameRequiresChangedValidFolderName() {
-        var renamedTo: String? = null
-
-        composeRule.setContent {
-            LavaNoteTheme(SettingsUiState()) {
-                FolderNameDialog(
-                    folder = FolderEntity(id = 1, name = "Original"),
-                    onDismiss = {},
-                    onConfirm = { renamedTo = it },
-                )
-            }
-        }
-
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsNotEnabled()
-        composeRule.onNodeWithText("Original").performTextReplacement("x".repeat(31))
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_name_code_points, 31, 30)).assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsNotEnabled()
-        composeRule.onNodeWithText("x".repeat(31)).performTextReplacement("Renamed")
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_rename)).assertIsEnabled().performClick()
-
-        composeRule.runOnIdle { assertEquals("Renamed", renamedTo) }
-    }
-
-    @Test
-    fun appearanceDialogReturnsSelectedIconAndColor() {
-        var result: Pair<String, String>? = null
-
-        composeRule.setContent {
-            val compactConfiguration = Configuration(LocalConfiguration.current).apply {
-                screenHeightDp = 332
-            }
-            CompositionLocalProvider(LocalConfiguration provides compactConfiguration) {
-                LavaNoteTheme(SettingsUiState()) {
-                    FolderAppearanceDialog(
-                        folder = FolderEntity(id = 1, name = "Folder"),
-                        onDismiss = {},
-                        onConfirm = { iconName, iconColor -> result = iconName to iconColor },
-                    )
-                }
-            }
-        }
-
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(
-                R.string.home_folder_icon_description,
-                composeRule.activity.getString(R.string.home_folder_icon_psychology),
-            ),
-        ).performScrollTo().performClick()
-        composeRule.onNodeWithContentDescription(
-            composeRule.activity.getString(R.string.home_folder_color_description, "#7B1FA2"),
-        ).performScrollTo().performClick()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.common_save)).performClick()
-
-        composeRule.runOnIdle { assertEquals("psychology" to "#7B1FA2", result) }
-    }
-
-    @Test
-    fun moveDialogOnlyShowsLegalTargets() {
-        var movedTo: Long? = -1L
-        var moveConfirmed = false
+    fun onlyLegalPlacesTakeAMovedFolder() {
+        val moved = mutableListOf<Long?>()
         val folders = deepMoveFolders()
-        val source = folders.single { it.id == 10L }
-
         composeRule.setContent {
             LavaNoteTheme(SettingsUiState()) {
-                MoveFolderDialog(
-                    folder = source,
+                FolderPickerDialog(
                     folders = folders,
+                    actions = listOf(FolderPickerAction("move", "Move here", { it != FolderPlace(null) }) { moved += it }),
                     onDismiss = {},
-                    onConfirm = {
-                        movedTo = it
-                        moveConfirmed = true
-                    },
+                    onCreateFolder = null,
+                    current = FolderPlace(null),
+                    allowed = folderDestinations(folders, emptyList(), folderId = 10),
                 )
             }
         }
 
-        composeRule.onAllNodesWithText("Source").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Source Child").assertCountEquals(0)
-        composeRule.onNodeWithText("Allowed").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("folder-picker-folder:10").assertIsNotEnabled()
+        composeRule.onNodeWithTag("folder-picker-action:move").assertIsNotEnabled()
+        composeRule.onNodeWithTag("folder-picker-folder:20").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("folder-picker-action:move").performClick()
 
-        composeRule.onNodeWithText("Allowed").performScrollTo().performClick()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.home_move)).performClick()
-
-        composeRule.runOnIdle {
-            assertTrue(moveConfirmed)
-            assertEquals(20L, movedTo)
-        }
+        composeRule.runOnIdle { assertEquals(listOf<Long?>(20L), moved) }
     }
 
     @Test
@@ -205,32 +124,5 @@ class FolderDialogsComposeUiTest {
             add(FolderEntity(id = id, name = "Deep $level", parentId = parentId))
             parentId = id
         }
-    }
-
-    private fun scrollSidebarFoldersUntilDisplayed(assertTarget: () -> Unit) {
-        val folderScroll = composeRule.onNode(
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange),
-            useUnmergedTree = true,
-        )
-        val distancePx = with(composeRule.density) { 48.dp.toPx() }
-        for (step in 0 until 8) {
-            try {
-                assertTarget()
-                return
-            } catch (_: AssertionError) {
-                folderScroll.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
-                    action(0f, distancePx)
-                }
-                composeRule.waitForIdle()
-            }
-        }
-        assertTarget()
-    }
-
-    private companion object {
-        val basicFolders = listOf(
-            FolderEntity(id = 1, name = "Root"),
-            FolderEntity(id = 2, name = "Child", parentId = 1),
-        )
     }
 }

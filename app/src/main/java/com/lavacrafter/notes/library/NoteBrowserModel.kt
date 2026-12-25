@@ -29,8 +29,6 @@ internal class NoteBrowserModel(folders: List<FolderEntity>, notes: List<Browser
 
     fun path(note: BrowserNote): String = note.folderId?.let(::folderPath).orEmpty()
 
-    fun folderParentPath(id: Long): String = hierarchy.ancestors(id).joinToString(" / ") { it.name }
-
     fun folderPath(id: Long): String =
         (hierarchy.ancestors(id).map { it.name } + listOfNotNull(hierarchy.folder(id)?.name)).joinToString(" / ")
 

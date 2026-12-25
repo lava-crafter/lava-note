@@ -19,11 +19,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.FolderPickerDialog
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderPickerAction
+import com.lavacrafter.notes.library.ui.FolderPickerDialog
 import kotlinx.coroutines.delay
 
 private const val EXTERNAL_PDF_PLACEMENT_ACTION_TIMEOUT_MS = 5_000L
@@ -35,6 +37,7 @@ internal fun ExternalPdfPlacementAction(
     onFolderSelected: (Long, Long?) -> Unit,
     onDismiss: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    onCreateFolder: CreateFolder? = null,
 ) {
     var pickerNoteId by remember { mutableStateOf<Long?>(null) }
 
@@ -76,10 +79,13 @@ internal fun ExternalPdfPlacementAction(
         FolderPickerDialog(
             folders = folders,
             onDismiss = { pickerNoteId = null },
-            onFolderSelected = { folderId ->
-                pickerNoteId = null
-                onFolderSelected(noteId, folderId)
-            },
+            onCreateFolder = onCreateFolder,
+            actions = listOf(
+                FolderPickerAction("choose", stringResource(R.string.common_confirm)) { folderId ->
+                    pickerNoteId = null
+                    onFolderSelected(noteId, folderId)
+                },
+            ),
         )
     }
 }

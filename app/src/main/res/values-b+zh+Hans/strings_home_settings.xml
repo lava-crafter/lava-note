@@ -6,7 +6,6 @@
     <string name="common_cancel">取消</string>
     <string name="common_confirm">确认</string>
     <string name="common_more_actions">更多操作</string>
-    <string name="common_save">保存</string>
 
     <string name="app_nav_home">主目录</string>
     <string name="home_all_notes">所有笔记</string>
@@ -27,9 +26,29 @@
     <string name="home_expand_folder">展开 %1$s</string>
     <string name="home_collapse_folder">折叠 %1$s</string>
     <string name="home_new_folder">新建文件夹</string>
+    <string name="home_edit">编辑</string>
+    <string name="home_edit_folder">编辑文件夹</string>
+    <string name="home_move_to">移动到…</string>
+    <string name="home_move_or_copy_to">移动或复制到…</string>
+    <string name="home_move_named">移动“%1$s”</string>
+    <string name="home_move_or_copy_named">移动或复制“%1$s”</string>
+    <string name="home_move_here">移到这里</string>
+    <string name="home_copy_here">复制到这里</string>
+    <string name="home_restore_here">恢复到这里</string>
+    <string name="home_current_place">当前位置</string>
+    <string name="home_note_copied">已复制笔记</string>
+    <string name="home_folder_not_added">不能在这里新建文件夹：文件夹最多 %1$d 层。</string>
+    <string name="home_folder_color_blue">蓝色</string>
+    <string name="home_folder_color_light_blue">浅蓝色</string>
+    <string name="home_folder_color_teal">青色</string>
+    <string name="home_folder_color_green">绿色</string>
+    <string name="home_folder_color_yellow">黄色</string>
+    <string name="home_folder_color_orange">橙色</string>
+    <string name="home_folder_color_red">红色</string>
+    <string name="home_folder_color_purple">紫色</string>
+    <string name="home_folder_color_own">原有颜色</string>
     <string name="home_folder_name">文件夹名称</string>
     <string name="home_name_code_points">%1$d / %2$d</string>
-    <string name="home_top_level">顶层</string>
     <string name="home_create">创建</string>
     <string name="home_create_menu_expanded">创建菜单已展开</string>
     <string name="home_create_menu_collapsed">创建菜单已收起</string>
@@ -70,7 +89,6 @@
 
     <string name="home_duplicate">复制</string>
     <string name="home_move">移动</string>
-    <string name="home_copy_to_folder">复制到文件夹</string>
     <string name="home_move_to_trash">移至回收站</string>
     <string name="home_restore">恢复</string>
     <string name="home_delete_permanently">永久删除</string>
@@ -78,15 +96,11 @@
     <string name="home_delete_permanently_confirmation_message">此笔记将被永久删除，且无法恢复。</string>
     <string name="home_delete_permanently_confirmation_confirm">永久删除</string>
     <string name="home_folder_options_for">“%1$s”的文件夹选项</string>
-    <string name="home_change_icon_color">更改图标/颜色</string>
     <string name="home_note_name">笔记名称</string>
-    <string name="home_rename_folder">重命名文件夹</string>
-    <string name="home_change_folder_appearance">更改文件夹外观</string>
     <string name="home_icon">图标</string>
     <string name="home_color">颜色</string>
     <string name="home_folder_icon_description">文件夹图标：%1$s</string>
     <string name="home_folder_color_description">文件夹颜色：%1$s</string>
-    <string name="home_move_folder">移动文件夹</string>
     <string name="home_delete_folder_title">删除 %1$s？</string>
     <string name="home_delete_folder_message">此文件夹及所有子文件夹将移至回收站，之后可以恢复。</string>
     <string name="home_select_target_folder">选择目标文件夹</string>

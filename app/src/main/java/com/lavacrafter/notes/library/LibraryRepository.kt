@@ -95,50 +95,43 @@ class LibraryRepository(
     suspend fun addFolder(
         name: String,
         parentId: Long? = null,
-        iconName: String = DEFAULT_FOLDER_ICON_NAME,
-        iconColor: String = DEFAULT_FOLDER_ICON_COLOR,
-    ) {
+        /** Null takes that of the parent. */
+        iconName: String? = null,
+        iconColor: String? = null,
+    ): FolderAddResult {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
-        library.transaction { tx ->
+        if (!trimmedName.isValidFolderName()) return FolderAddResult.InvalidName
+        return library.transaction { tx ->
             requireActiveDestination(parentId)
-            if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return@transaction
-            tx.insertFolder(
+            if (folderDepth(parentId) + 1 > MAX_FOLDER_DEPTH) return@transaction FolderAddResult.TooDeep
+            val parent = parentId?.let { noteDao.getFolderById(it) }
+            val id = tx.insertFolder(
                 FolderEntity(
                     name = trimmedName,
                     parentId = parentId,
-                    iconName = normalizedFolderIconName(iconName),
-                    iconColor = normalizedFolderIconColor(iconColor),
+                    iconName = normalizedFolderIconName(iconName ?: parent?.iconName ?: DEFAULT_FOLDER_ICON_NAME),
+                    iconColor = normalizedFolderIconColor(iconColor ?: parent?.iconColor ?: DEFAULT_FOLDER_ICON_COLOR),
                 )
             )
+            FolderAddResult.Added(id)
         }
     }
 
     /** Returns the existing root-level folder with [name], or atomically creates it. */
     suspend fun ensureRootFolder(name: String): Long = library.transaction { it.ensureRootFolder(name) }
 
-    suspend fun renameFolder(folderId: Long, name: String) {
+    /** Name, icon and colour in one step. A name that is blank or too long changes nothing. */
+    suspend fun editFolder(folderId: Long, name: String, iconName: String, iconColor: String) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || trimmedName.folderNameCodePointCount() > MAX_FOLDER_NAME_CODE_POINTS) return
+        if (!trimmedName.isValidFolderName()) return
         library.transaction { tx ->
             val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@transaction
-            if (folder.name != trimmedName) tx.updateFolder(folder.copy(name = trimmedName))
-        }
-    }
-
-    suspend fun updateFolderAppearance(
-        folderId: Long,
-        iconName: String,
-        iconColor: String,
-    ) {
-        library.transaction { tx ->
-            val folder = noteDao.getFolderById(folderId)?.takeIf { it.deletedAt == null } ?: return@transaction
-            val updatedFolder = folder.copy(
+            val edited = folder.copy(
+                name = trimmedName,
                 iconName = normalizedFolderIconName(iconName),
                 iconColor = normalizedFolderIconColor(iconColor),
             )
-            if (updatedFolder == folder) return@transaction
-            tx.updateFolder(updatedFolder)
+            if (edited != folder) tx.updateFolder(edited)
         }
     }
 

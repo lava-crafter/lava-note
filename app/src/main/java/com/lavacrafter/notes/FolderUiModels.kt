@@ -43,6 +43,20 @@ internal val FolderIconColors = listOf(
     "#F9A825", "#EF6C00", "#D32F2F", "#7B1FA2",
 )
 
+/** What a colour is called; one that is not in [FolderIconColors] is only the folder's own. */
+@StringRes
+internal fun folderColorLabel(value: String): Int = when (value.uppercase(java.util.Locale.ROOT)) {
+    "#1976D2" -> R.string.home_folder_color_blue
+    "#0288D1" -> R.string.home_folder_color_light_blue
+    "#00897B" -> R.string.home_folder_color_teal
+    "#43A047" -> R.string.home_folder_color_green
+    "#F9A825" -> R.string.home_folder_color_yellow
+    "#EF6C00" -> R.string.home_folder_color_orange
+    "#D32F2F" -> R.string.home_folder_color_red
+    "#7B1FA2" -> R.string.home_folder_color_purple
+    else -> R.string.home_folder_color_own
+}
+
 internal fun folderIconColor(value: String?): Color = runCatching {
     Color(android.graphics.Color.parseColor(value))
 }.getOrDefault(Color(0xFF1976D2))
@@ -103,25 +117,6 @@ internal fun buildFolderTree(folders: List<FolderEntity>): List<FolderTreeNode> 
     }
 }
 
-
-internal fun buildMoveFolderTargets(
-    folders: List<FolderEntity>,
-    sourceFolderId: Long,
-): List<FolderTreeNode> {
-    val hierarchy = FolderHierarchy(folders)
-    return hierarchy.orderedTree()
-        .asSequence()
-        .filter { node ->
-            !hierarchy.isSelfOrDescendant(sourceFolderId, node.folder.id) &&
-                !hierarchy.wouldExceedDepthLimit(
-                    folderId = sourceFolderId,
-                    targetParentId = node.folder.id,
-                    maxDepth = MAX_FOLDER_DEPTH,
-                )
-        }
-        .map { node -> FolderTreeNode(folder = node.folder, depth = node.depth) }
-        .toList()
-}
 
 /** The rows the folder tree shows: a folder is listed when every folder above it is expanded. */
 internal fun buildSidebarFolderTree(

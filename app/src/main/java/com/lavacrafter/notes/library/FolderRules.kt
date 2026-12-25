@@ -49,3 +49,6 @@ internal fun normalizedFolderIconColor(iconColor: String): String {
 }
 
 internal fun String.folderNameCodePointCount(): Int = codePointCount(0, length)
+
+/** For a name without space around it. */
+internal fun String.isValidFolderName(): Boolean = isNotBlank() && folderNameCodePointCount() <= MAX_FOLDER_NAME_CODE_POINTS

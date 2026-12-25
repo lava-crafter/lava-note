@@ -4,6 +4,8 @@
 package com.lavacrafter.notes
 
 import com.lavacrafter.notes.data.FolderEntity
+import com.lavacrafter.notes.library.ui.FolderPlace
+import com.lavacrafter.notes.library.ui.folderDestinations
 import com.lavacrafter.notes.library.SUPPORTED_FOLDER_ICON_NAMES
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -104,13 +106,25 @@ class FolderUiModelsTest {
             }
         }
 
-        val targetIds = buildMoveFolderTargets(deepFolders, sourceFolderId = 10L)
-            .map { it.folder.id }
+        val allowed = folderDestinations(deepFolders, emptyList(), folderId = 10L)
+        assertEquals(
+            listOf(null, 20L) + (30L..37L),
+            (listOf(null) + deepFolders.map { it.id }).filter { allowed(FolderPlace(it)) },
+        )
 
-        assertFalse(10L in targetIds)
-        assertFalse(11L in targetIds)
-        assertTrue(20L in targetIds)
-        assertFalse(38L in targetIds)
+        // From Trash the child only counts when it comes back too.
+        val (trashed, others) = deepFolders.partition { it.id in 10L..11L }
+        fun fromTrash(childBatch: String) = folderDestinations(
+            others, trashed.map { it.copy(deletedAt = 1, deletionBatchId = if (it.id == 11L) childBatch else "a") }, folderId = 10L,
+        )
+        assertFalse(fromTrash("a")(FolderPlace(38L)))
+        assertTrue(fromTrash("b")(FolderPlace(38L)))
+    }
+
+    @Test
+    fun everyFolderColourHasANameOfItsOwn() {
+        assertEquals(FolderIconColors.size, FolderIconColors.map(::folderColorLabel).toSet().size)
+        assertFalse(R.string.home_folder_color_own in FolderIconColors.map(::folderColorLabel))
     }
 
     @Test
