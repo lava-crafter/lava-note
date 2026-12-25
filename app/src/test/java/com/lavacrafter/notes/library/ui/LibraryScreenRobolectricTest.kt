@@ -306,6 +306,34 @@ class LibraryScreenRobolectricTest {
     }
 
     @Test
+    fun aNoteThatIsImportedComesFirstAndCannotBeUsedYet() {
+        var importing by mutableStateOf(true)
+        width = 800.dp
+        fun imported() = note(9).copy(importing = importing, contextActions = if (importing) emptyList() else listOf(rename()))
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, listOf(folder(1), note(1), note(2), imported()), Modifier.width(width).height(900.dp), largeFirstNote = true)
+            }
+        }
+        fun card(id: Int) = compose.onNodeWithTag("library-entry:note:$id")
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown }
+            compose.waitForIdle()
+            assertTrue(card(9).getUnclippedBoundsInRoot().bottom <= card(1).getUnclippedBoundsInRoot().top)
+            compose.onNodeWithTag("library-note-importing:note:9", useUnmergedTree = true).assertExists()
+            card(9).performClick()
+            card(9).performTouchInput { longClick() }
+            compose.onAllNodesWithTag("lava-menu-item:rename", useUnmergedTree = true).assertCountEquals(0)
+            compose.runOnIdle { assertEquals(emptyList<String>(), events) }
+        }
+        compose.runOnIdle { importing = false }
+        compose.onAllNodesWithTag("library-note-importing:note:9", useUnmergedTree = true).assertCountEquals(0)
+        assertTrue("in its place", card(9).getUnclippedBoundsInRoot().top > card(2).getUnclippedBoundsInRoot().top)
+        card(9).performClick()
+        compose.runOnIdle { assertEquals(listOf("open note:9"), events) }
+    }
+
+    @Test
     fun aNoteIsBroughtIntoViewOnceItIsThere() {
         var notes by mutableStateOf(emptyList<LibraryEntryUiModel>())
         var shown = 0

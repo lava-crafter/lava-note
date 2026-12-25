@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -79,6 +80,10 @@ class LibraryRepository(
         TRASH_FOLDER_ID -> notesForTrashFolder(null)
         else -> noteDao.getNotesInFolder(folderId)
     }
+
+    /** The active notes among [ids]. */
+    fun notesWithIds(ids: Set<Long>): Flow<List<NoteEntity>> =
+        if (ids.isEmpty()) flowOf(emptyList()) else noteDao.observeRecentCandidates(ids.toList(), createdLimit = 0)
 
     /** Recently opened notes first, filled up with recently created ones; see [recentNotesInOpenOrder]. */
     @OptIn(ExperimentalCoroutinesApi::class)

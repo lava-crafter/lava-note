@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -199,7 +200,7 @@ internal fun LibraryContent(
         return
     }
     val folders = entries.filter { it.kind == LibraryEntryKind.FOLDER }
-    val notes = entries.filter { it.kind == LibraryEntryKind.NOTE }
+    val (importing, notes) = entries.filter { it.kind == LibraryEntryKind.NOTE }.partition { it.importing }
     val motion = LocalLavaMotion.current
     BoxWithConstraints(modifier = modifier) {
         val columns = resolveLibraryGridCellLayout(maxWidth, resolveLibraryGridMinCellWidth(maxWidth), ContentPadding, CellSpacing).columns
@@ -212,7 +213,7 @@ internal fun LibraryContent(
             label = "libraryContentMode",
         ) { currentMode ->
             key(location) {
-                LibraryEntries(currentMode, folders, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, largeFirstNote, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
+                LibraryEntries(currentMode, folders, importing, notes, columns, query, header, onScrolledChange.takeIf { currentMode == mode }, bottomInset, drag, dragItem, largeFirstNote, scrollTo.takeIf { currentMode == mode }, onScrolledTo)
             }
         }
     }
@@ -233,6 +234,8 @@ internal fun OnPlaceChange(place: Pair<Long?, Long?>, known: Boolean, onChange: 
 private fun LibraryEntries(
     mode: LibraryContentMode,
     folders: List<LibraryEntryUiModel>,
+    /** They come before the notes, whatever the order of those. */
+    importing: List<LibraryEntryUiModel>,
     notes: List<LibraryEntryUiModel>,
     columns: Int,
     query: String,
@@ -256,7 +259,7 @@ private fun LibraryEntries(
         shownQuery = query
     }
     // The grid keeps its first entry in place when others come before it; a list at its top stays there instead.
-    val firstKey = if (header != null) "header" else (folders.firstOrNull() ?: notes.firstOrNull())?.id
+    val firstKey = if (header != null) "header" else (folders.firstOrNull() ?: importing.firstOrNull() ?: notes.firstOrNull())?.id
     val shownFirstKey = remember { arrayOf(firstKey) }
     SideEffect {
         if (shownFirstKey[0] != firstKey && state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) {
@@ -270,7 +273,7 @@ private fun LibraryEntries(
     LaunchedEffect(scrollTo, target >= 0) {
         if (target < 0) return@LaunchedEffect
         // What comes before the notes in the grid below.
-        val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty()).count { it } + shownFolders
+        val before = listOf(header != null, shownFolders < folders.size, folders.isNotEmpty() && importing.size + notes.size > 0).count { it } + shownFolders + importing.size
         state.scrollToItem(before + if (inLargeRows == 0) target else (target - inLargeRows + 1).coerceAtLeast(0))
         onScrolledTo()
     }
@@ -317,11 +320,13 @@ private fun LibraryEntries(
         if (shownFolders < folders.size) item(key = "more-folders", span = { GridItemSpan(folderSpan) }) {
             MoreFoldersTile(folders.size - shownFolders) { showAllFolders = true }
         }
-        if (folders.isNotEmpty() && notes.isNotEmpty()) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
+        if (folders.isNotEmpty() && importing.size + notes.size > 0) item(key = "folders-end", span = wholeRow) { Spacer(Modifier.height(4.dp)) }
         if (mode == LibraryContentMode.GRID) {
+            items(importing, key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, null) }
             if (inLargeRows > 0) item(key = "large-rows", span = wholeRow) { LargeFirstRows(notes.take(inLargeRows), columns, ::menuOf) }
             items(notes.drop(inLargeRows), key = LibraryEntryUiModel::id) { entry -> LibraryGridCard(entry, menuOf(entry)) }
         } else {
+            items(importing, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, null) }
             items(notes, key = LibraryEntryUiModel::id, span = { wholeRow() }) { entry -> LibraryDetailsRow(entry, menuOf(entry)) }
         }
     }
@@ -463,7 +468,7 @@ private fun LibraryGridCard(
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
         menuState = menuState,
-        onClick = entry.onOpen,
+        onClick = entry.onOpen.takeUnless { entry.importing },
         showOverflow = false,
         openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
@@ -526,7 +531,8 @@ private fun NoteSheet(entry: LibraryEntryUiModel, modifier: Modifier, alignment:
                 .testTag("library-note-sheet:${entry.id}"),
             contentAlignment = Alignment.Center,
         ) {
-            if (image != null) androidx.compose.foundation.Image(
+            if (entry.importing) CircularProgressIndicator(Modifier.fillMaxWidth(0.4f).aspectRatio(1f).testTag("library-note-importing:${entry.id}"))
+            else if (image != null) androidx.compose.foundation.Image(
                 bitmap = image.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
@@ -549,7 +555,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContext
         overflowContentDescription = stringResource(R.string.home_entry_actions_for, entry.title),
         menuHeader = entryMenuHeader(entry),
         menuState = menuState,
-        onClick = entry.onOpen,
+        onClick = entry.onOpen.takeUnless { entry.importing },
         showOverflow = false,
         openOnClick = entry.deleted,
         modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)

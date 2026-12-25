@@ -9,6 +9,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.app.AppContainer
 import com.lavacrafter.notes.app.LavaNoteTheme
+import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.library.LibraryRoot
@@ -30,6 +34,7 @@ import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,7 +64,10 @@ class LibrarySearchRobolectricTest {
 
     @Before
     fun setUp() {
-        container = AppContainer(compose.activity.applicationContext)
+        // The database is one for all test classes of a process.
+        val context = compose.activity.applicationContext
+        runBlocking(Dispatchers.IO) { AppDatabase.getDatabase(context).clearAllTables() }
+        container = AppContainer(context)
         runBlocking {
             val dao = container.noteDao
             physics = dao.insertFolder(FolderEntity(name = "Physics"))
@@ -165,7 +173,7 @@ class LibrarySearchRobolectricTest {
         compose.onNodeWithText("Old folder").performClick()
         waitFor("library-entry:note:$inOldFolder")
         compose.onNodeWithTag("library-scope-title").assertTextEquals("Old folder")
-        compose.onNodeWithText(resources.getString(R.string.home_trash)).performClick()
+        compose.onNode(hasText(resources.getString(R.string.home_trash)) and hasAnyAncestor(hasTestTag("library-path"))).performClick()
         waitFor("library-entry:note:$deleted")
 
         compose.onNodeWithTag("library-entry:note:$deleted").performClick()

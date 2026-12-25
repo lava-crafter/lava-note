@@ -59,6 +59,7 @@
     <string name="home_sort_created">Created</string>
     <string name="home_sort_recently_opened">Recently opened</string>
     <string name="home_import_pdf">Import PDF</string>
+    <string name="home_importing">Importing…</string>
     <string name="home_import_summary">%1$d imported, %2$d failed</string>
     <string name="home_toggle_sidebar">Toggle Sidebar</string>
     <string name="home_new_note">New Note</string>

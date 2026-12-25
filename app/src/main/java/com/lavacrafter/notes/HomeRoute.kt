@@ -106,6 +106,7 @@ import com.lavacrafter.notes.workspace.WorkspaceId
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import java.util.Locale
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -248,6 +249,15 @@ fun HomeRoute(
     }
     val shownNotes = remember(notes, found, hasQuery, importingNoteIds) {
         if (hasQuery) found?.notes.orEmpty() else notes.filterNot { it.id in importingNoteIds }
+    }
+    // On recent the new note can be too far down the list to be in it.
+    val importing by remember(viewModel, importingNoteIds, inRecent) {
+        if (inRecent) viewModel.notesWithIds(importingNoteIds) else flowOf(emptyList())
+    }.collectAsState(emptyList())
+    val importingNotes = when {
+        hasQuery -> emptyList()
+        inRecent -> importing.filter { it.id in importingNoteIds }
+        else -> notes.filter { it.id in importingNoteIds }
     }
     val selectableNoteIds = remember(shownNotes) { shownNotes.filter { it.deletedAt == null }.mapTo(hashSetOf()) { it.id } }
     LaunchedEffect(selectedFolderId, searchQuery, searchesHere) { viewModel.syncNoteSelectionScope(selectedFolderId, searchQuery, searchesHere) }
@@ -565,6 +575,11 @@ fun HomeRoute(
                     ).let { all ->
                         // Trash is in the order of deletion, as it comes.
                         if (inTrash) all else all.filteredAndSorted(searchQuery, sort, openedOrder.takeUnless { inRecent && !hasQuery })
+                    } + importingNotes.map { note ->
+                        LibraryEntryUiModel(
+                            id = "note:${note.id}", kind = LibraryEntryKind.NOTE, title = note.title, createdAt = null,
+                            secondaryInfo = stringResource(R.string.home_importing), note = note, contextActions = emptyList(), onOpen = {}, importing = true,
+                        )
                     }
                     LibraryContent(
                         mode = contentMode,

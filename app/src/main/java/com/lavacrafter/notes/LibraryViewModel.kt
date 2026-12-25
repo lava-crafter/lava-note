@@ -181,6 +181,9 @@ class LibraryViewModel internal constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** For notes that recent does not have among its own yet, as while they are imported. */
+    fun notesWithIds(ids: Set<Long>): Flow<List<NoteEntity>> = repository.notesWithIds(ids)
+
     /** Tells whether something is searched for. */
     fun setSearching(searching: Boolean) {
         _searching.value = searching

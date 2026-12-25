@@ -28,6 +28,8 @@ data class LibraryEntryUiModel(
     val selectionEnabled: Boolean = true,
     /** In Trash: a note does not open there, so a tap offers its actions. */
     val deleted: Boolean = false,
+    /** A note that is still being filled: it has no page to show and cannot be used yet. */
+    val importing: Boolean = false,
 )
 
 /**
