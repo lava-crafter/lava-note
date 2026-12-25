@@ -86,8 +86,16 @@ class LibraryViewModel internal constructor(
     /** Goes up each time a folder is opened, also when it is the open one. */
     val folderOpening: StateFlow<Int> = _folderOpening.asStateFlow()
     private val _noteToShow = MutableStateFlow<Long?>(null)
-    /** A note of the open folder that the list should scroll to, until [onNoteShown]. */
-    val noteToShow: StateFlow<Long?> = _noteToShow.asStateFlow()
+    /** The places that [notes] and [contentMode] are of: they follow [selectedFolderId] a little later. */
+    private val notesPlace = MutableStateFlow<Place?>(null)
+    private val contentModePlace = MutableStateFlow<Place?>(null)
+    /** A note of the open folder that the list should scroll to, until [onNoteShown]. Null until the list is that of the folder. */
+    val noteToShow: StateFlow<Long?> = combine(_noteToShow, _selectedFolderId, notesPlace, contentModePlace) { noteId, selected, notes, mode ->
+        noteId.takeIf { Place(selected).let { it == notes && it == mode } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _endsSearch = MutableStateFlow(false)
+    /** Something is to be shown that a search could hide; the screen closes its search and calls [onSearchEnded]. */
+    val endsSearch: StateFlow<Boolean> = _endsSearch.asStateFlow()
     private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
     /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
@@ -144,17 +152,20 @@ class LibraryViewModel internal constructor(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = combine(_selectedFolderId, _trashFolderId) { selected, trash -> selected to trash }
         .flatMapLatest { (selected, trash) ->
-            if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
-            else repository.notesForSelection(selected)
+            (if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash) else repository.notesForSelection(selected))
+                .map { Place(selected) to it }
         }
-        .onEach { notesLoaded.value = true }
+        .onEach { (place, _) -> notesLoaded.value = true; notesPlace.value = place }
+        .map { (_, notes) -> notes }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val contentMode: StateFlow<LibraryContentMode> = _selectedFolderId
         .flatMapLatest { selectedFolderId ->
-            appPreferences.libraryContentMode(selectedFolderId.toLibraryLocationKey())
+            appPreferences.libraryContentMode(selectedFolderId.toLibraryLocationKey()).map { Place(selectedFolderId) to it }
         }
+        .onEach { (place, _) -> contentModePlace.value = place }
+        .map { (_, mode) -> mode }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryContentMode.GRID)
 
     val sort: StateFlow<LibrarySort> = appPreferences.librarySort
@@ -232,6 +243,11 @@ class LibraryViewModel internal constructor(
     fun showNote(folderId: Long?, noteId: Long) {
         selectFolder(folderId ?: HOME_FOLDER_ID)
         _noteToShow.value = noteId
+        _endsSearch.value = true
+    }
+
+    fun onSearchEnded() {
+        _endsSearch.value = false
     }
 
     fun onNoteShown() {
@@ -377,7 +393,10 @@ class LibraryViewModel internal constructor(
     ): Flow<Long> = flow {
         try {
             if (paper != null && keepAs != null) repository.setDefaultPaper(paper, keepAs)
-            emit(if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite))
+            val noteId = if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite)
+            // Also when it cannot be opened, as with too many notes open: recent would not have it otherwise.
+            repository.recordOpened(noteId)
+            emit(noteId)
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             _operationErrors.send(failure)
@@ -551,6 +570,9 @@ class LibraryViewModel internal constructor(
         launchOperation { repository.copyNoteToFolder(note, targetFolderId) }
     }
 }
+
+/** A selection of the library; its null, All Notes, is a place too. */
+private data class Place(val folderId: Long?)
 
 enum class LibraryAction { MOVE_NOTES, TRASH_NOTES, MOVE_FOLDER, TRASH_FOLDER }
 

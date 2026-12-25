@@ -5,6 +5,7 @@ package com.lavacrafter.notes
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.app.AppContainer
@@ -97,8 +99,51 @@ class RecentScreenRobolectricTest {
         waitFor("library-entry:folder:$folder")
         compose.runOnUiThread { library.showNote(folder, note) }
         waitFor("library-entry:note:$note")
-        compose.waitUntil(10_000) { library.noteToShow.value == null }
+        waitUntilIdle { library.noteToShow.value == null }
         assertEquals(folder, library.selectedFolderId.value)
+    }
+
+    /** The list of All Notes has the note too, much further down than its folder is long. */
+    @Test
+    fun aNoteIsBroughtIntoViewInItsFolderAlsoWhenTheListBeforeHadIt() {
+        val (folder, note) = noteInAFolder()
+        runBlocking { repeat(120) { container.noteDao.insertNote(NoteEntity(title = "A %03d".format(it), folderId = null)) } }
+        runBlocking { repeat(40) { container.noteDao.insertNote(NoteEntity(title = "Z %03d".format(it), folderId = folder)) } }
+        val library = show(LibraryRoot.Home)
+        waitFor("library-create-fab")
+        compose.runOnUiThread { library.selectFolder(null) }
+        waitUntilIdle { library.notes.value.size == 161 }
+        compose.waitForIdle()
+        compose.runOnUiThread { library.showNote(folder, note) }
+        waitUntilIdle { library.notes.value.size == 41 }
+        waitFor("library-entry:note:$note")
+        compose.onNodeWithTag("library-entry:note:$note").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSearchOnHomeDoesNotHideTheNoteItIsAskedToShow() {
+        val note = runBlocking {
+            container.noteDao.insertNote(NoteEntity(title = "A plan", folderId = null))
+            container.noteDao.insertNote(NoteEntity(title = "Physics", folderId = null))
+        }
+        val library = show(LibraryRoot.Home)
+        waitFor("library-entry:note:$note")
+        compose.onNodeWithTag("library-action-search").performClick()
+        compose.onNodeWithTag("library-search-input").performTextInput("plan")
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("library-entry:note:$note").fetchSemanticsNodes().isEmpty() }
+        compose.runOnUiThread { library.showNote(null, note) }
+        waitFor("library-entry:note:$note")
+        compose.onAllNodesWithTag("library-search-input").assertCountEquals(0)
+    }
+
+    @Test
+    fun aNewNoteThatCannotBeOpenedIsFirstOnRecent() {
+        runBlocking { repeat(25) { container.appPreferences.recordNoteOpened(container.noteDao.insertNote(NoteEntity(title = "Old $it", folderId = null))) } }
+        val library = show(LibraryRoot.Recent)
+        waitFor("library-create-fab")
+        compose.onNodeWithTag("library-create-fab", useUnmergedTree = true).performClick()
+        compose.waitUntil(10_000) { opened.size == 1 }
+        waitUntilIdle { library.notes.value.firstOrNull()?.id == opened.single() }
     }
 
     @Test
@@ -111,7 +156,7 @@ class RecentScreenRobolectricTest {
         waitFor("workspace-card:${id.value}")
 
         compose.runOnUiThread { library.selectFolder(null) }
-        compose.waitUntil(10_000) { library.selectedFolderId.value == null }
+        waitUntilIdle { library.selectedFolderId.value == null }
         waitFor("library-entry:note:$note")
         compose.onAllNodesWithTag("workspace-card:${id.value}").assertCountEquals(0)
     }
@@ -136,6 +181,9 @@ class RecentScreenRobolectricTest {
         val folder = container.noteDao.insertFolder(FolderEntity(name = "Physics"))
         folder to container.noteDao.insertNote(NoteEntity(title = "In a folder", folderId = folder))
     }
+
+    /** For what is not on the screen: only the idle main thread takes in what the library read. */
+    private fun waitUntilIdle(condition: () -> Boolean) = compose.waitUntil(10_000) { compose.waitForIdle(); condition() }
 
     private fun waitFor(tag: String) =
         compose.waitUntil(10_000) { compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }

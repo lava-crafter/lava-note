@@ -198,6 +198,14 @@ fun HomeRoute(
     }
     // A search belongs to the place it was made in. Until the landing place is read, home is not where the user is.
     OnPlaceChange(selectedFolderId to trashFolderId, known = homeBackNavigation != LibraryBackNavigation.Pending, closeSearch)
+    // The place can be the same as before, and then nothing else closes it.
+    val endsSearch by viewModel.endsSearch.collectAsState()
+    LaunchedEffect(endsSearch) {
+        if (endsSearch) {
+            closeSearch()
+            viewModel.onSearchEnded()
+        }
+    }
     var contentScrolled by remember { mutableStateOf(false) }
     // Recent keeps its own sort so it always opens in open order without changing the folders' choice.
     val librarySort by viewModel.sort.collectAsState()
