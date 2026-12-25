@@ -115,7 +115,7 @@ class HomeNoteSelectionDeviceTest {
     }
 
     /** The file picker answers at once; the folder shown changes while pages are chosen. */
-    @Test fun aPdfGoesToTheFolderItWasPickedInAndIsHiddenWhileImporting() = runBlocking {
+    @Test fun aPdfGoesToTheFolderItWasPickedInAndHasACardWhileImporting() = runBlocking<Unit> {
         val container = AppContainer(compose.activity.applicationContext)
         val suffix = System.nanoTime()
         val folder = container.noteDao.insertFolder(FolderEntity(name = "Import target $suffix"))
@@ -168,9 +168,11 @@ class HomeNoteSelectionDeviceTest {
             compose.runOnUiThread { library.selectFolder(folder) }
             compose.waitUntil(10_000) { library.notes.value.any { it.id == id } }
             compose.waitForIdle()
-            compose.onNodeWithTag("library-entry:note:$id").assertDoesNotExist()
+            fun importingCards() = compose.onAllNodesWithTag("library-note-importing:note:$id", useUnmergedTree = true).fetchSemanticsNodes().size
+            assertEquals(1, importingCards())
             pagesMayFinish.complete(Unit)
-            compose.waitUntil(10_000) { compose.onAllNodesWithTag("library-entry:note:$id").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10_000) { importingCards() == 0 }
+            compose.onNodeWithTag("library-entry:note:$id").assertExists()
         } finally {
             pagesMayFinish.complete(Unit)
             withContext(Dispatchers.Main) { store.clear() }

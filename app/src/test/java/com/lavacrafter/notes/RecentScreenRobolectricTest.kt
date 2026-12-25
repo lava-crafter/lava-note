@@ -114,7 +114,7 @@ class RecentScreenRobolectricTest {
         compose.runOnUiThread { library.selectFolder(null) }
         waitUntilIdle { library.notes.value.size == 161 }
         compose.waitForIdle()
-        compose.runOnUiThread { library.showNote(folder, note) }
+        compose.runOnUiThread { library.showInFolder(folder, note) }
         waitUntilIdle { library.notes.value.size == 41 }
         waitFor("library-entry:note:$note")
         compose.onNodeWithTag("library-entry:note:$note").assertIsDisplayed()
@@ -131,7 +131,7 @@ class RecentScreenRobolectricTest {
         compose.onNodeWithTag("library-action-search").performClick()
         compose.onNodeWithTag("library-search-input").performTextInput("plan")
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("library-entry:note:$note").fetchSemanticsNodes().isEmpty() }
-        compose.runOnUiThread { library.showNote(null, note) }
+        compose.runOnUiThread { library.showInFolder(null, note) }
         waitFor("library-entry:note:$note")
         compose.onAllNodesWithTag("library-search-input").assertCountEquals(0)
     }
