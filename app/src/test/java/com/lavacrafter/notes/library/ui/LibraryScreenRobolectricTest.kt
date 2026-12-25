@@ -264,6 +264,17 @@ class LibraryScreenRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "w800dp-h360dp-mdpi")
+    fun aLowWindowHasNoLargeNote() {
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, (1L..9L).map { note(it) }, Modifier.width(800.dp).height(360.dp), largeFirstNote = true) }
+        }
+        val (first, second, fourth) = listOf(1, 2, 4).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
+        assertEquals((second.right - second.left).value, (first.right - first.left).value, 1.01f)
+        assertEquals("four in the first row", first.top.value, fourth.top.value, 1.01f)
+    }
+
+    @Test
     fun moreThanTwoRowsOfFoldersOpenOnRequest() {
         showContent((1L..6L).map(::folder) + note(1))
         compose.onNodeWithTag("library-entry:folder:3").assertIsDisplayed()
