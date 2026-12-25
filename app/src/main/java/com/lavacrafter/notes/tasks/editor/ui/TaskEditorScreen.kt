@@ -225,10 +225,11 @@ fun TaskEditorScreen(
                         }) { Text(stringResource(R.string.task_editor_create)) }
                     }
                 },
-            ) {
+            ) { tight ->
                 val focusManager = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
-                OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(R.string.task_editor_note_title)) }, singleLine = true,
+                // There is room for one field, and that is the one of the new folder.
+                if (!tight || newNotePlace.newName == null) OutlinedTextField(newTitle, { newTitle = it }, label = { Text(stringResource(R.string.task_editor_note_title)) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }))
                 FolderPicker(folders, newNotePlace, Modifier.weight(1f), onCreateFolder = onCreateFolder)

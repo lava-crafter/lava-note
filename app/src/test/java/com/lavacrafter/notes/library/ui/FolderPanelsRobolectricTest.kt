@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -32,6 +33,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelStore
 import com.lavacrafter.notes.HomeRoute
 import com.lavacrafter.notes.LibraryViewModel
@@ -264,6 +268,36 @@ class FolderPanelsRobolectricTest {
         tag("folder-picker-new").performClick()
         tag("folder-picker-new-name").assertIsDisplayed()
         tag("folder-picker-new-add").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w830dp-h384dp-land-mdpi")
+    fun theKeyboardOfAPhoneInLandscapeLeavesTheFieldItsHeight() {
+        showPicker(FolderPlace(2), create = { _, _ -> error("not made") })
+        fun keyboard(height: Int) {
+            val dialog = (tag("folder-picker-list").fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+            compose.runOnIdle {
+                ViewCompat.dispatchApplyWindowInsets(
+                    dialog.rootView,
+                    WindowInsetsCompat.Builder().setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, height)).build(),
+                )
+            }
+            compose.waitForIdle()
+        }
+        fun height(tag: String) = tag(tag).getUnclippedBoundsInRoot().let { it.bottom - it.top }
+
+        val search = height("folder-picker-search")
+        keyboard(230)
+        assertEquals("the search", search.value, height("folder-picker-search").value, 1f)
+        keyboard(0)
+        tag("folder-picker-new").performClick()
+        val name = height("folder-picker-new-name")
+        keyboard(230)
+        assertEquals("the new folder's name", name.value, height("folder-picker-new-name").value, 1f)
+        tag("folder-picker-new-add").assertIsDisplayed()
+        assertNone("folder-picker-action:move")
+        keyboard(0)
+        tag("folder-picker-action:move").assertIsDisplayed()
     }
 
     @Test

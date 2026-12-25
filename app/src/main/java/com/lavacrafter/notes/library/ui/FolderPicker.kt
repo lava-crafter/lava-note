@@ -447,12 +447,12 @@ internal fun FolderPickerDialog(
                 }
             }
         },
-    ) {
+    ) { tight ->
         FolderPicker(folders, state, Modifier.weight(1f), current, allowed, enabled = !busy, onCreateFolder = onCreateFolder)
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         // The row can be scrolled away.
-        chosen?.folderId?.let { id ->
+        if (!tight) chosen?.folderId?.let { id ->
             Text(
                 (hierarchy.ancestors(id) + listOfNotNull(hierarchy.folder(id))).joinToString(" / ") { it.name },
                 style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
