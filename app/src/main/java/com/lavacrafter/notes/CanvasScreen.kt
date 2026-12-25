@@ -1040,7 +1040,7 @@ internal fun CanvasScreen(
         clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
         refreshMissingPreview = { loadResult ->
             if (missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)) {
-                persistenceController.refreshDerivedPreview(activeBranchId, "preview-backfill")
+                persistenceController.refreshCover("preview-backfill")
             }
         },
         onLoadingChanged = { noteLoading = it },

@@ -120,12 +120,25 @@ internal class CanvasPersistenceController(
                 flushPendingAppendMutations()
                 persistenceQueue.flush().join()
                 if (requestedBranchId != null && currentBranchId() != requestedBranchId || !contentRepository.isPreviewStale(noteId)) continue
-                val shownBranchId = requestedBranchId ?: contentRepository.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
-                refreshPreviewWork(shownBranchId ?: currentBranchId(), requestedLabel)
+                if (requestedBranchId != null) refreshPreviewWork(requestedBranchId, requestedLabel) else refreshCover(requestedLabel)
             }
         }.invokeOnCompletion { failure ->
             if (failure != null) synchronized(schedulingLock) { previewRefreshRunning = false }
         }
+    }
+
+    /**
+     * Draws the note's active branch, whichever branch is open here. Runs in the caller, as [refreshDerivedPreview].
+     * When the branches cannot be read the preview stays as it is, and stale, for the next load.
+     */
+    suspend fun refreshCover(reason: String) {
+        val activeBranchId = try {
+            contentRepository.loadNoteBranches(noteId).firstOrNull { it.isActive }?.branchId
+        } catch (failure: IOException) {
+            android.util.Log.w("CanvasScreen", "cannot read the branches for the preview noteId=$noteId reason=$reason", failure)
+            return
+        }
+        refreshPreviewWork(activeBranchId ?: currentBranchId(), reason)
     }
 
     private fun enqueue(label: String, onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit): Job {

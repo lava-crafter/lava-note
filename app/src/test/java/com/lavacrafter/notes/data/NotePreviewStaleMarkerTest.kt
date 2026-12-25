@@ -168,6 +168,35 @@ class NotePreviewStaleMarkerTest {
         assertFalse(repository.isPreviewStale(noteId))
     }
 
+    /** The note opens on its active branch, so that is the one its cover shows. */
+    @Test
+    fun aPreviewIsStaleUntilTheActiveBranchIsDrawn() = runBlocking {
+        val main = DEFAULT_NOTE_BRANCH_ID
+        repository.loadPageContents(noteId, main)
+        repository.refreshPreview(noteId, main)
+        assertFalse(repository.isPreviewStale(noteId))
+
+        val other = repository.createEmptyNoteBranch(noteId, "Other").branchId
+        assertTrue("another branch became the active one", repository.isPreviewStale(noteId))
+        repository.refreshPreview(noteId, main)
+        assertTrue("drawn from the branch that is not active", repository.isPreviewStale(noteId))
+        repository.refreshPreview(noteId, other)
+        assertFalse(repository.isPreviewStale(noteId))
+
+        repository.setActiveNoteBranch(noteId, other)
+        assertFalse("already the active one", repository.isPreviewStale(noteId))
+        repository.setActiveNoteBranch(noteId, main)
+        assertTrue(repository.isPreviewStale(noteId))
+        repository.refreshPreview(noteId, main)
+        assertFalse(repository.isPreviewStale(noteId))
+
+        repository.refreshPreview(noteId, other)
+        assertTrue("drawn from another branch with nothing changed", repository.isPreviewStale(noteId))
+        repository.refreshPreview(noteId, main)
+        repository.deleteNoteBranch(noteId, main)
+        assertTrue("the active branch was deleted", repository.isPreviewStale(noteId))
+    }
+
     /** What a version left behind that did not mark the preview stale for strokes. */
     @Test
     fun aPreviewOlderThanTheStrokesOfItsPageIsStaleUntilItIsRedrawn() = runBlocking {

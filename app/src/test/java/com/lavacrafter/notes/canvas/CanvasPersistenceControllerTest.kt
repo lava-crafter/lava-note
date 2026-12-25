@@ -696,6 +696,32 @@ class CanvasPersistenceControllerTest {
         assertEquals("other", kotlinx.coroutines.withTimeout(5_000) { drawn.await() })
     }
 
+    @Test
+    fun branchesThatCannotBeReadLeaveTheCoverStaleAndFailNothing() = runBlocking<Unit> {
+        val asked = CompletableDeferred<Unit>()
+        val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val repository = object : DocumentSource by RecordingDocumentSource() {
+            override suspend fun isPreviewStale(noteId: Long): Boolean = true
+            override suspend fun loadNoteBranches(noteId: Long): List<com.lavacrafter.notes.data.NoteBranchMeta> {
+                asked.complete(Unit)
+                throw java.io.IOException("unreadable")
+            }
+            override suspend fun refreshPreview(
+                noteId: Long,
+                branchId: String,
+                onCommitted: (NotePreviewGenerationResult) -> Unit,
+            ): NotePreviewGenerationResult = error("drew $branchId")
+        }
+        val scope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Unconfined +
+                kotlinx.coroutines.CoroutineExceptionHandler { _, failure -> failures += failure },
+        )
+        controller(repository, FakePersistenceCallbackDispatcher(), scope = scope).retire().join()
+        kotlinx.coroutines.withTimeout(5_000) { asked.await() }
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() }
+        assertEquals(emptyList<Throwable>(), failures)
+    }
+
     /** Strokes wait for their batch; a preview read before it would show the image moved and its label not. */
     @Test
     fun strokesChangedWithAnImageAreSavedBeforeThePreviewIsRead() = runBlocking<Unit> {
