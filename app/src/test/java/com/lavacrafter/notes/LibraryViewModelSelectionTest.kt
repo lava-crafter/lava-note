@@ -6,6 +6,9 @@ package com.lavacrafter.notes
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Looper
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.room.Room
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.AppPreferences
@@ -13,6 +16,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
+import com.lavacrafter.notes.library.FolderAddResult
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
@@ -22,6 +26,7 @@ import com.lavacrafter.notes.library.NoteBatchFailure
 import com.lavacrafter.notes.library.RECENT_FOLDER_ID
 import com.lavacrafter.notes.library.TRASH_FOLDER_ID
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -31,6 +36,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -120,6 +126,17 @@ class LibraryViewModelSelectionTest {
         preferences.setShowAllNotes(false)
         preferences.setHomeLanding(HomeLanding.ALL_NOTES)
         awaitListed(createViewModel(), true)
+    }
+
+    @Test
+    fun aFolderIsAddedAlsoWhenItsParentCannotBeExpanded() = runBlocking {
+        val parent = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        preferences = AppPreferences(context, object : DataStore<Preferences> {
+            override val data = flowOf(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException("No space left")
+        })
+        val result = createViewModel().createFolder("Child", parent)
+        assertEquals("Child", database.noteDao().getFolderById((result as FolderAddResult.Added).folderId)?.name)
     }
 
     @Test

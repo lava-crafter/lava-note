@@ -14,9 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.library.ui.CreateFolder
+import com.lavacrafter.notes.library.ui.FolderDestinations
 import com.lavacrafter.notes.library.ui.FolderPickerAction
 import com.lavacrafter.notes.library.ui.FolderPickerDialog
-import com.lavacrafter.notes.library.ui.FolderPlace
 import com.lavacrafter.notes.ui.design.component.LavaDialog
 
 internal fun trashChildren(folders: List<FolderEntity>, parentId: Long?): List<FolderEntity> {
@@ -65,7 +65,8 @@ internal fun PermanentFolderDeleteDialog(folder: FolderEntity, onDismiss: () -> 
 internal fun TrashRestoreDestinationDialog(
     folders: List<FolderEntity>,
     onDismiss: () -> Unit,
-    allowed: (FolderPlace) -> Boolean = { true },
+    allowed: FolderDestinations = FolderDestinations { true },
+    placed: Any? = null,
     onCreateFolder: CreateFolder? = null,
     onSelect: (Long?) -> Unit,
 ) {
@@ -76,5 +77,6 @@ internal fun TrashRestoreDestinationDialog(
         onCreateFolder = onCreateFolder,
         title = stringResource(R.string.trash_restore_to),
         allowed = allowed,
+        placed = placed,
     )
 }

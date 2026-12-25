@@ -14,7 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,9 +39,9 @@ internal fun ExternalPdfPlacementAction(
     modifier: Modifier = Modifier,
     onCreateFolder: CreateFolder? = null,
 ) {
-    var pickerNoteId by remember { mutableStateOf<Long?>(null) }
+    var pickerNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(pendingNoteId) { pickerNoteId = null }
+    LaunchedEffect(pendingNoteId) { if (pickerNoteId != pendingNoteId) pickerNoteId = null }
     // The auto-dismiss pauses while the folder picker is open and restarts in full if it is cancelled.
     LaunchedEffect(pendingNoteId, pickerNoteId) {
         val noteId = pendingNoteId ?: return@LaunchedEffect
@@ -80,6 +80,7 @@ internal fun ExternalPdfPlacementAction(
             folders = folders,
             onDismiss = { pickerNoteId = null },
             onCreateFolder = onCreateFolder,
+            placed = noteId,
             actions = listOf(
                 FolderPickerAction("choose", stringResource(R.string.common_confirm)) { folderId ->
                     pickerNoteId = null

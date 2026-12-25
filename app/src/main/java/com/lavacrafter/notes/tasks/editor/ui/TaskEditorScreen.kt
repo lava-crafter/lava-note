@@ -27,6 +27,7 @@ import com.lavacrafter.notes.library.ui.CreateFolder
 import com.lavacrafter.notes.library.ui.FolderPicker
 import com.lavacrafter.notes.library.ui.FolderPlace
 import com.lavacrafter.notes.library.ui.rememberFolderPickerState
+import com.lavacrafter.notes.library.FolderHierarchy
 import com.lavacrafter.notes.library.ui.NoteBrowserDialog
 import com.lavacrafter.notes.library.ui.NoteBrowser
 import com.lavacrafter.notes.data.NoteEntity
@@ -76,8 +77,12 @@ fun TaskEditorScreen(
     var createRole by remember { mutableStateOf<String?>(null) }
     var newTitle by remember { mutableStateOf("") }
     val newNotePlace = rememberFolderPickerState(folders, FolderPlace(null))
-    // The dialog keeps the chosen folder for the next note, not a name that was left behind.
-    LaunchedEffect(createRole) { if (createRole == null) newNotePlace.newName = null }
+    val newNoteFolder = remember(folders, newNotePlace.selected) { newNotePlace.chosen(FolderHierarchy(folders)) }
+    // The dialog keeps the chosen folder for the next note, but not one that is gone, nor a name that was left behind.
+    LaunchedEffect(createRole) {
+        if (createRole == null) newNotePlace.newName = null
+        else if (newNoteFolder == null) newNotePlace.selected = FolderPlace(null)
+    }
     val browserState = rememberSaveableStateHolder()
     val requestLeaveSafely = onRequestLeave
     BackHandler { requestLeaveSafely(EditorAction.Close) }
@@ -215,9 +220,8 @@ fun TaskEditorScreen(
                 actions = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { createRole = null; newTitle = "" }) { Text(stringResource(R.string.task_editor_cancel)) }
-                        Button(enabled = enabled && newTitle.isNotBlank() && newNotePlace.newName == null, onClick = {
-                            // The folder may have been deleted since.
-                            onCreateLinkedNote(newTitle, newNotePlace.selected?.folderId?.takeIf { id -> folders.any { it.id == id } }, role); createRole = null; newTitle = ""
+                        Button(enabled = enabled && newTitle.isNotBlank() && newNotePlace.newName == null && newNoteFolder != null, onClick = {
+                            onCreateLinkedNote(newTitle, newNoteFolder?.folderId, role); createRole = null; newTitle = ""
                         }) { Text(stringResource(R.string.task_editor_create)) }
                     }
                 },

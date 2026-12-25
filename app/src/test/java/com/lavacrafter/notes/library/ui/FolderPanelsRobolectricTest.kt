@@ -6,6 +6,7 @@ package com.lavacrafter.notes.library.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +47,15 @@ import com.lavacrafter.notes.library.MAX_FOLDER_DEPTH
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 import com.lavacrafter.notes.ui.adaptive.LavaWindowWidthClass
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
+import com.lavacrafter.notes.references.TargetPresentations
+import com.lavacrafter.notes.tasks.domain.TaskDefaults
+import com.lavacrafter.notes.tasks.editor.TaskEditValues
+import com.lavacrafter.notes.tasks.domain.TaskTime
+import com.lavacrafter.notes.tasks.editor.TaskEditorSession
+import com.lavacrafter.notes.tasks.editor.TaskEditorUiState
+import com.lavacrafter.notes.tasks.editor.ui.TaskEditorScreen
+import com.lavacrafter.notes.workspace.ui.ExternalPdfPlacementAction
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -162,7 +172,7 @@ class FolderPanelsRobolectricTest {
 
     private fun showPicker(
         current: FolderPlace?,
-        allowed: (FolderPlace) -> Boolean = { true },
+        allowed: FolderDestinations = FolderDestinations { true },
         create: CreateFolder? = null,
         setContent: (@androidx.compose.runtime.Composable () -> Unit) -> Unit = { compose.setContent { it() } },
     ) = setContent {
@@ -281,6 +291,142 @@ class FolderPanelsRobolectricTest {
         showPicker(FolderPlace(MAX_FOLDER_DEPTH.toLong()), create = { _, _ -> error("too deep") })
         tag("folder-picker-folder:$MAX_FOLDER_DEPTH").assertIsSelected()
         tag("folder-picker-new").assertIsNotEnabled()
+    }
+
+    @Test
+    fun noFolderIsOfferedWhereWhatIsMovedWouldNotFitInIt() {
+        // Three levels are moved; at level 7 they just fit, in a new folder there they do not.
+        folders = (1L..MAX_FOLDER_DEPTH).map { FolderEntity(it, "Level $it", (it - 1).takeIf { id -> id > 0 }) } +
+            listOf(FolderEntity(20, "Moved"), FolderEntity(21, "Moved 2", 20), FolderEntity(22, "Moved 3", 21))
+        val deepest = MAX_FOLDER_DEPTH - 3L
+        showPicker(FolderPlace(deepest), folderDestinations(folders, emptyList(), folderId = 20), create = { _, _ -> error("does not fit") })
+        tag("folder-picker-action:copy").assertIsEnabled()
+        tag("folder-picker-new").assertIsNotEnabled()
+        tag("folder-picker-folder:${deepest - 1}").performScrollTo().performClick()
+        tag("folder-picker-new").assertIsEnabled()
+    }
+
+    @Test
+    fun aNewFolderGoesHomeWhenTheSelectedOneIsGone() {
+        val made = mutableListOf<Pair<String, Long?>>()
+        showPicker(FolderPlace(4), create = { name, parent ->
+            made += name to parent
+            folders = folders + FolderEntity(9, name, parent)
+            FolderAddResult.Added(9)
+        })
+        fun add(name: String) {
+            tag("folder-picker-new-name").performTextInput(name)
+            tag("folder-picker-new-add").performClick()
+            compose.waitForIdle()
+        }
+        compose.runOnIdle { folders = folders.filterNot { it.id == 4L } }
+        tag("folder-picker-new").performClick()
+        add("First")
+        // It can also go while the name is typed.
+        tag("folder-picker-new").performClick()
+        compose.runOnIdle { folders = folders.filterNot { it.id == 9L } }
+        add("Second")
+        assertEquals(listOf<Pair<String, Long?>>("First" to null, "Second" to null), made)
+    }
+
+    @Test
+    fun noOtherPlaceIsChosenUntilTheNewFolderIsThere() {
+        val result = CompletableDeferred<FolderAddResult>()
+        showPicker(FolderPlace(null), create = { _, _ -> result.await() })
+        tag("folder-picker-new").performClick()
+        tag("folder-picker-new-name").performTextInput("Inside")
+        tag("folder-picker-new-add").performClick()
+        tag("folder-picker-folder:4").assertIsNotEnabled()
+        tag("folder-picker-root").assertIsNotEnabled()
+
+        // Made, but not yet among the folders.
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { result.complete(FolderAddResult.Added(9)) }
+        compose.mainClock.advanceTimeBy(500)
+        tag("folder-picker-folder:4").assertIsNotEnabled()
+        tag("folder-picker-new-name").assertExists()
+        compose.runOnUiThread { folders = folders + FolderEntity(9, "Inside") }
+        compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.autoAdvance = true
+        tag("folder-picker-folder:9").assertIsSelected()
+        tag("folder-picker-folder:4").assertIsEnabled()
+    }
+
+    @Test
+    fun aPickerDoesNotStartWithWhatWasChosenForSomethingElse() {
+        var placed by mutableStateOf<Long?>(1)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                placed?.let { id ->
+                    // Goes away with its screen, like one whose owner does not save that it is open.
+                    DisposableEffect(Unit) { onDispose { placed = null } }
+                    FolderPickerDialog(folders, listOf(FolderPickerAction("move", "Move here") {}), onDismiss = {}, onCreateFolder = null, placed = id)
+                }
+            }
+        }
+        tag("folder-picker-folder:4").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { placed = 2 }
+        tag("folder-picker-folder:4").assertExists()
+        tag("folder-picker-action:move").assertIsNotEnabled()
+    }
+
+    @Test
+    fun thePickerForAnExternalPdfOutlivesItsScreen() {
+        val placed = mutableListOf<Pair<Long, Long?>>()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            LavaNoteTheme(SettingsUiState()) { ExternalPdfPlacementAction(42, folders, { note, folder -> placed += note to folder }, onDismiss = {}) }
+        }
+        compose.onNodeWithText(text(R.string.external_pdf_save_to_library)).performClick()
+        tag("folder-picker-folder:4").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        tag("folder-picker-action:choose").performClick()
+        compose.runOnIdle { assertEquals(listOf<Pair<Long, Long?>>(42L to 4L), placed) }
+    }
+
+    // In the task editor
+
+    @Test
+    fun aLinkedNoteGoesWhereThePickerShows() {
+        val created = mutableListOf<Pair<String, Long?>>()
+        val state = TaskEditorUiState(
+            TaskEditorSession("session", creationId = "creation", value = TaskEditValues(title = "Title")), snapshot = TaskDefaults.snapshot(), loading = false,
+        )
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                TaskEditorScreen(
+                    state, emptyList(), folders, TargetPresentations(emptyList()), TaskTime(),
+                    onEdit = {}, onRequestLeave = {}, onReloadLatest = {}, onDismissError = {}, onAddTarget = { _, _, _ -> }, onRemoveLink = {},
+                    onCreateLinkedNote = { title, folder, _ -> created += title to folder }, onCreateFolder = { _, _ -> error("not made") },
+                )
+            }
+        }
+        fun open() {
+            tag("task-editor-create-description").performScrollTo().performClick()
+            compose.onNodeWithText(text(R.string.task_editor_note_title)).performTextInput("Note")
+        }
+        val create = compose.onNodeWithText(text(R.string.task_editor_create))
+        open()
+        tag("folder-picker-folder:4").performClick()
+        tag("folder-picker-new").performClick()
+        create.assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.task_editor_cancel)).performClick()
+
+        // The place is kept, the folder that was not made is not.
+        open()
+        assertNone("folder-picker-new-name")
+        tag("folder-picker-folder:4").assertIsSelected()
+        create.assertIsEnabled()
+        compose.runOnIdle { folders = folders.filterNot { it.id == 4L } }
+        create.assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.task_editor_cancel)).performClick()
+
+        open()
+        tag("folder-picker-root").assertIsSelected()
+        create.performClick()
+        compose.runOnIdle { assertEquals(listOf<Pair<String, Long?>>("Note" to null), created) }
     }
 
     // On home

@@ -97,7 +97,7 @@ class LibraryUndoTest {
         val first = note(null); val second = note(null)
         val undo = requireNotNull(repository.deleteNote(get(first)))
         repository.trashNotes(setOf(second))
-        repository.restoreNote(get(first))
+        repository.restoreNote(first)
         repository.trashNotes(setOf(first))
         assertEquals("it was restored and deleted again", 0, repository.undo(undo))
         assertNotNull(get(first).deletedAt)

@@ -101,6 +101,7 @@ import com.lavacrafter.notes.library.ui.LibraryDragItem
 import com.lavacrafter.notes.library.ui.NameFormState
 import com.lavacrafter.notes.library.ui.NamePanel
 import com.lavacrafter.notes.library.ui.folderDestinations
+import com.lavacrafter.notes.library.ui.FolderDestinations
 import com.lavacrafter.notes.library.ui.LibraryDragOverlay
 import com.lavacrafter.notes.library.ui.LibraryDragState
 import com.lavacrafter.notes.library.ui.LibraryDropTarget
@@ -244,9 +245,9 @@ fun HomeRoute(
     val pdfImportState by pdfImports.state.collectAsState()
     val importingNoteIds by pdfImportCoordinator.importingNoteIds.collectAsState()
     var permanentFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var restoreFolder by remember { mutableStateOf<FolderEntity?>(null) }
-    var restoreNote by remember { mutableStateOf<NoteEntity?>(null) }
-    var showRestorePicker by remember { mutableStateOf(false) }
+    var restoreFolderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var restoreNoteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showRestorePicker by rememberSaveable { mutableStateOf(false) }
     val noteSelection by viewModel.noteSelection.collectAsState()
     val defaultPaper by viewModel.defaultPaper.collectAsState()
     val defaultCanvasConfig by viewModel.defaultCanvasConfig.collectAsState()
@@ -350,8 +351,8 @@ fun HomeRoute(
         )
     } else {
         listOf(
-            LavaContextAction("restore", stringResource(R.string.home_restore), { restoreNote = note }),
-            LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreNote = note; showRestorePicker = true }),
+            LavaContextAction("restore", stringResource(R.string.home_restore), { restoreNoteId = note.id }),
+            LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreNoteId = note.id; showRestorePicker = true }),
             LavaContextAction(
                 id = "delete",
                 label = stringResource(R.string.home_delete_permanently),
@@ -533,8 +534,8 @@ fun HomeRoute(
                                 createdAt = null, secondaryInfo = null, folder = folder,
                                 deleted = selectedFolderId == TRASH_FOLDER_ID,
                                 contextActions = if (selectedFolderId == TRASH_FOLDER_ID) listOf(
-                                    LavaContextAction("restore", stringResource(R.string.home_restore), { restoreFolder = folder }),
-                                    LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolder = folder; showRestorePicker = true }),
+                                    LavaContextAction("restore", stringResource(R.string.home_restore), { restoreFolderId = folder.id }),
+                                    LavaContextAction("restore-to", stringResource(R.string.trash_restore_to), { restoreFolderId = folder.id; showRestorePicker = true }),
                                     LavaContextAction("delete-permanently", stringResource(R.string.home_delete_permanently), { permanentFolder = folder }, destructive = true),
                                 ) else folderContextActions(folder),
                                 onOpen = { if (selectedFolderId == TRASH_FOLDER_ID) viewModel.selectTrashFolder(folder.id) else viewModel.selectFolder(folder.id) },
@@ -755,6 +756,7 @@ fun HomeRoute(
             onDismiss = { viewModel.setChoosingDestination(false) },
             onCreateFolder = createFolder,
             current = from,
+            placed = noteSelection.noteIds,
             busy = batchBusy,
             error = batchErrorMessage,
         )
@@ -762,31 +764,32 @@ fun HomeRoute(
     permanentFolder?.let { folder -> PermanentFolderDeleteDialog(folder, { permanentFolder = null }) {
         viewModel.permanentlyDeleteTrashFolder(folder.id); permanentFolder = null
     } }
-    (restoreFolder != null || restoreNote != null).let { pending ->
+    (restoreFolderId != null || restoreNoteId != null).let { pending ->
         if (pending && !showRestorePicker) androidx.compose.material3.AlertDialog(
-            onDismissRequest = { restoreFolder = null; restoreNote = null },
+            onDismissRequest = { restoreFolderId = null; restoreNoteId = null },
             title = { Text(stringResource(R.string.home_restore)) },
             text = { Text(stringResource(R.string.trash_restore_default_prompt)) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = {
-                restoreFolder?.let { viewModel.restoreTrashFolder(it.id) }
-                restoreNote?.let(viewModel::restoreNote)
-                restoreFolder = null; restoreNote = null
+                restoreFolderId?.let { viewModel.restoreTrashFolder(it) }
+                restoreNoteId?.let { viewModel.restoreNote(it) }
+                restoreFolderId = null; restoreNoteId = null
             }) { Text(stringResource(R.string.home_restore)) } },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { showRestorePicker = true }) { Text(stringResource(R.string.trash_restore_to)) } },
         )
     }
-    val restorePlaces = remember(folders, trashFolders, restoreFolder) {
-        restoreFolder?.let { folderDestinations(folders, trashFolders, it.id) } ?: { true }
+    val restorePlaces = remember(folders, trashFolders, restoreFolderId) {
+        restoreFolderId?.let { folderDestinations(folders, trashFolders, it) } ?: FolderDestinations { true }
     }
     if (showRestorePicker) TrashRestoreDestinationDialog(
         folders,
-        onDismiss = { showRestorePicker = false; restoreFolder = null; restoreNote = null },
+        onDismiss = { showRestorePicker = false; restoreFolderId = null; restoreNoteId = null },
         allowed = restorePlaces,
+        placed = "$restoreFolderId $restoreNoteId",
         onCreateFolder = createFolder,
     ) { target ->
-        restoreFolder?.let { viewModel.restoreTrashFolder(it.id, target) }
-        restoreNote?.let { viewModel.restoreNote(it, target) }
-        restoreFolder = null; restoreNote = null; showRestorePicker = false
+        restoreFolderId?.let { viewModel.restoreTrashFolder(it, target) }
+        restoreNoteId?.let { viewModel.restoreNote(it, target) }
+        restoreFolderId = null; restoreNoteId = null; showRestorePicker = false
     }
     // It would open the picker again when it comes back from Trash.
     LaunchedEffect(contentLoaded, folders) { if (contentLoaded && folders.none { it.id == folderToMoveId }) folderToMoveId = null }
@@ -804,6 +807,7 @@ fun HomeRoute(
             onCreateFolder = createFolder,
             title = stringResource(R.string.home_move_named, folder.name),
             current = from,
+            placed = folder.id,
             allowed = remember(folders, folder.id) { folderDestinations(folders, emptyList(), folder.id) },
         )
     }
@@ -850,6 +854,7 @@ fun HomeRoute(
             onCreateFolder = createFolder,
             title = stringResource(R.string.home_move_or_copy_named, note.title),
             current = from,
+            placed = note.id,
         )
     }
     if (pdfImportPreviewState != PdfImportPreviewUiState.Idle) {

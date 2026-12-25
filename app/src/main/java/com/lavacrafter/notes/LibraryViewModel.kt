@@ -300,7 +300,12 @@ class LibraryViewModel internal constructor(
         iconName: String? = null,
         iconColor: String? = null,
     ): FolderAddResult = repository.addFolder(name, parentId, iconName, iconColor).also {
-        if (it is FolderAddResult.Added) setFoldersExpanded(listOfNotNull(parentId), expanded = true)
+        if (it is FolderAddResult.Added) try {
+            setFoldersExpanded(listOfNotNull(parentId), expanded = true)
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            // The folder is there. A failure would have the caller make it once more.
+        }
     }
 
     fun editFolder(folderId: Long, name: String? = null, iconName: String? = null, iconColor: String? = null) {
@@ -389,11 +394,11 @@ class LibraryViewModel internal constructor(
         if (_selectedFolderId.value == _folderRootScope.value.selectionId) selectFolder(folderId)
     }
 
-    fun restoreNote(note: NoteEntity) {
-        launchOperation { repository.restoreNote(note) }
+    fun restoreNote(noteId: Long) {
+        launchOperation { repository.restoreNote(noteId) }
     }
 
-    fun restoreNote(note: NoteEntity, targetFolderId: Long?) = launchOperation { repository.restoreNote(note, targetFolderId) }
+    fun restoreNote(noteId: Long, targetFolderId: Long?) = launchOperation { repository.restoreNote(noteId, targetFolderId) }
     fun restoreTrashFolder(folderId: Long) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
         repository.restoreFolderSubtree(folderId)

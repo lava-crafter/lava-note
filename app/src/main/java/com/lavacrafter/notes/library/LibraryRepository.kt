@@ -513,8 +513,8 @@ class LibraryRepository(
         library.transaction { it.publishPreview(noteId, result) }
     }
 
-    suspend fun restoreNote(note: NoteEntity) = restoreNoteAt(note.id, null, useOriginal = true)
-    suspend fun restoreNote(note: NoteEntity, targetFolderId: Long?) = restoreNoteAt(note.id, targetFolderId, useOriginal = false)
+    suspend fun restoreNote(noteId: Long) = restoreNoteAt(noteId, null, useOriginal = true)
+    suspend fun restoreNote(noteId: Long, targetFolderId: Long?) = restoreNoteAt(noteId, targetFolderId, useOriginal = false)
 
     private suspend fun restoreNoteAt(noteId: Long, requestedFolderId: Long?, useOriginal: Boolean) = library.transaction { tx ->
         val current = requireNotNull(noteDao.getNoteById(noteId)) { "Note no longer exists" }

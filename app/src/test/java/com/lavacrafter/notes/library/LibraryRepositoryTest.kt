@@ -88,7 +88,7 @@ class LibraryRepositoryTest {
         assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
         assertNotNull(database.noteDao().getNoteById(first))
         assertTrue(fileStore.branchesFile(first).exists())
-        repository.restoreNote(requireNotNull(database.noteDao().getNoteById(first)))
+        repository.restoreNote(first)
         assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
     }
 

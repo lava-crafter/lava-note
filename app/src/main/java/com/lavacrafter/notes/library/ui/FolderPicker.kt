@@ -32,13 +32,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -71,13 +74,23 @@ import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaIconButton
 import com.lavacrafter.notes.ui.design.component.lavaFocusIndicator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A place for notes and folders. Null is the top level. */
 data class FolderPlace(val folderId: Long?)
 
 /** Makes a folder with that name in the folder with that id, or at the top level. */
 typealias CreateFolder = suspend (name: String, parentId: Long?) -> FolderAddResult
+
+/** Where something can go. */
+internal fun interface FolderDestinations {
+    operator fun invoke(place: FolderPlace): Boolean
+
+    /** Whether it can also go into a folder that is made there for it. */
+    fun allowsNewFolderIn(place: FolderPlace): Boolean = invoke(place)
+}
 
 /** What a folder picker does with the chosen place. The last one of several is the main one. */
 internal data class FolderPickerAction(
@@ -100,6 +113,9 @@ internal class FolderPickerState(selected: FolderPlace?, expandedIds: Set<Long>)
     /** Scrolled to as soon as its row is there. */
     var reveal by mutableStateOf(selected?.let(::folderRowKey))
 
+    /** The selected place, unless its folder is gone. */
+    fun chosen(hierarchy: FolderHierarchy): FolderPlace? = selected?.takeIf { hierarchy.isActiveLocation(it.folderId) }
+
     companion object {
         val Saver: Saver<FolderPickerState, Any> = listSaver<FolderPickerState, Any?>(
             save = { listOf(it.selected != null, it.selected?.folderId, it.expandedIds.toLongArray(), it.query, it.newName) },
@@ -114,6 +130,7 @@ internal class FolderPickerState(selected: FolderPlace?, expandedIds: Set<Long>)
 }
 
 private const val ROOT_KEY = "root"
+private const val NEW_FOLDER_SHOWN_TIMEOUT_MS = 5_000L
 private fun folderRowKey(place: FolderPlace) = place.folderId?.let { "folder:$it" } ?: ROOT_KEY
 
 /** Starts at [initial], with the folders above it expanded. */
@@ -125,10 +142,15 @@ internal fun rememberFolderPickerState(folders: List<FolderEntity>, initial: Fol
     }
 
 /** The places something can go: [allowed] for a folder that is moved below another one, or put back from Trash. */
-internal fun folderDestinations(folders: List<FolderEntity>, trashFolders: List<FolderEntity>, folderId: Long): (FolderPlace) -> Boolean {
+internal fun folderDestinations(folders: List<FolderEntity>, trashFolders: List<FolderEntity>, folderId: Long): FolderDestinations {
     val restored = FolderHierarchy(folders + trashFolders).restorableSubtree(folderId)
     val hierarchy = FolderHierarchy(folders + restored)
-    return { place -> !hierarchy.wouldExceedDepthLimit(folderId, place.folderId, MAX_FOLDER_DEPTH) }
+    return object : FolderDestinations {
+        override fun invoke(place: FolderPlace) = !hierarchy.wouldExceedDepthLimit(folderId, place.folderId, MAX_FOLDER_DEPTH)
+
+        // The new folder takes one of the levels.
+        override fun allowsNewFolderIn(place: FolderPlace) = !hierarchy.wouldExceedDepthLimit(folderId, place.folderId, MAX_FOLDER_DEPTH - 1)
+    }
 }
 
 /**
@@ -142,7 +164,7 @@ internal fun FolderPicker(
     modifier: Modifier = Modifier,
     /** Where what is moved is now. */
     current: FolderPlace? = null,
-    allowed: (FolderPlace) -> Boolean = { true },
+    allowed: FolderDestinations = FolderDestinations { true },
     enabled: Boolean = true,
     onCreateFolder: CreateFolder? = null,
 ) {
@@ -150,6 +172,7 @@ internal fun FolderPicker(
     val tree = remember(hierarchy) { hierarchy.orderedTree().filter { hierarchy.isActiveLocation(it.folder.id) } }
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val latestFolders by rememberUpdatedState(folders)
     val list = rememberLazyListState()
     var creating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
@@ -161,6 +184,8 @@ internal fun FolderPicker(
     val selectedId = state.selected?.folderId
     val selectedNode = tree.firstOrNull { it.folder.id == selectedId }
 
+    /** Read when something is done: what a button was made with can be older than the folders. */
+    fun chosenNow() = state.chosen(FolderHierarchy(latestFolders))
     fun stopAdding() {
         state.newName = null
         createError = null
@@ -173,20 +198,25 @@ internal fun FolderPicker(
     fun startAdding() {
         state.query = ""
         createError = null
-        if (state.selected == null) state.selected = FolderPlace(null)
+        if (chosenNow() == null) state.selected = FolderPlace(null)
         state.newName = ""
     }
     fun add(create: CreateFolder) {
         val name = state.newName?.trim().orEmpty()
         if (creating || !name.isValidFolderName()) return
-        val parentId = state.selected?.folderId
+        // Where the field says it goes, also when the selected folder was deleted meanwhile.
+        val parentId = chosenNow()?.folderId
         creating = true
         scope.launch {
             try {
                 when (val result = create(name, parentId)) {
                     is FolderAddResult.Added -> {
+                        // Until it is among the folders, nothing can be put into it.
+                        withTimeoutOrNull(NEW_FOLDER_SHOWN_TIMEOUT_MS) {
+                            snapshotFlow { latestFolders }.first { all -> all.any { it.id == result.folderId } }
+                        }
                         stopAdding()
-                        parentId?.let { id -> state.expandedIds += hierarchy.ancestors(id).map { it.id } + id }
+                        parentId?.let { id -> state.expandedIds += FolderHierarchy(latestFolders).ancestors(id).map { it.id } + id }
                         state.selected = FolderPlace(result.folderId)
                         state.reveal = folderRowKey(FolderPlace(result.folderId))
                     }
@@ -241,7 +271,9 @@ internal fun FolderPicker(
             )
             if (onCreateFolder != null) LavaIconButton(
                 onClick = ::startAdding,
-                enabled = enabled && !creating && (selectedNode == null || selectedNode.depth + 1 < MAX_FOLDER_DEPTH),
+                enabled = enabled && !creating &&
+                    (selectedNode == null || selectedNode.depth + 1 < MAX_FOLDER_DEPTH) &&
+                    allowed.allowsNewFolderIn(FolderPlace(selectedNode?.folder?.id)),
                 contentDescription = stringResource(R.string.home_new_folder),
                 modifier = Modifier.testTag("folder-picker-new"),
             ) { Icon(Icons.Default.CreateNewFolder, contentDescription = null) }
@@ -258,7 +290,7 @@ internal fun FolderPicker(
                         selected = state.selected == FolderPlace(null),
                         current = current == FolderPlace(null),
                         allowed = allowed(FolderPlace(null)),
-                        enabled = enabled,
+                        enabled = enabled && !creating,
                         onSelect = { select(FolderPlace(null)) },
                         modifier = Modifier.testTag("folder-picker-root"),
                     )
@@ -272,7 +304,7 @@ internal fun FolderPicker(
                             selected = state.selected == place,
                             current = current == place,
                             allowed = allowed(place),
-                            enabled = enabled,
+                            enabled = enabled && !creating,
                             onSelect = {
                                 select(place)
                                 if (node.hasChildren) state.expandedIds += place.folderId!!
@@ -388,13 +420,15 @@ internal fun FolderPickerDialog(
     onCreateFolder: CreateFolder?,
     title: String = stringResource(R.string.home_select_target_folder),
     current: FolderPlace? = null,
-    allowed: (FolderPlace) -> Boolean = { true },
+    allowed: FolderDestinations = FolderDestinations { true },
+    /** What is placed. A picker that went away with its screen leaves its state for the next one, but only for the same thing. */
+    placed: Any? = null,
     busy: Boolean = false,
     error: String? = null,
 ) {
-    val state = rememberFolderPickerState(folders, current)
+    val state = key(placed) { rememberFolderPickerState(folders, current) }
     val hierarchy = remember(folders) { FolderHierarchy(folders) }
-    val chosen = state.selected?.takeIf { hierarchy.isActiveLocation(it.folderId) }
+    val chosen = state.chosen(hierarchy)
     NoteBrowserDialog(
         title = title,
         onDismiss = onDismiss,

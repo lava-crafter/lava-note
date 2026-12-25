@@ -73,7 +73,7 @@ class LibraryUuidTest {
         repository.deleteFolderSubtree(folder)
         repository.restoreFolderSubtree(folder)
         repository.deleteNote(dao.getNoteById(noteId)!!)
-        repository.restoreNote(dao.getNoteById(noteId)!!)
+        repository.restoreNote(noteId)
         repository.editFolder(folder, "Renamed folder", "work", "#D32F2F")
         assertEquals(uuid, uuidOf(noteId))
         assertEquals(folderUuid, dao.getFolderById(folder)!!.uuid)
