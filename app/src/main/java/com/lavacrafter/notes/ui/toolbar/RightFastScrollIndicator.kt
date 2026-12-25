@@ -35,6 +35,7 @@ fun RightFastScrollIndicator(
     progress: Float,
     documentHeightPx: Float? = null,
     visibleDocumentHeightPx: Float,
+    topPx: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -57,6 +58,7 @@ fun RightFastScrollIndicator(
             visibleDocumentHeightPx = visibleDocumentHeightPx,
             documentHeightPx = documentHeightPx,
             progress = progress,
+            topPx = topPx,
         )
         val track = geometry.track
         val trackHeightPx = track.bottom - track.top

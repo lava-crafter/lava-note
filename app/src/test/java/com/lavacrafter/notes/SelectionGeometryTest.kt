@@ -543,4 +543,21 @@ class SelectionGeometryTest {
         val unsafe = unsafeField.get(null) as sun.misc.Unsafe
         return unsafe.allocateInstance(clazz) as T
     }
+
+    @Test
+    fun menusStayClearOfWhatLiesOverThePage() {
+        val tabs = androidx.compose.ui.geometry.Rect(100f, 6f, 314f, 54f)
+        fun menu(top: Float, bottom: Float, covered: androidx.compose.ui.geometry.Rect?) = selectionMenuOffset(
+            SelectionMenuAnchor(20f, top, 300f, bottom), overlayWidth = 160f, overlayHeight = 48f,
+            viewportWidth = 320f, viewportHeight = 600f, margin = 8f, gap = 12f, covered = covered,
+        )
+        assertEquals(20f, menu(80f, 200f, null).y, 0.001f)
+        assertEquals("below the selection", 212f, menu(80f, 200f, tabs).y, 0.001f)
+        assertEquals("under the bar where nothing else is free", 62f, menu(80f, 590f, tabs).y, 0.001f)
+        assertEquals("away from the bar nothing changes", 100f, menu(160f, 200f, tabs).y, 0.001f)
+
+        fun paste(y: Float) = constrainOverlayToViewport(Offset(200f, y), 80f, 48f, 320f, 600f, 8f, tabs).y
+        assertEquals(62f, paste(-20f), 0.001f)
+        assertEquals(300f, paste(300f), 0.001f)
+    }
 }

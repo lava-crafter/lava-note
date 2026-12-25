@@ -147,6 +147,7 @@ data class WorkspaceState(
     val layout: WorkspaceLayoutNode = WorkspaceLayoutNode.Pane(ROOT_PANE_ID),
     val focusedPaneId: PaneId = ROOT_PANE_ID,
     val workspaceOrderKey: Long = 0L,
+    /** Not used any more, as the bar is one for all workspaces ([com.lavacrafter.notes.data.AppPreferences.tabBarCollapsed]); still in the saved format. */
     val isTabBarCollapsed: Boolean = false,
 )
 

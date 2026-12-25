@@ -148,4 +148,16 @@ class CanvasFastScrollInteractionTest {
         assertEquals(null, interaction.activePointerId())
         assertEquals(FastScrollAdmission.Idle, interaction.admission())
     }
+
+    @Test
+    fun theTrackStartsBelowATabBarThatLiesOverIt() {
+        fun top(tabs: androidx.compose.ui.geometry.Rect?): Float {
+            val density = Density(1f)
+            return canvasFastScrollTrack(300f, 500f, density, topPx = fastScrollTopUnderTabs(tabs, 300f, 500f, density)).top
+        }
+        assertEquals(12f, top(null), 0.001f)
+        assertEquals(54f, top(androidx.compose.ui.geometry.Rect(100f, 6f, 294f, 54f)), 0.001f)
+        assertEquals("beside it", 12f, top(androidx.compose.ui.geometry.Rect(0f, 6f, 200f, 54f)), 0.001f)
+        assertEquals("over another pane", 12f, top(androidx.compose.ui.geometry.Rect(100f, -300f, 294f, -250f)), 0.001f)
+    }
 }

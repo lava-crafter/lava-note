@@ -266,6 +266,11 @@
     <string name="settings_pressure_width_preview">从最小到最大粗细的笔迹预览</string>
     <string name="settings_pressure_scale_description">粗细使用画布单位。笔记中的粗细数值为 1 时，使用这里的粗细；其他数值按比例缩放两端粗细。更改只影响这支笔之后写下的新笔迹。</string>
     <string name="settings_pressure_reset">恢复默认</string>
+    <string name="workspace_pin">固定工作区</string>
+    <string name="workspace_unpin">取消固定工作区</string>
+    <string name="workspace_next_tab">下一个标签</string>
+    <string name="workspace_previous_tab">上一个标签</string>
+    <string name="workspace_tab_position">第 %1$d 个标签，共 %2$d 个</string>
     <string name="home_new_note_with">新建笔记…</string>
     <string name="home_create_more">更多新建方式</string>
     <string name="new_note_name">名称</string>

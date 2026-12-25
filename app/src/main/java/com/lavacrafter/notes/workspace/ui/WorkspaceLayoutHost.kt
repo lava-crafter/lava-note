@@ -88,6 +88,7 @@ internal fun WorkspaceLayoutHost(
     onDragCancel: () -> Unit,
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
+    workspaceTabsBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
     onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
@@ -102,7 +103,7 @@ internal fun WorkspaceLayoutHost(
             node.paneId, state, workspaceVisible, workspaceViewModel, strokeManager, contentRepository, appPreferences,
             brushController, noteDao, folders, notes, selectedFolderId, onFolderSelected, onPreviewPathUpdated,
             onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
-            workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+            workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
             onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
         )
         is WorkspaceLayoutNode.Split -> {
@@ -111,7 +112,7 @@ internal fun WorkspaceLayoutHost(
                     node.first, WorkspaceLayoutPath(path.childIndices + 0), state, workspaceVisible, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
-                    workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+                    workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
                 )
             }
@@ -120,7 +121,7 @@ internal fun WorkspaceLayoutHost(
                     node.second, WorkspaceLayoutPath(path.childIndices + 1), state, workspaceVisible, workspaceViewModel,
                     strokeManager, contentRepository, appPreferences, brushController, noteDao, folders, notes, selectedFolderId,
                     onFolderSelected, onPreviewPathUpdated, onPaneBounds, onDragStart, onDrag, onDragEnd, onDragCancel,
-                    workspaceSidebarState, workspaceToolbarBounds, onWorkspaceToolbarBoundsChanged,
+                    workspaceSidebarState, workspaceToolbarBounds, workspaceTabsBounds, onWorkspaceToolbarBoundsChanged,
                     onWorkspaceChromeContent, onWorkspaceSidebarContent, readingTabId, onReadingModeChanged, taskSidebarContent, noteExpansionState, taskSnapshots,
                 )
             }

@@ -20,6 +20,7 @@ import com.lavacrafter.notes.model.toPreferenceValue
 import com.lavacrafter.notes.tasks.domain.DueReminder
 import com.lavacrafter.notes.ui.toolbar.ToolbarLayoutConfig
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CoroutineScope
@@ -252,6 +253,7 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
         val SHOW_ALL_NOTES = booleanPreferencesKey("show_all_notes")
         val EXPANDED_FOLDERS = stringSetPreferencesKey("expanded_folders")
         val FOLDER_PANE_SHOWN = booleanPreferencesKey("folder_pane_shown")
+        val TAB_BAR_COLLAPSED = booleanPreferencesKey("tab_bar_collapsed")
         private val RECENT_OPENED_NOTES = stringPreferencesKey("recent_opened_notes")
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val LAST_MATH_ELEMENT_COLOR = intPreferencesKey("last_math_element_color")
@@ -355,6 +357,12 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     /** Whether a wide window shows the folder pane beside the library. */
     val folderPaneShown: Flow<Boolean> = preferencesStore.data
         .map { preferences -> preferences[FOLDER_PANE_SHOWN] ?: true }
+
+    /** Whether the bar with the tabs of all workspaces is collapsed to a button. */
+    val tabBarCollapsed: Flow<Boolean> = preferencesStore.data
+        .map { preferences -> preferences[TAB_BAR_COLLAPSED] ?: false }
+        // The bar must not go back to what is stored when another setting changes.
+        .distinctUntilChanged()
 
     val mathDecimalPlaces: Flow<Int> = preferencesStore.data.map { preferences ->
         (preferences[MATH_DECIMAL_PLACES] ?: DEFAULT_MATH_DECIMAL_PLACES)
@@ -543,6 +551,12 @@ class AppPreferences(context: Context, private val preferencesStore: DataStore<P
     suspend fun setFolderPaneShown(shown: Boolean) {
         preferencesStore.edit { preferences ->
             preferences[FOLDER_PANE_SHOWN] = shown
+        }
+    }
+
+    suspend fun setTabBarCollapsed(collapsed: Boolean) {
+        preferencesStore.edit { preferences ->
+            preferences[TAB_BAR_COLLAPSED] = collapsed
         }
     }
 

@@ -25,12 +25,15 @@ internal fun resolveWorkspaceDropTarget(
     workspaceBounds: Rect,
     paneBounds: Map<PaneId, Rect>,
     cancelAreaHeightPx: Float,
+    /** The tab bar, which lies over the page: letting go of a tab there is no split. */
+    tabBarBounds: Rect? = null,
     allowedDirections: (PaneId) -> Set<SplitDirection>,
 ): WorkspaceDropHit {
     if (pointer.x !in workspaceBounds.left..workspaceBounds.right || pointer.y !in workspaceBounds.top..workspaceBounds.bottom) {
         return WorkspaceDropHit.None
     }
     if (pointer.y >= workspaceBounds.bottom - cancelAreaHeightPx) return WorkspaceDropHit.Cancel
+    if (tabBarBounds?.contains(pointer) == true) return WorkspaceDropHit.None
     val pane = paneBounds.entries.firstOrNull { (_, bounds) -> bounds.contains(pointer) } ?: return WorkspaceDropHit.None
     val bounds = pane.value
     if (bounds.width <= 0f || bounds.height <= 0f) return WorkspaceDropHit.None

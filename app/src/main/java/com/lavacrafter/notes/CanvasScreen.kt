@@ -147,6 +147,7 @@ import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugDiagnostics
 import com.lavacrafter.notes.canvas.ui.CanvasFastScrollDebugSnapshot
 import com.lavacrafter.notes.canvas.ui.FastScrollAdmission
 import com.lavacrafter.notes.canvas.ui.canvasFastScrollTrack
+import com.lavacrafter.notes.canvas.ui.fastScrollTopUnderTabs
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwnership
 import com.lavacrafter.notes.canvas.ui.CanvasInputOwner
 import com.lavacrafter.notes.canvas.ui.CanvasPointerAction
@@ -258,6 +259,7 @@ internal fun CanvasScreen(
     workspaceChromeIdentity: Any? = null,
     workspaceToolbarBounds: Rect? = null,
     workspacePaneBounds: Rect? = null,
+    workspaceTabsBounds: Rect? = null,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
     readingModeActive: Boolean = false,
@@ -660,6 +662,8 @@ internal fun CanvasScreen(
         }
     }
     val sidebarToggleBounds = toCanvasLocalBounds(sidebarToggleBoundsInRoot)
+    // Over the page like the toolbar, but it never moves the page: it is not part of the top inset.
+    val tabsBounds = if (hostWorkspaceChrome) toCanvasLocalBounds(workspaceTabsBounds) else null
 
     LaunchedEffect(hostWorkspaceChrome, workspaceToolbarBounds, workspacePaneBounds) {
         if (hostWorkspaceChrome) {
@@ -2066,7 +2070,8 @@ internal fun CanvasScreen(
         val fastScrollCanScroll by remember(visibleDocumentHeightPxState, fastScrollDocumentHeightPx) {
             derivedStateOf { (fastScrollDocumentHeightPx ?: 0f) > visibleDocumentHeightPxState.value }
         }
-        val fastScrollTrack by remember(visibleDocumentHeightPxState, maxWidth, maxHeight, density, fastScrollDocumentHeightPx) {
+        val fastScrollTopPx = fastScrollTopUnderTabs(tabsBounds, maxWidth, maxHeight, density)
+        val fastScrollTrack by remember(visibleDocumentHeightPxState, maxWidth, maxHeight, density, fastScrollDocumentHeightPx, fastScrollTopPx) {
             derivedStateOf {
                 canvasFastScrollTrack(
                     viewportWidth = maxWidth,
@@ -2074,6 +2079,7 @@ internal fun CanvasScreen(
                     density = density,
                     visibleDocumentHeightPx = visibleDocumentHeightPxState.value,
                     documentHeightPx = fastScrollDocumentHeightPx,
+                    topPx = fastScrollTopPx,
                 )
             }
         }
@@ -2089,7 +2095,7 @@ internal fun CanvasScreen(
             }
         }
         if (ProfileCanvasAutomationBridge.enabled) {
-            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds)
+            val chromeInCanvas = listOfNotNull(toolbarBoundsPx, sidebarToggleBounds, tabsBounds)
             profileChromeBoundsInWindow.set {
                 val surface = profileSurfaceBoundsInWindow()
                 if (surface == null) emptyList() else chromeInCanvas.map { bounds ->
@@ -2786,6 +2792,7 @@ internal fun CanvasScreen(
                 historyZoomGestureActive = historyZoomPresentationActive,
                 toolbarBoundsPx = toolbarBoundsPx,
                 sidebarToggleBoundsPx = sidebarToggleBounds,
+                tabsBoundsPx = tabsBounds,
             )
             CanvasSurfaceLayer(
                 modifier = drawingSurfaceModifier
@@ -3276,6 +3283,8 @@ internal fun CanvasScreen(
                     pageReader = contentRepository,
                     mathRefreshToken = mathRefreshToken,
                 ),
+                tabsBoundsPx = tabsBounds,
+                fastScrollTopPx = fastScrollTopPx,
                 pasteMenuState = pasteMenuState,
                 onPasteFromContextMenu = {
                     val request = pasteMenuState ?: return@CanvasOverlayLayer
@@ -3818,6 +3827,11 @@ internal fun CanvasScreen(
                 val latestWorkspaceChromeContent by rememberUpdatedState(onWorkspaceChromeContent)
                 val toolbarUiStateSnapshot = toolbarUiState
                 val readingModeSnapshot = readingMode
+                val pdfImportPreviewState by dialogsUiState.pdfImportPreview.state.collectAsState()
+                val fillsEditor = !readingMode && (
+                    dialogsUiState.showPdfExportScreen && pageLayout != null ||
+                        pdfImportPreviewState != com.lavacrafter.notes.app.PdfImportPreviewUiState.Idle
+                    )
                 // Workspace retains this content outside the canvas composition. Render from an
                 // immutable toolbar snapshot and re-publish whenever any toolbar visual input
                 // changes; a gesture must never be required to refresh the hosted subtree.
@@ -3825,6 +3839,7 @@ internal fun CanvasScreen(
                     workspaceChromeIdentity,
                     toolbarUiStateSnapshot,
                     readingModeSnapshot,
+                    fillsEditor,
                 ) {
                     CanvasHostedChromeContent(
                         dockEdge = toolbarUiStateSnapshot.toolbarConfig.dockEdge,
@@ -3839,6 +3854,8 @@ internal fun CanvasScreen(
                             }
                         },
                         overlayContent = { latestOverlayChrome() },
+                        activeStylusStroke = toolbarUiStateSnapshot.activeStylusStroke,
+                        fillsEditor = fillsEditor,
                     )
                 }
                 SideEffect {

@@ -105,10 +105,6 @@ class WorkspaceController(
     fun activateTab(tab: WorkspaceTabRef): Boolean =
         tab.workspaceId == state.workspaceId && activate(tab.paneId, tab.tabId)
 
-    fun setTabBarCollapsed(collapsed: Boolean) {
-        state = state.copy(isTabBarCollapsed = collapsed)
-    }
-
     /**
      * Moves a tab within its pane without changing the active tab or pane focus.
      *

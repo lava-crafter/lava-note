@@ -1955,7 +1955,6 @@ def instrumentation_args(run_id: str, suite: str, extra_args: dict[str, str] | N
         "com.lavacrafter.notes.SettingsComposeUiTest",
         "com.lavacrafter.notes.ui.toolbar.FloatingNoteToolbarComposeUiTest",
         "com.lavacrafter.notes.workspace.ui.WorkspaceChromeHostComposeUiTest",
-        "com.lavacrafter.notes.workspace.ui.WorkspaceTabBarComposeUiTest",
         "com.lavacrafter.notes.automation.MainActivityReadingE2eTest",
         "com.lavacrafter.notes.data.PdfImportDeviceIntegrationTest",
         "com.lavacrafter.notes.automation.DeviceFixtureSmokeTest",

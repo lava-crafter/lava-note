@@ -1926,6 +1926,13 @@ class ProfileMeasurementJournalTest(unittest.TestCase):
 
 
 class PrepareTestExclusionTest(unittest.TestCase):
+    def test_every_test_class_that_a_suite_names_exists(self):
+        root = Path(run.__file__).resolve().parents[2] / "app/src/androidTest/java"
+        names = set(re.findall(r"com\.lavacrafter\.notes(?:\.[a-z]\w*)*\.[A-Z]\w*Test\b", Path(run.__file__).read_text()))
+        self.assertIn("com.lavacrafter.notes.HomeComposeUiTest", names)
+        missing = sorted(name for name in names if not (root / (name.replace(".", "/") + ".kt")).is_file())
+        self.assertEqual([], missing)
+
     def test_all_leaves_out_the_storage_smoke_restart_halves(self):
         args = run.instrumentation_args("run", "all")
         excluded = args[args.index("notClass") + 1].split(",")

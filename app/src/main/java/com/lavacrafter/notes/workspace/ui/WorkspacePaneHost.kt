@@ -24,6 +24,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.draw.clipToBounds
@@ -91,6 +95,7 @@ internal fun WorkspacePaneHost(
     onDragCancel: () -> Unit,
     workspaceSidebarState: CanvasSidebarHostState,
     workspaceToolbarBounds: Rect?,
+    workspaceTabsBounds: Rect?,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit,
     onWorkspaceChromeContent: (PaneId, CanvasHostedChromeContent?) -> Unit,
     onWorkspaceSidebarContent: (PaneId, CanvasSidebarContent?) -> Unit,
@@ -302,6 +307,7 @@ internal fun WorkspacePaneHost(
                         onWorkspaceSidebarContent = { onWorkspaceSidebarContent(paneId, it) },
                         workspaceChromeIdentity = PaneDocumentKey(paneId, tabId, noteId),
                         workspaceToolbarBounds = workspaceToolbarBounds,
+                        workspaceTabsBounds = workspaceTabsBounds,
                         workspacePaneBounds = currentPaneBounds,
                         onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
                         onDocumentInteractionStart = {
@@ -327,26 +333,30 @@ internal fun WorkspacePaneHost(
                     )
                     val destination = viewState.destination
                     if (destination is PaneDestination.MathPage) {
-                        MathPageScreen(
-                            noteId = noteId,
-                            workspaceId = destination.workspaceId,
-                            workspacePageId = destination.workspacePageId,
-                            contentRepository = contentRepository,
-                            appPreferences = appPreferences,
-                            returnTarget = destination.returnTarget,
-                            onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
-                            onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
-                            onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
-                            pageSessionProvider = retainedDocument::mathWorkspaceSession,
-                            viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
-                            draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
-                            pageStateStore = workspaceViewModel.mathPageStateStore,
-                            onPageSelected = { page, target ->
-                                workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
-                            },
-                            focused = focused,
-                            manageWindowExperience = false,
-                        )
+                        val underTabBar = with(LocalDensity.current) { heightUnderTabBar(currentPaneBounds, workspaceTabsBounds).toDp() }
+                        // A surface, so that a touch beside the bar does not go to the canvas behind.
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
+                            MathPageScreen(
+                                noteId = noteId,
+                                workspaceId = destination.workspaceId,
+                                workspacePageId = destination.workspacePageId,
+                                contentRepository = contentRepository,
+                                appPreferences = appPreferences,
+                                returnTarget = destination.returnTarget,
+                                onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
+                                onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
+                                onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
+                                pageSessionProvider = retainedDocument::mathWorkspaceSession,
+                                viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
+                                draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
+                                pageStateStore = workspaceViewModel.mathPageStateStore,
+                                onPageSelected = { page, target ->
+                                    workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
+                                },
+                                focused = focused,
+                                manageWindowExperience = false,
+                            )
+                        } }
                     }
                     }
                 }
