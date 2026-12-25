@@ -409,13 +409,16 @@ private fun LibraryFolderTile(entry: LibraryEntryUiModel, menuState: LavaContext
                 tint = folderIconColor(folder.iconColor),
                 modifier = Modifier.size(24.dp).testTag("library-folder-icon:${folder.id}:${icon.name}"),
             )
-            Text(
-                entry.title,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 10.dp).testTag("library-folder-title:${entry.id}"),
-            )
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(
+                    entry.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("library-folder-title:${entry.id}"),
+                )
+                EntryPath(entry, Modifier)
+            }
         }
     }
 }
@@ -483,7 +486,9 @@ private fun LibraryGridCard(
                     .padding(start = 4.dp, top = 8.dp, end = 4.dp)
                     .testTag("library-grid-title:${entry.id}"),
             )
-            EntryDetails(entry, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp))
+            EntryDetails(entry, Modifier.padding(horizontal = 4.dp))
+            EntryPath(entry, Modifier.padding(horizontal = 4.dp))
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -561,6 +566,7 @@ private fun LibraryDetailsRow(entry: LibraryEntryUiModel, menuState: LavaContext
                     modifier = Modifier.testTag("library-details-title:${entry.id}"),
                 )
                 EntryDetails(entry, Modifier.testTag("library-details-date:${entry.id}"))
+                EntryPath(entry, Modifier)
             }
         }
     }
@@ -579,6 +585,19 @@ private fun EntryDetails(entry: LibraryEntryUiModel, modifier: Modifier) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
+    )
+}
+
+/** A long path shows its end, the folders nearest to the entry. */
+@Composable
+private fun EntryPath(entry: LibraryEntryUiModel, modifier: Modifier) {
+    Text(
+        entry.path ?: return,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.StartEllipsis,
+        modifier = modifier.testTag("library-entry-path:${entry.id}"),
     )
 }
 

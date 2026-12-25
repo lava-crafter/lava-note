@@ -69,6 +69,8 @@ class LibraryRepository(
     val folders: Flow<List<FolderEntity>> = noteDao.getAllFolders()
     val trashFolders: Flow<List<FolderEntity>> = noteDao.getTrashFolders()
     val allNotes: Flow<List<NoteEntity>> = noteDao.getAllNotes()
+    /** Every note in Trash, also those in its folders, latest deleted first. */
+    val trashNotes: Flow<List<NoteEntity>> = noteDao.getTrashNotes()
 
     fun notesForSelection(folderId: Long?): Flow<List<NoteEntity>> = when (folderId) {
         null -> noteDao.getAllNotes()

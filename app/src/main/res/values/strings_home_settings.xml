@@ -39,10 +39,9 @@
         <item quantity="one">%1$d more folder</item>
         <item quantity="other">%1$d more folders</item>
     </plurals>
-    <string name="home_search_notes">Search notes</string>
-    <string name="home_search_home_folder">Search Home</string>
     <string name="home_search_in_folder">Search in %1$s</string>
-    <string name="home_search_recent">Search recent notes</string>
+    <string name="home_search_scope_all">Everywhere</string>
+    <string name="home_search_scope_folder">This folder</string>
     <string name="home_search_trash">Search trash</string>
     <string name="home_sort_library">Sort library</string>
     <string name="home_library_actions">Library view and sort</string>

@@ -38,10 +38,9 @@
     <plurals name="home_more_folders">
         <item quantity="other">还有 %1$d 个</item>
     </plurals>
-    <string name="home_search_notes">搜索笔记</string>
-    <string name="home_search_home_folder">搜索主目录</string>
     <string name="home_search_in_folder">在 %1$s 中搜索</string>
-    <string name="home_search_recent">搜索最近笔记</string>
+    <string name="home_search_scope_all">全部</string>
+    <string name="home_search_scope_folder">此文件夹</string>
     <string name="home_search_trash">搜索回收站</string>
     <string name="home_sort_library">排序资料库</string>
     <string name="home_library_actions">资料库视图和排序</string>

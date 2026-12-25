@@ -50,7 +50,7 @@ class RecentScreenRobolectricTest {
     private lateinit var workspaces: WorkspaceViewModel
     private val store = ViewModelStore()
     private val opened = mutableListOf<Long>()
-    private val shownInHome = mutableListOf<Pair<Long?, Long>>()
+    private val shownInHome = mutableListOf<Pair<Long?, Long?>>()
 
     @Before
     fun setUp() {
@@ -89,7 +89,7 @@ class RecentScreenRobolectricTest {
         waitFor("library-entry:note:$note")
         compose.onNodeWithTag("library-entry:note:$note").performTouchInput { longClick() }
         compose.onNodeWithTag("lava-menu-item:show-in-home", useUnmergedTree = true).performClick()
-        compose.runOnIdle { assertEquals(listOf<Pair<Long?, Long>>(folder to note), shownInHome) }
+        compose.runOnIdle { assertEquals(listOf<Pair<Long?, Long?>>(folder to note), shownInHome) }
     }
 
     @Test
@@ -97,7 +97,7 @@ class RecentScreenRobolectricTest {
         val (folder, note) = noteInAFolder()
         val library = show(LibraryRoot.Home)
         waitFor("library-entry:folder:$folder")
-        compose.runOnUiThread { library.showNote(folder, note) }
+        compose.runOnUiThread { library.showInFolder(folder, note) }
         waitFor("library-entry:note:$note")
         waitUntilIdle { library.noteToShow.value == null }
         assertEquals(folder, library.selectedFolderId.value)

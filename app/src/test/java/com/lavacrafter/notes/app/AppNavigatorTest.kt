@@ -83,12 +83,12 @@ class AppNavigatorTest {
         nav.selectTab(TopLevel.Home)
         nav.open(AppKey.Workspace)
         nav.selectTab(TopLevel.Recent)
-        nav.showInHome(NoteInHome(folderId = 4, noteId = 9))
+        nav.showInHome(PlaceInHome(folderId = 4, noteId = 9))
         assertEquals(TopLevel.Home, nav.currentTab)
         assertEquals(listOf(AppKey.Home), nav.stackOf(TopLevel.Home))
         assertEquals("the notes it had open are closed", 1, dropped)
-        assertEquals(NoteInHome(4, 9), nav.takeNoteForHome())
-        assertNull(nav.takeNoteForHome())
+        assertEquals(PlaceInHome(4, 9), nav.takePlaceForHome())
+        assertNull(nav.takePlaceForHome())
     }
 
     @Test

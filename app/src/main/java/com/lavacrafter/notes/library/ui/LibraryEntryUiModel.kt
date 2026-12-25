@@ -18,6 +18,8 @@ data class LibraryEntryUiModel(
     val title: String,
     val createdAt: Long?,
     val secondaryInfo: String?,
+    /** Where it is, from the top level down, for a search that finds things in many places. */
+    val path: String? = null,
     val note: NoteEntity? = null,
     val folder: FolderEntity? = null,
     val contextActions: List<LavaContextAction>,
