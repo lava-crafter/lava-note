@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -139,6 +140,8 @@ internal fun libraryPageRatio(width: Float?, height: Float?): Float {
 internal fun largeRowsNoteCount(noteCount: Int, columns: Int): Int =
     if (columns < 3) 0 else minOf(noteCount, 1 + LARGE_NOTE_ROWS * (columns - LARGE_NOTE_COLUMNS))
 
+/** A lower window, as a phone in landscape, would show little but a part of the large note. */
+private val LeastWindowHeightForLargeNote = 480.dp
 private const val LARGE_NOTE_COLUMNS = 2
 private const val LARGE_NOTE_ROWS = 2
 private const val A4_RATIO = 210f / 297f
@@ -167,7 +170,7 @@ internal fun LibraryContent(
     /** With it the entries that [dragItem] gives something for can be dragged, and folders can be dropped on. */
     drag: LibraryDragState? = null,
     dragItem: (LibraryEntryUiModel) -> LibraryDragItem? = { null },
-    /** Shows the first note of the grid as large as two rows of two, where there are three columns or more. */
+    /** Shows the first note of the grid as large as two rows of two, where there are three columns or more and the window is not low. */
     largeFirstNote: Boolean = false,
     /** The id of a note to bring into view; [onScrolledTo] is called once it is. */
     scrollTo: String? = null,
@@ -262,7 +265,8 @@ private fun LibraryEntries(
         shownFirstKey[0] = firstKey
     }
     // One item of the grid, whose items cannot take more than one row.
-    val inLargeRows = if (largeFirstNote && mode == LibraryContentMode.GRID) largeRowsNoteCount(notes.size, columns) else 0
+    val lowWindow = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < LeastWindowHeightForLargeNote
+    val inLargeRows = if (largeFirstNote && !lowWindow && mode == LibraryContentMode.GRID) largeRowsNoteCount(notes.size, columns) else 0
     val target = if (scrollTo == null) -1 else notes.indexOfFirst { it.id == scrollTo }
     LaunchedEffect(scrollTo, target >= 0) {
         if (target < 0) return@LaunchedEffect
