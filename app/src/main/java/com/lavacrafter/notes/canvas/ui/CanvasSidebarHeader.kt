@@ -43,10 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.lavacrafter.notes.NoteNameDialog
 import com.lavacrafter.notes.R
 import com.lavacrafter.notes.automation.AutomationTags
 import com.lavacrafter.notes.automation.automationTag
+import com.lavacrafter.notes.library.ui.NameFormState
+import com.lavacrafter.notes.library.ui.NamePanel
 import com.lavacrafter.notes.ui.design.component.LavaButton
 import com.lavacrafter.notes.ui.design.component.LavaButtonStyle
 import com.lavacrafter.notes.ui.design.component.LavaContextAction
@@ -89,8 +90,9 @@ internal fun CanvasSidebarHeader(
     /** The sidebar button is at the start of the header, with its top 4dp in. */
     besideToggle: Boolean = false,
 ) {
-    // Not saved: a restored sidebar starts closed, and the dialog would come up whenever it is next opened.
-    var renaming by remember { mutableStateOf(false) }
+    // Not saved: a restored sidebar starts closed, and the panel would come up whenever it is next opened.
+    var renaming by remember { mutableStateOf<NameFormState?>(null) }
+    Box {
     Column(modifier.fillMaxWidth().padding(start = if (besideToggle) 8.dp else 16.dp, end = 4.dp, top = if (compact && !besideToggle) 0.dp else 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             note.folderColor?.let { color ->
@@ -116,20 +118,18 @@ internal fun CanvasSidebarHeader(
                     BranchButton(branchName, onShowBranches, Modifier.widthIn(max = 112.dp))
                 }
             }
-            NoteMenu(actions, onRename = { renaming = true }, onCloseSidebar = onCloseSidebar)
+            NoteMenu(actions, onRename = { renaming = NameFormState("", note.title) }, onCloseSidebar = onCloseSidebar)
         }
     }
-    if (renaming) {
-        NoteNameDialog(
-            title = stringResource(R.string.home_rename_note),
-            initialName = note.title,
-            confirmLabel = stringResource(R.string.home_rename),
-            onDismiss = { renaming = false },
-            onConfirm = { title ->
-                actions.onRename(title)
-                renaming = false
-            },
-        )
+    NamePanel(
+        state = renaming,
+        title = stringResource(R.string.home_rename_note),
+        onDismiss = { renaming = null },
+        onConfirm = { title ->
+            actions.onRename(title)
+            renaming = null
+        },
+    )
     }
 }
 

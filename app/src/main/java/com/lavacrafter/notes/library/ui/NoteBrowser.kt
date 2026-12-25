@@ -55,10 +55,8 @@ fun NoteBrowser(
     modifier: Modifier = Modifier,
     recentNoteIds: List<Long> = emptyList(),
     currentNoteId: String? = null,
-    selectedFolderId: Long? = null,
-    folderSelectionMade: Boolean = true,
-    onFolderSelected: ((Long?) -> Unit)? = null,
-    foldersOnly: Boolean = false,
+    /** With it folders can be chosen too, at once like a note. */
+    onFolderSelected: ((Long) -> Unit)? = null,
     onNoteDragStart: ((String, String, Offset) -> Unit)? = null,
     onNoteDrag: (Offset) -> Unit = {},
     onNoteDragEnd: () -> Unit = {},
@@ -96,26 +94,23 @@ fun NoteBrowser(
     val relatedNoteIds = shownRelated.mapNotNullTo(hashSetOf()) { it.noteId }
     val recent = model.recent(recentNoteIds.filterNot { it.toString() in relatedNoteIds })
     val searching = query.isNotBlank()
-    // Folder search is a flat result list: no indentation or expansion controls that would act on hidden rows.
-    val folderResults = if (searching && foldersOnly) model.tree.filter { it.folder.name.contains(query.trim(), ignoreCase = true) } else null
     val visibleKeys = buildList {
-        if (foldersOnly && !searching) add("root")
-        if (searching && !foldersOnly) model.search(query).forEach { add("search:${it.id}") }
+        if (searching) model.search(query).forEach { add("search:${it.id}") }
         else {
-            if (!foldersOnly && relatedHere.isNotEmpty()) {
+            if (relatedHere.isNotEmpty()) {
                 add("related-heading")
                 shownRelated.forEach { add(it.key) }
                 if (shownRelated.size < relatedHere.size) add("related-more")
             }
-            if (!foldersOnly && recent.isNotEmpty()) {
+            if (recent.isNotEmpty()) {
                 add("recent-heading")
                 if (recentAsCovers) add("recent-covers") else recent.forEach { add("recent:${it.id}") }
             }
-            if (!searching) add("tree-heading")
-            if (!foldersOnly) model.notes.filter { it.folderId == null }.forEach { add("note:${it.id}") }
+            add("tree-heading")
+            model.notes.filter { it.folderId == null }.forEach { add("note:${it.id}") }
             visibleTree.forEach { node ->
                 add("folder:${node.folder.id}")
-                if (!foldersOnly && expanded(node.folder.id)) {
+                if (expanded(node.folder.id)) {
                     model.notes.filter { it.folderId == node.folder.id }.forEach { add("note:${it.id}") }
                 }
             }
@@ -157,17 +152,12 @@ fun NoteBrowser(
             value = query, onValueChange = { query = it }, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
-            label = { Text(stringResource(if (foldersOnly) R.string.note_browser_search_folders else R.string.note_browser_search)) },
+            label = { Text(stringResource(R.string.note_browser_search)) },
             trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text(stringResource(R.string.task_editor_clear)) } },
             modifier = Modifier.fillMaxWidth().padding(8.dp).testTag("note-browser-search"),
         )
         LazyColumn(state = listState, modifier = Modifier.weight(1f).testTag("note-browser-list")) {
-            if (foldersOnly && !searching) item(key = "root") {
-                TextButton(onClick = { onFolderSelected?.invoke(null) }, modifier = Modifier.testTag("note-browser-root")) {
-                    Text(stringResource(R.string.task_editor_library_root) + if (folderSelectionMade && selectedFolderId == null) " ✓" else "")
-                }
-            }
-            if (searching && !foldersOnly) {
+            if (searching) {
                 val results = model.search(query)
                 if (results.isEmpty()) item { Text(stringResource(R.string.note_browser_empty), Modifier.padding(16.dp)) }
                 items(results, key = { "search:${it.id}" }) { note ->
@@ -175,7 +165,7 @@ fun NoteBrowser(
                         onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
             } else {
-                if (!foldersOnly && relatedHere.isNotEmpty()) {
+                if (relatedHere.isNotEmpty()) {
                     item(key = "related-heading") { SectionLabel(stringResource(R.string.note_browser_related)) }
                     items(shownRelated, key = { it.key }) { item ->
                         val note = item.noteId?.let(notesById::get)
@@ -201,30 +191,28 @@ fun NoteBrowser(
                         }
                     }
                 }
-                if (!foldersOnly && recentAsCovers && recent.isNotEmpty()) {
+                if (recentAsCovers && recent.isNotEmpty()) {
                     item(key = "recent-heading") { SectionLabel(stringResource(R.string.note_browser_recent)) }
                     item(key = "recent-covers") { RecentNoteCovers(recent, currentNoteId, onNoteSelected, drag) }
-                } else if (!foldersOnly && recent.isNotEmpty()) {
+                } else if (recent.isNotEmpty()) {
                     item(key = "recent-heading") { SectionLabel(stringResource(R.string.note_browser_recent)) }
                     items(recent, key = { "recent:${it.id}" }) { note ->
                         BrowserNoteRow(note, 0, model.path(note), note.id == currentNoteId, "recent", onNoteSelected,
                             onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                     }
                 }
-                if (!searching) item(key = "tree-heading") { SectionLabel(stringResource(R.string.home_folders)) }
-                if (!foldersOnly) items(notesByFolder[null].orEmpty(), key = { "note:${it.id}" }) { note ->
+                item(key = "tree-heading") { SectionLabel(stringResource(R.string.home_folders)) }
+                items(notesByFolder[null].orEmpty(), key = { "note:${it.id}" }) { note ->
                     BrowserNoteRow(note, 0, null, note.id == currentNoteId, "tree", onNoteSelected,
                         onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                 }
-                if (folderResults?.isEmpty() == true) item { Text(stringResource(R.string.note_browser_empty), Modifier.padding(16.dp)) }
-                (folderResults ?: visibleTree).forEach { node ->
+                visibleTree.forEach { node ->
                     val id = node.folder.id
                     val open = expanded(id)
                     item(key = "folder:$id") {
-                        Row(Modifier.fillMaxWidth().padding(start = if (folderResults != null) 8.dp else (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(start = (node.depth * 16).dp), verticalAlignment = Alignment.CenterVertically) {
                             when {
-                                folderResults != null -> Unit
-                                node.hasChildren || (!foldersOnly && notesByFolder[id].orEmpty().isNotEmpty()) -> IconButton(onClick = {
+                                node.hasChildren || notesByFolder[id].orEmpty().isNotEmpty() -> IconButton(onClick = {
                                     expansionState.toggle(id)
                                 }, modifier = Modifier.testTag("note-browser-toggle:$id")) {
                                     Icon(if (open) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -232,24 +220,22 @@ fun NoteBrowser(
                                 }
                                 else -> Spacer(Modifier.width(48.dp))
                             }
-                            // Only folder pickers (which confirm separately) select on a name tap; mixed pickers link immediately, so the radio is the sole selector there.
-                            val selectOnTap = onFolderSelected != null && foldersOnly
-                            Row(Modifier.weight(1f).clickable { if (selectOnTap) onFolderSelected?.invoke(id) else expansionState.toggle(id) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            // A folder is chosen at once, so only by its radio button.
+                            Row(Modifier.weight(1f).clickable { expansionState.toggle(id) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(folderIconOption(node.folder.iconName).icon, contentDescription = null,
                                     tint = folderIconColor(node.folder.iconColor), modifier = Modifier.size(20.dp).testTag("note-browser-folder-icon:$id:${folderIconOption(node.folder.iconName).name}"))
                                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
                                     Text(node.folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    if (foldersOnly && searching) Text(model.folderParentPath(id).ifEmpty { stringResource(R.string.task_editor_library_root) }, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                             if (onFolderSelected != null) {
                                 val description = stringResource(R.string.note_browser_select_folder, node.folder.name)
-                                RadioButton(selected = folderSelectionMade && selectedFolderId == id, onClick = { onFolderSelected(id) },
+                                RadioButton(selected = false, onClick = { onFolderSelected(id) },
                                     modifier = Modifier.testTag("note-browser-select-folder:$id").semantics { contentDescription = description })
                             }
                         }
                     }
-                    if (!foldersOnly && open) items(notesByFolder[id].orEmpty(), key = { "note:${it.id}" }) { note ->
+                    if (open) items(notesByFolder[id].orEmpty(), key = { "note:${it.id}" }) { note ->
                         BrowserNoteRow(note, node.depth + 1, null, note.id == currentNoteId, "tree", onNoteSelected,
                             onNoteDragStart, onNoteDrag, onNoteDragEnd, onNoteDragCancel)
                     }
@@ -283,7 +269,7 @@ private fun BrowserNoteRow(
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Text(note.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // What a note is related by can be long: every task it shares.
-            if (path != null) Text(path.ifEmpty { stringResource(R.string.task_editor_library_root) },
+            if (path != null) Text(path.ifEmpty { stringResource(R.string.home_folder) },
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = if (section == "related") 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         }

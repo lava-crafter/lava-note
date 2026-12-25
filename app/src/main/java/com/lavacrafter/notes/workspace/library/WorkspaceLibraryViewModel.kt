@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 
 class WorkspaceLibraryViewModel(
-    repository: LibraryRepository,
+    private val repository: LibraryRepository,
     importingNoteIds: Flow<Set<Long>> = flowOf(emptySet()),
 ) : ViewModel() {
     val folders: StateFlow<List<FolderEntity>> = repository.folders
@@ -31,4 +31,6 @@ class WorkspaceLibraryViewModel(
     fun selectFolder(folderId: Long?) {
         _selectedFolderId.value = folderId
     }
+
+    suspend fun createFolder(name: String, parentId: Long?) = repository.addFolder(name, parentId)
 }

@@ -45,26 +45,25 @@ class NoteBrowserComposeUiTest {
         var chosen: Long? = null
         compose.setContent {
             androidx.compose.material3.MaterialTheme {
-                com.lavacrafter.notes.FolderPickerDialog(
+                com.lavacrafter.notes.library.ui.FolderPickerDialog(
                     folders.map { if (it.id == 3L) it.copy(iconName = "star", iconColor = "#E91E63") else it },
-                    onDismiss = {}, onFolderSelected = { chosen = it },
+                    onDismiss = {}, onCreateFolder = null,
+                    actions = listOf(com.lavacrafter.notes.library.ui.FolderPickerAction("choose", "Choose") { chosen = it }),
                 )
             }
         }
-        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).assertIsNotEnabled()
-        compose.onNodeWithTag("note-browser-root").assertTextEquals(compose.activity.getString(com.lavacrafter.notes.R.string.task_editor_library_root))
-        compose.onNodeWithTag("note-browser-root").performClick()
-        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).assertIsEnabled()
-        compose.onNodeWithTag("note-browser-search").performTextInput("Third")
-        compose.onNodeWithTag("note-browser-search").performImeAction()
+        compose.onNodeWithTag("folder-picker-action:choose").assertIsNotEnabled()
+        compose.onNodeWithTag("folder-picker-root").performClick()
+        compose.onNodeWithTag("folder-picker-action:choose").assertIsEnabled()
+        compose.onNodeWithTag("folder-picker-search").performTextInput("Third")
+        compose.onNodeWithTag("folder-picker-search").performImeAction()
         androidx.test.uiautomator.UiDevice.getInstance(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()).waitForIdle(2_000)
-        compose.onNodeWithTag("note-browser-list").performScrollToKey("folder:3")
-        compose.onNodeWithText("Root / Second").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithTag("note-browser-folder-icon:3:star", useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag("note-browser-select-folder:3").performScrollTo().performClick()
+        compose.onNodeWithTag("folder-picker-list").performScrollToKey("folder:3")
+        compose.onNodeWithText("Root / Second").assertIsDisplayed()
+        compose.onNodeWithTag("folder-picker-folder:3").performClick()
         compose.onNodeWithText("Root / Second / Third").assertIsDisplayed()
         assertNull(chosen)
-        compose.onNodeWithText(compose.activity.getString(com.lavacrafter.notes.R.string.common_confirm)).performClick()
+        compose.onNodeWithTag("folder-picker-action:choose").performClick()
         assertEquals(3L, chosen)
     }
 
@@ -92,7 +91,7 @@ class NoteBrowserComposeUiTest {
             CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.8f)) {
                 androidx.compose.material3.MaterialTheme {
                     androidx.compose.material3.Surface(Modifier.width(320.dp).height(300.dp)) {
-                        NoteBrowser(folders, emptyList(), {}, foldersOnly = true, onFolderSelected = { selected = it })
+                        NoteBrowser(folders, emptyList(), {}, onFolderSelected = { selected = it })
                     }
                 }
             }
@@ -170,24 +169,22 @@ class NoteBrowserComposeUiTest {
     }
 
     @Test fun folderSelectionIsSeparateFromExpansionAndSurvivesReopen() {
-        var selected: Long? = null
         val shown = mutableStateOf(true)
+        lateinit var state: com.lavacrafter.notes.library.ui.FolderPickerState
         compose.setContent {
             val holder = rememberSaveableStateHolder()
-            if (shown.value) holder.SaveableStateProvider("browser") {
-                NoteBrowser(folders, emptyList(), {}, Modifier.width(340.dp).height(500.dp), foldersOnly = true,
-                    onFolderSelected = { selected = it })
+            if (shown.value) holder.SaveableStateProvider("picker") {
+                state = com.lavacrafter.notes.library.ui.rememberFolderPickerState(folders, null)
+                com.lavacrafter.notes.library.ui.FolderPicker(folders, state, Modifier.width(340.dp).height(500.dp))
             }
         }
-        compose.onNodeWithTag("note-browser-toggle:1").performClick()
-        compose.onNodeWithTag("note-browser-toggle:2").performClick()
-        assertNull(selected)
-        compose.onNodeWithTag("note-browser-select-folder:3").performClick()
-        assertEquals(3L, selected)
+        compose.onNodeWithTag("folder-picker-toggle:1").performClick()
+        compose.onNodeWithTag("folder-picker-toggle:2").performClick()
+        compose.runOnIdle { assertNull(state.selected) }
+        compose.onNodeWithTag("folder-picker-folder:3").performClick()
         compose.runOnIdle { shown.value = false }
         compose.runOnIdle { shown.value = true }
-        compose.onNodeWithTag("note-browser-select-folder:3").assertIsDisplayed()
-        compose.onNodeWithTag("note-browser-root").performClick()
-        assertNull(selected)
+        compose.onNodeWithTag("folder-picker-folder:3").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(3L, state.selected?.folderId) }
     }
 }

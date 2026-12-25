@@ -1040,7 +1040,7 @@ internal fun CanvasScreen(
         clearFinishedStrokeHandoff = ::clearFinishedStrokeHandoff,
         refreshMissingPreview = { loadResult ->
             if (missingPreviewBackfillSession.shouldRefresh(activeBranchId, loadResult)) {
-                persistenceController.refreshDerivedPreview(activeBranchId, "preview-backfill")
+                persistenceController.refreshCover("preview-backfill")
             }
         },
         onLoadingChanged = { noteLoading = it },
@@ -1483,6 +1483,7 @@ internal fun CanvasScreen(
         persistenceScope = persistenceScope,
         compactNow = ::compactNow,
         flushJournal = persistenceController::flush,
+        refreshStaleCover = { persistenceController.refreshStaleCover("app stopped noteId=$noteId") },
         flushViewport = viewportPersistenceCoordinator::flush,
         flushPendingShapeStrokes = { reason -> strokeSession.flushPendingShapeStrokes(reason) },
         onNavigateBack = onNavigateBack,

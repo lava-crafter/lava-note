@@ -16,6 +16,7 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.HomeLanding
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.tasks.TaskTargetLifecycle
+import com.lavacrafter.notes.library.FolderAddResult
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
@@ -138,6 +139,17 @@ class LibraryViewModelSelectionTest {
         preferences.setShowAllNotes(false)
         preferences.setHomeLanding(HomeLanding.ALL_NOTES)
         awaitListed(createViewModel(), true)
+    }
+
+    @Test
+    fun aFolderIsAddedAlsoWhenItsParentCannotBeExpanded() = runBlocking {
+        val parent = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
+        preferences = AppPreferences(context, object : DataStore<Preferences> {
+            override val data = flowOf(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException("No space left")
+        })
+        val result = createViewModel().createFolder("Child", parent)
+        assertEquals("Child", database.noteDao().getFolderById((result as FolderAddResult.Added).folderId)?.name)
     }
 
     @Test

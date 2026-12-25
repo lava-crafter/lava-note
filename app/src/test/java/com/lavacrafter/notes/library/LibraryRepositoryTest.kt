@@ -88,7 +88,7 @@ class LibraryRepositoryTest {
         assertTrue(runCatching { repository.trashNotes(setOf(first, second)) }.isFailure)
         assertNotNull(database.noteDao().getNoteById(first))
         assertTrue(fileStore.branchesFile(first).exists())
-        repository.restoreNote(requireNotNull(database.noteDao().getNoteById(first)))
+        repository.restoreNote(first)
         assertEquals(null, database.noteDao().getNoteById(first)?.deletedAt)
     }
 
@@ -251,35 +251,63 @@ class LibraryRepositoryTest {
     }
 
     @Test
-    fun renameFolderUpdatesInPlaceAndPreservesNoteMembership() = runBlocking {
+    fun editFolderRenamesInPlaceAndPreservesNoteMembership() = runBlocking {
         val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
         val noteId = repository.createNote("Inside", folderId)
 
-        repository.renameFolder(folderId, "  Renamed  ")
+        repository.editFolder(folderId, "  Renamed  ", DEFAULT_FOLDER_ICON_NAME, DEFAULT_FOLDER_ICON_COLOR)
 
         assertEquals("Renamed", database.noteDao().getFolderById(folderId)?.name)
         assertEquals(folderId, database.noteDao().getNoteById(noteId)?.folderId)
     }
 
     @Test
-    fun renameFolderRejectsBlankAndOverlongNames() = runBlocking {
+    fun editFolderWithABlankOrOverlongNameChangesNothing() = runBlocking {
         val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original"))
 
-        repository.renameFolder(folderId, "   ")
-        repository.renameFolder(folderId, "😀".repeat(31))
+        repository.editFolder(folderId, "   ", "math", "#abcdef")
+        repository.editFolder(folderId, "😀".repeat(31), "math", "#abcdef")
 
-        assertEquals("Original", database.noteDao().getFolderById(folderId)?.name)
+        val folder = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals("Original", folder.name)
+        assertEquals(DEFAULT_FOLDER_ICON_NAME, folder.iconName)
     }
 
     @Test
-    fun updateFolderAppearancePreservesIdentityAndMembership() = runBlocking {
+    fun editFolderLeavesAloneWhatIsNotGiven() = runBlocking {
+        // A name of an icon that this version does not know, as from a backup.
+        val folderId = database.noteDao().insertFolder(FolderEntity(name = "Original", iconName = "rocket", iconColor = "#ABCDEF"))
+
+        repository.editFolder(folderId, name = "Renamed")
+        repository.editFolder(folderId, iconColor = "#D32F2F")
+
+        val folder = requireNotNull(database.noteDao().getFolderById(folderId))
+        assertEquals(listOf("Renamed", "rocket", "#D32F2F"), listOf(folder.name, folder.iconName, folder.iconColor))
+    }
+
+    @Test
+    fun addFolderReturnsTheNewFolderOrWhyThereIsNone() = runBlocking {
+        var parent: Long? = null
+        repeat(MAX_FOLDER_DEPTH) { level ->
+            val added = repository.addFolder("Level $level", parent) as FolderAddResult.Added
+            assertEquals(parent, database.noteDao().getFolderById(added.folderId)?.parentId)
+            parent = added.folderId
+        }
+
+        assertEquals(FolderAddResult.TooDeep, repository.addFolder("Below", parent))
+        assertEquals(FolderAddResult.InvalidName, repository.addFolder("  "))
+        assertEquals(MAX_FOLDER_DEPTH, database.noteDao().getAllFoldersSnapshot().size)
+    }
+
+    @Test
+    fun editFolderPreservesIdentityAndMembership() = runBlocking {
         val parentId = database.noteDao().insertFolder(FolderEntity(name = "Parent"))
         val folderId = database.noteDao().insertFolder(
             FolderEntity(name = "Child", parentId = parentId)
         )
         val noteId = repository.createNote("Inside", folderId)
 
-        repository.updateFolderAppearance(folderId, "math", "#abcdef")
+        repository.editFolder(folderId, "Child", "math", "#abcdef")
 
         val updated = requireNotNull(database.noteDao().getFolderById(folderId))
         assertEquals("Child", updated.name)
@@ -295,7 +323,7 @@ class LibraryRepositoryTest {
             FolderEntity(name = "Folder", iconName = "school", iconColor = "#ABCDEF")
         )
 
-        repository.updateFolderAppearance(folderId, "unsupported", "blue")
+        repository.editFolder(folderId, "Folder", "unsupported", "blue")
 
         val updated = requireNotNull(database.noteDao().getFolderById(folderId))
         assertEquals(DEFAULT_FOLDER_ICON_NAME, updated.iconName)

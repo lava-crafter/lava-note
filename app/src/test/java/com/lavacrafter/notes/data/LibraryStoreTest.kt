@@ -304,7 +304,7 @@ class LibraryStoreTest {
 
         repository.addFolder("Folder")
         val folderId = single().folders.keys.single()
-        repository.renameFolder(folderId, "Renamed")
+        repository.editFolder(folderId, "Renamed", "work", "#D32F2F")
         assertEquals("Renamed", single().folders.getValue(folderId).after?.name)
         repository.renameNote(requireNotNull(dao.getNoteById(noteId)), "Renamed note")
         assertEquals("Renamed note", single().notes.getValue(noteId).after?.title)
