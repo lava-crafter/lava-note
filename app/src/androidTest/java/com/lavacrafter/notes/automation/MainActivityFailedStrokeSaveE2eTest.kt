@@ -185,7 +185,7 @@ class MainActivityFailedStrokeSaveE2eTest {
 
     private fun duplicatePage(pageId: Long) {
         scrollTo(pageId)
-        composeRule.onNodeWithTag("page-thumbnail-actions:$pageId").performClick()
+        composeRule.onNodeWithTag("page-thumbnail:$pageId").performSemanticsAction(SemanticsActions.OnLongClick)
         composeRule.waitUntil(5_000L) { composeRule.onAllNodesWithTag("lava-menu-item:duplicate").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithTag("lava-menu-item:duplicate").performClick()
     }

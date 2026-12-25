@@ -28,10 +28,6 @@ internal data class CanvasNextPageRequest(
     val clearSelectionUi: () -> Unit,
 )
 
-internal fun pageMoveDestinationIndex(sourcePageIndex: Int, targetPageIndex: Int): Int {
-    return if (sourcePageIndex < targetPageIndex) targetPageIndex else targetPageIndex + 1
-}
-
 @Stable
 internal class CanvasRoutePageActions(
     private val scope: CoroutineScope,
@@ -83,22 +79,9 @@ internal class CanvasRoutePageActions(
         runPageOperation { pageController.deletePage(pageId, clearPageMutationUi) }
     }
 
-    fun movePageAfter(
-        sourcePageId: Long,
-        sourcePageIndex: Int,
-        targetPageId: Long,
-        targetPageIndex: Int,
-    ) {
-        if (sourcePageId == targetPageId) {
-            return
-        }
-        runPageOperation {
-            pageController.movePage(
-                pageId = sourcePageId,
-                targetPageIndex = pageMoveDestinationIndex(sourcePageIndex, targetPageIndex),
-                clearSelectionUi = clearPageMutationUi,
-            )
-        }
+    /** Moves the page to [index] of the list it leaves behind it. False when another change is still under way. */
+    fun movePage(pageId: Long, index: Int): Boolean = runPageOperation {
+        pageController.movePage(pageId = pageId, targetPageIndex = index, clearSelectionUi = clearPageMutationUi)
     }
 
     fun updatePageDefaults(defaults: NotePageDefaults) {
@@ -107,18 +90,20 @@ internal class CanvasRoutePageActions(
         }
     }
 
-    private fun runPageOperation(operation: () -> Job) {
+    /** Returns whether the operation began; [inFlight] is set from then until it ends. */
+    private fun runPageOperation(operation: () -> Job): Boolean {
         if (inFlight || notifyIfDocumentMutationBlocked()) {
-            return
+            return false
         }
+        inFlight = true
         scope.launch {
-            inFlight = true
             try {
                 operation().join()
             } finally {
                 inFlight = false
             }
         }
+        return true
     }
 }
 

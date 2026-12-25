@@ -32,14 +32,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
+import com.lavacrafter.notes.ui.paper.PaperPicker
+import com.lavacrafter.notes.ui.paper.rememberPaperPickerState
 import com.lavacrafter.notes.ui.toolbar.ToolbarColors
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -63,12 +63,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -86,9 +83,7 @@ import com.lavacrafter.notes.data.NoteBranchMeta
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteDocumentReader
 import com.lavacrafter.notes.data.NotePageDefaults
-import com.lavacrafter.notes.data.PageBackgroundKind
 import com.lavacrafter.notes.data.PageContentData
-import com.lavacrafter.notes.data.PageSizeData
 import com.lavacrafter.notes.math.MathRenderConfig
 import com.lavacrafter.notes.math.MathWidget
 import com.lavacrafter.notes.model.CanvasConfig
@@ -236,7 +231,7 @@ internal fun BoxScope.CanvasOverlayLayer(
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
     onDeletePage: (pageId: Long) -> Unit,
-    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onMovePage: (pageId: Long, index: Int) -> Boolean,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
     onSwitchNoteBranch: (String) -> Unit,
     onRenameNoteBranch: (branchId: String, name: String) -> Unit,
@@ -306,7 +301,7 @@ internal fun BoxScope.CanvasOverlayLayer(
                 onInsertPageAfter = onInsertPageAfter,
                 onDuplicatePage = onDuplicatePage,
                 onDeletePage = onDeletePage,
-                onMovePageAfter = onMovePageAfter,
+                onMovePage = onMovePage,
                 onUpdatePageDefaults = onUpdatePageDefaults,
                 onSwitchNoteBranch = onSwitchNoteBranch,
                 onRenameNoteBranch = onRenameNoteBranch,
@@ -622,7 +617,7 @@ internal fun CanvasSidebarLayer(
     onInsertPageAfter: (pageId: Long, pageIndex: Int) -> Unit,
     onDuplicatePage: (pageId: Long, pageIndex: Int) -> Unit,
     onDeletePage: (pageId: Long) -> Unit,
-    onMovePageAfter: (sourcePageId: Long, sourcePageIndex: Int, targetPageId: Long, targetPageIndex: Int) -> Unit,
+    onMovePage: (pageId: Long, index: Int) -> Boolean,
     onUpdatePageDefaults: (NotePageDefaults) -> Unit,
     onSwitchNoteBranch: (String) -> Unit,
     onRenameNoteBranch: (branchId: String, name: String) -> Unit,
@@ -702,7 +697,7 @@ internal fun CanvasSidebarLayer(
                     onInsertPageAfter = onInsertPageAfter,
                     onDuplicatePage = onDuplicatePage,
                     onDeletePage = onDeletePage,
-                    onMovePageAfter = onMovePageAfter,
+                    onMovePage = onMovePage,
                     onUpdatePageDefaults = onUpdatePageDefaults,
                 )
             }
@@ -838,20 +833,7 @@ internal fun PageDefaultsDialog(
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
-    var widthText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.width.toString()) }
-    var heightText by remember(defaults) { mutableStateOf(defaults.defaultPageSize.height.toString()) }
-    var selectedSizePreset by remember(defaults) {
-        mutableStateOf(
-            PageSizePresets.firstOrNull {
-                it.width == defaults.defaultPageSize.width && it.height == defaults.defaultPageSize.height
-            },
-        )
-    }
-    var selectedKind by remember(defaults) { mutableStateOf(defaults.defaultBackground.kind) }
-    val width = widthText.toFloatOrNull()
-    val height = heightText.toFloatOrNull()
-    val valid = width != null && height != null && width.isFinite() && height.isFinite() && width > 0f && height > 0f
-    val customLabel = stringResource(R.string.canvas_custom)
+    val picker = rememberPaperPickerState(defaults)
     AlertDialog(
         onDismissRequest = { if (enabled) onDismiss() },
         title = { Text(stringResource(R.string.canvas_new_page_defaults)) },
@@ -863,69 +845,14 @@ internal fun PageDefaultsDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(stringResource(R.string.canvas_new_page_defaults_description))
-                Text(stringResource(R.string.canvas_size), style = MaterialTheme.typography.labelLarge)
-                PageSizePresets.forEach { preset ->
-                    val label = stringResource(preset.labelResId)
-                    TextButton(
-                        onClick = {
-                            selectedSizePreset = preset
-                            widthText = preset.width.toString()
-                            heightText = preset.height.toString()
-                        },
-                        enabled = enabled,
-                    ) {
-                        Text(
-                            if (preset == selectedSizePreset) {
-                                stringResource(R.string.canvas_selected_option, label)
-                            } else {
-                                label
-                            },
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = { selectedSizePreset = null },
-                    enabled = enabled,
-                ) {
-                    Text(
-                        if (selectedSizePreset == null) {
-                            stringResource(R.string.canvas_selected_option, customLabel)
-                        } else {
-                            customLabel
-                        },
-                    )
-                }
-                if (selectedSizePreset == null) {
-                    OutlinedTextField(
-                        value = widthText,
-                        onValueChange = { widthText = it },
-                        label = { Text(stringResource(R.string.canvas_default_width)) },
-                        singleLine = true,
-                        enabled = enabled,
-                    )
-                    OutlinedTextField(
-                        value = heightText,
-                        onValueChange = { heightText = it },
-                        label = { Text(stringResource(R.string.canvas_default_height)) },
-                        singleLine = true,
-                        enabled = enabled,
-                    )
-                }
-                PageTemplatePicker(selectedKind = selectedKind, enabled = enabled, onSelected = { selectedKind = it })
+                PaperPicker(picker, enabled = enabled)
             }
         },
         confirmButton = {
             TextButton(
                 modifier = Modifier.automationTag(AutomationTags.canvasActionApplyPageDefaults),
-                onClick = {
-                    onConfirm(
-                        NotePageDefaults(
-                            defaultPageSize = PageSizeData(width = requireNotNull(width), height = requireNotNull(height)),
-                            defaultBackground = defaults.defaultBackground.copy(kind = selectedKind),
-                        ),
-                    )
-                },
-                enabled = enabled && valid,
+                onClick = { picker.paper?.let(onConfirm) },
+                enabled = enabled && picker.paper != null,
             ) { Text(stringResource(R.string.canvas_apply)) }
         },
         dismissButton = {
@@ -935,63 +862,3 @@ internal fun PageDefaultsDialog(
         },
     )
 }
-
-@Composable
-private fun PageTemplatePicker(
-    selectedKind: PageBackgroundKind,
-    enabled: Boolean,
-    onSelected: (PageBackgroundKind) -> Unit,
-) {
-    Column(modifier = Modifier.selectableGroup()) {
-        Text(stringResource(R.string.canvas_template), style = MaterialTheme.typography.labelLarge)
-        listOf(
-            PageBackgroundKind.BLANK to R.string.canvas_template_blank,
-            PageBackgroundKind.LINED to R.string.canvas_template_lined,
-            PageBackgroundKind.GRID to R.string.canvas_template_graph,
-            PageBackgroundKind.DOT to R.string.canvas_template_dots,
-        ).forEach { (kind, labelResId) ->
-            val label = stringResource(labelResId)
-            TextButton(
-                onClick = { onSelected(kind) },
-                enabled = enabled,
-                // Spoken as a radio button named by the label alone: the "✓" prefix only shows
-                // the selection on screen.
-                modifier = Modifier
-                    .automationTag(AutomationTags.canvasPageDefaultsTemplate(kind.name.lowercase()))
-                    .clearAndSetSemantics {
-                        contentDescription = label
-                        role = Role.RadioButton
-                        selected = kind == selectedKind
-                        onClick(label = label) {
-                            onSelected(kind)
-                            true
-                        }
-                        if (!enabled) disabled()
-                    },
-            ) {
-                Text(
-                    if (kind == selectedKind) {
-                        stringResource(R.string.canvas_selected_option, label)
-                    } else {
-                        label
-                    },
-                )
-            }
-        }
-    }
-}
-
-private data class PageSizePreset(
-    val labelResId: Int,
-    val width: Float,
-    val height: Float,
-)
-
-private val PageSizePresets = listOf(
-    PageSizePreset(R.string.canvas_size_a4_portrait, 794f, 1123f),
-    PageSizePreset(R.string.canvas_size_a4_landscape, 1123f, 794f),
-    PageSizePreset(R.string.canvas_size_us_letter_portrait, 816f, 1056f),
-    PageSizePreset(R.string.canvas_size_us_letter_landscape, 1056f, 816f),
-    PageSizePreset(R.string.canvas_size_us_legal_portrait, 816f, 1344f),
-    PageSizePreset(R.string.canvas_size_us_legal_landscape, 1344f, 816f),
-)

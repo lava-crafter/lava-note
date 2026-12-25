@@ -267,4 +267,20 @@
     <string name="settings_pressure_width_preview">Minimum to maximum stroke width preview</string>
     <string name="settings_pressure_scale_description">Widths use canvas units. A notebook thickness value of 1 means 1× these widths; other values scale both widths proportionally. Changes apply only to new strokes made with this pen.</string>
     <string name="settings_pressure_reset">Restore Defaults</string>
+    <string name="home_new_note_with">New note…</string>
+    <string name="home_create_more">More ways to create</string>
+    <string name="new_note_name">Name</string>
+    <string name="new_note_name_automatic">Date and time</string>
+    <string name="new_note_in">In: %1$s</string>
+    <string name="new_note_keep_paper">Use this paper for new notes from now on</string>
+    <string name="new_note_keep_paper_named_only">Only A4, Letter and Legal can be used for all new notes</string>
+    <string name="paper_portrait">Portrait</string>
+    <string name="paper_landscape">Landscape</string>
+    <string name="paper_advanced">Advanced</string>
+    <string name="paper_line_spacing">Line spacing</string>
+    <string name="paper_millimetres">%1$s mm</string>
+    <string name="paper_a4">A4</string>
+    <string name="paper_us_letter">Letter</string>
+    <string name="paper_us_legal">Legal</string>
+    <string name="settings_line_spacing_description">Between the lines, squares or dots of new notes</string>
 </resources>
