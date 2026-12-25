@@ -76,6 +76,22 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun aNoteIsShownInHomeAtItsRootOnce() {
+        val nav = AppNavigator(TopLevel.Recent)
+        var dropped = 0
+        nav.onWorkspaceDropped = { dropped++ }
+        nav.selectTab(TopLevel.Home)
+        nav.open(AppKey.Workspace)
+        nav.selectTab(TopLevel.Recent)
+        nav.showInHome(PlaceInHome(folderId = 4, noteId = 9))
+        assertEquals(TopLevel.Home, nav.currentTab)
+        assertEquals(listOf(AppKey.Home), nav.stackOf(TopLevel.Home))
+        assertEquals("the notes it had open are closed", 1, dropped)
+        assertEquals(PlaceInHome(4, 9), nav.takePlaceForHome())
+        assertNull(nav.takePlaceForHome())
+    }
+
+    @Test
     fun backFromAnotherRootGoesToTheStartAndStaysThere() {
         val nav = AppNavigator(TopLevel.Home)
         nav.selectTab(TopLevel.Settings)

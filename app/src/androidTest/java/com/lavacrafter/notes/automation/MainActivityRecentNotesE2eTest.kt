@@ -44,7 +44,7 @@ class MainActivityRecentNotesE2eTest {
         openAndReturn(two)
         openAndReturn(ten)
 
-        showRecent()
+        composeRule.showRecent()
         composeRule.waitUntil(timeoutMillis = 10_000L) { displayedNoteOrder(one, two, ten) == listOf(ten, two, one) }
 
         openSortMenu()
@@ -87,15 +87,6 @@ class MainActivityRecentNotesE2eTest {
         composeRule.onNodeWithTag(if (inline) "library-action-sort" else "library-action-more").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithTag("lava-menu-item:sort-recent-opened").fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    /** Recent is a top-level destination of its own. */
-    private fun showRecent() {
-        composeRule.onNodeWithTag(AutomationTags.appNavRecent).performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) {
-            composeRule.onAllNodesWithTag(AutomationTags.recentRoot).fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithTag("home-root").fetchSemanticsNodes().isEmpty()
         }
     }
 

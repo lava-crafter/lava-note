@@ -46,6 +46,7 @@ class LibraryPdfImportCoordinatorTest {
         assertEquals(listOf(2L), store.discardedNoteIds)
         assertEquals(listOf("first", "broken", "final"), store.createdTitles)
         assertTrue(store.targetFolderIds.all { it == 42L })
+        assertEquals("only what was imported counts as opened", listOf(1L, 3L), store.opened)
         assertEquals(
             listOf(
                 1L to "/notes/1/preview.png",
@@ -137,6 +138,11 @@ class LibraryPdfImportCoordinatorTest {
         val targetFolderIds = mutableListOf<Long?>()
         val discardedNoteIds = mutableListOf<Long>()
         val publishedPreviews = mutableListOf<Pair<Long, String>>()
+        val opened = mutableListOf<Long>()
+
+        override suspend fun recordOpened(noteId: Long) {
+            opened += noteId
+        }
 
         override suspend fun createNote(title: String, folderId: Long?): Long {
             createdTitles += title

@@ -19,6 +19,7 @@ import com.lavacrafter.notes.library.FolderAddResult
 import com.lavacrafter.notes.library.FolderRootScope
 import com.lavacrafter.notes.library.HOME_FOLDER_ID
 import com.lavacrafter.notes.library.LibraryBackNavigation
+import com.lavacrafter.notes.library.LibraryContents
 import com.lavacrafter.notes.library.LibraryRepository
 import com.lavacrafter.notes.library.LibraryUndo
 import com.lavacrafter.notes.library.NoteBatchException
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -84,6 +86,17 @@ class LibraryViewModel internal constructor(
     private val _folderOpening = MutableStateFlow(0)
     /** Goes up each time a folder is opened, also when it is the open one. */
     val folderOpening: StateFlow<Int> = _folderOpening.asStateFlow()
+    private val _noteToShow = MutableStateFlow<Long?>(null)
+    /** The places that [notes] and [contentMode] are of: they follow [selectedFolderId] a little later. */
+    private val notesPlace = MutableStateFlow<Place?>(null)
+    private val contentModePlace = MutableStateFlow<Place?>(null)
+    /** A note of the open folder that the list should scroll to, until [onNoteShown]. Null until the list is that of the folder. */
+    val noteToShow: StateFlow<Long?> = combine(_noteToShow, _selectedFolderId, notesPlace, contentModePlace) { noteId, selected, notes, mode ->
+        noteId.takeIf { Place(selected).let { it == notes && it == mode } }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _endsSearch = MutableStateFlow(false)
+    /** Something is to be shown that a search could hide; the screen closes its search and calls [onSearchEnded]. */
+    val endsSearch: StateFlow<Boolean> = _endsSearch.asStateFlow()
     private var hasExplicitSelection = root is LibraryRoot.Folder
     private val _sessionLanding = MutableStateFlow<HomeLanding?>(null)
     /** Whether the folder pane lists All Notes: by its setting, or because the library starts there. */
@@ -130,7 +143,7 @@ class LibraryViewModel internal constructor(
     private val _messages = Channel<LibraryMessage>(Channel.BUFFERED)
     /** What just happened. A new message replaces the one shown, and only the shown one can be undone. */
     val messages = _messages.receiveAsFlow()
-    private var noteSelectionScope: Pair<Long?, String>? = null
+    private var noteSelectionScope: Triple<Long?, String, Boolean>? = null
     /** Bumped whenever the selection is discarded so a batch finishing later cannot write into the new scope. */
     private var noteSelectionGeneration = 0
 
@@ -140,17 +153,52 @@ class LibraryViewModel internal constructor(
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val notes: StateFlow<List<NoteEntity>> = combine(_selectedFolderId, _trashFolderId) { selected, trash -> selected to trash }
         .flatMapLatest { (selected, trash) ->
-            if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash)
-            else repository.notesForSelection(selected)
+            (if (selected == TRASH_FOLDER_ID) repository.notesForTrashFolder(trash) else repository.notesForSelection(selected))
+                .map { Place(selected) to it }
         }
-        .onEach { notesLoaded.value = true }
+        .onEach { (place, _) -> notesLoaded.value = true; notesPlace.value = place }
+        .map { (_, notes) -> notes }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _searching = MutableStateFlow(false)
+    private val _searchesHere = MutableStateFlow(false)
+    /** Whether a search in a folder looks only there and below; it starts with the whole library. */
+    val searchesHere: StateFlow<Boolean> = _searchesHere.asStateFlow()
+
+    /** Read only while something is searched for, null until then: the whole library, the open folder, or in Trash all of Trash. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal val searchable: StateFlow<LibraryContents?> = combine(_searching, _selectedFolderId, _searchesHere, ::Triple)
+        .distinctUntilChanged()
+        .flatMapLatest { (searching, selected, here) ->
+            when {
+                !searching -> flowOf(null)
+                selected == TRASH_FOLDER_ID -> combine(repository.trashFolders, repository.trashNotes, ::LibraryContents)
+                else -> combine(repository.folders, repository.allNotes) { folders, notes ->
+                    LibraryContents(folders, notes).let { if (here && selected != null && selected >= 0L) it.below(selected) else it }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** For notes that recent does not have among its own yet, as while they are imported. */
+    fun notesWithIds(ids: Set<Long>): Flow<List<NoteEntity>> = repository.notesWithIds(ids)
+
+    /** Tells whether something is searched for. */
+    fun setSearching(searching: Boolean) {
+        _searching.value = searching
+    }
+
+    fun setSearchesHere(here: Boolean) {
+        _searchesHere.value = here
+    }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val contentMode: StateFlow<LibraryContentMode> = _selectedFolderId
         .flatMapLatest { selectedFolderId ->
-            appPreferences.libraryContentMode(selectedFolderId.toLibraryLocationKey())
+            appPreferences.libraryContentMode(selectedFolderId.toLibraryLocationKey()).map { Place(selectedFolderId) to it }
         }
+        .onEach { (place, _) -> contentModePlace.value = place }
+        .map { (_, mode) -> mode }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryContentMode.GRID)
 
     val sort: StateFlow<LibrarySort> = appPreferences.librarySort
@@ -221,6 +269,22 @@ class LibraryViewModel internal constructor(
         _selectedFolderId.value = if (trashFolders.value.any { it.id == folderId }) _folderRootScope.value.selectionId else folderId
         _folderOpening.value++
         _trashFolderId.value = null
+        _noteToShow.value = null
+    }
+
+    /** Opens a folder, null for the top level, and has the list scroll to the note if there is one. */
+    fun showInFolder(folderId: Long?, noteId: Long?) {
+        selectFolder(folderId ?: HOME_FOLDER_ID)
+        _noteToShow.value = noteId
+        _endsSearch.value = true
+    }
+
+    fun onSearchEnded() {
+        _endsSearch.value = false
+    }
+
+    fun onNoteShown() {
+        _noteToShow.value = null
     }
 
     /** Goes back to where this library starts, as when its destination is selected again. */
@@ -235,6 +299,7 @@ class LibraryViewModel internal constructor(
 
     fun selectTrashFolder(folderId: Long?) {
         hasExplicitSelection = true
+        _noteToShow.value = null
         _selectedFolderId.value = TRASH_FOLDER_ID
         _trashFolderId.value = folderId
     }
@@ -369,7 +434,15 @@ class LibraryViewModel internal constructor(
     ): Flow<Long> = flow {
         try {
             if (paper != null && keepAs != null) repository.setDefaultPaper(paper, keepAs)
-            emit(if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite))
+            val noteId = if (paper == null) repository.createNote(title, folderId) else repository.createNote(title, folderId, paper, infinite)
+            // Also when it cannot be opened, as with too many notes open: recent would not have it otherwise.
+            try {
+                repository.recordOpened(noteId)
+            } catch (failure: java.io.IOException) {
+                // The note is there: reported as failed, it would be made again.
+                android.util.Log.w("LibraryViewModel", "cannot record the new note as opened noteId=$noteId", failure)
+            }
+            emit(noteId)
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             _operationErrors.send(failure)
@@ -395,18 +468,26 @@ class LibraryViewModel internal constructor(
     }
 
     fun restoreNote(noteId: Long) {
-        launchOperation { repository.restoreNote(noteId) }
+        launchOperation { tellRestored(repository.restoreNote(noteId)) }
     }
 
-    fun restoreNote(noteId: Long, targetFolderId: Long?) = launchOperation { repository.restoreNote(noteId, targetFolderId) }
+    fun restoreNote(noteId: Long, targetFolderId: Long?) = launchOperation { tellRestored(repository.restoreNote(noteId, targetFolderId)) }
+
+    private suspend fun tellRestored(folderId: Long?) {
+        val folder = folderId?.let { id -> repository.folders.first().firstOrNull { it.id == id } }
+        _messages.send(LibraryMessage.Restored(folder?.name))
+    }
+
     fun restoreTrashFolder(folderId: Long) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
-        repository.restoreFolderSubtree(folderId)
+        val restoredTo = repository.restoreFolderSubtree(folderId)
+        tellRestored(restoredTo)
         reconcileTrashSelection(folderId, parentId)
     }
     fun restoreTrashFolder(folderId: Long, targetParentId: Long?) = launchOperation {
         val parentId = trashFolders.value.firstOrNull { it.id == folderId }?.parentId
-        repository.restoreFolderSubtree(folderId, targetParentId)
+        val restoredTo = repository.restoreFolderSubtree(folderId, targetParentId)
+        tellRestored(restoredTo)
         reconcileTrashSelection(folderId, parentId)
     }
     fun permanentlyDeleteTrashFolder(folderId: Long) = launchOperation {
@@ -503,9 +584,9 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    /** Selection belongs to one folder and query; the same scope after recreation keeps it. */
-    fun syncNoteSelectionScope(folderId: Long?, query: String) {
-        val next = folderId to query
+    /** Selection belongs to one folder and query, and to where that looks; the same scope after recreation keeps it. */
+    fun syncNoteSelectionScope(folderId: Long?, query: String, searchesHere: Boolean = false) {
+        val next = Triple(folderId, query, searchesHere)
         val previous = noteSelectionScope
         noteSelectionScope = next
         if (previous == null || previous == next) return
@@ -551,6 +632,9 @@ class LibraryViewModel internal constructor(
     }
 }
 
+/** A selection of the library; its null, All Notes, is a place too. */
+private data class Place(val folderId: Long?)
+
 enum class LibraryAction { MOVE_NOTES, TRASH_NOTES, MOVE_FOLDER, TRASH_FOLDER }
 
 data class NoteSelectionState(
@@ -565,6 +649,8 @@ sealed interface LibraryMessage {
     /** [reopenFolderId]: the open folder that the deletion closed. */
     data class Done(val action: LibraryAction, val count: Int, val undo: LibraryUndo, val reopenFolderId: Long? = null) : LibraryMessage
     data class NotesFailed(val failure: NoteBatchFailure) : LibraryMessage
+    /** Out of Trash, into the folder of this name; null is the top level. */
+    data class Restored(val folderName: String?) : LibraryMessage
     /** The tree would get too deep. */
     data object FolderNotMoved : LibraryMessage
     /** The same for a new folder. */

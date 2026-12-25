@@ -123,13 +123,16 @@ internal fun AppNavHost(
                 showFolderPane = false,
                 rootTag = AutomationTags.recentRoot,
                 onOpenSettings = openSettings,
-                onOpenHome = { navigator.selectTab(TopLevel.Home) },
+                onShowInHome = { folderId, noteId -> navigator.showInHome(PlaceInHome(folderId, noteId)) },
             )
         }
         entry<AppKey.Home>(metadata = topLevelRoot(TopLevel.Home)) { key ->
             RegisterEntryOwner(entryOwners, key)
             val libraryViewModel: LibraryViewModel = viewModel(factory = appContainer.viewModelFactory.libraryFactory(LibraryRoot.Home))
             ResetWhenReselected(navigator, TopLevel.Home) { libraryViewModel.returnToRoot() }
+            LaunchedEffect(navigator, navigator.placeForHome) {
+                navigator.takePlaceForHome()?.let { libraryViewModel.showInFolder(it.folderId, it.noteId) }
+            }
             HomeRoute(
                 windowClass = windowClass,
                 viewModel = libraryViewModel,

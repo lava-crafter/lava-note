@@ -27,6 +27,9 @@ interface LibraryPdfImportStore {
     suspend fun createNote(title: String, folderId: Long?): Long
     suspend fun discardCreatedNote(noteId: Long)
     suspend fun publishPreview(noteId: Long, result: NotePreviewGenerationResult)
+
+    /** Puts an imported note first among the recent ones, as if it had been opened. */
+    suspend fun recordOpened(noteId: Long)
 }
 
 /** Keeps PDF/branch implementation details out of the library UI. */
@@ -199,6 +202,13 @@ class LibraryPdfImportCoordinator(
                     }
                 }
                 is NotePreviewGenerationResult.Failed -> Unit
+            }
+            try {
+                store.recordOpened(noteId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (failure: Throwable) {
+                Log.e("LavaNote", "Failed to record the import of noteId=$noteId as opened", failure)
             }
             summary.importedNoteIds += noteId
         } catch (cancellation: CancellationException) {

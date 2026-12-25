@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -107,6 +108,18 @@ class LibraryViewModelSelectionTest {
 
         assertEquals(TRASH_FOLDER_ID, viewModel.selectedFolderId.value)
         assertEquals(LibraryBackNavigation.Select(null), viewModel.homeBackNavigation.value)
+    }
+
+    /** Reported as failed, the user would make it again. */
+    @Test
+    fun aNoteIsMadeAlsoWhenItCannotBeRecordedAsOpened() = runBlocking {
+        val stored = object : DataStore<Preferences> {
+            override val data = flowOf(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException("full")
+        }
+        preferences = AppPreferences(context, stored)
+        val made = createViewModel().createNote("Plan", null).toList()
+        assertEquals(listOf("Plan"), made.map { database.noteDao().getNoteById(it)?.title })
     }
 
     @Test

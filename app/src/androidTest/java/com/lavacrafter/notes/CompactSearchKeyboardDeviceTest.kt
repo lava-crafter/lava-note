@@ -84,6 +84,8 @@ class CompactSearchKeyboardDeviceTest {
         compose.onNodeWithTag("library-action-search").performClick()
         compose.waitUntil(5_000) { keyboardVisible() }
         compose.onNodeWithTag("library-search-input").performTextInput("Result")
+        // The whole library is read first.
+        compose.waitUntil(10_000) { compose.onAllNodes(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("library-content"))).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
     }
 

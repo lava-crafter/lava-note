@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.library.ui
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -41,11 +42,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.SettingsUiState
 import com.lavacrafter.notes.app.LavaNoteTheme
@@ -168,6 +171,8 @@ class LibraryScreenRobolectricTest {
         try {
             val picture = Bitmap.createBitmap(21, 30, Bitmap.Config.ARGB_8888)
             file.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            // Robolectric's graphics find their classes only on the test's thread; the app decodes on another.
+            BitmapFactory.decodeFile(file.path)
             fun withPreview(id: Long, path: String) = note(id).let { it.copy(note = it.note?.copy(previewPath = path, previewRevision = 1)) }
             showContent(listOf(note(1), withPreview(2, file.path), withPreview(3, file.path + ".missing")))
             fun icons(id: Int) = compose.onAllNodesWithTag("library-note-no-preview:note:$id", useUnmergedTree = true).fetchSemanticsNodes().size
@@ -192,6 +197,81 @@ class LibraryScreenRobolectricTest {
             assertEquals("$dp", first.top, second.top)
             assertTrue("$dp", second.left > first.right)
         }
+    }
+
+    @Test
+    fun theListStaysWhereItIsWhenAnImportFinishes() {
+        val others = (1L..40L).map { note(it) }
+        val imported = note(41)
+        var entries by mutableStateOf(others + imported.copy(importing = true))
+        compose.setContent { LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, entries, Modifier.width(width).height(600.dp)) } }
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown; entries = others + imported.copy(importing = true) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10f) }
+            compose.runOnIdle { entries = others + imported }
+            compose.waitForIdle()
+            compose.onNodeWithTag("library-entry:note:2").assertIsDisplayed()
+            compose.onAllNodesWithTag("library-entry:note:41").assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun theLargeNoteLeavesRoomForTwoRowsBesideIt() {
+        assertEquals("two columns", 0, largeRowsNoteCount(20, 2))
+        assertEquals(listOf(3, 5, 7, 9), (3..6).map { largeRowsNoteCount(20, it) })
+        assertEquals("fewer notes than places", 4, largeRowsNoteCount(4, 6))
+        assertEquals(0, largeRowsNoteCount(0, 6))
+    }
+
+    @Test
+    fun theLargeFirstNoteIsAsHighAsTheTwoRowsBesideItAndTheGridGoesOnBelow() {
+        var notes by mutableStateOf(listOf(note(1), note(2), note(3).copy(title = "A title that is so long that it needs a second line")) + (4L..30L).map { note(it) })
+        width = 800.dp // Four columns.
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, notes, Modifier.width(width).height(900.dp), largeFirstNote = true) }
+        }
+        fun card(id: Int) = compose.onNodeWithTag("library-entry:note:$id").getUnclippedBoundsInRoot()
+        fun assertSame(what: String, expected: Dp, actual: Dp) = assertEquals(what, expected.value, actual.value, 1.01f)
+        val (first, second, third, fourth) = (1..4).map(::card)
+        val (fifth, sixth) = (5..6).map(::card)
+        assertSame("the rows beside it start with it", first.top, second.top)
+        assertSame("the third note is beside the second", second.top, third.top)
+        assertSame("the second row", second.left, fourth.left)
+        assertSame("ends with the second row", fourth.bottom, first.bottom)
+        assertSame("the columns go on", third.left, card(9).left)
+        assertSame("below it", first.left, sixth.left)
+        assertSame("two columns wide", card(7).right, first.right)
+        assertTrue("$fifth and $sixth", sixth.top > fifth.bottom)
+        // A tap on it opens it as before.
+        compose.onNodeWithTag("library-entry:note:1").performClick()
+        compose.runOnIdle { assertEquals(listOf("open note:1"), events) }
+
+        // Alone, and with one row beside it, it has its own height.
+        listOf(1, 3).forEach { count ->
+            compose.runOnIdle { notes = (1L..count).map { note(it) } }
+            compose.waitForIdle()
+            val large = card(1)
+            assertTrue("$count: $large", large.bottom - large.top > (large.right - large.left) * 1.3f)
+        }
+        // Not in the list, nor where there are two columns.
+        compose.runOnIdle { notes = (1L..9L).map { note(it) }; width = 384.dp }
+        compose.waitForIdle()
+        assertSame("two columns", card(1).bottom - card(1).top, card(2).bottom - card(2).top)
+        compose.runOnIdle { width = 800.dp; mode = LibraryContentMode.DETAILS }
+        compose.waitForIdle()
+        assertSame("list", card(1).bottom - card(1).top, card(2).bottom - card(2).top)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h360dp-mdpi")
+    fun aLowWindowHasNoLargeNote() {
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) { LibraryContent(mode, (1L..9L).map { note(it) }, Modifier.width(800.dp).height(360.dp), largeFirstNote = true) }
+        }
+        val (first, second, fourth) = listOf(1, 2, 4).map { compose.onNodeWithTag("library-entry:note:$it").getUnclippedBoundsInRoot() }
+        assertEquals((second.right - second.left).value, (first.right - first.left).value, 1.01f)
+        assertEquals("four in the first row", first.top.value, fourth.top.value, 1.01f)
     }
 
     @Test
@@ -252,6 +332,53 @@ class LibraryScreenRobolectricTest {
         compose.waitForIdle()
         compose.onNodeWithText("Header").assertIsDisplayed()
         compose.runOnIdle { assertFalse(scrolled) }
+    }
+
+    @Test
+    fun aNoteThatIsImportedComesFirstAndCannotBeUsedYet() {
+        var importing by mutableStateOf(true)
+        width = 800.dp
+        fun imported() = note(9).copy(importing = importing, contextActions = if (importing) emptyList() else listOf(rename()))
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, listOf(folder(1), note(1), note(2), imported()), Modifier.width(width).height(900.dp), largeFirstNote = true)
+            }
+        }
+        fun card(id: Int) = compose.onNodeWithTag("library-entry:note:$id")
+        listOf(LibraryContentMode.GRID, LibraryContentMode.DETAILS).forEach { shown ->
+            compose.runOnIdle { mode = shown }
+            compose.waitForIdle()
+            assertTrue(card(9).getUnclippedBoundsInRoot().bottom <= card(1).getUnclippedBoundsInRoot().top)
+            compose.onNodeWithTag("library-note-importing:note:9", useUnmergedTree = true).assertExists()
+            card(9).performClick()
+            card(9).performTouchInput { longClick() }
+            compose.onAllNodesWithTag("lava-menu-item:rename", useUnmergedTree = true).assertCountEquals(0)
+            compose.runOnIdle { assertEquals(emptyList<String>(), events) }
+        }
+        compose.runOnIdle { importing = false }
+        compose.onAllNodesWithTag("library-note-importing:note:9", useUnmergedTree = true).assertCountEquals(0)
+        assertTrue("in its place", card(9).getUnclippedBoundsInRoot().top > card(2).getUnclippedBoundsInRoot().top)
+        card(9).performClick()
+        compose.runOnIdle { assertEquals(listOf("open note:9"), events) }
+    }
+
+    @Test
+    fun aNoteIsBroughtIntoViewOnceItIsThere() {
+        var notes by mutableStateOf(emptyList<LibraryEntryUiModel>())
+        var shown = 0
+        var target by mutableStateOf<String?>("note:70")
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                LibraryContent(mode, (1L..9L).map(::folder) + notes, Modifier.width(width).height(600.dp), scrollTo = target, onScrolledTo = { shown++; target = null }) {
+                    Text("Header")
+                }
+            }
+        }
+        compose.runOnIdle { assertEquals("not read yet", 0, shown); notes = (1L..80L).map { note(it) } }
+        compose.onNodeWithTag("library-entry:note:70").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, shown); mode = LibraryContentMode.DETAILS; target = "note:40" }
+        compose.onNodeWithTag("library-entry:note:40").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, shown) }
     }
 
     @Test
