@@ -47,8 +47,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.lavacrafter.notes"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.0-alpha.1"
         manifestPlaceholders["mathPluginPackage"] = "com.lavacrafter.math.plugin"
         buildConfigField("String", "MATH_PLUGIN_PACKAGE", "\"com.lavacrafter.math.plugin\"")
         manifestPlaceholders["connectPackage"] = "com.lavacrafter.connect"
