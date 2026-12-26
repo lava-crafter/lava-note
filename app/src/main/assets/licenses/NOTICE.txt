@@ -1,0 +1,5 @@
+Lava Note
+Copyright 2026 The Lava Note Authors
+
+This product includes software developed by the Lava Note authors,
+listed in the AUTHORS file.

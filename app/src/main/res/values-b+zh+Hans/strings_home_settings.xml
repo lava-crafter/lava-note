@@ -310,4 +310,9 @@
     <string name="paper_us_letter">Letter</string>
     <string name="paper_us_legal">Legal</string>
     <string name="settings_line_spacing_description">新笔记里横线、方格或点阵的间距</string>
+    <string name="settings_about">关于</string>
+    <string name="about_version">版本 %1$s（%2$d）</string>
+    <string name="about_source_code">源代码</string>
+    <string name="about_licenses">开源许可证</string>
+    <string name="about_licenses_description">Lava Note 及其包含的软件</string>
 </resources>

@@ -45,6 +45,10 @@ Run the fast checks. They need no device:
 - `verifyReleaseIsolation` builds the release and profile APKs and checks
   that no debug-only diagnostics, test tags or test-artifact code ended up in
   either. It works with signed and unsigned release builds.
+- `verifyLicenses` runs as part of both, and of every release build. It fails
+  when a shipped dependency has no entry in
+  `app/src/main/assets/licenses/components.json`, which the app shows under
+  Settings, About. Add the entry and the license text with the dependency.
 
 `./gradlew verifyStatic` runs lint on `:app` and `:sync`. The project still carries existing lint
 debt, so compare against `main` and fix only what your change introduces.

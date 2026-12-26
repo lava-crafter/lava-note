@@ -13,7 +13,7 @@ import androidx.activity.compose.BackHandler
 import com.lavacrafter.notes.ui.toolbar.FloatingToolbarSettingsScreen
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
 
-internal enum class SettingsPage { Main, ToolbarCustomization }
+internal enum class SettingsPage { Main, ToolbarCustomization, Licenses }
 
 @Composable
 internal fun SettingsScreen(
@@ -33,10 +33,12 @@ internal fun SettingsScreen(
                 windowClass = windowClass,
             )
         }
+        SettingsPage.Licenses -> LicensesScreen(onNavigateBack = { currentPage = SettingsPage.Main })
         SettingsPage.Main -> {
             SettingsMainScreen(
                 onNavigateBack = onNavigateBack,
                 onNavigateToToolbarCustomization = { currentPage = SettingsPage.ToolbarCustomization },
+                onNavigateToLicenses = { currentPage = SettingsPage.Licenses },
                 viewModel = viewModel,
                 backupViewModel = backupViewModel,
                 windowClass = windowClass,

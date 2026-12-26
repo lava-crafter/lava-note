@@ -51,6 +51,7 @@ internal object AutomationTags {
     inline val settingsCategoryCanvas: String? get() = null
     inline val settingsCategoryToolbar: String? get() = null
     inline val settingsCategoryBackup: String? get() = null
+    inline val settingsCategoryAbout: String? get() = null
     inline val canvasToolbar: String? get() = null
     inline val canvasActionPen: String? get() = null
     inline val canvasActionHighlighter: String? get() = null

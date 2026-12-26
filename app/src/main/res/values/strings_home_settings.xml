@@ -313,4 +313,9 @@
     <string name="paper_us_letter">Letter</string>
     <string name="paper_us_legal">Legal</string>
     <string name="settings_line_spacing_description">Between the lines, squares or dots of new notes</string>
+    <string name="settings_about">About</string>
+    <string name="about_version">Version %1$s (%2$d)</string>
+    <string name="about_source_code">Source code</string>
+    <string name="about_licenses">Open-source licenses</string>
+    <string name="about_licenses_description">Lava Note and the software it includes</string>
 </resources>

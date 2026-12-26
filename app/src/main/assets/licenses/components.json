@@ -1,0 +1,180 @@
+[
+  {
+    "name": "AndroidX and Jetpack Compose",
+    "license": "Apache-2.0",
+    "url": "https://developer.android.com/jetpack/androidx",
+    "modules": [
+      "androidx.*"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "commonmark-java",
+    "license": "BSD-2-Clause",
+    "url": "https://github.com/commonmark/commonmark-java",
+    "modules": [
+      "org.commonmark:*"
+    ],
+    "files": [
+      "commonmark.txt"
+    ]
+  },
+  {
+    "name": "desugar_jdk_libs",
+    "license": "GPL-2.0 with Classpath Exception, BSD-3-Clause",
+    "url": "https://github.com/google/desugar_jdk_libs",
+    "modules": [
+      "com.android.tools:desugar_jdk_libs",
+      "com.android.tools:desugar_jdk_libs_configuration"
+    ],
+    "files": [
+      "desugar_jdk_libs.txt"
+    ]
+  },
+  {
+    "name": "Error Prone annotations",
+    "license": "Apache-2.0",
+    "url": "https://github.com/google/error-prone",
+    "modules": [
+      "com.google.errorprone:error_prone_annotations"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Guava",
+    "license": "Apache-2.0",
+    "url": "https://github.com/google/guava",
+    "modules": [
+      "com.google.guava:*"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "J2ObjC annotations",
+    "license": "Apache-2.0",
+    "url": "https://github.com/google/j2objc",
+    "modules": [
+      "com.google.j2objc:j2objc-annotations"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "JSpecify",
+    "license": "Apache-2.0",
+    "url": "https://jspecify.dev",
+    "modules": [
+      "org.jspecify:jspecify"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Kotlin",
+    "license": "Apache-2.0",
+    "url": "https://kotlinlang.org",
+    "modules": [
+      "org.jetbrains.kotlin:*",
+      "org.jetbrains:annotations"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "kotlinx.coroutines",
+    "license": "Apache-2.0",
+    "url": "https://github.com/Kotlin/kotlinx.coroutines",
+    "modules": [
+      "org.jetbrains.kotlinx:kotlinx-coroutines-*"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "kotlinx.serialization",
+    "license": "Apache-2.0",
+    "url": "https://github.com/Kotlin/kotlinx.serialization",
+    "modules": [
+      "org.jetbrains.kotlinx:kotlinx-serialization-*"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Lava plugin API",
+    "license": "Apache-2.0",
+    "url": "https://github.com/Eric-1029/lava_plugin_api",
+    "modules": [],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Material Components for Android",
+    "license": "Apache-2.0",
+    "url": "https://github.com/material-components/material-components-android",
+    "modules": [
+      "com.google.android.material:material"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Okio",
+    "license": "Apache-2.0",
+    "url": "https://square.github.io/okio/",
+    "modules": [
+      "com.squareup.okio:*"
+    ],
+    "files": [
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "PDFium",
+    "license": "BSD-3-Clause, Apache-2.0 and others",
+    "url": "https://pdfium.googlesource.com/pdfium/",
+    "modules": [
+      "io.legere:pdfiumandroid-core:2.0.3"
+    ],
+    "files": [
+      "pdfium.txt"
+    ]
+  },
+  {
+    "name": "PdfiumAndroidKt",
+    "license": "Apache-2.0, BSD-3-Clause",
+    "url": "https://github.com/johngray1965/PdfiumAndroidKt",
+    "modules": [
+      "io.legere:pdfiumandroid",
+      "io.legere:pdfiumandroid-api"
+    ],
+    "files": [
+      "pdfiumandroid.txt",
+      "Apache-2.0.txt"
+    ]
+  },
+  {
+    "name": "Protocol Buffers",
+    "license": "BSD-3-Clause",
+    "url": "https://github.com/protocolbuffers/protobuf",
+    "modules": [
+      "androidx.datastore:datastore-preferences-external-protobuf"
+    ],
+    "files": [
+      "protobuf.txt"
+    ]
+  }
+]
