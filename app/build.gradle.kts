@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import com.android.build.api.dsl.ApplicationExtension
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import groovy.json.JsonSlurper
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.gradle.api.tasks.Exec
 import java.io.File
@@ -242,10 +247,67 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+/** Fails when a module shipped in the release has no entry in assets/licenses/components.json. */
+abstract class VerifyLicensesTask : DefaultTask() {
+    @get:Input abstract val modules: SetProperty<String>
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val licenses: DirectoryProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val appLicense: RegularFileProperty
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val appNotice: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val directory = licenses.get().asFile
+        @Suppress("UNCHECKED_CAST")
+        val components = JsonSlurper().parse(directory.resolve("components.json")) as List<Map<String, Any>>
+        // "group:name" covers every version; an entry with a version covers that one only.
+        val patterns = components.flatMap { it["modules"] as List<*> }.map { pattern ->
+            Regex(pattern.toString().split("*").joinToString(".*") { Regex.escape(it) } + "(:.*)?")
+        }
+        val problems = modules.get().sorted().filter { module -> patterns.none { it.matches(module) } }
+            .map { "no license entry for $it" } +
+            components.flatMap { it["files"] as List<*> }.distinct().filterNot { directory.resolve(it.toString()).isFile }
+                .map { "missing text $it" } +
+            listOf("Apache-2.0.txt" to appLicense, "NOTICE.txt" to appNotice)
+                .filter { (name, original) -> directory.resolve(name).readText() != original.get().asFile.readText() }
+                .map { (name, original) -> "$name differs from ${original.get().asFile.name}" }
+        if (problems.isNotEmpty()) {
+            throw GradleException("Update app/src/main/assets/licenses:\n" + problems.joinToString("\n"))
+        }
+    }
+}
+
+fun shippedModules(root: ResolvedComponentResult): Set<String> {
+    val seen = mutableSetOf(root)
+    val queue = ArrayDeque(listOf(root))
+    while (queue.isNotEmpty()) {
+        queue.removeFirst().dependencies.filterIsInstance<ResolvedDependencyResult>()
+            .forEach { if (seen.add(it.selected)) queue += it.selected }
+    }
+    return seen.mapNotNull { (it.id as? ModuleComponentIdentifier)?.displayName }.toSet()
+}
+
+val verifyLicenses = tasks.register<VerifyLicensesTask>("verifyLicenses") {
+    group = "verification"
+    description = "Checks that the app shows a license for every module in the release."
+    licenses.set(layout.projectDirectory.dir("src/main/assets/licenses"))
+    appLicense.set(rootProject.layout.projectDirectory.file("LICENSE"))
+    appNotice.set(rootProject.layout.projectDirectory.file("NOTICE"))
+    modules.addAll(configurations.named("coreLibraryDesugaring")
+        .flatMap { it.incoming.resolutionResult.rootComponent }.map(::shippedModules))
+}
+extensions.configure<ApplicationAndroidComponentsExtension> {
+    onVariants(selector().withBuildType("release")) { variant ->
+        verifyLicenses.configure {
+            modules.addAll(variant.runtimeConfiguration.incoming.resolutionResult.rootComponent.map(::shippedModules))
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyLicenses) }
+
 tasks.register("verifyFast") {
     group = "verification"
     description = "Runs deterministic tests, Android-test compilation, and debug dex packaging."
-    dependsOn("testDebugUnitTest", "compileDebugAndroidTestKotlin", "assembleDebug")
+    dependsOn("testDebugUnitTest", "compileDebugAndroidTestKotlin", "assembleDebug", "verifyLicenses")
 }
 
 tasks.register("verifyStatic") {

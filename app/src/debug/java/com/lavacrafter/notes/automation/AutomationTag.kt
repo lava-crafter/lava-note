@@ -50,6 +50,7 @@ internal object AutomationTags {
     const val settingsCategoryCanvas = "settings-category-canvas"
     const val settingsCategoryToolbar = "settings-category-toolbar"
     const val settingsCategoryBackup = "settings-category-backup"
+    const val settingsCategoryAbout = "settings-category-about"
     const val canvasToolbar = "canvas-toolbar"
     const val canvasActionPen = "canvas-action-pen"
     const val canvasActionHighlighter = "canvas-action-highlighter"

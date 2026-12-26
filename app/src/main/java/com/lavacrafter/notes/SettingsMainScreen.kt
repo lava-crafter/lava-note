@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Tune
@@ -114,6 +115,7 @@ fun SettingsMainScreen(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     windowClass: LavaWindowClass = LavaWindowClass.Compact,
+    onNavigateToLicenses: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val backupUiState by backupViewModel.uiState.collectAsState()
@@ -157,6 +159,7 @@ fun SettingsMainScreen(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                    onNavigateToLicenses = onNavigateToLicenses,
                 )
             } else {
                 SettingsCompactContent(
@@ -165,6 +168,7 @@ fun SettingsMainScreen(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                    onNavigateToLicenses = onNavigateToLicenses,
                 )
             }
         }
@@ -180,6 +184,7 @@ private enum class SettingsCategory(
     CANVAS(R.string.settings_canvas, Icons.Default.AspectRatio),
     TOOLBAR(R.string.settings_toolbar, Icons.Default.Tune),
     BACKUP(R.string.settings_backup, Icons.Default.Download),
+    ABOUT(R.string.settings_about, Icons.Default.Info),
 }
 
 @Composable
@@ -189,6 +194,7 @@ private fun SettingsCompactContent(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
+    onNavigateToLicenses: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -203,6 +209,7 @@ private fun SettingsCompactContent(
                     viewModel = viewModel,
                     backupViewModel = backupViewModel,
                     onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                    onNavigateToLicenses = onNavigateToLicenses,
                 )
             }
         }
@@ -218,6 +225,7 @@ private fun SettingsTwoPane(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
+    onNavigateToLicenses: () -> Unit,
 ) {
     Row(Modifier.fillMaxSize()) {
         Surface(
@@ -273,6 +281,7 @@ private fun SettingsTwoPane(
                         viewModel = viewModel,
                         backupViewModel = backupViewModel,
                         onNavigateToToolbarCustomization = onNavigateToToolbarCustomization,
+                        onNavigateToLicenses = onNavigateToLicenses,
                     )
                 }
             }
@@ -316,6 +325,7 @@ private fun settingsCategoryTag(category: SettingsCategory): String? = when (cat
     SettingsCategory.CANVAS -> AutomationTags.settingsCategoryCanvas
     SettingsCategory.TOOLBAR -> AutomationTags.settingsCategoryToolbar
     SettingsCategory.BACKUP -> AutomationTags.settingsCategoryBackup
+    SettingsCategory.ABOUT -> AutomationTags.settingsCategoryAbout
 }
 
 @Composable
@@ -326,6 +336,7 @@ private fun SettingsCategorySection(
     viewModel: SettingsViewModel,
     backupViewModel: BackupViewModel,
     onNavigateToToolbarCustomization: () -> Unit,
+    onNavigateToLicenses: () -> Unit,
 ) {
     when (category) {
         SettingsCategory.INPUT -> InputSettingsSection(uiState, viewModel)
@@ -342,6 +353,7 @@ private fun SettingsCategorySection(
             onExport = backupViewModel::exportNoteLibrary,
             onImport = backupViewModel::importNoteLibrary,
         )
+        SettingsCategory.ABOUT -> AboutSettingsGroup(onNavigateToLicenses)
     }
 }
 
