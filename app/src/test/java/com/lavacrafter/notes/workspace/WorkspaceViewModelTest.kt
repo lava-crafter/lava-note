@@ -967,6 +967,33 @@ class WorkspaceViewModelTest {
         } finally { release.complete(Unit); store.clear() }
     }
 
+    @Test fun onlyAnInterruptionLeavesOpenWorkspacesMarked() = runBlocking {
+        suspend fun marked() = database.workspaceDao().getWorkspacesSnapshot().filter { it.foregroundDirty }.map { it.workspaceId }.toSet()
+        viewModel.onForeground()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        val first = viewModel.state.value.workspaceId.value
+        viewModel.openStandaloneNote(3L)
+        viewModel.openNote(4L)
+        val second = viewModel.state.value.workspaceId.value
+        awaitMain { marked() == setOf(first, second) }
+
+        viewModel.flushForBackground()
+        awaitMain { marked().isEmpty() }
+        settleMain()
+        assertEquals(emptySet<String>(), marked())
+
+        viewModel.onForeground()
+        awaitMain { marked() == setOf(first, second) }
+
+        // Away again before the save of a switch is done, which must not put the mark back.
+        viewModel.activateWorkspace(WorkspaceId(first))
+        viewModel.flushForBackground()
+        awaitMain { marked().isEmpty() }
+        settleMain()
+        assertEquals(emptySet<String>(), marked())
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

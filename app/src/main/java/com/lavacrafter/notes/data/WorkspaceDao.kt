@@ -38,6 +38,9 @@ interface WorkspaceDao {
     @Query("UPDATE workspaces SET foregroundDirty = :dirty WHERE workspaceId = :workspaceId")
     suspend fun setForegroundDirty(workspaceId: String, dirty: Boolean)
 
+    @Query("UPDATE workspaces SET foregroundDirty = :dirty WHERE workspaceId IN (:workspaceIds) AND foregroundDirty != :dirty")
+    suspend fun setForegroundDirty(workspaceIds: List<String>, dirty: Boolean)
+
     @Query("SELECT * FROM workspaces WHERE foregroundDirty = 1 ORDER BY updatedAtUtcMillis DESC LIMIT 1")
     suspend fun getDirtyWorkspace(): WorkspaceEntity?
 

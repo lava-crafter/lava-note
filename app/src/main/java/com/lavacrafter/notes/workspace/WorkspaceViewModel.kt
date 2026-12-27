@@ -97,6 +97,10 @@ class WorkspaceViewModel(
     val recoveryWorkspace = _recoveryWorkspace.asStateFlow()
     private var saveJob: Job? = null
     private var saveJobWorkspaceId: WorkspaceId? = null
+    /**
+     * The workspace is on the screen. What is saved meanwhile is marked in the database, and leaving the screen
+     * takes the marks off again; a mark found at the next start means that the app was interrupted.
+     */
     private var foregroundDirty = false
     private val workspacePersistenceMutex = Mutex()
     private val persistedWorkspaceIds = mutableSetOf<WorkspaceId>()
@@ -292,7 +296,7 @@ class WorkspaceViewModel(
         reconcileSessionRegistry()
         viewModelScope.launch {
             persistCapturedNoteSessions(sourceCapture.noteSessions)
-            persistRuntimeWorkspaceIfEligible(updatedTarget, foregroundDirty)
+            persistRuntimeWorkspaceIfEligible(updatedTarget)
             deletePersistedWorkspaceIfPresent(source.workspaceId)
         }
         return newPaneId
@@ -394,7 +398,6 @@ class WorkspaceViewModel(
             }
             persistRuntimeWorkspaceIfEligible(
                 state = restoredWorkspace,
-                foregroundDirty = foregroundDirty,
                 viewportOwnership = noteId to viewportGeneration,
             )
         }
@@ -432,7 +435,6 @@ class WorkspaceViewModel(
         }?.let {
             persistRuntimeWorkspaceIfEligible(
                 state = it,
-                foregroundDirty = foregroundDirty,
                 viewportOwnership = noteId to viewportGeneration,
             )
         }
@@ -598,10 +600,22 @@ class WorkspaceViewModel(
     fun onForeground() {
         foregroundDirty = true
         val snapshot = controller.state
-        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = true) }
+        viewModelScope.launch {
+            persistRuntimeWorkspaceIfEligible(snapshot)
+            markOpenWorkspaces()
+        }
     }
     fun flushForBackground() {
-        viewModelScope.launch { flushNow(clearDirty = true) }
+        // At once: a save that is still under way must not put its mark back.
+        foregroundDirty = false
+        viewModelScope.launch {
+            flushNow()
+            markOpenWorkspaces()
+        }
+    }
+    /** Every open workspace, not only the one shown: each was marked when it was last saved. */
+    private suspend fun markOpenWorkspaces() = workspacePersistenceMutex.withLock {
+        workspaceRepository.markForegroundDirty(_managerState.value.workspaces.keys, foregroundDirty)
     }
     fun closeAfterViewportFlush(tab: WorkspaceTabRef) {
         val generation = resolveViewportGeneration(tab.workspaceId, tab.tabId, tab.noteId, null)
@@ -683,7 +697,7 @@ class WorkspaceViewModel(
         cancelScheduledSave(workspaceId)
         viewModelScope.launch {
             if (workspaceId in manager.workspaces) {
-                persistRuntimeWorkspaceIfEligible(updated, foregroundDirty)
+                persistRuntimeWorkspaceIfEligible(updated)
             } else {
                 persistWorkspaceExplicitly(updated, foregroundDirty = null)
             }
@@ -739,7 +753,7 @@ class WorkspaceViewModel(
                 val workspaces = _managerState.value.workspaces + (tab.workspaceId to otherController.state)
                 _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
                 viewModelScope.launch {
-                    persistRuntimeWorkspaceIfEligible(otherController.state, foregroundDirty)
+                    persistRuntimeWorkspaceIfEligible(otherController.state)
                 }
             }
             reconcileSessionRegistry()
@@ -826,7 +840,7 @@ class WorkspaceViewModel(
         saveJobWorkspaceId = snapshot.workspaceId
         saveJob = viewModelScope.launch {
             delay(250L)
-            persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty)
+            persistRuntimeWorkspaceIfEligible(snapshot)
         }
     }
 
@@ -848,16 +862,12 @@ class WorkspaceViewModel(
         return removed
     }
 
-    private suspend fun flushNow(clearDirty: Boolean) {
+    private suspend fun flushNow() {
         saveJob?.cancelAndJoin()
         saveJob = null
         saveJobWorkspaceId = null
         flushRuntimeViewports()
-        val snapshot = controller.state
-        persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = !clearDirty)
-        if (clearDirty) {
-            foregroundDirty = false
-        }
+        persistRuntimeWorkspaceIfEligible(controller.state)
     }
 
     private suspend fun flushTabViewport(tab: WorkspaceTabRef, generation: Long) {
@@ -1008,14 +1018,13 @@ class WorkspaceViewModel(
         val current = controller.state
         val capture = captureRuntimeViewports(current)
         cancelScheduledSave(current.workspaceId)
-        val foregroundState = foregroundDirty
         _managerState.value = WorkspaceManagerState(
             _managerState.value.activeWorkspaceId,
             _managerState.value.workspaces + (current.workspaceId to capture.workspace),
         )
         viewModelScope.launch {
             persistCapturedNoteSessions(capture.noteSessions)
-            persistRuntimeWorkspaceIfEligible(capture.workspace, foregroundState)
+            persistRuntimeWorkspaceIfEligible(capture.workspace)
         }
     }
 
@@ -1042,7 +1051,6 @@ class WorkspaceViewModel(
 
     private suspend fun persistRuntimeWorkspaceIfEligible(
         state: WorkspaceState,
-        foregroundDirty: Boolean,
         viewportOwnership: Pair<Long, Long>? = null,
     ) = workspacePersistenceMutex.withLock {
         viewportOwnership?.let { (noteId, generation) ->

@@ -99,6 +99,10 @@ class WorkspaceRepository(
         dao.setForegroundDirty(workspaceId.value, dirty)
     }
 
+    suspend fun markForegroundDirty(workspaceIds: Collection<WorkspaceId>, dirty: Boolean) {
+        dao.setForegroundDirty(workspaceIds.map { it.value }, dirty)
+    }
+
     suspend fun delete(workspaceId: WorkspaceId) {
         dao.deleteWorkspace(workspaceId.value)
     }
