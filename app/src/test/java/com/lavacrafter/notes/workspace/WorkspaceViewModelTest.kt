@@ -994,6 +994,19 @@ class WorkspaceViewModelTest {
         assertEquals(emptySet<String>(), marked())
     }
 
+    @Test fun closingTheAppFromTheWorkspaceLeavesNoMark() = runBlocking {
+        suspend fun marked() = database.workspaceDao().getWorkspacesSnapshot().filter { it.foregroundDirty }.map { it.workspaceId }
+        val store = androidx.lifecycle.ViewModelStore().also { it.put("workspace", viewModel) }
+        viewModel.onForeground()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        awaitMain { marked().size == 1 }
+
+        viewModel.flushForBackground()
+        store.clear()
+        awaitMain { marked().isEmpty() }
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

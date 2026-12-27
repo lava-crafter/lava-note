@@ -18,10 +18,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val NOTE_ID_QUERY_BATCH_SIZE = 900
 
@@ -609,8 +611,11 @@ class WorkspaceViewModel(
         // At once: a save that is still under way must not put its mark back.
         foregroundDirty = false
         viewModelScope.launch {
-            flushNow()
-            markOpenWorkspaces()
+            // Closing the app clears this view model right after; what was begun here still has to be written.
+            withContext(NonCancellable) {
+                flushNow()
+                markOpenWorkspaces()
+            }
         }
     }
     /** Every open workspace, not only the one shown: each was marked when it was last saved. */
