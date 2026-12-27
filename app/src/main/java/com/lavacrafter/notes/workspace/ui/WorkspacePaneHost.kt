@@ -24,12 +24,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.composed
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.MaterialTheme
@@ -341,7 +335,7 @@ internal fun WorkspacePaneHost(
                     if (destination is PaneDestination.MathPage) {
                         val underTabBar = with(LocalDensity.current) { heightUnderTabBar(currentPaneBounds, workspaceTabsBounds).toDp() }
                         // A surface, so that a touch beside the bar does not go to the canvas behind.
-                        Surface(Modifier.fillMaxSize().onPressWithin(onInteractionStart), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
+                        Surface(Modifier.fillMaxSize().onPressWithin(rememberPalmFilter(), onInteractionStart), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
                             MathPageScreen(
                                 noteId = noteId,
                                 workspaceId = destination.workspaceId,
@@ -370,17 +364,6 @@ internal fun WorkspacePaneHost(
         }
         // The only pane on the screen needs no sign: without a split, and in reading mode.
         if (focused && state.panes.size > 1 && readingTabId == null) PaneFocusFrame()
-    }
-}
-
-/** Calls [onPress] at the start of every touch, pen or mouse press on what is inside, which still gets it. */
-internal fun Modifier.onPressWithin(onPress: () -> Unit): Modifier = composed {
-    val currentOnPress by rememberUpdatedState(onPress)
-    pointerInput(Unit) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            currentOnPress()
-        }
     }
 }
 

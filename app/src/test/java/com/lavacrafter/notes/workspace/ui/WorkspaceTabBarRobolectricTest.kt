@@ -16,6 +16,7 @@ import com.lavacrafter.notes.ui.design.component.opensContextMenu
 import com.lavacrafter.notes.canvas.ui.CanvasHostedChromeContent
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -295,6 +296,35 @@ class WorkspaceTabBarRobolectricTest {
         assertEquals(40.dp, top())
         compose.runOnIdle { canvas = false }
         assertEquals(40.dp, top())
+    }
+
+    /** A page starts below the tabs: they must not move when a press on it takes the focus from the canvas. */
+    @Test
+    fun theTabsStayInPlaceWhileAnotherPageBesideACanvasHasTheFocus() {
+        val chrome = CanvasHostedChromeContent(ToolbarDockEdge.NONE, toolbarContent = {}, overlayContent = {})
+        var canvas by mutableStateOf(true)
+        var split by mutableStateOf(true)
+        var toolbar by mutableStateOf<Rect?>(Rect(8f, 20f, 1100f, 68f))
+        var height by mutableStateOf(600.dp)
+        compose.setContent {
+            LavaNoteTheme(SettingsUiState()) {
+                WorkspaceChromeHost(
+                    sidebarContent = null, chromeContent = chrome.takeIf { canvas }, canvasBeside = chrome.takeIf { !canvas && split },
+                    canvasFocused = canvas, toolbarBounds = toolbar, modifier = Modifier.height(height),
+                    workspaceTabsContent = { Box(Modifier.size(100.dp, 48.dp).testTag("tabs")) },
+                )
+            }
+        }
+        fun top() = compose.onNodeWithTag("tabs").getUnclippedBoundsInRoot().top
+        assertEquals(74.dp, top())
+        compose.runOnIdle { canvas = false; toolbar = null }
+        assertEquals(74.dp, top())
+        compose.runOnIdle { height = 500.dp }
+        assertEquals("the toolbar may be elsewhere in another window", 6.dp, top())
+        compose.runOnIdle { canvas = true; toolbar = Rect(8f, 20f, 1100f, 68f) }
+        assertEquals(74.dp, top())
+        compose.runOnIdle { canvas = false; split = false; toolbar = null }
+        assertEquals("without a canvas in view there is nothing to wait for", 6.dp, top())
     }
 
     /** The slots of the tabs stay when tabs move; what a click opens must not be that of the tab before. */

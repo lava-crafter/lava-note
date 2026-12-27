@@ -3,6 +3,8 @@
 
 package com.lavacrafter.notes.workspace.ui
 
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +17,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.lavacrafter.notes.canvas.input.PalmInputConfiguration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,7 +39,7 @@ class WorkspacePaneFocusTest {
         val events = mutableListOf<String>()
         compose.setContent {
             Box(Modifier.size(200.dp)) {
-                Box(Modifier.fillMaxSize().onPressWithin { events += "focus" }) {
+                Box(Modifier.fillMaxSize().onPressWithin(PalmFilter(null)) { events += "focus" }) {
                     Box(Modifier.fillMaxSize().testTag("page").clickable { events += "page" })
                 }
                 PaneFocusFrame()
@@ -45,4 +50,37 @@ class WorkspacePaneFocusTest {
         compose.onNodeWithTag("page").performMouseInput { click(center) }
         compose.runOnIdle { assertEquals(listOf("focus", "page", "focus", "page"), events) }
     }
+
+    @Test
+    fun aHandOnThePageWhileThePenWritesBesideItIsNoPress() {
+        var presses = 0
+        val filter = PalmFilter(null)
+        compose.setContent { Box(Modifier.size(200.dp).testTag("page").onPressWithin(filter) { presses++ }) }
+        fun touch() = compose.onNodeWithTag("page").performTouchInput { click(center) }
+        fun pen(action: Int) = event(action, MotionEvent.TOOL_TYPE_STYLUS).let { compose.runOnIdle { filter.onWindowEvent(it) }; it.recycle() }
+
+        pen(MotionEvent.ACTION_DOWN)
+        touch()
+        compose.runOnIdle { assertEquals(0, presses) }
+        pen(MotionEvent.ACTION_UP)
+        touch()
+        compose.runOnIdle { assertEquals(1, presses) }
+    }
+
+    @Test
+    fun aPenIsAlwaysMeantAndAPalmIsNot() {
+        val filter = PalmFilter(PalmInputConfiguration())
+        assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
+        assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 200f)))
+        filter.onWindowEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
+        assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS)))
+    }
+
+    private fun event(action: Int, tool: Int, major: Float = 1f): MotionEvent = MotionEvent.obtain(
+        0L, 0L, action, 1,
+        arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool }),
+        arrayOf(MotionEvent.PointerCoords().apply { touchMajor = major; touchMinor = major }),
+        0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+    )
 }
