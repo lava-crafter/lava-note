@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.input.PalmInputConfiguration
+import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,12 +55,19 @@ class WorkspacePaneFocusTest {
     @Test
     fun aHandOnThePageWhileThePenWritesBesideItIsNoPress() {
         var presses = 0
-        val filter = PalmFilter(null)
-        compose.setContent { Box(Modifier.size(200.dp).testTag("page").onPressWithin(filter) { presses++ }) }
+        compose.setContent { Box(Modifier.size(200.dp).testTag("page").onPressWithin(rememberPalmFilter(true)) { presses++ }) }
         fun touch() = compose.onNodeWithTag("page").performTouchInput { click(center) }
-        fun pen(action: Int) = event(action, MotionEvent.TOOL_TYPE_STYLUS).let { compose.runOnIdle { filter.onWindowEvent(it) }; it.recycle() }
+        // As the activity passes them on.
+        fun window(action: Int, tool: Int) = event(action, tool).let { compose.runOnIdle { WindowStylusSignals.dispatch(it) }; it.recycle() }
+        fun pen(action: Int) = window(action, MotionEvent.TOOL_TYPE_STYLUS)
 
+        pen(MotionEvent.ACTION_HOVER_ENTER)
+        touch()
+        pen(MotionEvent.ACTION_HOVER_EXIT)
         pen(MotionEvent.ACTION_DOWN)
+        touch()
+        // The hand's own stream ends; the pen still writes.
+        window(MotionEvent.ACTION_CANCEL, MotionEvent.TOOL_TYPE_FINGER)
         touch()
         compose.runOnIdle { assertEquals(0, presses) }
         pen(MotionEvent.ACTION_UP)
@@ -72,7 +80,7 @@ class WorkspacePaneFocusTest {
         val filter = PalmFilter(PalmInputConfiguration())
         assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
         assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 200f)))
-        filter.onWindowEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
         assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
         assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS)))
     }

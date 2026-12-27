@@ -333,9 +333,10 @@ internal fun WorkspacePaneHost(
                     )
                     val destination = viewState.destination
                     if (destination is PaneDestination.MathPage) {
+                        val palmRejectionEnabled by appPreferences.isStylusOnly.collectAsState(initial = true)
                         val underTabBar = with(LocalDensity.current) { heightUnderTabBar(currentPaneBounds, workspaceTabsBounds).toDp() }
                         // A surface, so that a touch beside the bar does not go to the canvas behind.
-                        Surface(Modifier.fillMaxSize().onPressWithin(rememberPalmFilter(), onInteractionStart), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
+                        Surface(Modifier.fillMaxSize().onPressWithin(rememberPalmFilter(palmRejectionEnabled), onInteractionStart), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
                             MathPageScreen(
                                 noteId = noteId,
                                 workspaceId = destination.workspaceId,
