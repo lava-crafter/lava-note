@@ -1007,6 +1007,39 @@ class WorkspaceViewModelTest {
         awaitMain { marked().isEmpty() }
     }
 
+    @Test fun closingTheAppRightAfterASwitchSavesTheWorkspaceThatWasLeft() = runBlocking {
+        val store = androidx.lifecycle.ViewModelStore().also { it.put("workspace", viewModel) }
+        viewModel.onForeground()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        val left = viewModel.state.value.workspaceId
+        viewModel.openStandaloneNote(3L)
+        val other = viewModel.state.value.workspaceId
+        awaitMain { repository.workspaceExists(left) }
+        viewModel.activateWorkspace(left)
+        viewModel.openNote(4L)
+
+        viewModel.activateWorkspace(other)
+        viewModel.flushForBackground()
+        store.clear()
+        awaitMain { database.workspaceDao().getWorkspacesSnapshot().none { it.foregroundDirty } }
+        assertEquals(setOf(1L, 2L, 4L), requireNotNull(repository.load(left)).tabs.values.map { it.noteId }.toSet())
+    }
+
+    @Test fun aWorkspaceThatIsClosedIsNotMarkedByANoteOpenedMeanwhile() = runBlocking {
+        viewModel.onForeground()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        val closed = viewModel.state.value.workspaceId
+        awaitMain { repository.workspaceExists(closed) }
+        viewModel.closeAllWorkspacesAfterViewportFlush()
+        viewModel.openStandaloneNote(3L)
+        viewModel.onForeground()
+        awaitMain { closed !in viewModel.managerState.value.workspaces }
+        settleMain()
+        assertFalse(database.workspaceDao().getWorkspacesSnapshot().single { it.workspaceId == closed.value }.foregroundDirty)
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

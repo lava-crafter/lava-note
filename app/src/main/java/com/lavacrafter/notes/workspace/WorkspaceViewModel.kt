@@ -106,6 +106,8 @@ class WorkspaceViewModel(
     private var foregroundDirty = false
     private val workspacePersistenceMutex = Mutex()
     private val persistedWorkspaceIds = mutableSetOf<WorkspaceId>()
+    /** What each open workspace was last saved as, to tell which has changed since. */
+    private val lastSaved = mutableMapOf<WorkspaceId, WorkspaceState>()
     private val noteViewportRestoreMutex = Mutex()
     private val noteViewportRestoreStarted = mutableMapOf<Pair<WorkspaceId, TabId>, Long>()
     private val noteViewportPersistenceMutex = Mutex()
@@ -871,6 +873,12 @@ class WorkspaceViewModel(
         saveJob?.cancelAndJoin()
         saveJob = null
         saveJobWorkspaceId = null
+        // The one in view last. A save begun on leaving another, or on changing it, may have been cancelled.
+        val currentId = controller.state.workspaceId
+        for (workspaceId in _managerState.value.workspaces.keys - currentId) {
+            val workspace = flushRuntimeViewports(workspaceId) ?: continue
+            if (lastSaved[workspaceId] != workspace) persistRuntimeWorkspaceIfEligible(workspace)
+        }
         flushRuntimeViewports()
         persistRuntimeWorkspaceIfEligible(controller.state)
     }
@@ -1039,12 +1047,11 @@ class WorkspaceViewModel(
     private suspend fun finalizeWorkspaceClose(workspaceId: WorkspaceId) {
         cancelScheduledSave(workspaceId)
         val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
-        if (isRetainableWorkspace(finalWorkspace)) {
-            persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
-        } else {
-            deletePersistedWorkspaceIfPresent(workspaceId)
+        // In one turn: marking the open workspaces, or a save, that waits must not find this one still open.
+        workspacePersistenceMutex.withLock {
+            if (isRetainableWorkspace(finalWorkspace)) saveRow(finalWorkspace, foregroundDirty = false) else deleteRowIfPresent(workspaceId)
+            removeWorkspaceFromRuntime(workspaceId)
         }
-        removeWorkspaceFromRuntime(workspaceId)
     }
 
     private fun cancelScheduledSave(workspaceId: WorkspaceId) {
@@ -1064,26 +1071,34 @@ class WorkspaceViewModel(
         val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
         if (currentRuntime != state) return@withLock
         if (!isRetainableWorkspace(state) && state.workspaceId !in persistedWorkspaceIds) return@withLock
-        val persistedIds = workspaceRepository.save(state, foregroundDirty)
-        persistedWorkspaceIds.clear()
-        persistedWorkspaceIds.addAll(persistedIds)
+        saveRow(state, foregroundDirty)
     }
 
     private suspend fun persistWorkspaceExplicitly(
         state: WorkspaceState,
         foregroundDirty: Boolean?,
     ) = workspacePersistenceMutex.withLock {
-        val persistedIds = workspaceRepository.save(state, foregroundDirty)
-        persistedWorkspaceIds.clear()
-        persistedWorkspaceIds.addAll(persistedIds)
+        saveRow(state, foregroundDirty)
     }
 
     private suspend fun deletePersistedWorkspaceIfPresent(workspaceId: WorkspaceId) =
-        workspacePersistenceMutex.withLock {
-            if (!workspaceRepository.workspaceExists(workspaceId)) return@withLock
-            workspaceRepository.delete(workspaceId)
-            persistedWorkspaceIds.remove(workspaceId)
-        }
+        workspacePersistenceMutex.withLock { deleteRowIfPresent(workspaceId) }
+
+    /** Like [deleteRowIfPresent], with [workspacePersistenceMutex] held. */
+    private suspend fun saveRow(state: WorkspaceState, foregroundDirty: Boolean?) {
+        val persistedIds = workspaceRepository.save(state, foregroundDirty)
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(persistedIds)
+        lastSaved[state.workspaceId] = state
+        lastSaved.keys.retainAll(persistedIds)
+    }
+
+    private suspend fun deleteRowIfPresent(workspaceId: WorkspaceId) {
+        if (!workspaceRepository.workspaceExists(workspaceId)) return
+        workspaceRepository.delete(workspaceId)
+        persistedWorkspaceIds.remove(workspaceId)
+        lastSaved.remove(workspaceId)
+    }
 
     private suspend fun deleteWorkspacePersistently(workspaceId: WorkspaceId) =
         workspacePersistenceMutex.withLock {
