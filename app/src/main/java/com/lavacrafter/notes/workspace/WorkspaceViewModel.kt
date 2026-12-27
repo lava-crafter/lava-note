@@ -541,12 +541,20 @@ class WorkspaceViewModel(
     private fun isCurrentTabSession(tabId: TabId, generation: Long): Boolean =
         synchronized(viewportSessionLock) { viewportSessionByTab[tabId]?.generation == generation }
 
-    /** When the tab that the note's last position comes from is closed, another open tab of the note takes over. */
+    /**
+     * When the tab that the note's last position comes from is closed, a tab of the note in view takes over.
+     * One out of view does not: its place is older than what was just closed. It does when it is shown again,
+     * which begins a new session.
+     */
     private fun handOverNoteViewports() = synchronized(viewportSessionLock) {
-        val openTabIds = _managerState.value.workspaces.values.filter { it.workspaceId !in workspacesClosing }.flatMapTo(hashSetOf()) { it.tabs.keys }
-        viewportSessionByTab.filterKeys { it in openTabIds }.values.groupBy { it.noteId }.forEach { (noteId, open) ->
+        val manager = _managerState.value
+        val openTabIds = manager.workspaces.values.flatMapTo(hashSetOf()) { it.tabs.keys }
+        val inView = manager.workspaces[manager.activeWorkspaceId]?.takeIf { it.workspaceId !in workspacesClosing }
+            ?.panes?.values?.mapNotNull { it.activeTabId }.orEmpty()
+        inView.mapNotNull(viewportSessionByTab::get).groupBy { it.noteId }.forEach { (noteId, shown) ->
             val latest = latestViewportGenerationByNote[noteId]
-            if (open.none { it.generation == latest }) latestViewportGenerationByNote[noteId] = open.maxOf { it.generation }
+            val latestIsOpen = viewportSessionByTab.any { (tabId, session) -> tabId in openTabIds && session.noteId == noteId && session.generation == latest }
+            if (!latestIsOpen) latestViewportGenerationByNote[noteId] = shown.maxOf { it.generation }
         }
     }
 
