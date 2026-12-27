@@ -81,7 +81,7 @@ internal fun WorkspaceChromeHost(
     sidebarContent: CanvasSidebarContent?,
     chromeContent: WorkspaceChromeContent?,
     sidebarState: CanvasSidebarHostState? = null,
-    /** The chrome of a canvas in view while the focus is on another page. Only its docked region is kept free. */
+    /** The chrome of a canvas in view while the focus is on another page. Its docked region is kept free, and the tabs stay. */
     canvasBeside: WorkspaceChromeContent? = null,
     /** A canvas has the focus. Its chrome and toolbar may still be missing, as after a change of the note. */
     canvasFocused: Boolean = false,
@@ -104,8 +104,9 @@ internal fun WorkspaceChromeHost(
         dockedRegionThickness = dockedRegionThickness,
     )
     var origin by remember { mutableStateOf(Offset.Zero) }
-    // What the tabs were last placed by. They stay there until the chrome of the next note is complete.
-    val tabsPlacedBy = remember { arrayOfNulls<Pair<CanvasChromeRegions, Rect?>>(1) }
+    // What the tabs were last placed by. They stay there until the chrome of the next note is complete, and
+    // while the page beside a canvas has the focus: it starts below them, and would move under the press that focuses it.
+    val tabsPlacedBy = remember { arrayOfNulls<TabsPlacedBy>(1) }
 
     BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
         val sidebarPlacement = sidebarPlacement(
@@ -194,18 +195,22 @@ internal fun WorkspaceChromeHost(
         if (workspaceTabsContent != null && chromeContent?.fillsEditor != true) {
             val density = LocalDensity.current
             val incomplete = canvasFocused && (chromeContent == null || toolbarBounds == null)
-            val (tabRegions, tabToolbar) = tabsPlacedBy[0]?.takeIf { incomplete } ?: (regions to toolbarBounds)
-            SideEffect { if (!incomplete) tabsPlacedBy[0] = regions to toolbarBounds }
+            val now = TabsPlacedBy(regions, toolbarBounds, maxWidth, maxHeight)
+            val last = tabsPlacedBy[0]
+            // In an editor of another size, or with another docked edge, the toolbar would not be where it was.
+            val keptBesideCanvas = canvasBeside != null && last?.copy(toolbar = now.toolbar) == now
+            val placedBy = last?.takeIf { incomplete || keptBesideCanvas } ?: now
+            SideEffect { if (!incomplete && !keptBesideCanvas) tabsPlacedBy[0] = now }
             val safe = WindowInsets.safeDrawing
             val placement = workspaceTabBarPlacement(
                 editorWidth = maxWidth,
-                regions = tabRegions,
+                regions = placedBy.regions,
                 insetTop = with(density) { safe.getTop(density).toDp() },
                 insetEnd = with(density) {
                     val direction = LocalLayoutDirection.current
                     (if (direction == LayoutDirection.Ltr) safe.getRight(density, direction) else safe.getLeft(density, direction)).toDp()
                 },
-                toolbar = tabToolbar?.translate(-origin)?.let { with(density) { DpBounds(it.left.toDp(), it.top.toDp(), it.right.toDp(), it.bottom.toDp()) } },
+                toolbar = placedBy.toolbar?.translate(-origin)?.let { with(density) { DpBounds(it.left.toDp(), it.top.toDp(), it.right.toDp(), it.bottom.toDp()) } },
             )
             // Over the page, which keeps its place and size whether or not the tabs are shown.
             Box(
@@ -227,6 +232,8 @@ internal fun WorkspaceChromeHost(
         }
     }
 }
+
+private data class TabsPlacedBy(val regions: CanvasChromeRegions, val toolbar: Rect?, val editorWidth: Dp, val editorHeight: Dp)
 
 /** How far the docked band's shadow reaches onto the page. */
 private val DockedBandShadowDepth = 6.dp

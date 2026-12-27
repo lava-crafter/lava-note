@@ -2965,8 +2965,12 @@ internal fun CanvasScreen(
                         val isPalmLikeTouch = fastScrollContactRejected ||
                             navigationPalmLikeTouch
                         if (isPalmLikeTouch) cancelCanvasLongPress()
+                        // For the ways out below that do not come to the dispatcher, which reports its own.
+                        val contactAccepted = !isPalmLikeTouch && (isStylusOrEraser || !stylusPresenceTracker.stylusPresent) &&
+                            (rawEvent.actionMasked == MotionEvent.ACTION_DOWN || rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
                         imageCropSession.draft?.let { draft ->
                             cancelCanvasLongPress()
+                            if (contactAccepted) onDocumentInteractionStart()
                             val pageRect = viewportController.currentPageLayout()?.pageRect(draft.before.pageIndex)
                             return@lowLatencyTouch imageCropInput.onTouch(
                                 event = rawEvent,
@@ -2980,6 +2984,7 @@ internal fun CanvasScreen(
                             )
                         }
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
+                            if (contactAccepted) onDocumentInteractionStart()
                             val handled = selectionOverlayController.handleTouchEvent(
                                 CanvasSelectionOverlayTouchInput(
                                     event = rawEvent,
