@@ -967,6 +967,35 @@ class WorkspaceViewModelTest {
         } finally { release.complete(Unit); store.clear() }
     }
 
+    @Test fun bothPanesOfOneNoteKeepTheirPositionAndTheOneLeftOpenBecomesTheNotesLast() = runBlocking {
+        viewModel.openNote(1L)
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
+        val workspace = viewModel.state.value
+        val leftTab = requireNotNull(workspace.panes.getValue(ROOT_PANE_ID).activeTabId)
+        val rightTab = requireNotNull(workspace.panes.getValue(right).activeTabId)
+        val leftSession = viewModel.acquireCanvasViewportSession(workspace.workspaceId, ROOT_PANE_ID, leftTab, 1L)
+        val rightSession = viewModel.acquireCanvasViewportSession(workspace.workspaceId, right, rightTab, 1L)
+        val leftPlace = CanvasViewportSnapshot(1f, 10.0, 20.0)
+        val rightPlace = CanvasViewportSnapshot(2f, 30.0, 40.0)
+        suspend fun saved(tab: TabId) = decodeOnlyWorkspace().tabs.getValue(tab).persistedViewState.canvasViewport
+        suspend fun lastOfNote() = repository.loadNoteLastSession(1L)?.canvasViewport
+
+        viewModel.persistCanvasViewport(workspace.workspaceId, rightTab, 1L, rightPlace, rightSession)
+        viewModel.persistCanvasViewport(workspace.workspaceId, leftTab, 1L, leftPlace, leftSession)
+        assertEquals(leftPlace, saved(leftTab))
+        assertEquals(rightPlace, saved(rightTab))
+        assertEquals(rightPlace, lastOfNote())
+
+        viewModel.closeAfterViewportFlush(WorkspaceTabRef(workspace.workspaceId, right, rightTab, 1L), rightSession)
+        awaitMain { rightTab !in viewModel.state.value.tabs }
+        val moved = CanvasViewportSnapshot(3f, 50.0, 60.0)
+        viewModel.persistCanvasViewport(workspace.workspaceId, leftTab, 1L, moved, leftSession)
+        assertEquals(moved, lastOfNote())
+        // The canvas of the closed tab may still report where it was.
+        viewModel.persistCanvasViewport(workspace.workspaceId, rightTab, 1L, rightPlace, rightSession)
+        assertEquals(moved, lastOfNote())
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

@@ -105,6 +105,10 @@ class WorkspaceViewModel(
     private val noteViewportPersistenceMutex = Mutex()
     private val viewportSessionLock = Any()
     private var nextViewportGeneration = 0L
+    /**
+     * Two tabs can show one note. Each saves its own position in its workspace; the note's last position,
+     * for when it is opened again, comes from one of them: the session that began last.
+     */
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
@@ -373,7 +377,6 @@ class WorkspaceViewModel(
             }
             var updatedWorkspace: WorkspaceState? = null
             noteViewportPersistenceMutex.withLock {
-                if (!isCurrentViewportGeneration(noteId, viewportGeneration)) return@withLock
                 updatedWorkspace = updateRuntimeCanvasViewport(
                     workspaceId = workspaceId,
                     tabId = tabId,
@@ -381,21 +384,20 @@ class WorkspaceViewModel(
                     viewport = restoredViewport,
                     generation = viewportGeneration,
                 ) ?: return@withLock
-                if (!isCurrentViewportGeneration(noteId, viewportGeneration)) return@withLock
                 cacheNoteViewportIfCurrent(noteId, viewportGeneration, restoredViewport)
             }
             val restoredWorkspace = updatedWorkspace ?: run {
                 clearNoteViewportRestoreStarted(restoreKey)
                 return@launch
             }
-            if (!isCurrentViewportGeneration(noteId, viewportGeneration)) {
+            if (!isCurrentTabSession(tabId, viewportGeneration)) {
                 clearNoteViewportRestoreStarted(restoreKey)
                 return@launch
             }
             persistRuntimeWorkspaceIfEligible(
                 state = restoredWorkspace,
                 foregroundDirty = foregroundDirty,
-                viewportOwnership = noteId to viewportGeneration,
+                viewportOwnership = tabId to viewportGeneration,
             )
         }
     }
@@ -410,7 +412,6 @@ class WorkspaceViewModel(
         val viewportGeneration = resolveViewportGeneration(workspaceId, tabId, noteId, generation)
         var updatedWorkspace: WorkspaceState? = null
         noteViewportPersistenceMutex.withLock {
-            if (!isCurrentViewportGeneration(noteId, viewportGeneration)) return@withLock
             updatedWorkspace = updateRuntimeCanvasViewport(
                 workspaceId = workspaceId,
                 tabId = tabId,
@@ -428,12 +429,12 @@ class WorkspaceViewModel(
             cacheNoteViewportIfCurrent(noteId, viewportGeneration, viewport)
         }
         updatedWorkspace?.takeIf {
-            isCurrentViewportGeneration(noteId, viewportGeneration)
+            isCurrentTabSession(tabId, viewportGeneration)
         }?.let {
             persistRuntimeWorkspaceIfEligible(
                 state = it,
                 foregroundDirty = foregroundDirty,
-                viewportOwnership = noteId to viewportGeneration,
+                viewportOwnership = tabId to viewportGeneration,
             )
         }
     }
@@ -448,7 +449,7 @@ class WorkspaceViewModel(
         while (true) {
             var retry = false
             val updatedWorkspace = synchronized(viewportSessionLock) {
-                if (!isCurrentViewportGenerationLocked(noteId, generation)) return null
+                if (!isCurrentTabSession(tabId, generation)) return null
                 val manager = _managerState.value
                 val workspace = manager.workspaces[workspaceId] ?: return null
                 val tab = workspace.tabs[tabId]?.takeIf { it.noteId == noteId } ?: return null
@@ -534,6 +535,18 @@ class WorkspaceViewModel(
 
     private fun isCurrentViewportGenerationLocked(noteId: Long, generation: Long): Boolean =
         latestViewportGenerationByNote[noteId] == generation
+
+    private fun isCurrentTabSession(tabId: TabId, generation: Long): Boolean =
+        synchronized(viewportSessionLock) { viewportSessionByTab[tabId]?.generation == generation }
+
+    /** When the tab that the note's last position comes from is closed, another open tab of the note takes over. */
+    private fun handOverNoteViewports() = synchronized(viewportSessionLock) {
+        val openTabIds = _managerState.value.workspaces.values.flatMapTo(hashSetOf()) { it.tabs.keys }
+        viewportSessionByTab.filterKeys { it in openTabIds }.values.groupBy { it.noteId }.forEach { (noteId, open) ->
+            val latest = latestViewportGenerationByNote[noteId]
+            if (open.none { it.generation == latest }) latestViewportGenerationByNote[noteId] = open.maxOf { it.generation }
+        }
+    }
 
     private fun cachedNoteViewport(noteId: Long): CanvasViewportSnapshot? =
         synchronized(viewportSessionLock) { persistedNoteViewports[noteId] }
@@ -800,6 +813,7 @@ class WorkspaceViewModel(
         sessionRegistry.paneState(key)
 
     private fun reconcileSessionRegistry() {
+        handOverNoteViewports()
         sessionRegistry.prune(_managerState.value)
         sessionRegistry.reconcileActivity(_managerState.value, viewModelScope)
     }
@@ -917,9 +931,7 @@ class WorkspaceViewModel(
             synchronized(viewportSessionLock) {
                 val currentWorkspace = _managerState.value.workspaces[workspaceId] ?: return null
                 if (currentWorkspace != latestWorkspace ||
-                    capture.noteSessions.any {
-                        !isCurrentViewportGenerationLocked(it.noteId, it.generation)
-                    }
+                    capture.noteSessions.any { !isCurrentTabSession(it.tabId, it.generation) }
                 ) {
                     return currentWorkspace
                 }
@@ -943,7 +955,7 @@ class WorkspaceViewModel(
         var updated = latestWorkspace
         capture.noteSessions.forEach { session ->
             synchronized(viewportSessionLock) {
-                if (isCurrentViewportGenerationLocked(session.noteId, session.generation)) {
+                if (isCurrentTabSession(session.tabId, session.generation)) {
                     val viewport = session.viewState.canvasViewport
                     val latestTab = updated.tabs[session.tabId]
                         ?.takeIf { it.noteId == session.noteId }
@@ -982,7 +994,7 @@ class WorkspaceViewModel(
             val generation = viewportGenerationForCapture(workspace.workspaceId, tab.tabId, tab.noteId)
                 ?: return@forEach
             synchronized(viewportSessionLock) {
-                if (!isCurrentViewportGenerationLocked(tab.noteId, generation)) return@forEach
+                if (!isCurrentTabSession(tab.tabId, generation)) return@forEach
                 val currentViewState = updated.tabs.getValue(tab.tabId).persistedViewState
                 val nextViewState = currentViewState.copy(canvasViewport = viewport)
                 if (nextViewState != currentViewState) {
@@ -992,7 +1004,7 @@ class WorkspaceViewModel(
                         ),
                     )
                 }
-                persistedNoteViewports[tab.noteId] = viewport
+                cacheNoteViewportIfCurrent(tab.noteId, generation, viewport)
                 noteSessions += CapturedNoteSession(
                     tabId = tab.tabId,
                     noteId = tab.noteId,
@@ -1043,10 +1055,10 @@ class WorkspaceViewModel(
     private suspend fun persistRuntimeWorkspaceIfEligible(
         state: WorkspaceState,
         foregroundDirty: Boolean,
-        viewportOwnership: Pair<Long, Long>? = null,
+        viewportOwnership: Pair<TabId, Long>? = null,
     ) = workspacePersistenceMutex.withLock {
-        viewportOwnership?.let { (noteId, generation) ->
-            if (!isCurrentViewportGeneration(noteId, generation)) return@withLock
+        viewportOwnership?.let { (tabId, generation) ->
+            if (!isCurrentTabSession(tabId, generation)) return@withLock
         }
         val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
         if (currentRuntime != state) return@withLock
