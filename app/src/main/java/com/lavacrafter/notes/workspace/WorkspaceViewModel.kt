@@ -110,6 +110,8 @@ class WorkspaceViewModel(
      * for when it is opened again, comes from one of them: the session that began last.
      */
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
+    /** Closed together: none of these takes over a note's last position from another. */
+    private var workspacesClosing = emptySet<WorkspaceId>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
     private val memoryPressureOwner = Any()
@@ -541,7 +543,7 @@ class WorkspaceViewModel(
 
     /** When the tab that the note's last position comes from is closed, another open tab of the note takes over. */
     private fun handOverNoteViewports() = synchronized(viewportSessionLock) {
-        val openTabIds = _managerState.value.workspaces.values.flatMapTo(hashSetOf()) { it.tabs.keys }
+        val openTabIds = _managerState.value.workspaces.values.filter { it.workspaceId !in workspacesClosing }.flatMapTo(hashSetOf()) { it.tabs.keys }
         viewportSessionByTab.filterKeys { it in openTabIds }.values.groupBy { it.noteId }.forEach { (noteId, open) ->
             val latest = latestViewportGenerationByNote[noteId]
             if (open.none { it.generation == latest }) latestViewportGenerationByNote[noteId] = open.maxOf { it.generation }
@@ -635,8 +637,13 @@ class WorkspaceViewModel(
     /** Closes every open workspace as [closeWorkspaceAfterViewportFlush] does; one opened after this call stays. */
     fun closeAllWorkspacesAfterViewportFlush() {
         val workspaceIds = _managerState.value.workspaces.keys.toList()
+        workspacesClosing = workspacesClosing + workspaceIds
         viewModelScope.launch {
-            workspaceIds.forEach { finalizeWorkspaceClose(it) }
+            try {
+                workspaceIds.forEach { finalizeWorkspaceClose(it) }
+            } finally {
+                workspacesClosing = workspacesClosing - workspaceIds.toSet()
+            }
         }
     }
     fun pinCurrent(pinned: Boolean = true) {

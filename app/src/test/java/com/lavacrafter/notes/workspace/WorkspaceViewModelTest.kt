@@ -996,6 +996,33 @@ class WorkspaceViewModelTest {
         assertEquals(moved, lastOfNote())
     }
 
+    @Test fun closingAllWorkspacesKeepsThePlaceOfANoteOpenInTwoFromTheOneShownLast() = runBlocking {
+        fun showAt(y: Double) {
+            val workspace = viewModel.state.value
+            val tab = workspace.tabs.keys.single()
+            viewModel.acquireCanvasViewportSession(workspace.workspaceId, workspace.focusedPaneId, tab, 1L)
+            viewModel.paneSession(PaneDocumentKey(workspace.focusedPaneId, tab, 1L)).canvasUiState.apply {
+                scale = 1f
+                preciseScreenOriginDocumentY = y
+                initialViewportSet = true
+            }
+        }
+        val first = workspaceWithNotes(1L)
+        val second = workspaceWithNotes(1L)
+        for (workspace in listOf(first, second)) database.workspaceDao().upsertWorkspace(workspaceEntity(workspace, isPinned = true, updatedAtUtcMillis = 1L))
+        awaitMain { viewModel.catalogWorkspaces.value.size == 2 }
+        viewModel.activateWorkspace(first.workspaceId)
+        viewModel.activateWorkspace(second.workspaceId)
+        showAt(100.0)
+        viewModel.activateWorkspace(first.workspaceId)
+        showAt(500.0)
+
+        viewModel.closeAllWorkspacesAfterViewportFlush()
+        awaitMain { viewModel.managerState.value.workspaces.isEmpty() }
+        assertEquals(500.0, requireNotNull(repository.loadNoteLastSession(1L)?.canvasViewport).originY, 0.0)
+        assertEquals(100.0, requireNotNull(repository.load(second.workspaceId)).tabs.values.single().persistedViewState.canvasViewport!!.originY, 0.0)
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->
