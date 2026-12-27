@@ -707,6 +707,36 @@ class WorkspaceViewModel(
             state.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available
         if (activated) recordOpened(tab.noteId)
     }
+    /**
+     * What a tap in the tab bar does. While the page is split, the tab is shown in the focused pane, unless
+     * another pane shows it. That also takes in a note that is open on its own; a workspace that is pinned
+     * or holds more is an arrangement of the user's, and is gone to instead.
+     */
+    fun showTab(tab: WorkspaceTabRef) {
+        if (controller.state.panes.size == 1) return activate(tab)
+        if (tab.workspaceId == controller.state.workspaceId) {
+            if (!controller.showInFocusedPane(tab)) return
+            publish()
+        } else if (!takeInStandaloneTab(tab)) {
+            return activate(tab)
+        }
+        if (controller.state.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available) recordOpened(tab.noteId)
+    }
+
+    private fun takeInStandaloneTab(tab: WorkspaceTabRef): Boolean {
+        val source = _managerState.value.workspaces[tab.workspaceId] ?: return false
+        if (source.metadata.isPinned || source.tabs.size != 1 || tab.tabId !in source.tabs) return false
+        val capture = captureRuntimeViewports(source)
+        if (!controller.showExistingTabInFocusedPane(capture.workspace.tabs.getValue(tab.tabId))) return false
+        cancelScheduledSave(source.workspaceId)
+        _managerState.value = _managerState.value.let { WorkspaceManagerState(it.activeWorkspaceId, it.workspaces - source.workspaceId + (controller.state.workspaceId to controller.state)) }
+        publish()
+        viewModelScope.launch {
+            persistCapturedNoteSessions(capture.noteSessions)
+            deletePersistedWorkspaceIfPresent(source.workspaceId)
+        }
+        return true
+    }
     fun duplicate(tab: WorkspaceTabRef): WorkspaceTabRef? {
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)

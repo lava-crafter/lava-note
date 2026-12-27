@@ -967,6 +967,46 @@ class WorkspaceViewModelTest {
         } finally { release.complete(Unit); store.clear() }
     }
 
+    @Test fun aTabOfANoteOpenOnItsOwnIsTakenIntoTheFocusedPaneAndAnArrangementIsGoneTo() = runBlocking {
+        fun ref(noteId: Long) = viewModel.managerState.value.workspaces.values.firstNotNullOf { workspace ->
+            workspace.panes.values.firstNotNullOfOrNull { pane ->
+                pane.tabIds.firstOrNull { workspace.tabs.getValue(it).noteId == noteId }
+                    ?.let { WorkspaceTabRef(workspace.workspaceId, pane.paneId, it, noteId) }
+            }
+        }
+        for (noteId in 1L..4L) assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(noteId))
+        val split = viewModel.state.value.workspaceId
+        // Without a split a tap goes to the other workspace.
+        viewModel.showTab(ref(3L))
+        assertEquals(ref(3L).workspaceId, viewModel.state.value.workspaceId)
+        viewModel.showTab(ref(4L))
+        assertEquals(split, viewModel.state.value.workspaceId)
+        viewModel.setWorkspacePinned(ref(2L).workspaceId, true)
+        // At the limit of five tabs: showing one adds none.
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 5L))
+
+        val taken = ref(1L)
+        viewModel.showTab(taken)
+        assertEquals(split, viewModel.state.value.workspaceId)
+        assertEquals(right, viewModel.state.value.focusedPaneId)
+        assertEquals(taken.tabId, viewModel.state.value.panes.getValue(right).activeTabId)
+        assertEquals(2, viewModel.state.value.panes.size)
+        assertTrue(taken.workspaceId !in viewModel.managerState.value.workspaces)
+        assertEquals(5, viewModel.managerState.value.globalTabCount)
+        awaitMain {
+            repository.load(split)?.tabs?.containsKey(taken.tabId) == true && !repository.workspaceExists(taken.workspaceId)
+        }
+
+        // Shown before in the same pane, so it changes there.
+        viewModel.showTab(ref(5L))
+        assertEquals(ref(5L).tabId, viewModel.state.value.panes.getValue(right).activeTabId)
+
+        val pinned = ref(2L)
+        viewModel.showTab(pinned)
+        assertEquals(pinned.workspaceId, viewModel.state.value.workspaceId)
+        assertEquals(2, viewModel.managerState.value.workspaces.getValue(split).panes.size)
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

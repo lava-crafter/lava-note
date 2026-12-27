@@ -183,7 +183,7 @@ private fun WorkspaceManagerState.focusedTab(): WorkspaceTabRef? {
 
 /**
  * The open notes in a small bar over the page, [maxWidth] wide at most, or [collapsed] to a button with
- * their number. A tap goes to a tab, a long press opens its menu, and a drag after a long press moves it:
+ * their number. A tap goes to a tab, or shows it in the focused pane of a split page ([com.lavacrafter.notes.workspace.WorkspaceViewModel.showTab]), a long press opens its menu, and a drag after a long press moves it:
  * within its pane, or, for a tab of another workspace, onto the page to split it.
  */
 @Composable

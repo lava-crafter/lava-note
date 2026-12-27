@@ -321,7 +321,7 @@ internal fun WorkspaceRoute(
                     managerState = managerState,
                     collapsed = tabBarCollapsed,
                     onActivate = { tab ->
-                        workspaceViewModel.activate(tab)
+                        workspaceViewModel.showTab(tab)
                         val branchId = managerState.workspaces[tab.workspaceId]
                             ?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
                         if (branchId != null) scope.launch {

@@ -106,6 +106,38 @@ class WorkspaceController(
         tab.workspaceId == state.workspaceId && activate(tab.paneId, tab.tabId)
 
     /**
+     * Shows a tab in the focused pane. One that another pane shows stays there and gets the focus;
+     * so no pane loses the tab it shows, and none becomes empty.
+     */
+    fun showInFocusedPane(tab: WorkspaceTabRef): Boolean {
+        if (tab.workspaceId != state.workspaceId) return false
+        val source = state.panes[tab.paneId]?.takeIf { tab.tabId in it.tabIds } ?: return false
+        val target = state.panes.getValue(state.focusedPaneId)
+        if (source.paneId == target.paneId || source.activeTabId == tab.tabId) return activate(source.paneId, tab.tabId)
+        state = state.copy(
+            panes = state.panes + (source.paneId to source.copy(tabIds = source.tabIds - tab.tabId)) +
+                (target.paneId to target.withTabShown(tab.tabId)),
+        )
+        return true
+    }
+
+    /** Adds a tab taken from another workspace to the focused pane and shows it. */
+    fun showExistingTabInFocusedPane(tab: WorkspaceTabState): Boolean {
+        if (tab.tabId in state.tabs || state.tabs.size >= MAX_OPEN_TABS) return false
+        val target = state.panes.getValue(state.focusedPaneId)
+        state = state.copy(
+            tabs = state.tabs + (tab.tabId to tab.copy(tabOrderKey = nextTabOrderKey())),
+            documents = state.documents + (tab.noteId to WorkspaceDocument(tab.noteId, tab.title)),
+            panes = state.panes + (target.paneId to target.withTabShown(tab.tabId)),
+        )
+        return true
+    }
+
+    /** [tabId] next to the tab shown so far. */
+    private fun WorkspacePaneState.withTabShown(tabId: TabId): WorkspacePaneState =
+        copy(tabIds = tabIds.toMutableList().apply { add(tabIds.indexOf(activeTabId) + 1, tabId) }, activeTabId = tabId)
+
+    /**
      * Moves a tab within its pane without changing the active tab or pane focus.
      *
      * [targetIndex] is interpreted after the source tab has been removed, which keeps drag
