@@ -192,6 +192,8 @@ internal fun WorkspaceTabBar(
     managerState: WorkspaceManagerState,
     collapsed: Boolean,
     onActivate: (WorkspaceTabRef) -> Unit,
+    /** To the next tab or the one before while collapsed. It must leave the order as it is, or the way back is another one. */
+    onStep: (WorkspaceTabRef) -> Unit = onActivate,
     onClose: (WorkspaceTabRef) -> Unit,
     onDuplicate: (WorkspaceTabRef) -> Unit,
     onTabReorder: (WorkspaceTabRef, Int) -> Unit = { _, _ -> },
@@ -216,7 +218,7 @@ internal fun WorkspaceTabBar(
         border = androidx.compose.foundation.BorderStroke(1.dp, ToolbarColors.outline),
     ) {
         if (collapsed) {
-            CollapsedTabs(tabs, tabs.indexOf(focused), onActivate, onExpand = { onCollapsedChange(false) })
+            CollapsedTabs(tabs, tabs.indexOf(focused), onStep, onExpand = { onCollapsedChange(false) })
         } else {
             Row(Modifier.height(40.dp).widthIn(max = maxWidth), verticalAlignment = Alignment.CenterVertically) {
                 TabRow(
@@ -240,12 +242,12 @@ internal fun WorkspaceTabBar(
 
 /** The number of tabs. A tap shows them; a swipe to the side goes to the next one or the one before. */
 @Composable
-private fun CollapsedTabs(tabs: List<WorkspaceTabRef>, focusedIndex: Int, onActivate: (WorkspaceTabRef) -> Unit, onExpand: () -> Unit) {
+private fun CollapsedTabs(tabs: List<WorkspaceTabRef>, focusedIndex: Int, onStep: (WorkspaceTabRef) -> Unit, onExpand: () -> Unit) {
     val description = stringResource(R.string.workspace_expand_tab_bar)
     val count = stringResource(R.string.workspace_tab_position, focusedIndex + 1, tabs.size)
     val next = stringResource(R.string.workspace_next_tab)
     val previous = stringResource(R.string.workspace_previous_tab)
-    fun step(by: Int): Boolean = tabs.getOrNull(focusedIndex + by)?.let { onActivate(it); true } ?: false
+    fun step(by: Int): Boolean = tabs.getOrNull(focusedIndex + by)?.let { onStep(it); true } ?: false
     // A lambda: a reference to the function would count as the same one with another tab focused.
     val currentStep by rememberUpdatedState { by: Int -> step(by) }
     LavaTooltip(text = description) {

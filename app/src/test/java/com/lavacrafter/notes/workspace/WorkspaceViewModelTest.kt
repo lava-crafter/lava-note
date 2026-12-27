@@ -1007,6 +1007,46 @@ class WorkspaceViewModelTest {
         assertEquals(2, viewModel.managerState.value.workspaces.getValue(split).panes.size)
     }
 
+    @Test fun aNamedWorkspaceIsGoneToAndKeepsItsName() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        val named = viewModel.state.value.workspaceId
+        viewModel.renameWorkspace(named, "Physics")
+        val tab = viewModel.state.value.let { WorkspaceTabRef(named, it.focusedPaneId, it.tabs.keys.single(), 1L) }
+        viewModel.openStandaloneNote(2L)
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+        viewModel.showTab(tab)
+        assertEquals(named, viewModel.state.value.workspaceId)
+        assertEquals("Physics", viewModel.state.value.metadata.name)
+    }
+
+    @Test fun aTabTakenInIsSavedInTheSplitBeforeItsOwnWorkspaceIsDeleted() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(4L)
+        val source = viewModel.state.value.workspaceId
+        awaitMain { repository.workspaceExists(source) }
+        fun tab(noteId: Long) = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, state.focusedPaneId, state.tabs.values.single { it.noteId == noteId }.tabId, noteId) }
+        viewModel.close(tab(4L))
+        val taken = tab(1L)
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+        viewModel.showTab(taken)
+        awaitMain { !repository.workspaceExists(source) }
+        assertTrue(requireNotNull(repository.load(split)).tabs.containsKey(taken.tabId))
+    }
+
+    @Test fun aTabMovedWhileItsCloseIsUnderWayIsClosedWhereItIs() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(2L)
+        val hidden = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, ROOT_PANE_ID, state.tabs.values.single { it.noteId == 1L }.tabId, 1L) }
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L))
+        viewModel.showTab(hidden)
+        assertTrue(hidden.tabId in viewModel.state.value.panes.getValue(right).tabIds)
+        viewModel.close(hidden)
+        assertFalse(hidden.tabId in viewModel.state.value.tabs)
+        assertEquals(setOf(2L, 3L), viewModel.state.value.tabs.values.map { it.noteId }.toSet())
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->

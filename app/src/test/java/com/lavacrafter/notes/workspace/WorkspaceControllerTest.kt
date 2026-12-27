@@ -256,6 +256,24 @@ class WorkspaceControllerTest {
         assertTrue(controller.validateStateInvariants())
     }
 
+    @Test fun `of two tabs of a note in a pane the one shown is meant`() {
+        val controller = WorkspaceController()
+        controller.openNote(1L)
+        val right = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
+        controller.openNote(2L, targetPaneId = ROOT_PANE_ID)
+        controller.focusPane(right)
+        val hidden = controller.state.panes.getValue(right).activeTabId!!
+        val moved = controller.orderedTabsForGlobalBar().first { it.noteId == 1L }
+        assertTrue(controller.showInFocusedPane(moved))
+        assertEquals(listOf(hidden, moved.tabId), controller.state.panes.getValue(right).tabIds)
+
+        controller.updateViewState(right, 1L) { it.copy(mathRefreshToken = 7L) }
+        assertEquals(7L, controller.state.tabs.getValue(moved.tabId).persistedViewState.mathRefreshToken)
+        assertEquals(0L, controller.state.tabs.getValue(hidden).persistedViewState.mathRefreshToken)
+        controller.openNote(1L, targetPaneId = right)
+        assertEquals(moved.tabId, controller.state.panes.getValue(right).activeTabId)
+    }
+
     private fun noteIdsInPane(controller: WorkspaceController, paneId: PaneId): List<Long> =
         controller.state.panes.getValue(paneId).tabIds.map { controller.state.tabs.getValue(it).noteId }
 

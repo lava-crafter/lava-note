@@ -139,7 +139,8 @@ Android-facing concerns such as note title loading and saved preferences.
 
 While the page is split, a tap in the tab bar shows a hidden tab in the focused
 pane and focuses one that a pane already shows. It takes in a note that is open
-on its own; a pinned workspace, or one with more tabs, is switched to instead.
+on its own; a workspace that is pinned, named or has more tabs is switched to
+instead. A swipe on the collapsed tab bar only switches, and moves no tab.
 
 `WorkspaceRoute` hosts one active canvas or math page per visible pane through
 focused layout, pane, tab, drag, and back-handler composables. Runtime document
