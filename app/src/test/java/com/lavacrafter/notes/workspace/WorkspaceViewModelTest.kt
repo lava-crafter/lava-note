@@ -265,7 +265,7 @@ class WorkspaceViewModelTest {
         }
         awaitMain {
             viewModel.catalogWorkspaces.value.map { it.workspaceId }.toSet() == retainedIds &&
-                viewModel.recoveryWorkspace.value?.workspaceId == dirtySingle.workspaceId
+                viewModel.interruptedWorkspaces.value.singleOrNull()?.workspaceId == dirtySingle.workspaceId
         }
 
         assertFalse(database.workspaceDao().getWorkspacesSnapshot().any { it.workspaceId == eligible.workspaceId.value })
@@ -992,6 +992,40 @@ class WorkspaceViewModelTest {
         awaitMain { marked().isEmpty() }
         settleMain()
         assertEquals(emptySet<String>(), marked())
+    }
+
+    @Test fun interruptedWorkspacesOpenAgainBesideWhatIsOpenAndAreAskedForOnce() = runBlocking {
+        val last = workspaceWithNotes(1L, 2L)
+        val earlier = workspaceWithNotes(3L, 4L)
+        suspend fun interrupted(): WorkspaceViewModel {
+            database.workspaceDao().upsertWorkspace(workspaceEntity(last, foregroundDirty = true, updatedAtUtcMillis = 30L))
+            database.workspaceDao().upsertWorkspace(workspaceEntity(earlier, foregroundDirty = true, updatedAtUtcMillis = 20L))
+            return createViewModel().also { model -> awaitMain { model.interruptedWorkspaces.value.size == 2 } }
+        }
+
+        val ignored = interrupted()
+        assertEquals(false, ignored.resolveInterrupted(reopen = false))
+        assertTrue(ignored.managerState.value.workspaces.isEmpty())
+        assertTrue(repository.dirtyWorkspaces().isEmpty())
+        assertEquals(false, ignored.resolveInterrupted(reopen = true))
+
+        val reopened = interrupted()
+        reopened.openStandaloneNote(5L)
+        val own = reopened.state.value.workspaceId
+        assertEquals(true, reopened.resolveInterrupted(reopen = true))
+        assertEquals(setOf(own, last.workspaceId, earlier.workspaceId), reopened.managerState.value.workspaces.keys)
+        assertEquals(last.workspaceId, reopened.state.value.workspaceId)
+        assertEquals(2, reopened.state.value.tabs.size)
+        assertEquals(5, reopened.managerState.value.globalTabCount)
+
+        // Only what fits under the limit of tabs.
+        val full = interrupted()
+        full.openStandaloneNote(5L)
+        full.openStandaloneNote(6L)
+        assertEquals(true, full.resolveInterrupted(reopen = true))
+        assertTrue(earlier.workspaceId !in full.managerState.value.workspaces)
+        assertEquals(4, full.managerState.value.globalTabCount)
+        assertTrue(earlier.workspaceId !in repository.dirtyWorkspaces().map { it.workspaceId })
     }
 
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {

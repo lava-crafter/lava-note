@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -107,6 +109,14 @@ fun LavaNoteApp(
                 WorkspaceEvent.RenameFailed -> snackbarHostState.showSnackbar(operationFailedMessage)
             }
         }
+    }
+
+    val interruptedMessage = stringResource(R.string.workspace_interrupted)
+    val interruptedReopen = stringResource(R.string.workspace_interrupted_reopen)
+    LaunchedEffect(workspaceViewModel) {
+        workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
+        val answer = snackbarHostState.showSnackbar(interruptedMessage, interruptedReopen, withDismissAction = true, duration = SnackbarDuration.Long)
+        if (workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)) navigator.open(AppKey.Workspace)
     }
 
     // A PDF opened from another app goes to the page-selection screen first; its chosen pages

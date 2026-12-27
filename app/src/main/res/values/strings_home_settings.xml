@@ -253,6 +253,8 @@
 
     <string name="workspace_default_name">Workspace</string>
     <string name="workspace_note_fallback">Note %1$d</string>
+    <string name="workspace_interrupted">Notes were open when Lava Note was interrupted.</string>
+    <string name="workspace_interrupted_reopen">Reopen</string>
     <string name="workspace_expand_tab_bar">Expand tab bar</string>
     <string name="workspace_collapse_tab_bar">Collapse tab bar</string>
     <string name="workspace_close_tab">Close tab</string>

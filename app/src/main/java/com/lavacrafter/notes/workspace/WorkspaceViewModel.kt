@@ -93,8 +93,9 @@ class WorkspaceViewModel(
     val events = _events.asSharedFlow()
     private val _rememberedBackAction = MutableStateFlow<WorkspaceBackAction?>(null)
     val rememberedBackAction = _rememberedBackAction.asStateFlow()
-    private val _recoveryWorkspace = MutableStateFlow<WorkspaceState?>(null)
-    val recoveryWorkspace = _recoveryWorkspace.asStateFlow()
+    private val _interruptedWorkspaces = MutableStateFlow<List<WorkspaceState>>(emptyList())
+    /** Open when the app was interrupted, the last one first, until [resolveInterrupted]. */
+    val interruptedWorkspaces = _interruptedWorkspaces.asStateFlow()
     private var saveJob: Job? = null
     private var saveJobWorkspaceId: WorkspaceId? = null
     /**
@@ -149,14 +150,9 @@ class WorkspaceViewModel(
                 }
             }
             launch {
-                val dirty = workspaceRepository.dirtyWorkspace()
-                _recoveryWorkspace.value = dirty?.let { workspace ->
-                    val noteIds = workspace.tabs.values.map { it.noteId }.distinct()
-                    val notesById = if (noteIds.isEmpty()) emptyMap() else {
-                        loadNotesByIds(noteIds)
-                    }
-                    reconcileNotes(workspace, notesById)
-                }
+                // One opened since then is marked too.
+                _interruptedWorkspaces.value = withNotesOfNow(workspaceRepository.dirtyWorkspaces())
+                    .filter { it.workspaceId !in _managerState.value.workspaces }
             }
             launch {
                 noteDao.observeAllNoteMetadata().collect {
@@ -584,18 +580,34 @@ class WorkspaceViewModel(
         reconcileSessionRegistry()
         return true
     }
-    fun resolveRecovery(restore: Boolean) {
-        val pending = _recoveryWorkspace.value ?: return
-        viewModelScope.launch {
-            if (restore) {
-                val restored = reconcileNotes(pending, loadNotesByIds(pending.tabs.values.map { it.noteId }.distinct()))
-                controller = WorkspaceController(restored)
-                setWorkspaceState(restored)
-                _managerState.value = WorkspaceManagerState(restored.workspaceId, mapOf(restored.workspaceId to restored))
-            }
-            workspaceRepository.markForegroundDirty(pending.workspaceId, false)
-            _recoveryWorkspace.value = null
+    /** Without the tabs of notes deleted meanwhile, and without a workspace that then has none. */
+    private suspend fun withNotesOfNow(workspaces: List<WorkspaceState>): List<WorkspaceState> {
+        val notes = loadNotesByIds(workspaces.flatMap { it.tabs.values }.map { it.noteId }.distinct())
+        return workspaces.map { reconcileNotes(it, notes) }.filter { it.tabs.isNotEmpty() }
+    }
+    /**
+     * Opens the [interruptedWorkspaces] beside what is open already, with the last one shown, or lets them be.
+     * Neither is asked again. False if none was opened.
+     */
+    suspend fun resolveInterrupted(reopen: Boolean): Boolean {
+        val pending = _interruptedWorkspaces.value
+        _interruptedWorkspaces.value = emptyList()
+        val found = if (reopen) withNotesOfNow(pending) else emptyList()
+        var room = MAX_OPEN_TABS - _managerState.value.globalTabCount
+        val opened = found.filter { workspace ->
+            (workspace.workspaceId !in _managerState.value.workspaces && workspace.tabs.size <= room).also { if (it) room -= workspace.tabs.size }
         }
+        opened.firstOrNull()?.let { last ->
+            if (_managerState.value.activeWorkspaceId != null) captureCurrentWorkspaceBeforeSwitch()
+            controller = WorkspaceController(last)
+            setWorkspaceState(last)
+            _managerState.value = WorkspaceManagerState(last.workspaceId, _managerState.value.workspaces + opened.associateBy { it.workspaceId })
+            reconcileSessionRegistry()
+        }
+        if (found.any { it.workspaceId !in _managerState.value.workspaces }) _events.tryEmit(WorkspaceEvent.MaxDocuments)
+        val closed = pending.map { it.workspaceId } - _managerState.value.workspaces.keys
+        workspacePersistenceMutex.withLock { workspaceRepository.markForegroundDirty(closed, false) }
+        return opened.isNotEmpty()
     }
     fun onForeground() {
         foregroundDirty = true
