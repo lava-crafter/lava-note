@@ -911,6 +911,31 @@ class WorkspaceViewModelTest {
         assertEquals(active, viewModel.state.value)
     }
 
+    @Test fun atTheTabLimitOfAllWorkspacesNoSplitIsOfferedAndARefusalSaysWhy() = runBlocking {
+        suspend fun refused(action: suspend () -> Any?) {
+            val before = viewModel.managerState.value
+            val event = async(kotlinx.coroutines.Dispatchers.Unconfined) { viewModel.events.first() }
+            assertEquals(null, action())
+            awaitMain { event.isCompleted }
+            assertEquals(WorkspaceEvent.MaxDocuments, event.await())
+            assertEquals(before, viewModel.managerState.value)
+        }
+        for (noteId in 1L..4L) assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(noteId))
+        assertEquals(SplitDirection.entries.toSet(), viewModel.allowedDropTargets(ROOT_PANE_ID, 6L))
+        val other = viewModel.state.value.let { it.workspaceId to it.tabs.values.single() }
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(5L))
+        val current = viewModel.state.value
+
+        assertTrue(viewModel.allowedDropTargets(ROOT_PANE_ID, 6L).isEmpty())
+        refused { viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 6L) }
+        refused { viewModel.duplicate(WorkspaceTabRef(current.workspaceId, ROOT_PANE_ID, current.tabs.keys.single(), 5L)) }
+        // Moving a tab here from another workspace adds none.
+        assertEquals(
+            SplitDirection.entries.toSet(),
+            viewModel.allowedTabMoveTargets(current.workspaceId, ROOT_PANE_ID, WorkspaceTabRef(other.first, ROOT_PANE_ID, other.second.tabId, 4L)),
+        )
+    }
+
     @Test fun restoredTrashTabsStayPresentAndRefreshAfterRestoreButPermanentRemovalClosesOnlyMissingTab() = runBlocking {
         val note = requireNotNull(database.noteDao().getNoteById(1))
         database.noteDao().updateNote(note.copy(deletedAt = 100))

@@ -258,7 +258,8 @@ internal fun WorkspaceRoute(
             )
         } ?: WorkspaceDropHit.None
         val targetWorkspaceId = state.workspaceId
-        if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && finalHit.enabled) scope.launch {
+        // A new note goes to the view model also where it cannot be dropped: at the limit of tabs that says why.
+        if (commit && activeDrag != null && finalHit is WorkspaceDropHit.Pane && (finalHit.enabled || activeDrag.tabRef == null)) scope.launch {
             activeDrag.tabRef?.let { tab ->
                 workspaceViewModel.moveStandaloneTabIntoWorkspace(tab, targetWorkspaceId, finalHit.paneId, finalHit.direction)
             } ?: workspaceViewModel.splitPaneWithNote(finalHit.paneId, finalHit.direction, activeDrag.noteId)

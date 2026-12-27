@@ -120,6 +120,7 @@ data class WorkspacePaneState(
 data class WorkspaceTabState(
     val tabId: TabId,
     val noteId: Long,
+    /** Empty while it is not known; the tab bar then shows a name made from the note's id. */
     val title: String = "",
     val persistedViewState: PaneDocumentViewState = PaneDocumentViewState(),
     val tabOrderKey: Long = 0L,

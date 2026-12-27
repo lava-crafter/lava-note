@@ -44,6 +44,7 @@ import com.lavacrafter.notes.R
 import com.lavacrafter.notes.SettingsViewModel
 import com.lavacrafter.notes.data.UnsavedStrokesException
 import com.lavacrafter.notes.library.ExternalPdfPlacementResult
+import com.lavacrafter.notes.workspace.MAX_OPEN_TABS
 import com.lavacrafter.notes.workspace.WorkspaceEvent
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import com.lavacrafter.notes.ui.adaptive.LavaWindowClass
@@ -92,6 +93,7 @@ fun LavaNoteApp(
     }
     val externalPdfImportingDescription = stringResource(R.string.external_pdf_importing)
     val externalPdfImportFailedMessage = stringResource(R.string.external_pdf_import_failed)
+    val maxDocumentsMessage = stringResource(R.string.workspace_max_documents, MAX_OPEN_TABS)
     val externalPdfMaxDocumentsMessage = stringResource(R.string.external_pdf_max_documents)
     val externalPdfPlacementFailedMessage = stringResource(R.string.external_pdf_placement_failed)
     val unavailableNoteMessage = stringResource(R.string.workspace_note_unavailable)
@@ -100,9 +102,7 @@ fun LavaNoteApp(
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.events.collect { event ->
             when (event) {
-                WorkspaceEvent.MaxDocuments -> {
-                    snackbarHostState.showSnackbar("最多只能打开 5 个笔记")
-                }
+                WorkspaceEvent.MaxDocuments -> snackbarHostState.showSnackbar(maxDocumentsMessage)
                 WorkspaceEvent.NoteUnavailable -> snackbarHostState.showSnackbar(unavailableNoteMessage)
                 WorkspaceEvent.RenameFailed -> snackbarHostState.showSnackbar(operationFailedMessage)
             }
