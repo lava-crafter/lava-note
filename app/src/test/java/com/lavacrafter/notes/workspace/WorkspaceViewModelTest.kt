@@ -184,11 +184,11 @@ class WorkspaceViewModelTest {
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
         viewModel.showCanvas(ROOT_PANE_ID, 1L)
         // The Math screen finishes loading its pages after the pane already left it.
-        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        viewModel.selectMathPage(viewModel.state.value.tabs.keys.single(), 1L, 2L, target)
         assertEquals(PaneDestination.Canvas, currentView().destination)
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        viewModel.selectMathPage(viewModel.state.value.tabs.keys.single(), 1L, 2L, target)
         assertEquals(PaneDestination.MathPage(1L, 2L, target), currentView().destination)
     }
 
@@ -1033,6 +1033,41 @@ class WorkspaceViewModelTest {
         viewModel.showTab(taken)
         awaitMain { !repository.workspaceExists(source) }
         assertTrue(requireNotNull(repository.load(split)).tabs.containsKey(taken.tabId))
+    }
+
+    @Test fun aSecondTapWithTheOldPlaceStaysInTheSplit() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(4L)
+        val source = viewModel.state.value.workspaceId
+        fun tab(noteId: Long) = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, state.focusedPaneId, state.tabs.values.single { it.noteId == noteId }.tabId, noteId) }
+        // It is in the catalog too, from which it could be opened again.
+        awaitMain { viewModel.catalogWorkspaces.value.any { it.workspaceId == source } }
+        viewModel.close(tab(4L))
+        val taken = tab(1L)
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+
+        viewModel.showTab(taken)
+        viewModel.showTab(taken)
+        assertEquals(split, viewModel.state.value.workspaceId)
+        assertEquals(setOf(split), viewModel.managerState.value.workspaces.keys)
+        assertEquals(3, viewModel.managerState.value.globalTabCount)
+    }
+
+    @Test fun aNoteTappedWhileTheSplitCloseIsUnderWayStaysOpen() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        val own = viewModel.state.value.workspaceId
+        val tab = viewModel.state.value.let { WorkspaceTabRef(own, it.focusedPaneId, it.tabs.keys.single(), 1L) }
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        viewModel.showTab(tab)
+        awaitMain { split !in viewModel.managerState.value.workspaces }
+        assertEquals(own, viewModel.state.value.workspaceId)
+        assertEquals(listOf(1L), viewModel.state.value.tabs.values.map { it.noteId })
     }
 
     @Test fun aTabMovedWhileItsCloseIsUnderWayIsClosedWhereItIs() = runBlocking {

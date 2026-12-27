@@ -217,7 +217,7 @@ internal fun WorkspacePaneHost(
                         brushController = brushController,
                         noteDao = noteDao,
                         pendingMathEmbedInsert = viewState.pendingMathEmbedInsert,
-                        onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },
+                        onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(tabId) },
                         mathRefreshToken = viewState.mathRefreshToken,
                         onNavigateToMathPage = { workspaceViewModel.openMath(paneId, noteId, it) },
                         onNavigateBack = {
@@ -351,7 +351,7 @@ internal fun WorkspacePaneHost(
                                 draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
                                 pageStateStore = workspaceViewModel.mathPageStateStore,
                                 onPageSelected = { page, target ->
-                                    workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
+                                    workspaceViewModel.selectMathPage(tabId, page.workspaceId, page.workspacePageId, target)
                                 },
                                 focused = focused,
                                 manageWindowExperience = false,

@@ -108,6 +108,7 @@ class WorkspaceViewModel(
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
+    private val workspacesBeingClosed = mutableSetOf<WorkspaceId>()
     private val memoryPressureOwner = Any()
     private fun setWorkspaceState(workspace: WorkspaceState) {
         _state.value = workspace
@@ -712,8 +713,11 @@ class WorkspaceViewModel(
      * another pane shows it. That also takes in a note that is open on its own; a workspace that is pinned
      * or named, or holds more, is an arrangement of the user's, and is gone to instead.
      */
-    fun showTab(tab: WorkspaceTabRef) {
-        if (controller.state.panes.size == 1) return activate(tab)
+    fun showTab(asked: WorkspaceTabRef) {
+        // The second of two quick taps still names the place from before the first.
+        val tab = currentRef(asked.tabId) ?: return
+        // What is taken into a workspace that is being closed would be closed with it.
+        if (controller.state.panes.size == 1 || controller.state.workspaceId in workspacesBeingClosed) return activate(tab)
         if (tab.workspaceId == controller.state.workspaceId) {
             if (!controller.showInFocusedPane(tab)) return
             publish()
@@ -799,8 +803,9 @@ class WorkspaceViewModel(
         }
         publish()
     }
-    fun selectMathPage(paneId: PaneId, noteId: Long, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
-        controller.updateViewState(paneId, noteId) {
+    /** By the tab: this is reported when the page has loaded, and another tab of the note can be shown by then. */
+    fun selectMathPage(tabId: TabId, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
+        controller.updateViewState(tabId) {
             // The Math screen reports its page only after an asynchronous load. By then the pane may have
             // already returned to the canvas; a late report must not pull it back.
             if (it.destination !is PaneDestination.MathPage) it
@@ -828,8 +833,9 @@ class WorkspaceViewModel(
         }
         publish()
     }
-    fun consumeMathEmbed(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) { it.copy(pendingMathEmbedInsert = null) }
+    /** By the tab: its canvas does this also on being left, with another tab of the note shown already. */
+    fun consumeMathEmbed(tabId: TabId) {
+        controller.updateViewState(tabId) { it.copy(pendingMathEmbedInsert = null) }
         publish()
     }
     internal fun documentSession(noteId: Long): WorkspaceRetainedDocumentState =
@@ -1063,13 +1069,18 @@ class WorkspaceViewModel(
 
     private suspend fun finalizeWorkspaceClose(workspaceId: WorkspaceId) {
         cancelScheduledSave(workspaceId)
-        val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
-        if (isRetainableWorkspace(finalWorkspace)) {
-            persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
-        } else {
-            deletePersistedWorkspaceIfPresent(workspaceId)
+        workspacesBeingClosed += workspaceId
+        try {
+            val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
+            if (isRetainableWorkspace(finalWorkspace)) {
+                persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
+            } else {
+                deletePersistedWorkspaceIfPresent(workspaceId)
+            }
+            removeWorkspaceFromRuntime(workspaceId)
+        } finally {
+            workspacesBeingClosed -= workspaceId
         }
-        removeWorkspaceFromRuntime(workspaceId)
     }
 
     private fun cancelScheduledSave(workspaceId: WorkspaceId) {
