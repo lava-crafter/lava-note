@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Velocity
+import com.lavacrafter.notes.canvas.viewport.MAX_CANVAS_SCALE
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import kotlin.math.abs
@@ -776,7 +777,7 @@ internal class TouchNavigationController(
     ) {
         if (zoom == 1f && pan == Offset.Zero) return
         val currentScale = currentViewportPosition.scale
-        val nextScale = (currentScale * zoom).coerceIn(minCanvasScale, 10f)
+        val nextScale = (currentScale * zoom).coerceIn(minCanvasScale, MAX_CANVAS_SCALE)
         val proposedPosition = PreciseViewport.applyGesture(currentViewportPosition, centroid, pan, nextScale)
         normalizeViewportOffsets(PreciseViewport.offsetX(proposedPosition), PreciseViewport.offsetY(proposedPosition), nextScale, viewportWidth, viewportHeight)
         val normalizedPosition = if (directDrag) {

@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.canvas.ui
 
 import android.graphics.RectF
+import com.lavacrafter.notes.canvas.viewport.MAX_CANVAS_SCALE
 import com.lavacrafter.notes.model.PageLayout
 
 internal data class CanvasRouteMetrics(
@@ -48,6 +49,11 @@ internal data class CanvasRouteMetrics(
 
         // The parts below are also read one by one by the route content: the ones that do not
         // depend on the viewport position are computed while composing, the others as derived states.
+
+        /**
+         * The scale that fits the pages on screen, never above [MAX_CANVAS_SCALE]: very small pages, such as
+         * those of some scanned PDFs, would need more than that and stay smaller than the screen.
+         */
         fun minCanvasScale(
             pageLayout: PageLayout?,
             viewportWidth: Float,
@@ -55,7 +61,7 @@ internal data class CanvasRouteMetrics(
             topAnchorY: Float,
         ): Float = pageLayout
             ?.minScaleToFit(viewportWidth, viewportHeight, topAnchorY)
-            ?.coerceAtLeast(0.1f)
+            ?.coerceIn(0.1f, MAX_CANVAS_SCALE)
             ?: 1f
 
         /**

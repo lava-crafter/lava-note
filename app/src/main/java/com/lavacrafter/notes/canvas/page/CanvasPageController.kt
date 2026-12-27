@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.canvas.page
 
 import com.lavacrafter.notes.canvas.CanvasDocumentState
+import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.viewport.CanvasViewportController
 import com.lavacrafter.notes.data.DocumentSource
 import com.lavacrafter.notes.data.NotePageDefaults
@@ -48,9 +49,7 @@ internal class CanvasPageController(
             clearSelectionUi()
 
             val newPageIndex = updatedLayout.pageIndexForId(result.affectedPageId) ?: return@persistChanges
-            val updatedMinCanvasScale = updatedLayout
-                .minScaleToFit(viewportWidth, viewportHeight, topAnchorY)
-                .coerceAtLeast(0.1f)
+            val updatedMinCanvasScale = CanvasRouteMetrics.minCanvasScale(updatedLayout, viewportWidth, viewportHeight, topAnchorY)
             val targetScale = if (animateScrollToNewPage) {
                 currentScale.coerceAtLeast(updatedMinCanvasScale)
             } else {
