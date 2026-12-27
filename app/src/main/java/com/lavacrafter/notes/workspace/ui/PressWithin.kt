@@ -33,7 +33,8 @@ import com.lavacrafter.notes.manager.isSamsungSpenLike
 internal class PalmFilter(private val configuration: PalmInputConfiguration?) {
     private val stylus = StylusPresenceTracker(::isSamsungSpenLike)
 
-    fun onWindowEvent(event: MotionEvent) = stylus.onMotionEvent(event)
+    /** An event of the pen anywhere in the window. */
+    fun onPenEvent(event: MotionEvent) = stylus.onMotionEvent(event)
 
     fun clear() = stylus.clear()
 
@@ -44,16 +45,16 @@ internal class PalmFilter(private val configuration: PalmInputConfiguration?) {
 }
 
 @Composable
-internal fun rememberPalmFilter(): PalmFilter {
-    val filter = remember { PalmFilter(AccidentalTouchConfiguration.forCurrentDevice().palmInputConfiguration) }
+internal fun rememberPalmFilter(palmRejectionEnabled: Boolean): PalmFilter {
+    val filter = remember(palmRejectionEnabled) { PalmFilter(AccidentalTouchConfiguration.forCurrentDevice().palmInputConfiguration.takeIf { palmRejectionEnabled }) }
     // A window over this one can take the pen's last events.
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(windowFocused, filter) { if (!windowFocused) filter.clear() }
     DisposableEffect(filter) {
-        val listener: (MotionEvent) -> Unit = filter::onWindowEvent
-        WindowStylusSignals.addListener(listener)
+        val listener: (MotionEvent) -> Unit = filter::onPenEvent
+        WindowStylusSignals.addPenListener(listener)
         onDispose {
-            WindowStylusSignals.removeListener(listener)
+            WindowStylusSignals.removePenListener(listener)
             filter.clear()
         }
     }

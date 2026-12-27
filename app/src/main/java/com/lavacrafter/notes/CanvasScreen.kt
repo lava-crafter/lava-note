@@ -2966,7 +2966,7 @@ internal fun CanvasScreen(
                             navigationPalmLikeTouch
                         if (isPalmLikeTouch) cancelCanvasLongPress()
                         // For the ways out below that do not come to the dispatcher, which reports its own.
-                        val contactAccepted = !isPalmLikeTouch && (isStylusOrEraser || !stylusPresenceTracker.stylusPresent) &&
+                        val contactAccepted = (isStylusOrEraser || !isPalmLikeTouch && !stylusPresenceTracker.stylusPresent) &&
                             (rawEvent.actionMasked == MotionEvent.ACTION_DOWN || rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
                         imageCropSession.draft?.let { draft ->
                             cancelCanvasLongPress()
