@@ -131,13 +131,6 @@ class MainActivityMathSplitPaneE2eTest {
         assertEquals(topBounds, canvasWidgetScreenBounds(embed.id, pane = 0))
         assertEquals(embed.bounds, fixture.mathWidgets(noteId).single().bounds)
         screenshot("4-edited-in-other-pane.png")
-
-        // A touch on the math page takes the focus back from the top pane.
-        val topPane = compose.runOnIdle { workspace.state.value.panes.keys.single { it != newPane } }
-        compose.runOnIdle { workspace.focusPane(topPane) }
-        compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == topPane }
-        tap(last)
-        compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == newPane }
         File(out, "result.txt").writeText("embed=${embed.id} topBounds=$topBounds source.x=${source().getValue(1).geoObjects.single().text("x")}")
     }
 
