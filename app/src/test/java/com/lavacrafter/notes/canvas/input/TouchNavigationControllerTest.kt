@@ -8,10 +8,14 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import androidx.compose.ui.geometry.Offset
 import com.lavacrafter.notes.canvas.CanvasUiState
+import com.lavacrafter.notes.canvas.ui.CanvasRouteMetrics
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.ViewportFlingOffsetBounds
 import com.lavacrafter.notes.canvas.viewport.ViewportFlingTrajectory
+import com.lavacrafter.notes.data.PageContentData
+import com.lavacrafter.notes.data.PageSizeData
+import com.lavacrafter.notes.model.PageLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1231,6 +1235,26 @@ class TouchNavigationControllerTest {
         assertTrue(positions.all { it.screenOriginDocumentY in -100.0..19_000.0 })
     }
 
+    @Test
+    fun panWorksWhenThePageNeedsMoreThanTheMaximumScaleToFit() {
+        // A 2 x 1.5 inch PDF page on a tablet: 1600 / 144 is above the maximum scale.
+        val layout = PageLayout.build(
+            pageContents = listOf(PageContentData(pageIndex = 0, pageSize = PageSizeData(144f, 107.1f))),
+            defaultPageWidthPx = 144f,
+            defaultPageHeightPx = 107.1f,
+            pageGapPx = 0f,
+        )
+        val minCanvasScale = CanvasRouteMetrics.minCanvasScale(layout, 1600f, 2560f, topAnchorY = 100f)
+
+        val pan = fixture().apply { viewport = PreciseViewportPosition(10f, 0.0, 0.0) }
+        pan.down(motionEvent(0, MotionEvent.ACTION_DOWN, floatArrayOf(100f), floatArrayOf(300f)))
+        pan.move(motionEvent(16, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(250f)), minCanvasScale = minCanvasScale)
+        pan.move(motionEvent(32, MotionEvent.ACTION_MOVE, floatArrayOf(100f), floatArrayOf(150f)), minCanvasScale = minCanvasScale)
+        assertEquals(10f, pan.viewport.scale)
+        // 150 px of finger movement less the 8 px touch slop, at scale 10.
+        assertEquals(14.2, pan.viewport.screenOriginDocumentY, 0.001)
+    }
+
     private data class Fixture(
         val controller: TouchNavigationController,
         val strokeInputState: StrokeInputState,
@@ -1254,11 +1278,12 @@ class TouchNavigationControllerTest {
             event: MotionEvent,
             stylusPresent: Boolean = false,
             twoFingerScrollOnly: Boolean = false,
+            minCanvasScale: Float = 1f,
         ): TouchNavigationMoveResult {
             return controller.applyTouchNavigationGesture(
                 event = event,
                 currentViewportPosition = viewport,
-                minCanvasScale = 1f,
+                minCanvasScale = minCanvasScale,
                 viewportWidth = 1000f,
                 viewportHeight = 1000f,
                 normalizeViewportOffsets = { _, _, _, _, _ -> Offset.Zero },

@@ -3,6 +3,9 @@
 
 package com.lavacrafter.notes.canvas.viewport
 
+/** The largest scale the canvas can be zoomed to. */
+internal const val MAX_CANVAS_SCALE = 10f
+
 /** Geometry used to keep a document viewport stable as its surface changes. */
 internal data class CanvasViewportGeometry(
     val documentWidth: Float,
@@ -41,7 +44,7 @@ internal object CanvasViewportGeometryCalculator {
         val oldVisibleHeight = (previousGeometry.viewportHeight - previousGeometry.topAnchorY).coerceAtLeast(1f)
         val oldCenterY = current.screenOriginDocumentY +
             (previousGeometry.topAnchorY.toDouble() + oldVisibleHeight.toDouble() / 2.0) / oldScale
-        val scale = current.scale.coerceIn(boundedMinScale(newGeometry), MAX_SCALE)
+        val scale = current.scale.coerceIn(boundedMinScale(newGeometry), MAX_CANVAS_SCALE)
         val newVisibleHeight = (newGeometry.viewportHeight - newGeometry.topAnchorY).coerceAtLeast(1f)
         val newCenterScreenY = newGeometry.topAnchorY + newVisibleHeight / 2f
         return normalize(
@@ -73,7 +76,7 @@ internal object CanvasViewportGeometryCalculator {
         position: PreciseViewportPosition,
         geometry: CanvasViewportGeometry,
     ): PreciseViewportPosition {
-        val scale = position.scale.coerceIn(boundedMinScale(geometry), MAX_SCALE)
+        val scale = position.scale.coerceIn(boundedMinScale(geometry), MAX_CANVAS_SCALE)
         val visibleHeight = (geometry.viewportHeight - geometry.topAnchorY).coerceAtLeast(1f)
         val minDocumentLeft = if (geometry.documentWidth * scale <= geometry.viewportWidth) {
             -((geometry.viewportWidth - geometry.documentWidth * scale) / (2f * scale)).toDouble()
@@ -99,9 +102,8 @@ internal object CanvasViewportGeometryCalculator {
     }
 
     private fun boundedMinScale(geometry: CanvasViewportGeometry): Float {
-        return geometry.minScale.coerceIn(MIN_SCALE, MAX_SCALE)
+        return geometry.minScale.coerceIn(MIN_SCALE, MAX_CANVAS_SCALE)
     }
 
     private const val MIN_SCALE = 0.001f
-    private const val MAX_SCALE = 10f
 }

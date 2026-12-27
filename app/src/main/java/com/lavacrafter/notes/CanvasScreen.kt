@@ -55,6 +55,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
+import com.lavacrafter.notes.canvas.viewport.MAX_CANVAS_SCALE
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -1998,7 +1999,7 @@ internal fun CanvasScreen(
                         markHistoryZoomObserved()
                         viewportController.markUserViewportInteraction()
                         canvasUiState.updateViewport(
-                                current.copy(scale = (current.scale * factor).coerceIn(profileMinCanvasScale.value, 10f))
+                                current.copy(scale = (current.scale * factor).coerceIn(profileMinCanvasScale.value, MAX_CANVAS_SCALE))
                         )
                     },
                     endViewportInteraction = {
