@@ -1004,28 +1004,50 @@ class WorkspaceViewModelTest {
         }
 
         val ignored = interrupted()
-        assertEquals(false, ignored.resolveInterrupted(reopen = false))
+        ignored.resolveInterrupted(reopen = false)
+        assertTrue("not asked again", ignored.interruptedWorkspaces.value.isEmpty())
+        awaitMain { repository.dirtyWorkspaces().isEmpty() }
         assertTrue(ignored.managerState.value.workspaces.isEmpty())
-        assertTrue(repository.dirtyWorkspaces().isEmpty())
-        assertEquals(false, ignored.resolveInterrupted(reopen = true))
+        assertFalse(ignored.reopened.value)
 
         val reopened = interrupted()
         reopened.openStandaloneNote(5L)
         val own = reopened.state.value.workspaceId
-        assertEquals(true, reopened.resolveInterrupted(reopen = true))
+        reopened.resolveInterrupted(reopen = true)
+        awaitMain { reopened.reopened.value }
         assertEquals(setOf(own, last.workspaceId, earlier.workspaceId), reopened.managerState.value.workspaces.keys)
         assertEquals(last.workspaceId, reopened.state.value.workspaceId)
         assertEquals(2, reopened.state.value.tabs.size)
         assertEquals(5, reopened.managerState.value.globalTabCount)
+        reopened.reopenedShown()
+        assertFalse(reopened.reopened.value)
 
         // Only what fits under the limit of tabs.
         val full = interrupted()
         full.openStandaloneNote(5L)
         full.openStandaloneNote(6L)
-        assertEquals(true, full.resolveInterrupted(reopen = true))
+        full.resolveInterrupted(reopen = true)
+        awaitMain { full.reopened.value }
         assertTrue(earlier.workspaceId !in full.managerState.value.workspaces)
         assertEquals(4, full.managerState.value.globalTabCount)
         assertTrue(earlier.workspaceId !in repository.dirtyWorkspaces().map { it.workspaceId })
+    }
+
+    @Test fun interruptedWorkspacesOpenAsTheyAreNowAndDeletedOnesDoNot() = runBlocking {
+        val renamed = workspaceWithNotes(1L, 2L)
+        val deleted = workspaceWithNotes(3L, 4L)
+        database.workspaceDao().upsertWorkspace(workspaceEntity(renamed, foregroundDirty = true, updatedAtUtcMillis = 20L))
+        database.workspaceDao().upsertWorkspace(workspaceEntity(deleted, foregroundDirty = true, updatedAtUtcMillis = 30L))
+        val model = createViewModel()
+        awaitMain { model.interruptedWorkspaces.value.size == 2 && model.catalogWorkspaces.value.size == 2 }
+        model.renameWorkspace(renamed.workspaceId, "Physics")
+        model.deleteWorkspace(deleted.workspaceId)
+        awaitMain { repository.load(renamed.workspaceId)?.metadata?.name == "Physics" && !repository.workspaceExists(deleted.workspaceId) }
+
+        model.resolveInterrupted(reopen = true)
+        awaitMain { model.reopened.value }
+        assertEquals(setOf(renamed.workspaceId), model.managerState.value.workspaces.keys)
+        assertEquals("Physics", model.state.value.metadata.name)
     }
 
     @Test fun closingTheAppFromTheWorkspaceLeavesNoMark() = runBlocking {

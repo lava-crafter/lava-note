@@ -98,6 +98,9 @@ class WorkspaceViewModel(
     private val _interruptedWorkspaces = MutableStateFlow<List<WorkspaceState>>(emptyList())
     /** Open when the app was interrupted, the last one first, until [resolveInterrupted]. */
     val interruptedWorkspaces = _interruptedWorkspaces.asStateFlow()
+    private val _reopened = MutableStateFlow(false)
+    /** Interrupted workspaces are open again and are to be shown, until [reopenedShown]. */
+    val reopened = _reopened.asStateFlow()
     private var saveJob: Job? = null
     private var saveJobWorkspaceId: WorkspaceId? = null
     /**
@@ -589,12 +592,19 @@ class WorkspaceViewModel(
     }
     /**
      * Opens the [interruptedWorkspaces] beside what is open already, with the last one shown, or lets them be.
-     * Neither is asked again. False if none was opened.
+     * Neither is asked again. Whoever asked may be gone before this is done; [reopened] tells the next one.
      */
-    suspend fun resolveInterrupted(reopen: Boolean): Boolean {
-        val pending = _interruptedWorkspaces.value
+    fun resolveInterrupted(reopen: Boolean) {
+        val pending = _interruptedWorkspaces.value.map { it.workspaceId }
         _interruptedWorkspaces.value = emptyList()
-        val found = if (reopen) withNotesOfNow(pending) else emptyList()
+        viewModelScope.launch { if (resolveInterrupted(pending, reopen)) _reopened.value = true }
+    }
+    fun reopenedShown() {
+        _reopened.value = false
+    }
+    private suspend fun resolveInterrupted(pending: List<WorkspaceId>, reopen: Boolean): Boolean {
+        // Read again: while the question was open they could be renamed, pinned, changed or deleted.
+        val found = if (reopen) withNotesOfNow(pending.mapNotNull { workspaceRepository.load(it) }) else emptyList()
         var room = MAX_OPEN_TABS - _managerState.value.globalTabCount
         val opened = found.filter { workspace ->
             (workspace.workspaceId !in _managerState.value.workspaces && workspace.tabs.size <= room).also { if (it) room -= workspace.tabs.size }
@@ -607,7 +617,7 @@ class WorkspaceViewModel(
             reconcileSessionRegistry()
         }
         if (found.any { it.workspaceId !in _managerState.value.workspaces }) _events.tryEmit(WorkspaceEvent.MaxDocuments)
-        val closed = pending.map { it.workspaceId } - _managerState.value.workspaces.keys
+        val closed = pending - _managerState.value.workspaces.keys
         workspacePersistenceMutex.withLock { workspaceRepository.markForegroundDirty(closed, false) }
         return opened.isNotEmpty()
     }

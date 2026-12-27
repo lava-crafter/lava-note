@@ -116,7 +116,14 @@ fun LavaNoteApp(
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
         val answer = snackbarHostState.showSnackbar(interruptedMessage, interruptedReopen, withDismissAction = true, duration = SnackbarDuration.Long)
-        if (workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)) navigator.open(AppKey.Workspace)
+        workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)
+    }
+    LaunchedEffect(workspaceViewModel) {
+        workspaceViewModel.reopened.collect { reopened ->
+            if (!reopened) return@collect
+            workspaceViewModel.reopenedShown()
+            navigator.open(AppKey.Workspace)
+        }
     }
 
     // A PDF opened from another app goes to the page-selection screen first; its chosen pages
