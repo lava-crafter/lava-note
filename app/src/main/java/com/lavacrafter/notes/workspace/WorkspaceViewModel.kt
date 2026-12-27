@@ -604,7 +604,9 @@ class WorkspaceViewModel(
     }
     private suspend fun resolveInterrupted(pending: List<WorkspaceId>, reopen: Boolean): Boolean {
         // Read again: while the question was open they could be renamed, pinned, changed or deleted.
-        val found = if (reopen) withNotesOfNow(pending.mapNotNull { workspaceRepository.load(it) }) else emptyList()
+        // After any such write that is still waiting.
+        val asTheyAre = if (reopen) workspacePersistenceMutex.withLock { pending.mapNotNull { workspaceRepository.load(it) } } else emptyList()
+        val found = withNotesOfNow(asTheyAre)
         var room = MAX_OPEN_TABS - _managerState.value.globalTabCount
         val opened = found.filter { workspace ->
             (workspace.workspaceId !in _managerState.value.workspaces && workspace.tabs.size <= room).also { if (it) room -= workspace.tabs.size }

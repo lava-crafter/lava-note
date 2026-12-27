@@ -1042,8 +1042,7 @@ class WorkspaceViewModelTest {
         awaitMain { model.interruptedWorkspaces.value.size == 2 && model.catalogWorkspaces.value.size == 2 }
         model.renameWorkspace(renamed.workspaceId, "Physics")
         model.deleteWorkspace(deleted.workspaceId)
-        awaitMain { repository.load(renamed.workspaceId)?.metadata?.name == "Physics" && !repository.workspaceExists(deleted.workspaceId) }
-
+        // At once: what is asked for may not be written yet.
         model.resolveInterrupted(reopen = true)
         awaitMain { model.reopened.value }
         assertEquals(setOf(renamed.workspaceId), model.managerState.value.workspaces.keys)

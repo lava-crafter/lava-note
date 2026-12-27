@@ -40,6 +40,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lavacrafter.notes.PdfImportPreviewScreen
 import com.lavacrafter.notes.R
@@ -113,10 +116,14 @@ fun LavaNoteApp(
 
     val interruptedMessage = stringResource(R.string.workspace_interrupted)
     val interruptedReopen = stringResource(R.string.workspace_interrupted_reopen)
-    LaunchedEffect(workspaceViewModel) {
-        workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
-        val answer = snackbarHostState.showSnackbar(interruptedMessage, interruptedReopen, withDismissAction = true, duration = SnackbarDuration.Long)
-        workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(workspaceViewModel, lifecycleOwner) {
+        // Out of sight its time would run out, which counts as a no. It is asked again on the return.
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
+            val answer = snackbarHostState.showSnackbar(interruptedMessage, interruptedReopen, withDismissAction = true, duration = SnackbarDuration.Long)
+            workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)
+        }
     }
     LaunchedEffect(workspaceViewModel) {
         workspaceViewModel.reopened.collect { reopened ->
