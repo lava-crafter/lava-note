@@ -113,6 +113,9 @@ class WorkspaceViewModel(
     /** Closed together: none of these takes over a note's last position from another. */
     private var workspacesClosing = emptySet<WorkspaceId>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
+    /** The active workspace, and the last session begun before it became that. */
+    private var workspaceInView: WorkspaceId? = null
+    private var lastGenerationBeforeInView = 0L
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
     private val memoryPressureOwner = Any()
     private fun setWorkspaceState(workspace: WorkspaceState) {
@@ -544,14 +547,19 @@ class WorkspaceViewModel(
     /**
      * When the tab that the note's last position comes from is closed, a tab of the note in view takes over.
      * One out of view does not: its place is older than what was just closed. It does when it is shown again,
-     * which begins a new session.
+     * which begins a new session. So it is with a workspace that only became the active one, as when the one
+     * before it is deleted from the home screen.
      */
     private fun handOverNoteViewports() = synchronized(viewportSessionLock) {
         val manager = _managerState.value
+        if (manager.activeWorkspaceId != workspaceInView) {
+            workspaceInView = manager.activeWorkspaceId
+            lastGenerationBeforeInView = nextViewportGeneration
+        }
         val openTabIds = manager.workspaces.values.flatMapTo(hashSetOf()) { it.tabs.keys }
         val inView = manager.workspaces[manager.activeWorkspaceId]?.takeIf { it.workspaceId !in workspacesClosing }
             ?.panes?.values?.mapNotNull { it.activeTabId }.orEmpty()
-        inView.mapNotNull(viewportSessionByTab::get).groupBy { it.noteId }.forEach { (noteId, shown) ->
+        inView.mapNotNull(viewportSessionByTab::get).filter { it.generation > lastGenerationBeforeInView }.groupBy { it.noteId }.forEach { (noteId, shown) ->
             val latest = latestViewportGenerationByNote[noteId]
             val latestIsOpen = viewportSessionByTab.any { (tabId, session) -> tabId in openTabIds && session.noteId == noteId && session.generation == latest }
             if (!latestIsOpen) latestViewportGenerationByNote[noteId] = shown.maxOf { it.generation }

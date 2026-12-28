@@ -1049,6 +1049,43 @@ class WorkspaceViewModelTest {
         assertEquals(100.0, requireNotNull(repository.load(second.workspaceId)).tabs.values.single().persistedViewState.canvasViewport!!.originY, 0.0)
     }
 
+    @Test fun deletingTheActiveWorkspaceLeavesTheLastPlaceOfANoteAlsoOpenInAnother() = runBlocking {
+        fun showAt(y: Double) {
+            val workspace = viewModel.state.value
+            val tab = workspace.tabs.keys.single()
+            viewModel.acquireCanvasViewportSession(workspace.workspaceId, workspace.focusedPaneId, tab, 1L)
+            viewModel.paneSession(PaneDocumentKey(workspace.focusedPaneId, tab, 1L)).canvasUiState.apply {
+                scale = 1f
+                preciseScreenOriginDocumentY = y
+                initialViewportSet = true
+            }
+        }
+        val first = workspaceWithNotes(1L)
+        val second = workspaceWithNotes(1L)
+        for (workspace in listOf(first, second)) database.workspaceDao().upsertWorkspace(workspaceEntity(workspace, isPinned = true, updatedAtUtcMillis = 1L))
+        awaitMain { viewModel.catalogWorkspaces.value.size == 2 }
+        viewModel.activateWorkspace(first.workspaceId)
+        viewModel.activateWorkspace(second.workspaceId)
+        showAt(100.0)
+        viewModel.activateWorkspace(first.workspaceId)
+        showAt(500.0)
+
+        viewModel.flushForBackground()
+        suspend fun lastPlace() = repository.loadNoteLastSession(1L)?.canvasViewport?.originY
+        awaitMain { lastPlace() == 500.0 }
+
+        // From the home screen: the other becomes the active one, but is not shown.
+        viewModel.deleteWorkspace(first.workspaceId)
+        assertEquals(second.workspaceId, viewModel.managerState.value.activeWorkspaceId)
+        viewModel.flushForBackground()
+        settleMain()
+        assertEquals(500.0, lastPlace())
+        // Shown, it counts again.
+        showAt(200.0)
+        viewModel.flushForBackground()
+        awaitMain { lastPlace() == 200.0 }
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->
