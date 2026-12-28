@@ -3,8 +3,10 @@
 
 package com.lavacrafter.notes.automation
 
+import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
@@ -80,5 +82,40 @@ class MainActivitySplitTabsE2eTest {
         assertEquals(1, fixture.strokeCount(third))
         assertEquals(0, fixture.strokeCount(second))
         assertEquals(4, workspace.state.value.tabs.size)
+    }
+
+    @Test fun swipesOnTheCollapsedBarGoThereAndBack(): Unit = with(driver) {
+        val fixture = DeviceTestFixture()
+        val testId = "SPLIT-TABS-02"
+        fixture.reset(TestRun.runId, testId)
+        val (first, second, third, fourth) = listOf("Waves", "Optics", "Heat", "Fields").map { fixture.seedNote(TestRun.runId, testId, it) }
+        openNote(first)
+        val workspace = compose.runOnIdle {
+            ViewModelProvider(compose.activity, (compose.activity.application as LavaNoteApplication).appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
+        }
+        for (noteId in listOf(second, third)) assertEquals(OpenNoteResult.Opened, runBlocking { workspace.openNote(noteId) })
+        requireNotNull(runBlocking { workspace.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, fourth) })
+        waitCanvas()
+        fun focusedNote() = workspace.state.value.let { state -> state.tabs[state.panes.getValue(state.focusedPaneId).activeTabId]?.noteId }
+        fun places() = workspace.state.value.panes.mapValues { it.value.tabIds.toList() }
+        compose.waitUntil(15_000) { focusedNote() == fourth }
+        val before = places()
+
+        tapNode(compose.onNodeWithTag(AutomationTags.workspaceActionCollapseTabs))
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(AutomationTags.workspaceActionExpandTabs).fetchSemanticsNodes().isNotEmpty() }
+        try {
+            fun swipe(by: Float) {
+                val center = compose.onNodeWithTag(AutomationTags.workspaceActionExpandTabs).fetchSemanticsNode().boundsInRoot.center
+                drag(listOf(center, center + Offset(by, 0f)), MotionEvent.TOOL_TYPE_FINGER)
+            }
+            for ((by, expected) in listOf(150f to third, 150f to second, 150f to first, -150f to second, -150f to third, -150f to fourth)) {
+                swipe(by)
+                compose.waitUntil(15_000) { focusedNote() == expected }
+                assertEquals("a swipe moved a tab", before, places())
+            }
+            screenshot("5-collapsed.png")
+        } finally {
+            workspace.setTabBarCollapsed(false)
+        }
     }
 }
