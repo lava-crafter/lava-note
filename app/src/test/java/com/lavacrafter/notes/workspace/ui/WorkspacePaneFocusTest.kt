@@ -85,8 +85,17 @@ class WorkspacePaneFocusTest {
         assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS)))
     }
 
-    private fun event(action: Int, tool: Int, major: Float = 1f): MotionEvent = MotionEvent.obtain(
-        0L, 0L, action, 1,
+    @Test
+    fun aHoverThatTheTouchItselfEndsStillCounts() {
+        val filter = PalmFilter(null)
+        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS, at = 10L))
+        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_EXIT, MotionEvent.TOOL_TYPE_STYLUS, at = 40L))
+        assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, at = 40L)))
+        assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, at = 90L)))
+    }
+
+    private fun event(action: Int, tool: Int, major: Float = 1f, at: Long = 0L): MotionEvent = MotionEvent.obtain(
+        at, at, action, 1,
         arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool }),
         arrayOf(MotionEvent.PointerCoords().apply { touchMajor = major; touchMinor = major }),
         0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,

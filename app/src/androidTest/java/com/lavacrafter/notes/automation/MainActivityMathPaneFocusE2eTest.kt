@@ -3,8 +3,10 @@
 
 package com.lavacrafter.notes.automation
 
+import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.lifecycle.ViewModelProvider
@@ -12,11 +14,13 @@ import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.LavaNoteApplication
 import com.lavacrafter.notes.MainActivity
 import com.lavacrafter.notes.R
+import com.lavacrafter.notes.canvas.input.AccidentalTouchConfiguration
 import com.lavacrafter.notes.workspace.PaneId
 import com.lavacrafter.notes.workspace.ROOT_PANE_ID
 import com.lavacrafter.notes.workspace.SplitDirection
 import com.lavacrafter.notes.workspace.WorkspaceViewModel
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -53,5 +57,72 @@ class MainActivityMathPaneFocusE2eTest {
             waitFocus(mathPane)
             screenshot("$strokes-math-focused.png")
         }
+    }
+
+    @Test fun aRestingHandLeavesTheFocusAndALassoTakesItBack(): Unit = with(driver) {
+        val fixture = DeviceTestFixture()
+        val testId = "MATH-PANE-FOCUS-02"
+        fixture.reset(TestRun.runId, testId)
+        val canvasNote = fixture.seedNote(TestRun.runId, testId, "Canvas")
+        val mathNote = fixture.seedNote(TestRun.runId, testId, "Math")
+        openNote(canvasNote)
+        val workspace = compose.runOnIdle {
+            ViewModelProvider(compose.activity, (compose.activity.application as LavaNoteApplication).appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
+        }
+        val mathPane = requireNotNull(runBlocking { workspace.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, mathNote) })
+        fun center(pane: PaneId) = compose.onNodeWithTag(AutomationTags.workspacePane(pane.value)).fetchSemanticsNode().boundsInRoot.center
+        fun waitFocus(pane: PaneId) = compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == pane }
+        fun staysFocused(message: String, pane: PaneId) {
+            SystemClock.sleep(700)
+            assertEquals(message, pane, workspace.state.value.focusedPaneId)
+        }
+        fun tabBar(): Rect {
+            SystemClock.sleep(700)
+            compose.waitForIdle()
+            return compose.onNodeWithTag(AutomationTags.workspaceActionCollapseTabs).fetchSemanticsNode().boundsInRoot
+        }
+        waitCanvas()
+        openMathWorkspaceFromCanvasMenu()
+        val onCanvas = center(ROOT_PANE_ID)
+        val onMath = center(mathPane) + Offset(150f, 200f)
+
+        drag(listOf(onCanvas, onCanvas + Offset(160f, 40f)))
+        waitFocus(ROOT_PANE_ID)
+        compose.waitUntil(15_000) { fixture.strokeCount(canvasNote) == 1 }
+        val besideCanvas = tabBar()
+        // Contact sizes tell a palm only on a device and system version they were measured on.
+        if (AccidentalTouchConfiguration.forCurrentDevice().shapeHeuristicsEnabled) {
+            tapWithPalm(onMath)
+            staysFocused("a palm-sized contact", ROOT_PANE_ID)
+        }
+        drawWithHandOn(onCanvas + Offset(0f, 100f), onCanvas + Offset(160f, 140f), hand = onMath)
+        staysFocused("a hand while the pen writes", ROOT_PANE_ID)
+        compose.waitUntil(15_000) { fixture.strokeCount(canvasNote) == 2 }
+
+        hover(onCanvas)
+        try {
+            tap(onMath, MotionEvent.TOOL_TYPE_FINGER)
+        } finally {
+            // Left hovering, the pen would make the system refuse the next test's.
+            hoverExit(onCanvas)
+        }
+        staysFocused("a finger while the pen hovers", ROOT_PANE_ID)
+
+        tap(onMath, MotionEvent.TOOL_TYPE_FINGER)
+        waitFocus(mathPane)
+        screenshot("5-math-focused.png")
+        assertEquals("the tab bar moved with the focus", besideCanvas, tabBar())
+
+        tap(onCanvas + Offset(0f, 200f))
+        waitFocus(ROOT_PANE_ID)
+        tapToolbarAction(AutomationTags.canvasActionLasso)
+        tap(onMath, MotionEvent.TOOL_TYPE_FINGER)
+        waitFocus(mathPane)
+        val strokes = fixture.strokeCount(canvasNote)
+        val corner = onCanvas + Offset(-60f, -60f)
+        drag(listOf(corner, corner + Offset(280f, 0f), corner + Offset(280f, 160f), corner + Offset(0f, 160f), corner))
+        waitFocus(ROOT_PANE_ID)
+        screenshot("6-lasso-focused-canvas.png")
+        assertEquals("the lasso wrote a stroke", strokes, fixture.strokeCount(canvasNote))
     }
 }

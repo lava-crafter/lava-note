@@ -33,15 +33,27 @@ import com.lavacrafter.notes.manager.isSamsungSpenLike
 internal class PalmFilter(private val configuration: PalmInputConfiguration?) {
     private val stylus = StylusPresenceTracker(::isSamsungSpenLike)
 
-    /** An event of the pen anywhere in the window. */
-    fun onPenEvent(event: MotionEvent) = stylus.onMotionEvent(event)
+    /**
+     * When the pen's hover ended last. A touch elsewhere makes the system end it first, at the same
+     * instant (seen on a Tab S11), although the pen is still there.
+     */
+    private var hoverEndedAt: Long? = null
 
-    fun clear() = stylus.clear()
+    /** An event of the pen anywhere in the window. */
+    fun onPenEvent(event: MotionEvent) {
+        hoverEndedAt = event.eventTime.takeIf { event.actionMasked == MotionEvent.ACTION_HOVER_EXIT }
+        stylus.onMotionEvent(event)
+    }
+
+    fun clear() {
+        hoverEndedAt = null
+        stylus.clear()
+    }
 
     /** Whether the contact that [event] begins is meant. */
     fun accepts(event: MotionEvent): Boolean =
         StylusInputPolicy.isStylusLike(event, event.actionIndex, ::isSamsungSpenLike) ||
-            !stylus.stylusPresent && (configuration == null || !PalmInputPolicy.isPalmLike(event, event.actionIndex, ::isSamsungSpenLike, configuration))
+            !stylus.stylusPresent && event.eventTime != hoverEndedAt && (configuration == null || !PalmInputPolicy.isPalmLike(event, event.actionIndex, ::isSamsungSpenLike, configuration))
 }
 
 @Composable
