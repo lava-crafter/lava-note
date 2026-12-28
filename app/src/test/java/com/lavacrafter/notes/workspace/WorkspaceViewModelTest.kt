@@ -1081,6 +1081,37 @@ class WorkspaceViewModelTest {
         assertEquals(setOf(1L, 2L, 4L), requireNotNull(repository.load(left)).tabs.values.map { it.noteId }.toSet())
     }
 
+    @Test fun leavingTheAppSavesTheWorkspaceInViewBeforeTheOthersAndAsTheLastUsed() = runBlocking {
+        val saves = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val recording = object : WorkspaceDao by database.workspaceDao() {
+            override suspend fun upsertWorkspace(workspace: WorkspaceEntity) {
+                database.workspaceDao().upsertWorkspace(workspace)
+                saves += workspace.workspaceId
+            }
+        }
+        var now = 1_000L
+        repository = WorkspaceRepository(recording) { ++now }
+        viewModel = createViewModel()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        val left = viewModel.state.value.workspaceId
+        viewModel.openStandaloneNote(3L)
+        viewModel.openNote(4L)
+        val inView = viewModel.state.value.workspaceId
+        awaitMain { setOf(left.value, inView.value) == saves.toSet() }
+        settleMain()
+        viewModel.activateWorkspace(left)
+        viewModel.openNote(5L)
+        viewModel.activateWorkspace(inView)
+        saves.clear()
+
+        viewModel.flushForBackground()
+        awaitMain { left.value in saves && saves.last() == inView.value }
+        settleMain()
+        assertEquals(listOf(inView.value, left.value, inView.value), saves)
+        assertEquals(3, requireNotNull(repository.load(left)).tabs.size)
+    }
+
     @Test fun aWorkspaceThatIsClosedIsNotMarkedByANoteOpenedMeanwhile() = runBlocking {
         viewModel.onForeground()
         viewModel.openNote(1L)
