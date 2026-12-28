@@ -8,7 +8,9 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.LavaNoteApplication
@@ -124,5 +126,66 @@ class MainActivityMathPaneFocusE2eTest {
         waitFocus(ROOT_PANE_ID)
         screenshot("6-lasso-focused-canvas.png")
         assertEquals("the lasso wrote a stroke", strokes, fixture.strokeCount(canvasNote))
+    }
+
+    @Test fun theHandOfThePenTakesNoFocusAndTheSidebarStaysClosed(): Unit = with(driver) {
+        val fixture = DeviceTestFixture()
+        val testId = "MATH-PANE-FOCUS-03"
+        fixture.reset(TestRun.runId, testId)
+        val canvasNote = fixture.seedNote(TestRun.runId, testId, "Canvas")
+        val mathNote = fixture.seedNote(TestRun.runId, testId, "Math")
+        openNote(canvasNote)
+        val workspace = compose.runOnIdle {
+            ViewModelProvider(compose.activity, (compose.activity.application as LavaNoteApplication).appContainer.viewModelFactory)[WorkspaceViewModel::class.java]
+        }
+        val mathPane = requireNotNull(runBlocking { workspace.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, mathNote) })
+        fun center(pane: PaneId) = compose.onNodeWithTag(AutomationTags.workspacePane(pane.value)).fetchSemanticsNode().boundsInRoot.center
+        fun waitFocus(pane: PaneId) = compose.waitUntil(15_000) { workspace.state.value.focusedPaneId == pane }
+        fun staysFocused(message: String, pane: PaneId) {
+            SystemClock.sleep(700)
+            assertEquals(message, pane, workspace.state.value.focusedPaneId)
+        }
+        fun sidebars() = compose.onAllNodesWithTag(AutomationTags.canvasSidebar).fetchSemanticsNodes().size
+        waitCanvas()
+        openMathWorkspaceFromCanvasMenu()
+        waitText(R.string.math_toolbar_point)
+        val onCanvas = center(ROOT_PANE_ID)
+        val onMath = center(mathPane) + Offset(150f, 200f)
+
+        tap(onCanvas)
+        waitFocus(ROOT_PANE_ID)
+        // More of the hand comes down after the system ended the hover, soon and late.
+        for (apartMs in listOf(8L, 300L)) {
+            hover(onCanvas)
+            try {
+                restHand(onMath, onMath + Offset(0f, 90f), apartMs)
+            } finally {
+                hoverExit(onCanvas)
+            }
+            staysFocused("a second finger after $apartMs ms", ROOT_PANE_ID)
+        }
+
+        tap(onMath, MotionEvent.TOOL_TYPE_FINGER)
+        waitFocus(mathPane)
+        hover(onMath)
+        try {
+            tap(onCanvas, MotionEvent.TOOL_TYPE_FINGER)
+        } finally {
+            hoverExit(onMath)
+        }
+        staysFocused("a hand on the canvas while the pen is on the math page", mathPane)
+        tap(onCanvas, MotionEvent.TOOL_TYPE_FINGER)
+        waitFocus(ROOT_PANE_ID)
+
+        compose.onNodeWithTag(AutomationTags.canvasActionToggleSidebar).performClick()
+        compose.waitUntil(5_000) { sidebars() == 1 }
+        tap(onMath, MotionEvent.TOOL_TYPE_FINGER)
+        waitFocus(mathPane)
+        compose.waitUntil(5_000) { sidebars() == 0 }
+        // Not by a touch on the canvas, which closes the sidebar itself.
+        compose.runOnIdle { workspace.focusPane(ROOT_PANE_ID) }
+        waitFocus(ROOT_PANE_ID)
+        SystemClock.sleep(700)
+        assertEquals("the sidebar came back", 0, sidebars())
     }
 }
