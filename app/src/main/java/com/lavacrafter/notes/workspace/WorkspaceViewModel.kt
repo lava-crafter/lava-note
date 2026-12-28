@@ -873,14 +873,20 @@ class WorkspaceViewModel(
         saveJob?.cancelAndJoin()
         saveJob = null
         saveJobWorkspaceId = null
-        // The one in view last. A save begun on leaving another, or on changing it, may have been cancelled.
+        // The one in view first: it has the newest changes, and the app can be ended at any moment from here on.
         val currentId = controller.state.workspaceId
-        for (workspaceId in _managerState.value.workspaces.keys - currentId) {
-            val workspace = flushRuntimeViewports(workspaceId) ?: continue
-            if (lastSaved[workspaceId] != workspace) persistRuntimeWorkspaceIfEligible(workspace)
-        }
         flushRuntimeViewports()
         persistRuntimeWorkspaceIfEligible(controller.state)
+        // A save begun on leaving another, or on changing it, may have been cancelled.
+        var savedAnother = false
+        for (workspaceId in _managerState.value.workspaces.keys - currentId) {
+            val workspace = flushRuntimeViewports(workspaceId) ?: continue
+            if (lastSaved[workspaceId] == workspace) continue
+            persistRuntimeWorkspaceIfEligible(workspace)
+            savedAnother = true
+        }
+        // The one saved last counts as the one used last.
+        if (savedAnother) persistRuntimeWorkspaceIfEligible(controller.state)
     }
 
     private suspend fun flushTabViewport(tab: WorkspaceTabRef, generation: Long) {
