@@ -803,41 +803,49 @@ class WorkspaceViewModel(
         }
         publish()
     }
-    /** By the tab: this is reported when the page has loaded, and another tab of the note can be shown by then. */
+    /**
+     * For what a page reports after a load or a save. Another tab can be shown by then, also one of the same
+     * note, or one of another workspace.
+     */
+    private fun updateViewStateWhereverItIs(tabId: TabId, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
+        if (tabId in controller.state.tabs) {
+            controller.updateViewState(tabId, transform)
+            return publish()
+        }
+        val manager = _managerState.value
+        val workspace = manager.workspaces.values.firstOrNull { tabId in it.tabs } ?: return
+        val updated = WorkspaceController(workspace).apply { updateViewState(tabId, transform) }.state
+        _managerState.value = WorkspaceManagerState(manager.activeWorkspaceId, manager.workspaces + (updated.workspaceId to updated))
+        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(updated, foregroundDirty) }
+    }
     fun selectMathPage(tabId: TabId, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
-        controller.updateViewState(tabId) {
+        updateViewStateWhereverItIs(tabId) {
             // The Math screen reports its page only after an asynchronous load. By then the pane may have
             // already returned to the canvas; a late report must not pull it back.
             if (it.destination !is PaneDestination.MathPage) it
             else it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))
         }
-        publish()
     }
     internal fun refreshCanvasMath(noteId: Long) {
         if (controller.refreshCanvasMath(noteId)) publish()
     }
 
-    fun showCanvas(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) {
+    fun showCanvas(tabId: TabId) {
+        updateViewStateWhereverItIs(tabId) {
             it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)
         }
-        publish()
     }
-    fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
-        controller.updateViewState(paneId, noteId) {
+    fun confirmMathEmbed(tabId: TabId, payload: MathEmbedInsertPayload) {
+        updateViewStateWhereverItIs(tabId) {
             it.copy(
                 destination = PaneDestination.Canvas,
                 pendingMathEmbedInsert = payload,
                 mathRefreshToken = it.mathRefreshToken + 1,
             )
         }
-        publish()
     }
-    /** By the tab: its canvas does this also on being left, with another tab of the note shown already. */
-    fun consumeMathEmbed(tabId: TabId) {
-        controller.updateViewState(tabId) { it.copy(pendingMathEmbedInsert = null) }
-        publish()
-    }
+    /** Its canvas does this also on being left. */
+    fun consumeMathEmbed(tabId: TabId) = updateViewStateWhereverItIs(tabId) { it.copy(pendingMathEmbedInsert = null) }
     internal fun documentSession(noteId: Long): WorkspaceRetainedDocumentState =
         sessionRegistry.documentState(noteId)
 

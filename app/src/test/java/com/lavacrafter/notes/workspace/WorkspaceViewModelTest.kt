@@ -92,16 +92,48 @@ class WorkspaceViewModelTest {
         fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        viewModel.showCanvas(viewModel.state.value.tabs.keys.single())
         assertEquals(PaneDestination.Canvas, currentView().destination)
         assertEquals(1L, currentView().mathRefreshToken)
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
         val embed = MathEmbedInsertPayload(target, 0f, 0f, 10f, 10f)
-        viewModel.confirmMathEmbed(ROOT_PANE_ID, 1L, embed)
+        viewModel.confirmMathEmbed(viewModel.state.value.tabs.keys.single(), embed)
         assertEquals(PaneDestination.Canvas, currentView().destination)
         assertEquals(embed, currentView().pendingMathEmbedInsert)
         assertEquals(2L, currentView().mathRefreshToken)
+    }
+
+    @Test
+    fun anEmbedSavedAfterATabWasLeftGoesToThatTab() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+        val mathTab = viewModel.state.value.tabs.keys.single()
+        fun ref() = WorkspaceTabRef(workspaceId, ROOT_PANE_ID, mathTab, 1L)
+        fun view(tab: TabId) = viewModel.managerState.value.workspaces.values.firstNotNullOf { it.tabs[tab] }.persistedViewState
+        val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 0f, viewportCenterDocumentY = 0f)
+        val embed = MathEmbedInsertPayload(target, 0f, 0f, 10f, 10f)
+
+        // To another tab of the same note in the same pane.
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        val otherTab = requireNotNull(viewModel.duplicate(ref())).tabId
+        viewModel.activate(WorkspaceTabRef(workspaceId, ROOT_PANE_ID, otherTab, 1L))
+        val otherBefore = view(otherTab)
+        viewModel.confirmMathEmbed(mathTab, embed)
+        assertEquals(embed, view(mathTab).pendingMathEmbedInsert)
+        assertEquals(PaneDestination.Canvas, view(mathTab).destination)
+        assertEquals(otherBefore, view(otherTab))
+
+        // To another workspace, where its canvas also reports late that it took the embed.
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2L))
+        val shown = viewModel.state.value
+        viewModel.consumeMathEmbed(mathTab)
+        assertEquals(null, view(mathTab).pendingMathEmbedInsert)
+        viewModel.confirmMathEmbed(mathTab, embed)
+        assertEquals(embed, view(mathTab).pendingMathEmbedInsert)
+        assertEquals(shown, viewModel.state.value)
+        viewModel.activate(ref())
+        assertEquals(embed, viewModel.state.value.tabs.getValue(mathTab).persistedViewState.pendingMathEmbedInsert)
     }
 
     @Test
@@ -182,7 +214,7 @@ class WorkspaceViewModelTest {
         fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        viewModel.showCanvas(viewModel.state.value.tabs.keys.single())
         // The Math screen finishes loading its pages after the pane already left it.
         viewModel.selectMathPage(viewModel.state.value.tabs.keys.single(), 1L, 2L, target)
         assertEquals(PaneDestination.Canvas, currentView().destination)
