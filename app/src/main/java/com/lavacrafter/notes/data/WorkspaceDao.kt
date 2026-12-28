@@ -35,14 +35,11 @@ interface WorkspaceDao {
     @Query("DELETE FROM workspaces WHERE workspaceId = :workspaceId")
     suspend fun deleteWorkspace(workspaceId: String)
 
-    @Query("UPDATE workspaces SET foregroundDirty = :dirty WHERE workspaceId = :workspaceId")
-    suspend fun setForegroundDirty(workspaceId: String, dirty: Boolean)
-
     @Query("UPDATE workspaces SET foregroundDirty = :dirty WHERE workspaceId IN (:workspaceIds) AND foregroundDirty != :dirty")
     suspend fun setForegroundDirty(workspaceIds: List<String>, dirty: Boolean)
 
-    @Query("SELECT * FROM workspaces WHERE foregroundDirty = 1 ORDER BY updatedAtUtcMillis DESC LIMIT 1")
-    suspend fun getDirtyWorkspace(): WorkspaceEntity?
+    @Query("SELECT * FROM workspaces WHERE foregroundDirty = 1 ORDER BY updatedAtUtcMillis DESC")
+    suspend fun getDirtyWorkspaces(): List<WorkspaceEntity>
 
     @Query("DELETE FROM workspaces WHERE isPinned = 0 AND workspaceId NOT IN (:retainedIds)")
     suspend fun deleteUnpinnedExcept(retainedIds: List<String>)

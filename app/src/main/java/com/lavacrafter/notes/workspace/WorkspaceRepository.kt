@@ -59,7 +59,10 @@ class WorkspaceRepository(
         dao.getWorkspace(workspaceId.value)?.decode()
     }
 
-    suspend fun dirtyWorkspace(): WorkspaceState? = withContext(Dispatchers.Default) { dao.getDirtyWorkspace()?.decode() }
+    /** Open when the app was interrupted, the last saved first. */
+    suspend fun dirtyWorkspaces(): List<WorkspaceState> = withContext(Dispatchers.Default) {
+        dao.getDirtyWorkspaces().mapNotNull { it.decode() }
+    }
 
     suspend fun workspaceExists(workspaceId: WorkspaceId): Boolean = dao.workspaceExists(workspaceId.value)
 
@@ -93,10 +96,6 @@ class WorkspaceRepository(
         val updated = state.copy(metadata = state.metadata.copy(isPinned = pinned, updatedAtUtcMillis = clock()))
         save(updated)
         return updated
-    }
-
-    suspend fun markForegroundDirty(workspaceId: WorkspaceId, dirty: Boolean) {
-        dao.setForegroundDirty(workspaceId.value, dirty)
     }
 
     suspend fun markForegroundDirty(workspaceIds: Collection<WorkspaceId>, dirty: Boolean) {

@@ -250,6 +250,8 @@
 
     <string name="workspace_default_name">工作区</string>
     <string name="workspace_note_fallback">笔记 %1$d</string>
+    <string name="workspace_interrupted">Lava Note 上次中断时还有笔记开着。</string>
+    <string name="workspace_interrupted_reopen">重新打开</string>
     <string name="workspace_expand_tab_bar">展开标签栏</string>
     <string name="workspace_collapse_tab_bar">折叠标签栏</string>
     <string name="workspace_close_tab">关闭标签</string>

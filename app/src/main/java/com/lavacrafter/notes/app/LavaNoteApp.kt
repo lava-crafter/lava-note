@@ -35,9 +35,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lavacrafter.notes.PdfImportPreviewScreen
 import com.lavacrafter.notes.R
@@ -106,6 +111,33 @@ fun LavaNoteApp(
                 WorkspaceEvent.NoteUnavailable -> snackbarHostState.showSnackbar(unavailableNoteMessage)
                 WorkspaceEvent.RenameFailed -> snackbarHostState.showSnackbar(operationFailedMessage)
             }
+        }
+    }
+
+    val interruptedMessage = stringResource(R.string.workspace_interrupted)
+    val interruptedReopen = stringResource(R.string.workspace_interrupted_reopen)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
+    val accessibilityManager = LocalAccessibilityManager.current
+    LaunchedEffect(workspaceViewModel, lifecycleOwner) {
+        // Out of sight its time would run out, which counts as a no. It is asked again on the return.
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
+            val reopen = snackbarHostState.ask(
+                question = interruptedMessage,
+                yes = interruptedReopen,
+                timeoutMs = accessibilityManager?.calculateRecommendedTimeoutMillis(QUESTION_TIMEOUT_MS, containsText = true, containsControls = true) ?: QUESTION_TIMEOUT_MS,
+                // Under a dialog it cannot be seen or answered.
+                inView = { windowInfo.isWindowFocused },
+            )
+            workspaceViewModel.resolveInterrupted(reopen)
+        }
+    }
+    LaunchedEffect(workspaceViewModel) {
+        workspaceViewModel.reopened.collect { reopened ->
+            if (!reopened) return@collect
+            workspaceViewModel.reopenedShown()
+            navigator.open(AppKey.Workspace)
         }
     }
 
