@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.LargeTest
 import com.lavacrafter.notes.MainActivity
@@ -55,7 +56,13 @@ class MainActivityInterruptedWorkspaceE2eTest {
 
         // What an interruption leaves behind.
         runBlocking { fixture.database.workspaceDao().setForegroundDirty(listOf(id), true) }
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.waitUntil(15_000) { offered() }
+            // Longer than the message stays (10 s): out of sight it must not count as a no.
+            scenario.moveToState(Lifecycle.State.CREATED)
+            SystemClock.sleep(13_000)
+            assertEquals("answered while out of sight", listOf(id), marked())
+            scenario.moveToState(Lifecycle.State.RESUMED)
             compose.waitUntil(15_000) { offered() }
             compose.onNodeWithText(fixture.context.getString(R.string.workspace_interrupted_reopen)).performClick()
             compose.waitUntil(30_000) { compose.onAllNodesWithTag(AutomationTags.workspaceRoot).fetchSemanticsNodes().isNotEmpty() }
