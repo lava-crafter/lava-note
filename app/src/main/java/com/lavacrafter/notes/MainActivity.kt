@@ -56,6 +56,12 @@ open class MainActivity : AppCompatActivity() {
         return handled
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // A window over this one can take the pen's last events.
+        if (!hasFocus) WindowStylusSignals.pen.clear()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d("LavaNote", "MainActivity: onCreate")

@@ -202,6 +202,8 @@ internal fun WorkspaceRoute(
         if (focusedDestination !is PaneDestination.Canvas) {
             workspaceToolbarLocalBounds = null
             workspaceToolbarBounds = null
+            // The sidebar belongs to a canvas and is not drawn here. Left open, it would come back with the canvas.
+            workspaceSidebarState.close(SidebarCloseReason.PaperTouch)
         }
     }
     DisposableEffect(activity) {

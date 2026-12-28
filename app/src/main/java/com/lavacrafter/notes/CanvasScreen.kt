@@ -2965,8 +2965,10 @@ internal fun CanvasScreen(
                         val isPalmLikeTouch = fastScrollContactRejected ||
                             navigationPalmLikeTouch
                         if (isPalmLikeTouch) cancelCanvasLongPress()
+                        // The pen may be on the page beside this one, where the tracker of this canvas does not see it.
+                        val contactMeant = isStylusOrEraser || !isPalmLikeTouch && !WindowStylusSignals.pen.ownsFinger(rawEvent.eventTime)
                         // For the ways out below that do not come to the dispatcher, which reports its own.
-                        val contactAccepted = (isStylusOrEraser || !isPalmLikeTouch && !stylusPresenceTracker.stylusPresent) &&
+                        val contactAccepted = (isStylusOrEraser || contactMeant && !stylusPresenceTracker.stylusPresent) &&
                             (rawEvent.actionMasked == MotionEvent.ACTION_DOWN || rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
                         imageCropSession.draft?.let { draft ->
                             cancelCanvasLongPress()
@@ -3177,7 +3179,7 @@ internal fun CanvasScreen(
                             true
                         } else {
                             val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
-                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
+                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN && contactMeant) {
                                 onDocumentInteractionStart()
                             }
                             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
