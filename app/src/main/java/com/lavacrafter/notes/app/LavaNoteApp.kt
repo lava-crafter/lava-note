@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -117,12 +117,20 @@ fun LavaNoteApp(
     val interruptedMessage = stringResource(R.string.workspace_interrupted)
     val interruptedReopen = stringResource(R.string.workspace_interrupted_reopen)
     val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
+    val accessibilityManager = LocalAccessibilityManager.current
     LaunchedEffect(workspaceViewModel, lifecycleOwner) {
         // Out of sight its time would run out, which counts as a no. It is asked again on the return.
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             workspaceViewModel.interruptedWorkspaces.first { it.isNotEmpty() }
-            val answer = snackbarHostState.showSnackbar(interruptedMessage, interruptedReopen, withDismissAction = true, duration = SnackbarDuration.Long)
-            workspaceViewModel.resolveInterrupted(reopen = answer == SnackbarResult.ActionPerformed)
+            val reopen = snackbarHostState.ask(
+                question = interruptedMessage,
+                yes = interruptedReopen,
+                timeoutMs = accessibilityManager?.calculateRecommendedTimeoutMillis(QUESTION_TIMEOUT_MS, containsText = true, containsControls = true) ?: QUESTION_TIMEOUT_MS,
+                // Under a dialog it cannot be seen or answered.
+                inView = { windowInfo.isWindowFocused },
+            )
+            workspaceViewModel.resolveInterrupted(reopen)
         }
     }
     LaunchedEffect(workspaceViewModel) {
