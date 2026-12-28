@@ -117,6 +117,25 @@ class MathE2eDriver(
     }
 
     /** A pen stroke during which a finger or hand comes down at [hand] and lifts again. */
+    /** Two contacts of one hand, [apartMs] apart. */
+    fun restHand(first: Offset, second: Offset, apartMs: Long) {
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, count: Int) {
+            val places = listOf(first, second).take(count)
+            val properties = Array(count) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+            val coords = Array(count) { index -> MotionEvent.PointerCoords().apply { x = places[index].x; y = places[index].y; pressure = 1f; size = FINGER_SIZE } }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, count, properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "refused: $event" } } finally { event.recycle() }
+        }
+        val secondIndex = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        send(MotionEvent.ACTION_DOWN, 1)
+        SystemClock.sleep(apartMs)
+        send(MotionEvent.ACTION_POINTER_DOWN or secondIndex, 2)
+        SystemClock.sleep(50)
+        send(MotionEvent.ACTION_POINTER_UP or secondIndex, 2)
+        send(MotionEvent.ACTION_UP, 1)
+        compose.waitForIdle()
+    }
     fun drawWithHandOn(from: Offset, to: Offset, hand: Offset) {
         val down = SystemClock.uptimeMillis()
         fun send(action: Int, pen: Offset, withHand: Boolean) {
