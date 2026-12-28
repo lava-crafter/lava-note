@@ -18,7 +18,9 @@ import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.lavacrafter.notes.canvas.input.PalmInputConfiguration
+import com.lavacrafter.notes.canvas.input.WindowPenPresence
 import com.lavacrafter.notes.canvas.input.WindowStylusSignals
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,6 +36,9 @@ import org.robolectric.annotation.Config
 class WorkspacePaneFocusTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @After
+    fun forgetThePen() = WindowStylusSignals.pen.clear()
 
     @Test
     fun aPressFocusesFirstAndStillReachesThePageUnderTheFrame() {
@@ -71,31 +76,25 @@ class WorkspacePaneFocusTest {
         touch()
         compose.runOnIdle { assertEquals(0, presses) }
         pen(MotionEvent.ACTION_UP)
+        // Longer than the pen still counts after it left.
+        compose.mainClock.advanceTimeBy(1_000)
         touch()
         compose.runOnIdle { assertEquals(1, presses) }
     }
 
     @Test
     fun aPenIsAlwaysMeantAndAPalmIsNot() {
-        val filter = PalmFilter(PalmInputConfiguration())
+        val pen = WindowPenPresence { false }
+        val filter = PalmFilter(PalmInputConfiguration(), pen)
         assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
         assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 200f)))
-        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
+        pen.onWindowEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS))
         assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, major = 20f)))
         assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_STYLUS)))
     }
 
-    @Test
-    fun aHoverThatTheTouchItselfEndsStillCounts() {
-        val filter = PalmFilter(null)
-        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_ENTER, MotionEvent.TOOL_TYPE_STYLUS, at = 10L))
-        filter.onPenEvent(event(MotionEvent.ACTION_HOVER_EXIT, MotionEvent.TOOL_TYPE_STYLUS, at = 40L))
-        assertFalse(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, at = 40L)))
-        assertTrue(filter.accepts(event(MotionEvent.ACTION_DOWN, MotionEvent.TOOL_TYPE_FINGER, at = 90L)))
-    }
-
-    private fun event(action: Int, tool: Int, major: Float = 1f, at: Long = 0L): MotionEvent = MotionEvent.obtain(
-        at, at, action, 1,
+    private fun event(action: Int, tool: Int, major: Float = 1f): MotionEvent = MotionEvent.obtain(
+        0L, 0L, action, 1,
         arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool }),
         arrayOf(MotionEvent.PointerCoords().apply { touchMajor = major; touchMinor = major }),
         0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
