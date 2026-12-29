@@ -554,9 +554,7 @@ class SyncSession(
                 local = MergeSide(localContent, local.modifiedAtMillis, local.modifiedBy),
                 remote = MergeSide(remoteContent, remote.modifiedAtMillis, remote.modifiedBy),
                 preferLocal = preferFirst(local, remote),
-                ancestorIsLatest = local.version.entries.all { (instance, count) ->
-                    minOf(count, remote.version[instance]) <= (ancestor?.version?.get(instance) ?: 0L)
-                },
+                ancestorIsLatest = ancestor.isLatest(local, remote),
             ),
         )
         val merged = when (outcome) {
@@ -584,18 +582,24 @@ class SyncSession(
     }
 
     /**
-     * The newest version known here that both [local] and [remote] come from. That can be one shared with another
-     * device: what the peer made can have come here through that one, and is no addition of both sides.
+     * The version shared with the peer, or else with another device, that is the latest both [local] and [remote] come
+     * from: what the peer made can have come here through that device, and is no addition of both sides. When there is
+     * none, only the older one shared with the peer counts. One shared with another device could hold what both sides
+     * removed since, and the merge would remove it again where one side put it back.
      */
     private fun commonAncestor(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord): Ancestor? {
-        var newest = state.ancestor(peer.deviceId, key)
-        for (other in state.peerIds() - peer.deviceId) {
-            val ancestor = state.ancestor(other, key) ?: continue
-            val isCommon = local.version.dominates(ancestor.version) && remote.version.dominates(ancestor.version)
-            if (isCommon && newest.let { it == null || ancestor.version.compare(it.version) == Ordering.AFTER }) newest = ancestor
-        }
-        return newest
+        val own = state.ancestor(peer.deviceId, key)
+        if (own.isLatest(local, remote)) return own
+        return (state.peerIds() - peer.deviceId).firstNotNullOfOrNull { other ->
+            state.ancestor(other, key)?.takeIf {
+                local.version.dominates(it.version) && remote.version.dominates(it.version) && it.isLatest(local, remote)
+            }
+        } ?: own
     }
+
+    /** Whether it has every change that both sides have. */
+    private fun Ancestor?.isLatest(local: ObjectRecord, remote: ObjectRecord): Boolean =
+        local.version.entries.all { (instance, count) -> minOf(count, remote.version[instance]) <= (this?.version?.get(instance) ?: 0L) }
 
     /** Both sides hold the content of [record]: it becomes the common ancestor for the next merge with this peer. */
     private fun recordAncestor(record: ObjectRecord) {

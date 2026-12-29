@@ -287,6 +287,54 @@ class SyncSessionTest {
         assertEquals(setOf("first", "a", "b", "b2"), a.lines(k))
     }
 
+    /** a removed w and put it back. An outdated version shared with c must not make that look like a removal by b. */
+    @Test
+    fun anOutdatedVersionSharedWithAThirdDeviceRemovesNothing() {
+        fun check(name: String, config: SyncConfig = SyncConfig(), removeAndAgree: (Device, Device, Device, ObjectKey) -> Unit) {
+            val a = Device("device-a", 0xA1, 0xA2, clock)
+            val b = Device("device-b", 0xB1, 0xB2, clock)
+            val c = Device("device-c", 0xC1, 0xC2, clock)
+            val k = key("1")
+            removeAndAgree(a, b, c, k)
+            assertEquals(name, setOf("x"), a.lines(k))
+            assertEquals(name, setOf("x"), b.lines(k))
+            a.editLines(k) { it!! + "w" }
+            b.editLines(k) { it!! + "b" }
+            Link(a, b, random, config).runToEnd()
+            assertEquals(name, setOf("w", "x", "b"), a.lines(k))
+            assertConverged(a, b)
+        }
+        fun link(x: Device, y: Device, config: SyncConfig = SyncConfig()) = Link(x, y, random, config).also { it.runToEnd() }
+        fun linkUntilTaken(x: Device, y: Device, k: ObjectKey) = Link(x, y, random).let { while (y.lines(k) != x.lines(k)) assertTrue(it.step()) }
+
+        check("paired again") { a, b, c, k ->
+            a.editLines(k) { setOf("w", "x") }
+            link(a, b)
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            link(a, b)
+            a.state.forgetPeer(b.id)
+            b.state.forgetPeer(a.id)
+        }
+        check("never synced before") { a, b, c, k ->
+            a.editLines(k) { setOf("w", "x") }
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            linkUntilTaken(a, c, k)
+            link(c, b)
+        }
+        check("an older version is shared with the peer") { a, b, c, k ->
+            a.editLines(k) { setOf("x") }
+            link(a, b)
+            b.editLines(k) { it!! + "w" }
+            link(b, c)
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            linkUntilTaken(a, c, k)
+            link(c, b)
+        }
+    }
+
     @Test
     fun largeObjectsTravelInChunks() {
         val big = ByteArray(10_000) { (it % 251).toByte() }
