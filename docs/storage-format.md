@@ -104,6 +104,24 @@ be the archive ID of another note or folder.
 Manifest version 5 has the same fields as version 4 and promises that every note's files are in the
 current storage format.
 
+Manifest version 5 also appends the sync marks and modification times: `librarySettings` (field
+**8**, with `rootSyncMark` and `rootSyncMarkChangedAt`; left out when nothing was set),
+`syncMark`, `syncMarkChangedAt` and `modifiedAt` of a folder (fields **9** to **11**) and
+`modifiedAt` of a note (field **12**). Archives without them restore as folders that follow and rows
+without times. An older app restores an archive that has them and ignores them.
+
+What a restore takes over depends on the library it goes into:
+
+- A library with no folders, no notes and no `library_settings` row takes over every mark and its time.
+- Any other library keeps its own root mark, and no restored folder starts to sync that did not sync
+  where the backup was made. An archived "sync" becomes "follow"; "do not sync" stays; and when this
+  library's root syncs and the archive's does not, top-level folders that follow become "do not sync".
+  A mark changed this way has no time. Notes in no folder have no mark: like a new one, a restored one
+  follows the root, so it does sync when this library's root syncs.
+
+Modification times are restored in both cases. A time in the future becomes the time of the restore,
+and one that is not positive is dropped.
+
 Task draft schema version 1 also accepts the added visibility field. Old JSON drafts
 without it infer visibility independently for their baseline and current values;
 description markers normalize to Markdown while text, links and revisions remain
