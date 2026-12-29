@@ -21,7 +21,7 @@ fun reconcilePageList(list: PageListObject, previous: PageListObject, held: Set<
     val kept = list.pages.filter { it.pageId !in deleted }
     val listed = kept.mapTo(HashSet(), PageListEntry::pageId)
     val lacking = held.filter { it.pageId !in listed }.sortedWith(compareBy(PageListEntry::createdAt, PageListEntry::pageId))
-    val pages = putBack(kept, previous.pages, lacking)
+    val pages = putBack(kept, previous.pages, lacking) { it }
     return PageListReconcile(list.copy(pages = pages), pages.filterTo(LinkedHashSet()) { it !in held })
 }
 
@@ -29,19 +29,19 @@ fun reconcilePageList(list: PageListObject, previous: PageListObject, held: Set<
 fun reconcileBranches(meta: NoteMetaObject, previous: NoteMetaObject, withPages: Set<String>): NoteMetaObject {
     val listed = meta.branches.mapTo(HashSet(), BranchInfo::branchId)
     val lacking = previous.branches.filter { it.branchId in withPages && it.branchId !in listed }
-    return meta.copy(branches = putBack(meta.branches, previous.branches, lacking))
+    return meta.copy(branches = putBack(meta.branches, previous.branches, lacking, BranchInfo::branchId))
 }
 
-/** Adds [lacking] to [list], each after the nearest element before it in [previous] that is there. */
-private fun <T> putBack(list: List<T>, previous: List<T>, lacking: List<T>): List<T> {
+/** Adds [lacking] to [list], each after the nearest element before it in [previous] that is there. [id] tells which elements are the same. */
+private fun <T, K> putBack(list: List<T>, previous: List<T>, lacking: List<T>, id: (T) -> K): List<T> {
     if (lacking.isEmpty()) return list
-    val present = list.toHashSet()
-    val rest = LinkedHashSet(lacking)
+    val present = list.mapTo(HashSet(), id)
+    val rest = lacking.associateByTo(LinkedHashMap(), id)
     val atFront = ArrayList<T>()
-    val after = HashMap<T, MutableList<T>>()
+    val after = HashMap<K, MutableList<T>>()
     var run: MutableList<T> = atFront
-    for (element in previous) {
-        if (element in present) run = after.getOrPut(element) { ArrayList() } else if (rest.remove(element)) run += element
+    for (key in previous.map(id)) {
+        if (key in present) run = after.getOrPut(key) { ArrayList() } else rest.remove(key)?.let { run += it }
     }
-    return atFront + list.flatMap { listOf(it) + after[it].orEmpty() } + rest
+    return atFront + list.flatMap { listOf(it) + after[id(it)].orEmpty() } + rest.values
 }

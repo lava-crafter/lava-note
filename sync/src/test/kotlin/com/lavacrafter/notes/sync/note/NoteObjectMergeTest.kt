@@ -165,6 +165,12 @@ class NoteObjectMergeTest {
     fun aBranchWithPagesStays() {
         val previous = branches(BranchInfo("a"), BranchInfo("b"), BranchInfo("c"))
         assertEquals(previous, reconcileBranches(branches(BranchInfo("a"), BranchInfo("c")), previous, setOf("a", "b", "c")))
+        // The branch it followed was renamed.
+        val renamed = BranchInfo("a", displayName = "new")
+        assertEquals(
+            branches(renamed, BranchInfo("b"), BranchInfo("c")),
+            reconcileBranches(branches(renamed, BranchInfo("c")), previous, setOf("a", "b", "c")),
+        )
         val meta = branches(BranchInfo("c"), BranchInfo("d"))
         assertEquals(meta, reconcileBranches(meta, previous, setOf("c")))
     }
