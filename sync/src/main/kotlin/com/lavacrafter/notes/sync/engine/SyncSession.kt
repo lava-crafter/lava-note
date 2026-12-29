@@ -3,6 +3,8 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.asset.AssetRef
+import com.lavacrafter.notes.sync.asset.AssetTransfers
 import com.lavacrafter.notes.sync.merge.TieBreak
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
@@ -37,6 +39,7 @@ import com.lavacrafter.notes.sync.wire.SYNC_PROTOCOL_VERSION
 import com.lavacrafter.notes.sync.wire.SyncProtocolException
 import com.lavacrafter.notes.sync.wire.WireFrame
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.util.TreeSet
 
 /** Limits of one session. The defaults keep every frame well under [FrameCodec.MAX_FRAME_BYTES]. */
@@ -55,6 +58,9 @@ data class SyncConfig(
     val maxObjectBytes: Long = 64L shl 20,
     val maxRecordsPerUpdate: Int = 256,
     val maxUpdateBytes: Int = 1 shl 20,
+    /** Files are fetched in parts of this size, so many at a time: that much of one is in memory. */
+    val assetChunkBytes: Int = 256 shl 10,
+    val assetChunksInFlight: Int = 8,
 ) {
     init {
         require(maxRequestsInFlight > 0)
@@ -62,6 +68,8 @@ data class SyncConfig(
         require(chunkBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
         require(maxRecordsPerUpdate > 0)
         require(maxUpdateBytes in 1..FrameCodec.MAX_FRAME_BYTES / 2)
+        require(assetChunkBytes in 1..MAX_ASSET_CHUNK_BYTES)
+        require(assetChunksInFlight > 0)
     }
 }
 
@@ -78,14 +86,17 @@ data class SyncStats(
 
 /**
  * One sync session with one peer over one ordered, reliable byte stream, as a state machine: feed
- * it every frame the peer sends, send every frame it returns, in order. It does no I/O and is not
- * thread-safe; [StreamSyncRunner] drives it over a real stream.
+ * it every frame the peer sends, send every frame it returns, in order. It never touches the stream and
+ * is not thread-safe; [StreamSyncRunner] drives it over a real stream.
  *
  * The session announces this replica's index, takes the peer's, fetches newer versions by hash and
  * writes them through the [ObjectRepository]. Concurrent versions are merged by the side whose
  * device ID is smaller; the other side receives the result as an ordinary newer version. Both sides
  * then record the agreed content as the common ancestor for the next merge. The session ends when
  * both sides have nothing left to do and say so with matching [Done] frames.
+ *
+ * With [assets], once the objects are settled, it also fetches the files the notes refer to and lack.
+ * Objects that change meanwhile go on being settled. Without, it has no files and wants none.
  *
  * The session, its [SyncIndex] and its [SyncStateStore] are used from one thread at a time. A local
  * change made while the session runs is recorded on that thread too, with [recordLocalChange] (or in
@@ -112,7 +123,9 @@ class SyncSession(
     private val config: SyncConfig = SyncConfig(),
     /** The device the transport says is at the other end, if it knows; any other peer is refused. */
     private val expectedPeer: String? = null,
-) {
+    /** The files, for this session only; [close] closes them. */
+    private val assets: AssetTransfers? = null,
+) : Closeable {
     enum class Status { NEW, HANDSHAKE, RUNNING, FINISHED, FAILED }
 
     var status: Status = Status.NEW
@@ -130,12 +143,20 @@ class SyncSession(
     /** Objects left out of sync in this session: deferred or not supported by the repository, or too large. */
     val deferredKeys: Set<ObjectKey> get() = deferred
 
+    /** Files the notes here refer to and still lack, as far as this session looked. */
+    val missingAssets: Set<AssetRef> get() = assets?.missing.orEmpty()
+
+    /** Some of [missingAssets] were not fetched because the disk is too full. */
+    val outOfSpace: Boolean get() = assets?.outOfSpace == true
+
     /**
      * This side has something the peer has not confirmed: local changes after the last index entry
-     * the peer acknowledged, or, once finished, requests or keys still open. Run another session.
+     * the peer acknowledged, or, once finished, requests, keys or files still open. Files the peer did
+     * not have do not count. Run another session.
      */
     val hasUnsentChanges: Boolean
         get() {
+            if (assets?.unfinished == true) return true
             val confirmed = confirmedSequence ?: return (sentSequence ?: -1) < state.localSequence
             return confirmed < state.localSequence || inFlight.isNotEmpty() || waitingForSlot.isNotEmpty() || dirty.isNotEmpty()
         }
@@ -261,6 +282,11 @@ class SyncSession(
         return drain()
     }
 
+    /** Closes the files of [assets]. */
+    override fun close() {
+        assets?.close()
+    }
+
     /** The stream broke or ended before the session finished. */
     fun streamClosed(reason: String) {
         if (isActive) {
@@ -307,11 +333,12 @@ class SyncSession(
         if (request.length !in 1..MAX_ASSET_CHUNK_BYTES || request.offset < 0 || (hashSize != 0 && hashSize != ContentHash.SIZE_BYTES)) {
             throw SyncProtocolException("invalid asset request")
         }
-        emit(AssetDataBody(AssetData(request.requestId, unavailable = true)))
+        emit(AssetDataBody(assets?.serve(request) ?: AssetData(request.requestId, unavailable = true)))
     }
 
     private fun onAssetData(data: AssetData) {
-        throw SyncProtocolException("asset data for unknown request ${data.requestId}")
+        if (assets == null) throw SyncProtocolException("asset data for unknown request ${data.requestId}")
+        assets.onData(data)
     }
 
     /**
@@ -472,6 +499,7 @@ class SyncSession(
         }
         if (status != Status.RUNNING) return
         sendIndexUpdates()
+        assets?.requestMore(objectsSettled(), config) { emit(AssetRequestBody(it)) }
         maybeDone()
     }
 
@@ -554,6 +582,7 @@ class SyncSession(
     private fun adopt(remote: ObjectRecord, content: ByteArray?) {
         adopt(remote)
         state.putAncestor(peer.deviceId, remote.key, Ancestor(remote.hash, content))
+        assets?.contentChanged()
     }
 
     private fun adopt(remote: ObjectRecord) {
@@ -589,6 +618,7 @@ class SyncSession(
         when (result) {
             WriteResult.WRITTEN -> {
                 stats.merges++
+                assets?.contentChanged()
                 val version = local.version.merge(remote.version).increment(state.instanceId)
                 index.put(key, version, hash, merged?.size?.toLong() ?: 0L, index.now(), deviceId)
             }
@@ -641,10 +671,11 @@ class SyncSession(
         sentSequence = state.localSequence
     }
 
+    private fun objectsSettled(): Boolean = sentSequence == state.localSequence && !resetPending && inFlight.isEmpty() &&
+        waitingForSlot.isEmpty() && dirty.isEmpty()
+
     private fun maybeDone() {
-        val idle = sentSequence == state.localSequence && !resetPending && inFlight.isEmpty() &&
-            waitingForSlot.isEmpty() && dirty.isEmpty()
-        if (!idle) return
+        if (!objectsSettled() || assets?.idle == false) return
         val done = Done(state.localSequence, state.peer(peer.deviceId)!!.sequence)
         if (done != lastSentDone) {
             emit(DoneBody(done))

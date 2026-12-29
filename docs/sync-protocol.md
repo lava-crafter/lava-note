@@ -190,6 +190,10 @@ Defaults of the current implementation:
 | Largest object fetched | 64 MiB |
 | Requests in flight | 8, and 16 MiB of requested content (one larger object at a time is still fetched) |
 | Records per `IndexUpdate` | 256, and about 1 MiB |
+| `AssetData` chunk asked for | 256 KiB (at most 1 MiB, fixed) |
+| Asset requests in flight | 8 |
+| Disk space left free by fetching assets | 256 MiB |
+| Unfinished assets kept for a later session | the 3 newest, for 7 days |
 
 ## Compatibility
 

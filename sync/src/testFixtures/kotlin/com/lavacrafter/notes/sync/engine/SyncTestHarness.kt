@@ -3,6 +3,11 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.asset.AssetHashes
+import com.lavacrafter.notes.sync.asset.AssetRef
+import com.lavacrafter.notes.sync.asset.AssetStore
+import com.lavacrafter.notes.sync.asset.AssetTransfers
+import com.lavacrafter.notes.sync.asset.PartialAssets
 import com.lavacrafter.notes.sync.merge.mergeSet
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
@@ -10,6 +15,7 @@ import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
 import com.lavacrafter.notes.sync.state.SyncStateStore
 import com.lavacrafter.notes.sync.wire.FrameCodec
 import com.lavacrafter.notes.sync.wire.WireFrame
+import java.io.File
 import java.io.IOException
 import java.io.UncheckedIOException
 import java.util.TreeMap
@@ -89,6 +95,60 @@ class FakeRepository : ObjectRepository {
     }
 }
 
+/**
+ * The files of the notes of one replica, below [directory]. A line `asset:<note>/<path>` in any set object
+ * of [repository] refers to one, as do [references].
+ */
+class FakeAssets(val directory: File, private val repository: FakeRepository) : AssetStore {
+    val references = LinkedHashSet<AssetRef>()
+
+    /** What the peer may not have. */
+    val hidden = HashSet<AssetRef>()
+    val hashes = AssetHashes()
+
+    /** Every call of [file], in order. */
+    val opened = ArrayList<AssetRef>()
+    var beforeAdd: (AssetRef) -> Unit = {}
+
+    val partialDirectory = File(directory, "partial")
+    var partials = PartialAssets(partialDirectory, reserveBytes = 0)
+
+    fun fileOf(ref: AssetRef) = File(directory, "notes/${ref.noteUuid}/${ref.path}")
+
+    fun put(ref: AssetRef, content: ByteArray): File = fileOf(ref).also {
+        it.parentFile.mkdirs()
+        it.writeBytes(content)
+    }
+
+    fun referenced(): Set<AssetRef> = references + repository.objects.filterKeys { it.type == SET_TYPE }.values.flatMap(::decodeSet)
+        .filter { it.startsWith(REFERENCE) }
+        .map { line -> line.removePrefix(REFERENCE).let { AssetRef(it.substringBefore('/'), it.substringAfter('/')) } }
+
+    override fun missing(): List<AssetRef> = referenced().filterNot { fileOf(it).exists() }
+
+    override fun file(ref: AssetRef): File? {
+        opened += ref
+        return fileOf(ref).takeIf { it.isFile && ref !in hidden }
+    }
+
+    override fun add(ref: AssetRef, verified: File, hash: ContentHash): Boolean {
+        beforeAdd(ref)
+        val target = fileOf(ref)
+        target.parentFile.mkdirs()
+        if (!verified.renameTo(target)) throw IOException("cannot move ${verified.path}")
+        return true
+    }
+
+    fun transfers() = AssetTransfers(this, partials, hashes)
+
+    companion object {
+        const val REFERENCE = "asset:"
+
+        /** The line that refers to [ref]. */
+        fun referenceTo(ref: AssetRef) = "$REFERENCE${ref.noteUuid}/${ref.path}"
+    }
+}
+
 /** Thrown by [FakeRepository.crashAfterNextWrite]. */
 class SimulatedCrash(message: String) : RuntimeException(message)
 
@@ -98,6 +158,9 @@ class Device(val id: String, initialState: SyncStateStore, private val clock: ()
         this(id, InMemorySyncStateStore(instanceId, indexId), clock)
 
     val repository = FakeRepository()
+
+    /** Its files; null for a replica without. */
+    var assets: FakeAssets? = null
     var state: SyncStateStore = initialState
         private set
     var index = SyncIndex(state, id, clock)
@@ -138,7 +201,7 @@ class Device(val id: String, initialState: SyncStateStore, private val clock: ()
         index = SyncIndex(state, id, clock)
     }
 
-    fun session(config: SyncConfig = SyncConfig()) = SyncSession(id, state, index, repository, config)
+    fun session(config: SyncConfig = SyncConfig()) = SyncSession(id, state, index, repository, config, assets = assets?.transfers())
 }
 
 /**

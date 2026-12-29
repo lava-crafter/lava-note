@@ -3,13 +3,18 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.asset.AssetRef
+import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
 import kotlin.random.Random
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Randomized runs: edits on every replica interleaved with the frames of running sessions,
@@ -18,6 +23,8 @@ import org.junit.Test
  * versions, and one more session must change nothing. Each seed is a reproducible case.
  */
 class SyncConvergenceTest {
+    @get:Rule
+    val folder = TemporaryFolder()
 
     /** SYNC_RANDOM_SEEDS=<n> runs n times as many seeds, for a longer search. */
     private val seedFactor = System.getenv("SYNC_RANDOM_SEEDS")?.toIntOrNull() ?: 1
@@ -135,6 +142,37 @@ class SyncConvergenceTest {
             cleanSession(a, b, random)
             assertConverged(a, b)
             for ((key, tokens) in editor.added) assertEquals("seed $seed key $key", tokens, a.lines(key))
+        }
+    }
+
+    @Test
+    fun everyFileReferredToArrivesHoweverOftenTheConnectionBreaks() {
+        forSeeds(1..30) { seed ->
+            val random = Random(seed + 30_000)
+            val (a, b) = devices(2, TestClock(), seed)
+            for (device in listOf(a, b)) device.assets = FakeAssets(folder.newFolder("$seed-${device.id}"), device.repository)
+            val editor = Editor(random, allowRemoval = true)
+            val config = SyncConfig(assetChunkBytes = 100, assetChunksInFlight = 1 + random.nextInt(4))
+            repeat(20) { round ->
+                repeat(random.nextInt(3)) {
+                    val device = if (random.nextBoolean()) a else b
+                    val content = random.nextBytes(random.nextInt(1_500))
+                    val name = if (random.nextInt(3) == 0) "old name $round-$it-${device.id}" else ContentHash.of(content).toHex()
+                    val ref = AssetRef("note", "pdf/$name.pdf")
+                    device.assets!!.put(ref, content)
+                    device.editLines(setKeys.random(random)) { lines -> lines.orEmpty() + FakeAssets.referenceTo(ref) }
+                }
+                editor.edit(if (random.nextBoolean()) a else b, setKeys, opaqueKeys)
+                chaoticSession(a, b, random, editor, config)
+            }
+            val last = cleanSession(a, b, random)
+            assertConverged(a, b)
+            assertEquals(emptySet<AssetRef>(), last.sessionA.missingAssets + last.sessionB.missingAssets)
+            assertTrue(a.assets!!.referenced().isNotEmpty())
+            for (ref in a.assets!!.referenced()) {
+                assertArrayEquals("$ref", a.assets!!.fileOf(ref).readBytes(), b.assets!!.fileOf(ref).readBytes())
+            }
+            assertNothingLeft(a, b, random)
         }
     }
 
