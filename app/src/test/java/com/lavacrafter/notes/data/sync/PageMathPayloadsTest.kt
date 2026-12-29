@@ -58,6 +58,7 @@ class PageMathPayloadsTest {
     fun everyIdIsFoundAndReplaced() {
         val payload = payload(widget(dependency, line, point))
         assertEquals(3L, PageMathPayloads.groupOf(payload))
+        assertEquals(dependency.operation.name, PageMathPayloads.operationOf(payload))
         assertEquals((11L..17L).toSet(), PageMathPayloads.widgetsIn(payload))
 
         // Two IDs that change places, too.
@@ -80,6 +81,7 @@ class PageMathPayloadsTest {
         assertSame(payload, PageMathPayloads.withIds(payload, mapOf(99L to 100L), mapOf(99L to 100L)))
         val alone = payload(widget(null, line))
         assertNull(PageMathPayloads.groupOf(alone))
+        assertNull(PageMathPayloads.operationOf(alone))
         assertEquals(emptySet<Long>(), PageMathPayloads.widgetsIn(alone))
         assertThrows(NoteObjectFormatException::class.java) { PageMathPayloads.groupOf(byteArrayOf(1)) }
     }

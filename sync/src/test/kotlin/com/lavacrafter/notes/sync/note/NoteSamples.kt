@@ -46,24 +46,27 @@ internal fun PageElement.imageDrawn(): Drawn =
  */
 internal data class Widget(
     val drawn: Drawn, val sources: List<Long> = emptyList(), val sourceMarks: List<Int> = emptyList(), val group: Long? = null, val groupMark: Int? = null,
+    val operation: Int = 0,
 ) {
     fun element(id: Long) = PageElement(
-        id, listOf(drawn.mark, drawn.version, sources.joinToString(","), sourceMarks.joinToString(","), group ?: "", groupMark ?: "").joinToString("|").toByteArray(),
+        id, listOf(drawn.mark, drawn.version, sources.joinToString(","), sourceMarks.joinToString(","), group ?: "", groupMark ?: "", operation).joinToString("|").toByteArray(),
     )
 }
 
 internal fun PageElement.widget(): Widget {
     val fields = String(payload).split('|')
-    if (fields.size != 6) throw NoteObjectFormatException("not a test widget")
+    if (fields.size != 7) throw NoteObjectFormatException("not a test widget")
     fun numbers(field: String) = field.split(',').filter(String::isNotEmpty)
     return Widget(
         Drawn(fields[0].toInt(), fields[1].toInt()), numbers(fields[2]).map(String::toLong), numbers(fields[3]).map(String::toInt),
-        fields[4].toLongOrNull(), fields[5].toIntOrNull(),
+        fields[4].toLongOrNull(), fields[5].toIntOrNull(), fields[6].toInt(),
     )
 }
 
 internal object TestMath : MathPayloads {
     override fun groupOf(payload: ByteArray): Long? = PageElement(0, payload).widget().group
+
+    override fun operationOf(payload: ByteArray): String? = PageElement(0, payload).widget().let { if (it.group == null) null else "${it.operation}" }
 
     override fun widgetsIn(payload: ByteArray): Set<Long> = PageElement(0, payload).widget().sources.toSet()
 

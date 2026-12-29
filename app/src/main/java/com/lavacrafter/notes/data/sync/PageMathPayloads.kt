@@ -19,6 +19,8 @@ import kotlinx.serialization.protobuf.ProtoBuf
 internal object PageMathPayloads : MathPayloads {
     override fun groupOf(payload: ByteArray): Long? = read(payload).preciseDependency?.groupId
 
+    override fun operationOf(payload: ByteArray): String? = read(payload).preciseDependency?.operation?.name
+
     override fun widgetsIn(payload: ByteArray): Set<Long> {
         val ids = LinkedHashSet<Long>()
         read(payload).mapWidgets { id -> id.also(ids::add) }

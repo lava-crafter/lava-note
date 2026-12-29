@@ -9,6 +9,7 @@ import com.lavacrafter.notes.sync.merge.mergeOrderedList
 import com.lavacrafter.notes.sync.merge.mergeValue
 import com.lavacrafter.notes.sync.merge.mergeValueWithoutBase
 import kotlin.math.abs
+import kotlin.math.floor
 
 // Merging pages. Devices number strokes, images and math on their own, so the same ID can mean two
 // elements, and one element can have two IDs once a merge gave it a new one. docs/sync-objects.md has the rules.
@@ -26,8 +27,11 @@ interface NewIds {
 
 /** The IDs inside the payload of a math widget, whose encoding only the app knows. */
 interface MathPayloads {
-    /** The construction the widget is a result of; the results of one share the number. */
+    /** The construction the widget is a result of; the results of one share the number, and what [operationOf] and [widgetsIn] say. */
     fun groupOf(payload: ByteArray): Long?
+
+    /** What was constructed, such as a midpoint; null without a construction. */
+    fun operationOf(payload: ByteArray): String?
 
     /** The widgets the payload names, such as the points a line was made from. They need not exist any more. */
     fun widgetsIn(payload: ByteArray): Set<Long>
@@ -91,17 +95,16 @@ fun mergePages(
     fun <T> field(get: (PageMeta) -> T): T = merged(b != null, b?.meta?.let(get), get(l.meta), get(r.meta), preferLocal)
     val (width, height) = field { it.width to it.height }
     val (kind, background) = field { it.kind to it.background }
-    fun elements(of: (PageObject) -> List<PageElement>, newId: () -> Long, math: MathPayloads? = null, lasting: (ByteArray) -> Any? = { null }, isEdit: (ByteArray, ByteArray) -> Likely) =
-        ElementMerge(b?.let(of).orEmpty(), of(l), of(r), preferLocal, math, newId, ids::mathGroup, baseIsLatest, lasting, isEdit).merge()
+    fun elements(of: (PageObject) -> List<PageElement>, newId: () -> Long, math: MathPayloads? = null, traits: (ByteArray) -> List<Any> = { emptyList() }, isEdit: (ByteArray, ByteArray) -> Likely) =
+        ElementMerge(b?.let(of).orEmpty(), of(l), of(r), preferLocal, math, newId, ids::mathGroup, baseIsLatest, traits, isEdit).merge()
     return NoteObjectCodec.normalized(
         PageObject(
             meta = PageMeta(kind, width, height, background, l.meta.createdAt),
             strokes = elements(
-                PageObject::strokes, ids::stroke,
-                lasting = { stroke -> NoteObjectCodec.decodeStroke(stroke).columns.let { it.time.asList() to it.pressure.asList() } },
+                PageObject::strokes, ids::stroke, traits = { strokeTraits(NoteObjectCodec.decodeStroke(it).columns) },
             ) { x, y -> isStrokeEdit(NoteObjectCodec.decodeStroke(x).columns, NoteObjectCodec.decodeStroke(y).columns) },
             // An image keeps its file.
-            images = elements(PageObject::images, ids::image, lasting = { NoteObjectCodec.decodeImage(it).sourcePath }) { x, y ->
+            images = elements(PageObject::images, ids::image, traits = { listOf(NoteObjectCodec.decodeImage(it).sourcePath) }) { x, y ->
                 if (NoteObjectCodec.decodeImage(x).sourcePath == NoteObjectCodec.decodeImage(y).sourcePath) Likely.YES else Likely.NO
             },
             // A widget stays a construction or none, but the number of its construction can change without its ID.
@@ -136,6 +139,17 @@ private fun isStrokeEdit(before: StrokeColumns, after: StrokeColumns): Likely {
         abs(fromStart(before.x, it) - fromStart(after.x, it)) <= MOVE_ERROR && abs(fromStart(before.y, it) - fromStart(after.y, it)) <= MOVE_ERROR
     }
     return if (moved && !isDot) Likely.YES else Likely.MAYBE
+}
+
+/** Two strokes of which [isStrokeEdit] is certain have one of these in common; few others do. */
+private fun strokeTraits(stroke: StrokeColumns): List<Any> {
+    val traits = listOf(stroke.time.contentHashCode(), stroke.pressure.contentHashCode())
+    /** The whole pixels the extent can be in; that of the other stroke differs by at most twice [MOVE_ERROR]. */
+    fun extents(values: FloatArray): Set<Int> {
+        val extent = (values.maxOrNull() ?: 0f) - (values.minOrNull() ?: 0f)
+        return setOf(floor(extent - 2 * MOVE_ERROR).toInt(), floor(extent + 2 * MOVE_ERROR).toInt())
+    }
+    return extents(stroke.x).flatMap { width -> extents(stroke.y).map { height -> traits + width + height } }
 }
 
 /** [page] with new IDs for what has an ID that another page of the branch uses. */
@@ -190,8 +204,9 @@ private fun newIdNotIn(seen: MutableSet<Long>, newId: () -> Long): Long {
  * inside the payloads of math widgets, and the tokens of the result then get IDs.
  *
  * [isEdit] tells whether the second of two different payloads under one ID is the first one edited. When in doubt and
- * both sides changed the element, both stay: one too many can be erased, a lost one is gone. [lasting] is
- * something no edit changes, to find the elements worth asking about.
+ * both sides changed the element, both stay: one too many can be erased, a lost one is gone. It is also in doubt when
+ * the page has a copy, or for math when it is not the same construction. Elements of which [isEdit] is
+ * certain have one of their [traits] in common, which finds the copies; math has none.
  */
 private class ElementMerge(
     base: List<PageElement>,
@@ -202,7 +217,7 @@ private class ElementMerge(
     private val newId: () -> Long,
     private val newGroup: () -> Long,
     private val baseIsLatest: Boolean,
-    private val lasting: (ByteArray) -> Any?,
+    private val traits: (ByteArray) -> List<Any>,
     private val isEdit: (ByteArray, ByteArray) -> Likely,
 ) {
     private var lastToken = Long.MIN_VALUE
@@ -216,35 +231,43 @@ private class ElementMerge(
         override fun hashCode() = hash
     }
 
+    /** What the results of one have in common; [from] is in tokens. The number alone can be of two, as it is given again. */
+    private data class Construction(val number: Long, val operation: String?, val from: Set<Long>)
+
     private inner class Version(val elements: List<PageElement>) {
         val byId = elements.associateBy(PageElement::id)
         val groupOf: Map<Long, Long> =
             if (math == null) emptyMap() else elements.mapNotNull { e -> math.groupOf(e.payload)?.let { e.id to it } }.toMap()
 
-        /** By element ID and by group; those of the base are its IDs. */
+        /** By element ID and by construction; those of the base are its IDs. */
         val tokens = HashMap<Long, Long>()
-        val groupTokens = HashMap<Long, Long>()
+        val groupTokens = HashMap<Construction, Long>()
 
         private val named: Map<Long, Set<Long>> = if (math == null) emptyMap() else elements.associate { it.id to math.widgetsIn(it.payload) }
         fun named(element: PageElement): Set<Long> = named[element.id].orEmpty()
+        fun construction(element: PageElement): Construction? = groupOf[element.id]?.let { number ->
+            Construction(number, math?.operationOf(element.payload), named(element).mapTo(HashSet()) { tokens[it] ?: it })
+        }
+
+        fun constructions(): Set<Construction> = elements.mapNotNullTo(LinkedHashSet(), ::construction)
 
         /** The payload with tokens for IDs. */
-        fun payload(element: PageElement) = payload(element) { groupTokens[it] }
+        fun payload(element: PageElement) = payload(element, construction(element)?.let(groupTokens::get))
 
         /** The same without the group, to compare elements before it is known which groups are the same. */
-        fun ungrouped(element: PageElement) = payload(element) { 0L }
+        fun ungrouped(element: PageElement) = payload(element, 0L)
 
-        private fun payload(element: PageElement, groupToken: (Long) -> Long?): Payload {
+        private fun payload(element: PageElement, groupToken: Long?): Payload {
             if (math == null) return Payload(element.payload)
             val widgets = named(element).associateWith { tokens[it] ?: it }.changes()
-            val group = groupOf[element.id]?.let { id -> groupToken(id)?.let { mapOf(id to it) } }.orEmpty().changes()
+            val group = groupOf[element.id]?.let { id -> groupToken?.let { mapOf(id to it) } }.orEmpty().changes()
             return Payload(math.withIds(element.payload, widgets, group))
         }
 
         fun inTokens(): Map<Long, Payload> = elements.associate { tokens.getValue(it.id) to payload(it) }
         fun order(): List<Long> = elements.map { tokens.getValue(it.id) }
         fun ids(): Map<Long, Long> = tokens.entries.associate { (id, token) -> token to id }
-        fun groupIds(): Map<Long, Long> = groupTokens.entries.associate { (id, token) -> token to id }
+        fun groupIds(): Map<Long, Long> = groupTokens.entries.associate { (construction, token) -> token to construction.number }
     }
 
     private val base = Version(base)
@@ -253,7 +276,9 @@ private class ElementMerge(
 
     fun merge(): List<PageElement> {
         for (id in base.byId.keys) base.tokens[id] = id
-        for (group in base.groupOf.values) base.groupTokens[group] = group
+        for (e in base.elements) base.construction(e)?.let { made ->
+            if (made !in base.groupTokens) base.groupTokens[made] = made.number.takeIf { it !in base.groupTokens.values } ?: newToken()
+        }
         val changedHere = matchWithBase(local)
         val changedThere = matchWithBase(remote)
         val sameHere = unchanged(local)
@@ -276,7 +301,7 @@ private class ElementMerge(
         val ids = idsFor(order, named - result.keys, local.ids(), remote.ids(), base.byId.keys + local.byId.keys + remote.byId.keys, newId)
         val groups = if (math == null) emptyMap() else idsFor(
             order.mapNotNull { math.groupOf(result.getValue(it).bytes) }.distinct(), emptySet(), local.groupIds(), remote.groupIds(),
-            base.groupTokens.keys + local.groupTokens.keys + remote.groupTokens.keys, newGroup,
+            (base.groupOf.values + local.groupOf.values + remote.groupOf.values).toSet(), newGroup,
         )
         val newIds = ids.changes()
         val newGroups = groups.changes()
@@ -314,20 +339,31 @@ private class ElementMerge(
         token.takeIf { base.byId[token]?.let(base::ungrouped) == side.ungrouped(x) }
     }
 
-    /** Takes the elements apart that only have the ID of one in the base, of those each side changed. */
+    private val byTrait by lazy { listOf(this.base, this.local, this.remote).flatMap { it.elements }.flatMap { e -> traits(e.payload).map { it to e } }.groupBy({ it.first }, { it.second }) }
+
+    /** Whether a version of the page has [element] under another ID too. Then a new copy can have got the ID of an older one. */
+    private fun hasCopy(element: PageElement): Boolean = traits(element.payload).any { trait ->
+        byTrait[trait].orEmpty().any { it.id != element.id && isEdit(it.payload, element.payload) == Likely.YES }
+    }
+
+    /**
+     * Takes the elements apart that only have the ID of one in the base, of those each side changed. In the order of their
+     * IDs, as it depends on what was found for the widgets they were made from.
+     */
     private fun separate(changedHere: Map<Long, PageElement>, changedThere: Map<Long, PageElement>) {
-        for (e in base.elements) {
+        for (e in base.elements.sortedBy(PageElement::id)) {
             val l = changedHere[e.id]
             val r = changedThere[e.id]
             if (l == null && r == null) continue
             val equal = local.byId[e.id]?.let(local::ungrouped) == remote.byId[e.id]?.let(remote::ungrouped)
-            fun isAnother(changed: PageElement, there: PageElement?, other: Version) = when (isEdit(e.payload, changed.payload)) {
+            val bothChanged = l != null && r != null && !equal
+            fun isAnother(changed: PageElement, side: Version, other: Version) = when (isEdit(e.payload, changed.payload)) {
                 Likely.NO -> true
-                Likely.MAYBE -> there != null && !equal
-                Likely.YES -> false
+                Likely.MAYBE -> bothChanged
+                Likely.YES -> bothChanged && (hasCopy(changed) || side.construction(changed) != base.construction(e))
             } || (equal && other.tokens[e.id] != e.id) // The other side has it too, beside the one of the base.
-            val here = l != null && isAnother(l, r, remote)
-            val there = r != null && isAnother(r, l, local)
+            val here = l != null && isAnother(l, local, remote)
+            val there = r != null && isAnother(r, remote, local)
             if (here) local.tokens[e.id] = newToken()
             if (there) remote.tokens[e.id] = newToken()
         }
@@ -353,9 +389,7 @@ private class ElementMerge(
         var rest = added.filterNot(::sameId)
         // Not for math: two constructions made on two devices can have all their numbers in common.
         if (!baseIsLatest && math == null) {
-            val alike by lazy { (base.elements + local.elements + remote.elements).groupBy { lasting(it.payload) } }
-            // Each side can have pasted its own copy of an element, and both copies got this ID.
-            fun hasCopy(y: PageElement) = alike[lasting(y.payload)].orEmpty().any { it.id != y.id && isEdit(it.payload, y.payload) == Likely.YES }
+            // With a copy each side can have pasted its own, and both got this ID.
             rest = rest.filterNot { y ->
                 val x = local.byId[y.id]?.takeIf { it.id in openIds }
                 x != null && isEdit(x.payload, y.payload) == Likely.YES && !hasCopy(y) && match(x, y)
@@ -392,27 +426,28 @@ private class ElementMerge(
     private fun List<PageElement>.byContent(side: Version): Map<Payload, ArrayDeque<PageElement>> =
         sortedBy(PageElement::id).groupByTo(HashMap()) { side.ungrouped(it) }.mapValues { ArrayDeque(it.value) }
 
-    /** A group is the same when it made the same widgets, or else when it has the same number and a widget of the one in the base. */
+    /** A construction is the same when it made the same widgets, or else when one in the base has its number and was made the same way from the same widgets. */
     private fun matchGroups() {
         fun match(side: Version, with: Version) {
             val idOf = with.ids()
             for (e in side.elements) {
                 val other = with.byId[idOf[side.tokens.getValue(e.id)] ?: continue] ?: continue
-                val token = with.groupTokens[with.groupOf[other.id] ?: continue] ?: continue
-                val group = side.groupOf[e.id] ?: continue
+                val token = with.groupTokens[with.construction(other) ?: continue] ?: continue
+                val group = side.construction(e) ?: continue
                 if (group in side.groupTokens || token in side.groupTokens.values || side.ungrouped(e) != with.ungrouped(other)) continue
                 side.groupTokens[group] = token
             }
         }
         for (side in listOf(local, remote)) {
             match(side, base)
-            for ((id, group) in side.groupOf) {
-                if (group !in side.groupTokens && base.groupOf[side.tokens[id]] == group && group !in side.groupTokens.values) side.groupTokens[group] = group
+            for (group in side.constructions()) {
+                val token = base.groupTokens[group] ?: continue
+                if (group !in side.groupTokens && token !in side.groupTokens.values) side.groupTokens[group] = token
             }
         }
-        for (group in local.groupOf.values) if (group !in local.groupTokens) local.groupTokens[group] = newToken()
+        for (group in local.constructions()) if (group !in local.groupTokens) local.groupTokens[group] = newToken()
         match(remote, local)
-        for (group in remote.groupOf.values) if (group !in remote.groupTokens) remote.groupTokens[group] = newToken()
+        for (group in remote.constructions()) if (group !in remote.groupTokens) remote.groupTokens[group] = newToken()
     }
 
     /**

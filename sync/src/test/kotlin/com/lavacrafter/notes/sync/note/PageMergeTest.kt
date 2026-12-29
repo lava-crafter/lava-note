@@ -135,6 +135,27 @@ class PageMergeTest {
         }
     }
 
+    /** 2 was a copy of 1. One device erased it, was restarted and pasted another, which is 2 as well. */
+    @Test
+    fun aCopyThatTookTheIdOfAnErasedCopyDoesNotReplaceIt() {
+        fun page(version: Int) = PageObject(
+            meta = meta, strokes = listOf(stroke(1, 1), stroke(2, 1, version)), images = listOf(image(1, Drawn(1)), image(2, Drawn(1, version))),
+        )
+        for (prefer in listOf(true, false)) {
+            val merged = merge(page(50), page(100), page(900), prefer)
+            assertEquals(setOf(1L to Drawn(1), 3L to Drawn(1, 100), 2L to Drawn(1, 900)), merged.drawn().toSet())
+            assertEquals(setOf(1L to Drawn(1), 3L to Drawn(1, 100), 2L to Drawn(1, 900)), merged.images.map { it.id to it.imageDrawn() }.toSet())
+        }
+    }
+
+    /** Lines that recognition straightened all have the same times and pressure. */
+    @Test(timeout = 20_000)
+    fun manyStrokesWithTheSameTimesAreMergedInOneGo() {
+        fun page(x: Float) = strokes(*Array(5_000) { strokeOf(it + 1L, x to 0f, x + 10 + it to 5f) })
+        val moved = page(3f)
+        assertEquals(moved.strokes.size, mergePages(null, page(1f), moved, true, TestMath, TestIds(9_000), baseIsLatest = false).strokes.size)
+    }
+
     private fun PageElement.copyWithId(id: Long) = PageElement(id, payload)
 
     @Test
@@ -161,6 +182,52 @@ class PageMergeTest {
             assertWhole(merged)
             assertEquals(setOf(1L, 10L, 11L, 12L), merged.math.map { it.id }.toSet())
             assertTrue("the peer's keeps the number", merged.math.containsAll(remote.math))
+        }
+    }
+
+    /** The line was erased and the device restarted, so that the next construction, which has two results, has its ID and group. */
+    @Test
+    fun aConstructionThatTookTheIdAndGroupOfAnErasedOneIsAnother() {
+        val points = arrayOf(Widget(Drawn(1)).element(1), Widget(Drawn(2)).element(2))
+        val line = Widget(Drawn(3), listOf(1), listOf(1), group = 1, groupMark = 1)
+        val fromAnother = Widget(Drawn(4), listOf(2), listOf(2), group = 1, groupMark = 2)
+        val inAnotherWay = Widget(Drawn(4), listOf(1), listOf(1), group = 1, groupMark = 2, operation = 1)
+        val edited = math(*points, line.copy(drawn = Drawn(3, 1)).element(3))
+        for (result in listOf(fromAnother, inAnotherWay)) for (prefer in listOf(true, false)) for (swap in listOf(true, false)) {
+            val new = math(*points, result.element(3), result.copy(drawn = Drawn(5)).element(4))
+            val (local, remote) = if (swap) edited to new else new to edited
+            val merged = merge(math(*points, line.element(3)), local, remote, prefer)
+            assertWhole(merged)
+            assertEquals(setOf(Drawn(1), Drawn(2), Drawn(3, 1), Drawn(4), Drawn(5)), merged.math.map { it.widget().drawn }.toSet())
+            assertEquals("the results of one stay together", 1, merged.math.filter { it.widget().groupMark == 2 }.map { it.widget().group }.toSet().size)
+            assertTrue("the peer's keeps the number", merged.math.containsAll(remote.math))
+        }
+    }
+
+    /** The same when the point it was made from was drawn anew too, while the other device moved the old one and with it the line. */
+    @Test
+    fun aFigureThatTookTheIdsOfAnErasedOneIsAnother() {
+        fun line(mark: Int, version: Int, from: Int) = Widget(Drawn(mark, version), listOf(1), listOf(from), group = 1, groupMark = from)
+        val base = math(Widget(Drawn(1)).element(1), line(2, 0, from = 1).element(2))
+        val new = math(Widget(Drawn(3)).element(1), line(4, 0, from = 3).element(2), line(5, 0, from = 3).element(3))
+        val moved = math(Widget(Drawn(1, 1)).element(1), line(2, 1, from = 1).element(2))
+        for (prefer in listOf(true, false)) for ((local, remote) in listOf(new to moved, moved to new)) {
+            val merged = merge(base, local, remote, prefer)
+            assertWhole(merged)
+            assertEquals((new.math + moved.math).map { it.widget().drawn }.toSet(), merged.math.map { it.widget().drawn }.toSet())
+        }
+    }
+
+    /** This device kept result 2, which the peer had erased and does not have yet. Then both changed the other one. */
+    @Test
+    fun theResultsOfAConstructionStayTogether() {
+        val point = Widget(Drawn(1)).element(1)
+        fun result(mark: Int, version: Int = 0) = Widget(Drawn(mark, version), listOf(1), listOf(1), group = 1, groupMark = 1).element(mark.toLong())
+        val base = math(point, result(3))
+        val local = math(point, result(2, 1))
+        val remote = math(point, result(3, 1))
+        for (prefer in listOf(true, false)) for ((l, r) in listOf(local to remote, remote to local)) {
+            assertEquals(setOf(point, result(2, 1), result(3, 1)), merge(base, l, r, prefer).math.toSet())
         }
     }
 
@@ -347,8 +414,9 @@ class PageMergeTest {
                 2 -> {
                     val sources = page.math.shuffled(random).take(random.nextInt(3))
                     val group = if (sources.isEmpty()) null else ids.mathGroup()
+                    val operation = random.nextInt(3)
                     val made = List(if (group == null) 1 else 1 + random.nextInt(2)) {
-                        Widget(drawn(), sources.map(PageElement::id), sources.map { it.widget().drawn.mark }, group, group?.let { marks }).element(ids.math())
+                        Widget(drawn(), sources.map(PageElement::id), sources.map { it.widget().drawn.mark }, group, group?.let { marks }, operation).element(ids.math())
                     }
                     page.copy(math = page.math + made.map { it.widget().copy(groupMark = group?.let { marks }).element(it.id) })
                 }
@@ -357,7 +425,8 @@ class PageMergeTest {
                 6 -> page.copy(math = page.math.change { e -> e.widget().let { it.copy(drawn = it.drawn.edited()).element(e.id) } })
                 7 -> page.copy(strokes = page.strokes.change { null })
                 8 -> page.copy(images = page.images.change { null })
-                9 -> page.copy(math = page.math.change { null })
+                // What was made from one that took an ID and then went looks as if made from the one that had the ID before.
+                9 -> page.copy(math = page.math.change { e -> e.takeIf { it.id in refilled } })
                 10 -> page.copy(strokes = page.strokes.change { null }.let { rest -> page.strokes.filter { it !in rest } + rest })
                 // What an earlier merge with a third device does.
                 11 -> {
@@ -402,13 +471,16 @@ class PageMergeTest {
         val bytes = codec.encode(page) // refuses an ID that is there twice
         assertEquals(page, codec.decodePage(bytes))
         val marks = page.math.associate { it.id to it.widget().drawn.mark }
-        val groups = HashMap<Long, Int?>()
+        val groups = HashMap<Long, Widget>()
         for (element in page.math) {
             val widget = element.widget()
             for ((source, mark) in widget.sources.zip(widget.sourceMarks)) {
                 assertTrue("widget ${element.id} is made from $mark, not ${marks[source]}", marks[source] == null || marks[source] == mark)
             }
-            widget.group?.let { assertEquals("group $it", groups.getOrPut(it) { widget.groupMark }, widget.groupMark) }
+            // One made the same way from the same widgets that got the number of an erased one cannot be told from it.
+            val other = groups.getOrPut(widget.group ?: continue) { widget }
+            val alike = other.operation == widget.operation && other.sourceMarks.toSet() == widget.sourceMarks.toSet()
+            assertTrue("group ${widget.group} is of ${other.groupMark} and ${widget.groupMark}", other.groupMark == widget.groupMark || alike)
         }
     }
 

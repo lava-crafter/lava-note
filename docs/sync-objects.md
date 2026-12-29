@@ -113,19 +113,24 @@ that draw offline use the same IDs.
   whose ID changed is recognized by its content, so that a change the peer makes under the old ID still
   reaches it.
 - **An ID used again.** After a restart a device gives the ID of an erased stroke or widget to the next one, so an ID of
-  the common version can mean another element by now. That matters when the other side changed the old one. A stroke
-  is certain to be the same only if it was moved as it is: same times, pressure and shape, and more than a dot, since times
-  count from the start of a stroke and are equal in many recognized shapes. An image is the same if its file is, a
-  math widget if its construction has the same number. A construction is the same if it has the old one's number and
-  one of its widgets. When in doubt both stay, so a stroke that one side moved and the other resized, or a dot or free
-  point that both moved, is there twice. What was made from such a point does not count as changed by that. One loss remains:
-  a construction that took both the widget ID and the `groupId` of an erased one cannot be told from it, and the newer wins.
-- **Three devices.** What one device made can reach another through a third, so the common version of two devices can be newer
-  than all they synced with each other. The engine looks for it among what each shares with others and says when that is
-  not the latest (`ancestorIsLatest`); then a stroke or image under one ID on both sides that only moved is one, unless
-  the page has another copy of it: each side can have pasted its own. If neither side nor the common version has the
-  copied one, that does not show and only the newer paste stays. A math widget changed in the meantime stays twice, and so does a stroke that got a new ID and was changed before the change
-  of the other side under the old one arrived.
+  the common version can mean another element by now. When both sides changed what has the ID, it is taken for one element
+  only if that is certain; when in doubt both stay. A stroke is certain to be the same if it was moved as it is (same times,
+  pressure and shape, and more than a dot, since times count from the start of a stroke and are equal in many recognized
+  shapes), an image if its file is the same. Neither is certain if the page has a copy of it under another ID. A math
+  widget is certain to be the same if its construction is: same number, same operation, made from the same widgets.
+  So a stroke that one side moved and the other resized is there twice, and so is a copy, a dot or a free point that
+  both moved. What was made from such a point is there twice too if both sides changed it, once with each point.
+  Two losses remain, since nothing tells the two apart. A construction that took both the widget ID and the `groupId` of an
+  erased one made in the same way from the same widgets, or a function that took those of an erased function, counts as an edit
+  of it, and the newer wins. And when only one side changed what has the ID, that is always taken for an edit: a point drawn
+  under the ID of an erased one replaces it, also for what the other side made from the old point in the meantime.
+- **Three devices.** What one device made can reach another through a third, so the latest common version of two devices can
+  be one they never synced with each other. The engine looks for it among what each shares with others and says when it
+  has only an older one or none (`ancestorIsLatest`); then a stroke or image under one ID on both sides that only
+  moved is one, unless the page has a copy of it: each side can have pasted its own. If neither side nor the common
+  version has the copied one, that does not show and only the newer paste stays. A math widget changed in the meantime
+  stays twice, and so does a stroke that got a new ID and was changed before the change of the other side under the
+  old one arrived.
 - **On two pages.** A stroke, image, widget or construction has its ID once in a branch, and the page store takes a
   stroke off its old page when another page adds it. So before a page is written, `freeTakenIds` (for a merged page) or
   `receivePage` (for the peer's version) gives new IDs to what clashes with another page. Only the device with
