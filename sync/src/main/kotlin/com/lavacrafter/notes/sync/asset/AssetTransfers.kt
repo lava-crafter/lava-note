@@ -43,7 +43,6 @@ class AssetTransfers(
     }
 
     private var outdated = true
-    private var pruned = false
     private val waiting = ArrayDeque<AssetRef>()
     private var current: Transfer? = null
     private val failed = LinkedHashSet<AssetRef>()
@@ -90,8 +89,7 @@ class AssetTransfers(
             waiting += store.missing().filter { it !in failed }
         }
         val ref = waiting.removeFirstOrNull() ?: return null
-        if (!pruned) partials.prune()
-        pruned = true
+        partials.prune()
         return Transfer(ref, partials.find(ref, ref.nameHash))
     }
 
@@ -100,7 +98,12 @@ class AssetTransfers(
         if (request == null || request.requestId != data.requestId) throw SyncProtocolException("asset data for request ${data.requestId} out of order")
         val transfer = request.transfer
         if (transfer !== current) return
-        if (data.unavailable) return giveUp(transfer)
+        if (data.unavailable) {
+            // Without a hash in its name, the peer's file may be another one than the earlier session began to fetch.
+            if (transfer.resumed && transfer.totalSize < 0 && transfer.ref.nameHash == null) current = Transfer(transfer.ref, null)
+            else giveUp(transfer)
+            return
+        }
         val length = (data.totalSize - request.offset).coerceIn(0, request.length.toLong())
         if (data.totalSize < 0 || data.offset != request.offset || data.chunk.size.toLong() != length || data.hash.size != ContentHash.SIZE_BYTES) {
             throw SyncProtocolException("asset data for ${transfer.ref} does not match its request")
@@ -196,5 +199,6 @@ class AssetTransfers(
     override fun close() {
         closeServed()
         current?.partial?.close()
+        partials.prune()
     }
 }

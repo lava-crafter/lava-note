@@ -21,7 +21,7 @@ class PartialAssets(
     private val reserveBytes: Long = 256L shl 20,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    /** Deletes the files not written to for [KEEP_MILLIS], and all but the [KEEP_FILES] newest. Not while a session fetches. */
+    /** Deletes the files not written to for [KEEP_MILLIS], and all but the [KEEP_FILES] newest. Not while one is written. */
     fun prune() {
         val files = directory.listFiles().orEmpty().map { it to it.lastModified() }.sortedByDescending { it.second }
         val oldest = clock() - KEEP_MILLIS
@@ -39,9 +39,12 @@ class PartialAssets(
             }
     }
 
+    /** To fetch [ref] from its start; what was there of the same content is deleted. */
     internal fun new(ref: AssetRef, hash: ContentHash): PartialAsset {
         directory.mkdirs()
-        return PartialAsset(File(directory, "${prefix(ref)}${hash.toHex()}$SUFFIX"), hash)
+        val file = File(directory, "${prefix(ref)}${hash.toHex()}$SUFFIX")
+        file.delete()
+        return PartialAsset(file, hash)
     }
 
     internal fun hasRoomFor(bytes: Long): Boolean = directory.usableSpace - reserveBytes >= bytes

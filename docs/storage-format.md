@@ -300,7 +300,7 @@ An `assets` file is the beginning of a PDF or image a note refers to and lacks. 
 much has arrived, so a later session goes on from there. Once complete, it is fsynced and read back; if its
 SHA-256 is right it is renamed into the note's `pdf/` or `images/`, otherwise deleted. A file that is named by
 its hash and already there is handled as for an import (reused, or set aside in `quarantine/` and replaced
-if damaged); one with an older name is kept as it is. Before the first file of a session is fetched,
+if damaged); one with an older name is kept as it is. Before each file a session fetches, and when it ends,
 partial files not written to for 7 days and all but the 3 newest are deleted. Nothing in the app fetches files yet.
 
 The whole directory may be deleted at any time: the next open starts over with a new instance ID and

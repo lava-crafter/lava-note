@@ -22,7 +22,8 @@ interface AssetStore {
 
     /**
      * Moves [verified], a complete file with the hash [hash], into the note. Returns false when the note is
-     * gone. What is left of [verified] after either answer is deleted.
+     * gone. What is left of [verified] after either answer is deleted. Throws an [IOException] when the file
+     * cannot be moved there; it is kept for a later session.
      */
     fun add(ref: AssetRef, verified: File, hash: ContentHash): Boolean
 }

@@ -185,6 +185,64 @@ class AssetTransferTest {
         }
     }
 
+    /** A session that breaks after [parts] replies. */
+    private fun breakAfter(parts: Int) {
+        val link = Link(a, b, random, small)
+        while (link.replies().size < parts) assertTrue(link.step())
+        link.close()
+    }
+
+    @Test
+    fun aFileWithoutAHashInItsNameThatThePeerNowHasOtherwiseIsFetchedFromItsStart() {
+        val old = random.nextBytes(7_500)
+        val ref = offered(old, AssetRef("note", "pdf/My notes.pdf"))
+        breakAfter(3)
+        val content = random.nextBytes(6_500)
+        assetsB.put(ref, content)
+
+        val link = sync()
+
+        assertArrived(ref, content)
+        assertEquals(emptySet<AssetRef>(), link.sessionA.missingAssets)
+        assertEquals(1, link.replies().count { it.unavailable })
+        assertEquals("another peer may have it", 3_000L, partialFiles().single().length())
+    }
+
+    @Test
+    fun aFileWithoutAHashInItsNameThatThePeerDoesNotHaveIsAskedForOnceMore() {
+        val ref = offered(random.nextBytes(7_500), AssetRef("note", "pdf/My notes.pdf"))
+        breakAfter(3)
+        assetsB.fileOf(ref).delete()
+        val link = sync()
+        assertEquals(setOf(ref), link.sessionA.missingAssets)
+        assertEquals(2, link.requests().size)
+        assertEquals(3_000L, partialFiles().single().length())
+    }
+
+    /** The peer could not read the file for the first request only. */
+    @Test
+    fun aFileFetchedFromItsStartDoesNotGoBehindWhatWasThere() {
+        val content = random.nextBytes(7_500)
+        val ref = offered(content, AssetRef("note", "pdf/My notes.pdf"))
+        breakAfter(3)
+        var first = true
+        val session = syncChanging { data -> if (first) AssetData(data.requestId, unavailable = true).also { first = false } else data }
+        assertEquals(emptySet<AssetRef>(), session.missingAssets)
+        assertArrived(ref, content)
+        assertEquals(emptyList<File>(), partialFiles())
+    }
+
+    @Test
+    fun aSessionLeavesNoMoreThanTheNewestParts() {
+        repeat(6) { offered(random.nextBytes(2_500)) }
+        assetsA.beforeAdd = {
+            assertTrue("${partialFiles()}", partialFiles().size <= PartialAssets.KEEP_FILES + 1)
+            throw IOException("no")
+        }
+        assertEquals(6, sync().sessionA.missingAssets.size)
+        assertEquals(PartialAssets.KEEP_FILES, partialFiles().size)
+    }
+
     @Test
     fun aCompleteFileThatCouldNotBeMovedIsNotFetchedAgain() {
         val content = random.nextBytes(2_500)

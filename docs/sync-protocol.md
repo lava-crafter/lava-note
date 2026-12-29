@@ -144,14 +144,16 @@ files its notes no longer refer to. That one side removed a file says nothing to
 have a page that still needs it. So a page always arrives before the files it refers to.
 
 - `AssetRequest` asks for up to `length` bytes (1 byte to 1 MiB) from `offset`. `hash` is the SHA-256 of the
-  whole file. It is empty when the requester does not know it, which is only so for the first request for
-  a file whose name does not have it: assets are named `<sha256>.<extension>`, older ones are not.
+  whole file. It is empty when the requester does not know it, which is only so when a file whose name
+  does not have it is asked for from its start: assets are named `<sha256>.<extension>`, older ones are not.
 - Each request gets exactly one `AssetData` with its `request_id`, in the order of the requests. It
   carries the SHA-256 and the size of the whole file, as the sender computed them, the requested `offset`, and
   `min(length, total_size - offset)` bytes; none when `offset` is at or past the end.
 - `unavailable = true` is the only other reply: the sender does not have the file, does not offer it to this
   peer, cannot read it, or has one with another hash than requested. It does not say which. The
-  requester does not ask for the file again in this session.
+  requester does not ask for the file again in this session, with one exception: when it resumes a file
+  whose name does not have the hash, the sender may have another file under that name, so it asks once more
+  from the start, without a hash.
 - The requester asks for the next part only as it gets the last ones, so neither side ever holds more
   than the parts in flight. Both keep answering and settling objects meanwhile. To resume a file that
   an earlier session left unfinished, it asks from the offset it has reached, with the hash.
