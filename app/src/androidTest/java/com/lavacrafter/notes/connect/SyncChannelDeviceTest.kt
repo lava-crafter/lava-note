@@ -37,7 +37,6 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
@@ -150,8 +149,9 @@ class SyncChannelDeviceTest {
     }
 
     /**
-     * A PDF of [LARGE_BYTES] between two notes that stand for one note on two devices. The connection breaks
-     * on the way and the next session goes on from there. Needs about 700 MB of free space.
+     * A PDF twice as large as the Java heap may get, between two notes that stand for one note on two
+     * devices. The connection breaks on the way and the next session goes on from there. What each session
+     * moves of it does not fit into memory next to anything else, so holding it there would fail.
      */
     @Test fun aLargePdfArrivesAcrossABrokenConnection() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -160,12 +160,13 @@ class SyncChannelDeviceTest {
         val uuid = UUID.randomUUID().toString()
         val (here, there) = List(2) { Random.nextLong(1L shl 40, Long.MAX_VALUE) }
         val partials = NoteAssetStore.partialsDirectory(context.noBackupFilesDir)
-        val sampling = AtomicBoolean(true)
+        val blockBytes = 1 shl 20
+        val largeBytes = Runtime.getRuntime().maxMemory() * 2 / blockBytes * blockBytes
         try {
             val source = File(fileStore.ensurePdfAssetsDir(there), "My notes.pdf")
-            val block = Random(1).nextBytes(1 shl 20)
+            val block = Random(1).nextBytes(blockBytes)
             source.outputStream().use { out ->
-                repeat((LARGE_BYTES / block.size).toInt()) { i ->
+                repeat((largeBytes / block.size).toInt()) { i ->
                     block[0] = i.toByte()
                     out.write(block)
                 }
@@ -186,15 +187,6 @@ class SyncChannelDeviceTest {
             a.transfers = { AssetTransfers(NoteAssetStore(repository.noteAssets, OneNote(here, uuid)), PartialAssets(partials), AssetHashes()) }
             b.transfers = { AssetTransfers(NoteAssetStore(repository.noteAssets, OneNote(there, uuid)), PartialAssets(File(partials, "unused")), hashes) }
 
-            Runtime.getRuntime().gc()
-            val heapBefore = usedHeap()
-            val heapPeak = AtomicLong(heapBefore)
-            val sampler = start {
-                while (sampling.get()) {
-                    heapPeak.accumulateAndGet(usedHeap(), ::maxOf)
-                    Thread.sleep(20)
-                }
-            }
             /** Runs a session, broken once [breakAt] bytes have come; returns the result and the bytes that came. */
             fun session(breakAt: Long): Triple<SyncResult, Long, Long> {
                 val (streamA, streamB) = pair()
@@ -209,44 +201,32 @@ class SyncChannelDeviceTest {
                 return Triple(result, counting.received.get(), (System.nanoTime() - startedAt) / 1_000_000)
             }
 
-            val (broken, _, brokenMillis) = session(LARGE_BYTES * 2 / 5)
+            val (broken, _, brokenMillis) = session(largeBytes / 2)
             assertFalse(broken.finished)
             assertEquals(setOf(AssetRef(uuid, path)), broken.missingAssets)
             val partial = partials.listFiles()!!.single { it.isFile }
             val kept = partial.length()
             val inode = Os.stat(partial.path).st_ino
-            assertTrue("$kept bytes kept", kept in LARGE_BYTES / 4..LARGE_BYTES * 3 / 4)
+            assertTrue("$kept bytes kept", kept in largeBytes / 4..largeBytes * 3 / 4)
             assertFalse(target.exists())
 
             val (resumed, received, resumedMillis) = session(Long.MAX_VALUE)
-            sampling.set(false)
-            sampler.get(5, TimeUnit.SECONDS)
-            val heapGrowth = heapPeak.get() - heapBefore
             Log.i(
                 "SyncChannelDeviceTest",
-                "asset of ${LARGE_BYTES shr 20} MB: broken after $brokenMillis ms with ${kept shr 20} MB, " +
-                    "resumed ${received shr 20} MB in $resumedMillis ms, heap +${heapGrowth shr 20} MB",
+                "asset of ${largeBytes shr 20} MB: broken after $brokenMillis ms with ${kept shr 20} MB, " +
+                    "resumed ${received shr 20} MB in $resumedMillis ms",
             )
             assertTrue("${resumed.failure}", resumed.finished)
             assertEquals(emptySet<AssetRef>(), resumed.missingAssets)
             assertEquals(expected, target.inputStream().use(ContentHash::of))
             assertEquals("moved, not copied", inode, Os.stat(target.path).st_ino)
-            assertTrue("$received bytes for the rest of $kept", received in LARGE_BYTES - kept..LARGE_BYTES - kept + (1 shl 20))
-            // Both sides run here, and what they leave for the garbage collector counts too.
-            assertTrue("heap grew by $heapGrowth", heapGrowth < LARGE_BYTES / 2)
+            assertTrue("$received bytes for the rest of $kept", received in largeBytes - kept..largeBytes - kept + (1 shl 20))
         } finally {
-            sampling.set(false)
             fileStore.deleteNoteFiles(here)
             fileStore.deleteNoteFiles(there)
             partials.deleteRecursively()
         }
     }
 
-    private fun usedHeap(): Long = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
-
     private fun openDescriptors(): Int = File("/proc/self/fd").list()!!.size
-
-    private companion object {
-        const val LARGE_BYTES = 200L shl 20
-    }
 }
