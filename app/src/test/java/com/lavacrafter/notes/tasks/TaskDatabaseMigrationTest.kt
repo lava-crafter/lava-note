@@ -65,12 +65,12 @@ class TaskDatabaseMigrationTest {
     }
 
     @Test fun missingMigrationRejectsDatabaseWithoutErasingData() {
-        fixture(12)
+        fixture(AppDatabase.VERSION)
         val failure = runCatching { AppDatabase.getDatabase(context).openHelper.writableDatabase }.exceptionOrNull()
         assertNotNull(failure)
         AppDatabase.closeAndClearForTesting()
         SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            assertEquals(12, db.version)
+            assertEquals(AppDatabase.VERSION, db.version)
             db.rawQuery("SELECT title FROM notes WHERE id=1", null).use {
                 assertTrue(it.moveToFirst()); assertEquals("Active", it.getString(0))
             }
