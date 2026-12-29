@@ -5,21 +5,45 @@ package com.lavacrafter.notes.connect
 
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import android.util.Log
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.NoteContentRepository
+import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.PageBackgroundData
+import com.lavacrafter.notes.data.PageBackgroundKind
+import com.lavacrafter.notes.data.sync.AssetScope
+import com.lavacrafter.notes.data.sync.NoteAssetStore
+import com.lavacrafter.notes.manager.StrokeManager
+import com.lavacrafter.notes.sync.asset.AssetHashes
+import com.lavacrafter.notes.sync.asset.AssetRef
+import com.lavacrafter.notes.sync.asset.AssetTransfers
+import com.lavacrafter.notes.sync.asset.PartialAssets
 import com.lavacrafter.notes.sync.engine.Device
 import com.lavacrafter.notes.sync.engine.SET_TYPE
 import com.lavacrafter.notes.sync.engine.StreamSyncRunner
 import com.lavacrafter.notes.sync.engine.SyncResult
+import com.lavacrafter.notes.sync.engine.SyncStream
 import com.lavacrafter.notes.sync.engine.TestClock
 import com.lavacrafter.notes.sync.engine.assertConverged
 import com.lavacrafter.notes.sync.engine.encodeSet
+import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import java.io.File
+import java.io.InputStream
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -112,5 +136,117 @@ class SyncChannelDeviceTest {
         two.close()
     }
 
+    private class Counting(private val stream: SyncStream) : SyncStream by stream {
+        val received = AtomicLong()
+        override val input: InputStream = object : InputStream() {
+            override fun read(): Int = stream.input.read().also { if (it >= 0) received.incrementAndGet() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = stream.input.read(b, off, len).also { if (it > 0) received.addAndGet(it.toLong()) }
+        }
+    }
+
+    private class OneNote(private val id: Long, private val uuid: String) : AssetScope {
+        override suspend fun noteUuids() = listOf(uuid)
+        override suspend fun noteId(noteUuid: String) = id.takeIf { noteUuid == uuid }
+    }
+
+    /**
+     * A PDF of [LARGE_BYTES] between two notes that stand for one note on two devices. The connection breaks
+     * on the way and the next session goes on from there. Needs about 700 MB of free space.
+     */
+    @Test fun aLargePdfArrivesAcrossABrokenConnection() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fileStore = NoteContentFileStore(context)
+        val repository = NoteContentRepository(context, StrokeManager())
+        val uuid = UUID.randomUUID().toString()
+        val (here, there) = List(2) { Random.nextLong(1L shl 40, Long.MAX_VALUE) }
+        val partials = NoteAssetStore.partialsDirectory(context.noBackupFilesDir)
+        val sampling = AtomicBoolean(true)
+        try {
+            val source = File(fileStore.ensurePdfAssetsDir(there), "My notes.pdf")
+            val block = Random(1).nextBytes(1 shl 20)
+            source.outputStream().use { out ->
+                repeat((LARGE_BYTES / block.size).toInt()) { i ->
+                    block[0] = i.toByte()
+                    out.write(block)
+                }
+            }
+            val expected = source.inputStream().use(ContentHash::of)
+            val path = "pdf/${expected.toHex()}.pdf"
+            assertTrue(source.renameTo(File(fileStore.noteDir(there), path)))
+            val target = File(fileStore.noteDir(here), path)
+            runBlocking {
+                val page = repository.loadPageContents(here).first()
+                val background = PageBackgroundData(PageBackgroundKind.PDF_PAGE, assetPath = path, pdfSourcePageIndex = 0)
+                repository.savePageContents(here, DEFAULT_NOTE_BRANCH_ID, listOf(page.copy(pageKind = NotePageKind.PDF, background = background)))
+            }
+            val clock = TestClock()
+            val a = Device("a", 1, 11, clock)
+            val b = Device("b", 2, 22, clock)
+            val hashes = AssetHashes()
+            a.transfers = { AssetTransfers(NoteAssetStore(repository.noteAssets, OneNote(here, uuid)), PartialAssets(partials), AssetHashes()) }
+            b.transfers = { AssetTransfers(NoteAssetStore(repository.noteAssets, OneNote(there, uuid)), PartialAssets(File(partials, "unused")), hashes) }
+
+            Runtime.getRuntime().gc()
+            val heapBefore = usedHeap()
+            val heapPeak = AtomicLong(heapBefore)
+            val sampler = start {
+                while (sampling.get()) {
+                    heapPeak.accumulateAndGet(usedHeap(), ::maxOf)
+                    Thread.sleep(20)
+                }
+            }
+            /** Runs a session, broken once [breakAt] bytes have come; returns the result and the bytes that came. */
+            fun session(breakAt: Long): Triple<SyncResult, Long, Long> {
+                val (streamA, streamB) = pair()
+                val counting = Counting(streamA)
+                val startedAt = System.nanoTime()
+                val resultA = start { StreamSyncRunner(a.session(), counting).run() }
+                val resultB = start { StreamSyncRunner(b.session(), streamB).run() }
+                while (!resultA.isDone && counting.received.get() < breakAt) Thread.sleep(5)
+                if (!resultA.isDone) streamA.abort()
+                val result = resultA.get(90, TimeUnit.SECONDS)
+                resultB.get(90, TimeUnit.SECONDS)
+                return Triple(result, counting.received.get(), (System.nanoTime() - startedAt) / 1_000_000)
+            }
+
+            val (broken, _, brokenMillis) = session(LARGE_BYTES * 2 / 5)
+            assertFalse(broken.finished)
+            assertEquals(setOf(AssetRef(uuid, path)), broken.missingAssets)
+            val partial = partials.listFiles()!!.single { it.isFile }
+            val kept = partial.length()
+            val inode = Os.stat(partial.path).st_ino
+            assertTrue("$kept bytes kept", kept in LARGE_BYTES / 4..LARGE_BYTES * 3 / 4)
+            assertFalse(target.exists())
+
+            val (resumed, received, resumedMillis) = session(Long.MAX_VALUE)
+            sampling.set(false)
+            sampler.get(5, TimeUnit.SECONDS)
+            val heapGrowth = heapPeak.get() - heapBefore
+            Log.i(
+                "SyncChannelDeviceTest",
+                "asset of ${LARGE_BYTES shr 20} MB: broken after $brokenMillis ms with ${kept shr 20} MB, " +
+                    "resumed ${received shr 20} MB in $resumedMillis ms, heap +${heapGrowth shr 20} MB",
+            )
+            assertTrue("${resumed.failure}", resumed.finished)
+            assertEquals(emptySet<AssetRef>(), resumed.missingAssets)
+            assertEquals(expected, target.inputStream().use(ContentHash::of))
+            assertEquals("moved, not copied", inode, Os.stat(target.path).st_ino)
+            assertTrue("$received bytes for the rest of $kept", received in LARGE_BYTES - kept..LARGE_BYTES - kept + (1 shl 20))
+            // Both sides run here, and what they leave for the garbage collector counts too.
+            assertTrue("heap grew by $heapGrowth", heapGrowth < LARGE_BYTES / 2)
+        } finally {
+            sampling.set(false)
+            fileStore.deleteNoteFiles(here)
+            fileStore.deleteNoteFiles(there)
+            partials.deleteRecursively()
+        }
+    }
+
+    private fun usedHeap(): Long = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+
     private fun openDescriptors(): Int = File("/proc/self/fd").list()!!.size
+
+    private companion object {
+        const val LARGE_BYTES = 200L shl 20
+    }
 }
