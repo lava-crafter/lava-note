@@ -1,0 +1,285 @@
+// SPDX-FileCopyrightText: 2026 The Lava Note Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.lavacrafter.notes.sync.note
+
+import kotlin.random.Random
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PageMergeTest {
+    private val codec = NoteObjectCodec
+    private val meta = PageMeta(width = 10f, height = 20f, createdAt = 5)
+
+    private fun strokes(vararg strokes: PageElement) = PageObject(meta = meta, strokes = strokes.toList())
+    private fun math(vararg math: PageElement) = PageObject(meta = meta, math = math.toList())
+
+    private fun merge(base: PageObject?, local: PageObject, remote: PageObject, preferLocal: Boolean = true): PageObject {
+        val ids = TestIds()
+        for (page in listOfNotNull(base, local, remote)) ids.raiseAbove(page)
+        return mergePages(base, local, remote, preferLocal, TestMath, ids)
+    }
+
+    private fun PageObject.drawn() = strokes.map { it.id to it.strokeDrawn() }
+
+    @Test
+    fun strokesDrawnUnderTheSameIdBothStay() {
+        val merged = merge(strokes(stroke(1, 1)), strokes(stroke(1, 1), stroke(2, 20), stroke(3, 21)), strokes(stroke(1, 1), stroke(2, 30)))
+        // The peer's keeps the ID. What each side drew in a row stays together, the newer side on top.
+        assertEquals(listOf(1L to Drawn(1), 2L to Drawn(30), 4L to Drawn(20), 3L to Drawn(21)), merged.drawn())
+        val other = merge(strokes(stroke(1, 1)), strokes(stroke(1, 1), stroke(2, 20), stroke(3, 21)), strokes(stroke(1, 1), stroke(2, 30)), preferLocal = false)
+        assertEquals(listOf(1, 20, 21, 30), other.strokes.map { it.strokeDrawn().mark })
+    }
+
+    @Test
+    fun withoutACommonVersionEverythingIsKeptOnce() {
+        val merged = merge(null, strokes(stroke(1, 1), stroke(2, 2), stroke(5, 7)), strokes(stroke(1, 1), stroke(2, 3), stroke(9, 7)))
+        assertEquals(setOf(1L to Drawn(1), 2L to Drawn(3), 9L to Drawn(7), 10L to Drawn(2)), merged.drawn().toSet())
+    }
+
+    /** The merged page is not with the peer yet, which goes on from its own version. */
+    @Test
+    fun aStrokeThatGotANewIdIsStillKnownWhenThePeerChangesIt() {
+        val base = strokes(stroke(5, 1))
+        // Here stroke 1 went to 6 for the 2 of a third device, and the peer moved it under its old ID.
+        val merged = merge(base, strokes(stroke(5, 2), stroke(6, 1)), strokes(stroke(5, 1, version = 1)))
+        assertEquals(setOf(5L to Drawn(2), 6L to Drawn(1, 1)), merged.drawn().toSet())
+        assertEquals(setOf(5L to Drawn(2)), merge(base, strokes(stroke(5, 2), stroke(6, 1)), strokes()).drawn().toSet())
+    }
+
+    /** By then it cannot be known that 6 was 5, but the times tell that 5 is another stroke now. */
+    @Test
+    fun aStrokeInThePlaceOfAnotherDoesNotReplaceItsEdit() {
+        for (prefer in listOf(true, false)) {
+            val merged = merge(strokes(stroke(5, 1)), strokes(stroke(5, 2), stroke(6, 1, version = 1)), strokes(stroke(5, 1, version = 2)), prefer)
+            assertEquals(setOf(Drawn(2), Drawn(1, 1), Drawn(1, 2)), merged.strokes.map { it.strokeDrawn() }.toSet())
+        }
+    }
+
+    @Test
+    fun anEditBeatsARemovalAndTheNewerOfTwoEditsWins() {
+        val base = strokes(stroke(1, 1), stroke(2, 2), stroke(3, 3))
+        val merged = merge(base, strokes(stroke(2, 2, 1), stroke(3, 3)), strokes(stroke(1, 1, 5), stroke(2, 2, 2)))
+        assertEquals(listOf(1L to Drawn(1, 5), 2L to Drawn(2, 1)), merged.drawn())
+    }
+
+    @Test
+    fun restoringAnErasedStrokeOnTopIsAChangeOfOrder() {
+        val base = strokes(stroke(1, 1), stroke(2, 2), stroke(3, 3))
+        val merged = merge(base, strokes(stroke(2, 2), stroke(3, 3), stroke(1, 1)), strokes(stroke(1, 1), stroke(2, 2), stroke(3, 3), stroke(4, 4)), preferLocal = false)
+        assertEquals(listOf(2L, 3L, 4L, 1L), merged.strokes.map { it.id })
+    }
+
+    @Test
+    fun sizeAndBackgroundAreOneFieldEach() {
+        val lined = PageBackground(BackgroundKind.LINED)
+        val base = PageObject(meta = meta)
+        val local = PageObject(meta = meta.copy(width = 30f))
+        val remote = PageObject(meta = meta.copy(height = 40f, background = lined))
+        assertEquals(meta.copy(width = 30f, background = lined), merge(base, local, remote, preferLocal = true).meta)
+        assertEquals(meta.copy(height = 40f, background = lined), merge(base, local, remote, preferLocal = false).meta)
+    }
+
+    @Test
+    fun aWidgetWithANewIdTakesItsReferencesAndGroupAlong() {
+        val local = math(Widget(Drawn(1)).element(1), Widget(Drawn(2), listOf(1), listOf(1), group = 1, groupMark = 1).element(2))
+        val remote = math(Widget(Drawn(3)).element(1), Widget(Drawn(4), listOf(1), listOf(3), group = 1, groupMark = 2).element(2))
+        val merged = merge(null, local, remote)
+        assertEquals(remote.math.toSet(), merged.math.filter { it.id <= 2 }.toSet())
+        assertEquals(
+            listOf(Widget(Drawn(1)).element(3), Widget(Drawn(2), listOf(3), listOf(1), group = 2, groupMark = 1).element(4)),
+            merged.math.filter { it.id > 2 }.sortedBy { it.id },
+        )
+    }
+
+    /** The peer still names the widgets by their old IDs, also in what it changes. */
+    @Test
+    fun aConstructionThatGotNewIdsIsStillKnown() {
+        val point = Widget(Drawn(1))
+        val line = Widget(Drawn(2), listOf(1), listOf(1), group = 1, groupMark = 1)
+        val base = math(point.element(1), line.element(2))
+        val others = arrayOf(Widget(Drawn(3)).element(1), Widget(Drawn(4), listOf(1), listOf(3), group = 1, groupMark = 2).element(2))
+        val local = math(*others, point.element(3), line.copy(sources = listOf(3), group = 2).element(4))
+        val moved = line.copy(drawn = Drawn(2, 1))
+        val merged = merge(base, local, math(point.element(1), moved.element(2)))
+        assertEquals((others.toList() + point.element(3) + moved.copy(sources = listOf(3), group = 2).element(4)).toSet(), merged.math.toSet())
+        // The point is gone, and its old ID is of another widget: the line must not be taken for one made from that.
+        val withoutPoint = merge(base, local, math(moved.element(2)))
+        assertEquals(listOf(3L), withoutPoint.math.first { it.widget().drawn == Drawn(2, 1) }.widget().sources)
+        assertTrue(withoutPoint.math.none { it.id == 3L })
+    }
+
+    /** The peer erased the point its line was made from; a widget drawn here under the same ID is not that point. */
+    @Test
+    fun aNameWithoutAWidgetDoesNotGoToAnother() {
+        val line = Widget(Drawn(2), listOf(1), listOf(1), group = 1, groupMark = 1)
+        for (base in listOf(null, math())) {
+            val merged = merge(base, math(Widget(Drawn(3)).element(1)), math(line.element(2)))
+            assertWhole(merged)
+            assertEquals(setOf(1L, 2L), merged.math.map { it.id }.toSet())
+            assertTrue(merged.math.first { it.id == 2L }.widget().sources.single() > 2)
+        }
+        // Here the 1 of the base has become 2, and the point that got its ID then is erased.
+        val other = Widget(Drawn(3))
+        val local = math(other.element(2), line.element(3))
+        val merged = merge(math(other.element(1)), local, math(other.element(1), Widget(Drawn(4)).element(5)))
+        assertWhole(merged)
+        assertEquals(setOf(2L, 3L, 5L), merged.math.map { it.id }.toSet())
+    }
+
+    @Test
+    fun takenIdsAreReplacedThroughoutAPage() {
+        val page = PageObject(
+            meta = meta, strokes = listOf(stroke(1, 1), stroke(2, 2)), images = listOf(image(1, Drawn(1))),
+            math = listOf(Widget(Drawn(1)).element(1), Widget(Drawn(2), listOf(1), listOf(1), group = 7, groupMark = 1).element(2)),
+        )
+        val taken = setOf("stroke" to 2L, "image" to 1L, "math" to 1L, "group" to 7L)
+        fun used(use: IdUse) = TestUse { kind, id -> if (kind to id in taken) use else IdUse.FREE }
+        // The next IDs are on the page already, and are skipped.
+        val freed = freeTakenIds(page, used(IdUse.SETTLED), TestMath, TestIds(widgets = 1, groups = 6))
+        assertEquals(listOf(1L to Drawn(1), 3L to Drawn(2)), freed.drawn())
+        assertEquals(listOf(2L), freed.images.map { it.id })
+        assertEquals(listOf(Widget(Drawn(1)).element(3), Widget(Drawn(2), listOf(3), listOf(1), group = 8, groupMark = 1).element(2)), freed.math)
+        assertEquals(page, freeTakenIds(page, TestUse(), TestMath, TestIds()))
+
+        fun receive(use: IdUse, smaller: Boolean) = receivePage(page, used(use), smaller, TestMath, TestIds(10, 10, 10, 10))
+        val renumbered = receive(IdUse.SETTLED, smaller = true)
+        assertEquals(renumbered, receive(IdUse.SETTLED, smaller = false))
+        assertEquals(renumbered, receive(IdUse.UNSETTLED, smaller = true))
+        assertNull(receive(IdUse.UNSETTLED, smaller = false))
+        for ((kind, id) in taken) {
+            val one = TestUse { k, i -> if (k == kind && i == id) IdUse.UNSETTLED else IdUse.FREE }
+            assertNull(kind, receivePage(page, one, smallerDevice = false, TestMath, TestIds()))
+        }
+        assertEquals(page, receivePage(page, TestUse(), smallerDevice = false, TestMath, TestIds()))
+    }
+
+    // Random pages
+
+    /** Edits a page as a device does. Two devices that go on from one page give the same IDs. */
+    private class Editor(private val random: Random) {
+        var marks = 0
+        private val refilled = HashSet<Long>()
+        fun drawn() = Drawn(++marks)
+
+        fun edit(page: PageObject, ids: TestIds, addOnly: Boolean): PageObject {
+            return when (if (addOnly) random.nextInt(3) else random.nextInt(13)) {
+                0 -> page.copy(strokes = page.strokes.plusAt(random.nextInt(page.strokes.size + 1), stroke(ids.stroke(), drawn())))
+                1 -> page.copy(images = page.images + image(ids.image(), drawn()))
+                2 -> {
+                    val sources = page.math.shuffled(random).take(random.nextInt(3))
+                    val group = if (sources.isEmpty()) null else ids.mathGroup()
+                    val made = List(if (group == null) 1 else 1 + random.nextInt(2)) {
+                        Widget(drawn(), sources.map(PageElement::id), sources.map { it.widget().drawn.mark }, group, group?.let { marks }).element(ids.math())
+                    }
+                    page.copy(math = page.math + made.map { it.widget().copy(groupMark = group?.let { marks }).element(it.id) })
+                }
+                3, 4 -> page.copy(strokes = page.strokes.change { stroke(it.id, it.strokeDrawn().edited()) })
+                5 -> page.copy(images = page.images.change { image(it.id, it.imageDrawn().edited()) })
+                6 -> page.copy(math = page.math.change { e -> e.widget().let { it.copy(drawn = it.drawn.edited()).element(e.id) } })
+                7 -> page.copy(strokes = page.strokes.change { null })
+                8 -> page.copy(images = page.images.change { null })
+                9 -> page.copy(math = page.math.change { null })
+                10 -> page.copy(strokes = page.strokes.change { null }.let { rest -> page.strokes.filter { it !in rest } + rest })
+                // What an earlier merge with a third device does.
+                11 -> {
+                    val moved = freeTakenIds(page, TestUse { _, _ -> if (random.nextInt(3) == 0) IdUse.SETTLED else IdUse.FREE }, TestMath, ids)
+                    fun freed(of: (PageObject) -> List<PageElement>) = of(page).map { it.id } - of(moved).map { it.id }.toSet()
+                    moved.copy(
+                        strokes = moved.strokes + freed(PageObject::strokes).map { stroke(it, drawn()) },
+                        images = moved.images + freed(PageObject::images).map { image(it, drawn()) },
+                        // One of the same kind could not be told from an edit once the old one is edited too.
+                        math = moved.math + freed(PageObject::math).filter(refilled::add).map { id ->
+                            val alone = page.math.first { it.id == id }.widget().group != null
+                            Widget(drawn(), group = if (alone) null else ids.mathGroup(), groupMark = if (alone) null else marks).element(id)
+                        },
+                    )
+                }
+                else -> page.copy(meta = page.meta.copy(width = random.nextInt(9).toFloat()))
+            }
+        }
+
+        private fun Drawn.edited() = copy(version = ++marks)
+        private fun <T> List<T>.plusAt(index: Int, element: T) = take(index) + element + drop(index)
+        private fun <T : Any> List<T>.change(change: (T) -> T?): List<T> {
+            if (isEmpty()) return this
+            val at = random.nextInt(size)
+            return take(at) + listOfNotNull(change(this[at])) + drop(at + 1)
+        }
+
+        fun edits(page: PageObject, ids: TestIds, count: Int, addOnly: Boolean = false) =
+            NoteObjectCodec.normalized(generateSequence(page) { edit(it, ids, addOnly) }.drop(count).first())
+    }
+
+    /** What a page shows, whatever the IDs are. */
+    private fun shown(page: PageObject): List<Any> {
+        val widgets = page.math.associate { it.id to it.widget().drawn }
+        return listOf(
+            page.meta, page.strokes.map { it.strokeDrawn() }, page.images.map { it.imageDrawn() }.toSet(),
+            page.math.map { e -> e.widget().let { listOf(it.drawn, it.sources.map(widgets::get), it.groupMark) } },
+        )
+    }
+
+    private fun assertWhole(page: PageObject) {
+        val bytes = codec.encode(page) // refuses an ID that is there twice
+        assertEquals(page, codec.decodePage(bytes))
+        val marks = page.math.associate { it.id to it.widget().drawn.mark }
+        val groups = HashMap<Long, Int?>()
+        for (element in page.math) {
+            val widget = element.widget()
+            for ((source, mark) in widget.sources.zip(widget.sourceMarks)) {
+                assertTrue("widget ${element.id} is made from $mark, not ${marks[source]}", marks[source] == null || marks[source] == mark)
+            }
+            widget.group?.let { assertEquals("group $it", groups.getOrPut(it) { widget.groupMark }, widget.groupMark) }
+        }
+    }
+
+    @Test
+    fun randomMergesKeepTheRules() {
+        var renumbered = 0
+        forSeeds(10_000) { seed ->
+            val random = Random(seed)
+            val editor = Editor(random)
+            val ids = TestIds()
+            val base = editor.edits(PageObject(meta = meta), ids, random.nextInt(12))
+            val local = editor.edits(base, ids.copy(), random.nextInt(8))
+            val remote = editor.edits(base, ids.copy(), random.nextInt(8))
+            val prefer = random.nextBoolean()
+            for (side in listOf(local, remote)) {
+                assertArrayEquals(codec.encode(side), codec.encode(merge(base, side, base, prefer)))
+                assertArrayEquals(codec.encode(side), codec.encode(merge(base, base, side, prefer)))
+                assertArrayEquals(codec.encode(side), codec.encode(merge(null, side, side, prefer)))
+            }
+            for (before in listOf(base, null)) {
+                val merged = merge(before, local, remote, prefer)
+                val swapped = merge(before, remote, local, !prefer)
+                fun show(p: PageObject?) = p?.math?.joinToString(" ; ") { "${it.id}=" + String(it.payload) } + " / " + p?.strokes?.map { it.id to it.strokeDrawn() } //DBG
+                try { assertWhole(merged); assertEquals(shown(merged), shown(swapped)) } catch (e: Throwable) { throw AssertionError("${e.message}\nB ${show(before)}\nL ${show(local)}\nR ${show(remote)}\nM ${show(merged)}\nS ${show(swapped)}") } //DBG
+                assertWhole(merged)
+                assertEquals("swapped", shown(merged), shown(swapped))
+                if (merged != swapped) renumbered++
+                assertEquals("merging again changes nothing", merged, merge(before, merged, merged, prefer))
+            }
+        }
+        assertTrue("IDs clash often: $renumbered", renumbered > 1_000)
+    }
+
+    @Test
+    fun whatIsOnlyAddedIsAllThere() {
+        forSeeds(1_000) { seed ->
+            val random = Random(seed)
+            val editor = Editor(random)
+            val ids = TestIds()
+            val base = editor.edits(PageObject(meta = meta), ids, random.nextInt(8), addOnly = true)
+            val local = editor.edits(base, ids.copy(), random.nextInt(8), addOnly = true)
+            val remote = editor.edits(base, ids.copy(), random.nextInt(8), addOnly = true)
+            val merged = merge(base, local, remote, random.nextBoolean())
+            fun marks(page: PageObject) = page.strokes.map { it.strokeDrawn().mark } + page.images.map { it.imageDrawn().mark } + page.math.map { it.widget().drawn.mark }
+            assertEquals((marks(local) + marks(remote)).distinct().sorted(), marks(merged).sorted())
+            assertWhole(merged)
+        }
+    }
+}
