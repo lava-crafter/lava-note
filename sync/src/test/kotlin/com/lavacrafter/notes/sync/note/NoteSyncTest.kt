@@ -22,14 +22,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** One note of one branch, stored as its objects, with what storing them for real has to do around a merge. */
-private class NoteRepository : FakeRepository() {
+private class NoteRepository(val ids: TestIds) : FakeRepository() {
     lateinit var device: Device
     var peer = ""
 
     /** The note is on screen: nothing is written or merged. */
     var open = false
 
-    val ids = TestIds()
     private val merge = NoteObjectMerge(TestMath)
 
     /** Written with other content than the peer's, to be reported as a change made here. */
@@ -194,8 +193,8 @@ class NoteSyncTest {
         val left = HashMap<Int, HashSet<Long>>()
     }
 
-    private inner class Notebook(id: String, instance: Long, private val ink: Ink) {
-        val notes = NoteRepository()
+    private inner class Notebook(id: String, instance: Long, private val ink: Ink, ids: TestIds) {
+        val notes = NoteRepository(ids)
         val device = Device(id, instance, instance + 1000, clock, notes).also { notes.device = it }
         var link: Link? = null
         private var lastPage = 0L
@@ -241,6 +240,8 @@ class NoteSyncTest {
             put(from, source.copy(strokes = source.strokes - moved))
             notes.page(to)!!.let { put(to, it.copy(strokes = it.strokes + moved)) }
         }
+
+        fun restart() = notes.ids.restartStrokes(notes.pageIds().map { notes.page(it)!! })
 
         fun deletePage(id: Long) {
             notes.page(id)!!.let { page -> ink.erased += page.strokes.map { it.strokeDrawn().mark } + page.images.map { it.imageDrawn().mark } + page.math.map { it.widget().drawn.mark } }
@@ -366,8 +367,8 @@ class NoteSyncTest {
         for (entry in notes.list().pages) assertEquals(entry.createdAt, notes.page(entry.pageId)!!.meta.createdAt)
     }
 
-    private fun books(count: Int, ink: Ink): List<Notebook> {
-        val books = List(count) { Notebook("dev-$it", it * 10L + 1, ink) }
+    private fun books(count: Int, ink: Ink, ids: () -> TestIds = ::TestIds): List<Notebook> {
+        val books = List(count) { Notebook("dev-$it", it * 10L + 1, ink, ids()) }
         books[0].addPage()
         books[0].addPage()
         for (other in books.drop(1)) session(books[0], other, Random(1))
@@ -380,6 +381,7 @@ class NoteSyncTest {
         val books = books(count, ink)
         repeat(turns) {
             repeat(random.nextInt(8)) { books.random(random).edit(random) }
+            if (random.nextInt(4) == 0) books.random(random).restart()
             val (x, y) = books.shuffled(random)
             for (one in listOf(x, y)) one.notes.open = random.nextInt(4) == 0
             session(x, y, random, chaos = true)
@@ -397,6 +399,78 @@ class NoteSyncTest {
 
     @Test
     fun threeDevicesAgreeAndLoseNothing() = randomDevices(count = 3, seeds = 100, turns = 16, maxRounds = 12)
+
+    /** The device was restarted in between, and the other one moved the erased stroke. */
+    @Test
+    fun aStrokeDrawnUnderTheIdOfAnErasedOneIsNotLost() {
+        for (eraser in 0..1) for (movesLast in listOf(true, false)) {
+            val random = Random(1)
+            val books = books(2, Ink())
+            val (one, other) = books[eraser] to books[1 - eraser]
+            val page = one.pages().first()
+            one.draw(page)
+            settle(books, random, maxRounds = 3)
+            fun replace() {
+                one.notes.page(page)!!.let { one.put(page, it.copy(strokes = emptyList())) }
+                one.restart()
+                one.draw(page)
+            }
+            fun move() = other.notes.page(page)!!.let { other.put(page, it.copy(strokes = listOf(stroke(it.strokes.single().id, mark = 1, version = 5)))) }
+            if (movesLast) { replace(); move() } else { move(); replace() }
+            settle(books, random, maxRounds = 4)
+            assertEquals(setOf(Drawn(1, 5), Drawn(2)), books[0].notes.page(page)!!.strokes.map { it.strokeDrawn() }.toSet())
+        }
+    }
+
+    @Test
+    fun aStrokeThatCameThroughAThirdDeviceIsNotDoubledWhenItMoves() {
+        for (order in listOf(listOf(0, 1, 2), listOf(1, 0, 2), listOf(1, 2, 0), listOf(2, 1, 0))) {
+            val random = Random(1)
+            val books = books(3, Ink())
+            val (a, b, c) = order.map(books::get)
+            val page = a.pages().last()
+            b.draw(page)
+            session(b, c, random)
+            session(c, a, random)
+            b.notes.page(page)!!.let { b.put(page, it.copy(strokes = listOf(stroke(it.strokes.single().id, mark = 1, version = 5)))) }
+            a.draw(page)
+            session(a, b, random)
+            settle(books, random, maxRounds = 3)
+            assertEquals(setOf(Drawn(1, 5), Drawn(2)), a.notes.page(page)!!.strokes.map { it.strokeDrawn() }.toSet())
+            assertEquals(2, a.marks().size)
+        }
+    }
+
+    /**
+     * As long as no two devices give one ID. With that, a stroke that got a new ID on one device and was moved there
+     * is not recognized in one moved under the old ID, and both stay.
+     */
+    @Test
+    fun threeDevicesDoubleNothing() = forSeeds(300) { seed ->
+        val random = Random(seed)
+        val ids = TestIds()
+        val books = books(3, Ink()) { ids }
+        repeat(5) {
+            repeat(random.nextInt(1, 5)) {
+                val one = books.random(random)
+                val id = one.pages().random(random)
+                val page = one.notes.page(id)!!
+                val stroke = page.strokes.randomOrNull(random)
+                when (random.nextInt(4)) {
+                    0 -> if (stroke != null) one.put(id, page.copy(strokes = page.strokes - stroke))
+                    1 -> if (stroke != null) {
+                        val moved = stroke(stroke.id, stroke.strokeDrawn().copy(version = random.nextInt(1, 1000)))
+                        one.put(id, page.copy(strokes = page.strokes.map { if (it == stroke) moved else it }))
+                    }
+                    else -> one.draw(id)
+                }
+            }
+            val (x, y) = books.shuffled(random)
+            session(x, y, random)
+        }
+        settle(books, random, maxRounds = 12)
+        assertEquals("twice", books[0].marks().distinct().sorted(), books[0].marks().sorted())
+    }
 
     /** The peer has the note open and draws on while this side merges again and again. */
     @Test

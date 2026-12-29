@@ -111,9 +111,19 @@ that draw offline use the same IDs.
 - **On one page.** An ID both sides added with different content is two elements, and both stay. The peer's keeps the ID
   and this side's gets a new one, along with every place in the math payloads that names it. An element
   whose ID changed is recognized by its content, so that a change the peer makes under the old ID still
-  reaches it. A different stroke under an ID of the common version is told from an edit by its times, a
-  different image by its file. A math widget has nothing like it but its construction: one that took the ID of another,
-  which was changed since, can be taken for a new version of it, and the newer one wins.
+  reaches it.
+- **An ID used again.** After a restart a device gives the ID of an erased stroke or widget to the next one, so an ID of
+  the common version can mean another element by now. That matters when the other side changed the old one. A stroke
+  is certain to be the same only if it was moved as it is: same times, pressure and shape, and more than a dot, since times
+  count from the start of a stroke and are equal in many recognized shapes. An image is the same if its file is, a
+  math widget if its construction has the same number. When in doubt both stay, so a
+  stroke that one side moved and the other resized, or a dot or free point that both moved, is there twice. One loss remains:
+  a construction that took both the widget ID and the `groupId` of an erased one cannot be told from it, and the newer wins.
+- **Three devices.** What one device made can reach another through a third, so the common version of two devices can be newer
+  than all they synced with each other. The engine looks for it among what each shares with others and says when that is
+  not the latest (`ancestorIsLatest`); then a stroke or image under one ID on both sides that only moved is one. A math
+  widget changed in the meantime stays twice, and so does a stroke that got a new ID and was changed before the change
+  of the other side under the old one arrived.
 - **On two pages.** A stroke, image, widget or construction has its ID once in a branch, and the page store takes a
   stroke off its old page when another page adds it. So before a page is written, `freeTakenIds` (for a merged page) or
   `receivePage` (for the peer's version) gives new IDs to what clashes with another page. Only the device with
@@ -122,8 +132,11 @@ that draw offline use the same IDs.
   moved between pages. Two pages that wait for each other are the exception.
 - **Two pages.** `created_at` tells pages with the same ID apart. One key holds one page, so nothing can be merged:
   the result is `ChangeFirst(RenumberPages)`, and this device gives its page another ID before the next session.
+  If another device has the page too and draws on it under the old ID, both pages stay: a merge sees one
+  key only. Two pages of a branch with the same `created_at` are such copies.
 
-New IDs are greater than all the device used in the branch. A page that got new IDs differs from the peer's version and counts
+New IDs are greater than all the device used in the branch and all that a math payload there names, so that none becomes the
+missing source of a construction. A page that got new IDs differs from the peer's version and counts
 as a change made here.
 
 ### Pages and their list

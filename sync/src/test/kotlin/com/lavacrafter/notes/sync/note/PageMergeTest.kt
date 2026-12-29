@@ -3,6 +3,9 @@
 
 package com.lavacrafter.notes.sync.note
 
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.random.Random
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -50,13 +53,94 @@ class PageMergeTest {
         assertEquals(setOf(5L to Drawn(2)), merge(base, strokes(stroke(5, 2), stroke(6, 1)), strokes()).drawn().toSet())
     }
 
-    /** By then it cannot be known that 6 was 5, but the times tell that 5 is another stroke now. */
+    /** By then it cannot be known that 6 was 5, but its shape tells that 5 is another stroke now. */
     @Test
     fun aStrokeInThePlaceOfAnotherDoesNotReplaceItsEdit() {
         for (prefer in listOf(true, false)) {
             val merged = merge(strokes(stroke(5, 1)), strokes(stroke(5, 2), stroke(6, 1, version = 1)), strokes(stroke(5, 1, version = 2)), prefer)
             assertEquals(setOf(Drawn(2), Drawn(1, 1), Drawn(1, 2)), merged.strokes.map { it.strokeDrawn() }.toSet())
         }
+    }
+
+    /** The device erased the stroke, was restarted and gave its ID to the next one, while the other changed the old one. */
+    @Test
+    fun aStrokeThatTookTheIdOfAnErasedOneDoesNotReplaceIt() {
+        fun circle(x: Float, radius: Float) = strokeOf(5, *Array(65) { val a = 2 * PI * it / 64; x + radius * cos(a).toFloat() to radius * sin(a).toFloat() })
+        fun line(x: Float, length: Float) = strokeOf(5, x to 0f, x + length to 0f)
+        val cases = listOf(
+            Triple(strokeOf(5, 1f to 1f), strokeOf(5, 100f to 1f), strokeOf(5, 2f to 1f)),
+            // A tap can have two points, at almost one place.
+            Triple(strokeOf(5, 1f to 1f, 1f to 1f), strokeOf(5, 100f to 1f, 100f to 1f), strokeOf(5, 2f to 1f, 2f to 1f)),
+            Triple(circle(100f, 50f), circle(300f, 60f), circle(110f, 50f)),
+            Triple(line(1f, 20f), line(40f, 22f), line(2f, 20f)),
+        )
+        for ((base, new, moved) in cases) for (prefer in listOf(true, false)) {
+            for ((local, remote) in listOf(new to moved, moved to new)) {
+                val merged = merge(strokes(base), strokes(local), strokes(remote), prefer)
+                assertEquals(setOf(new.copyWithId(0), moved.copyWithId(0)), merged.strokes.map { it.copyWithId(0) }.toSet())
+                assertEquals("the peer's keeps the ID", remote, merged.strokes.first { it.id == 5L })
+            }
+        }
+    }
+
+    /** Stroke 1 made room for 2 on both sides, and only one of them still has it as it was. */
+    @Test
+    fun aStrokeBothSidesHaveUnderTheIdOfAnotherStaysOne() {
+        val moved = strokes(stroke(6, 1, version = 1), stroke(1, 2))
+        val other = strokes(stroke(2, 1), stroke(1, 2), stroke(3, 3))
+        for ((local, remote) in listOf(moved to other, other to moved)) {
+            assertEquals(setOf(6L to Drawn(1, 1), 1L to Drawn(2), 3L to Drawn(3)), merge(strokes(stroke(1, 1)), local, remote).drawn().toSet())
+        }
+    }
+
+    @Test
+    fun aStrokeMovedOnBothSidesStaysOne() {
+        // Far down a long note a position is only exact to a fraction of a pixel.
+        val base = strokes(strokeOf(5, 1f to 1f, 9f to 5f, 20f to 2f))
+        val local = strokes(strokeOf(5, 11f to 1f, 19.03f to 5f, 30f to 1.97f))
+        val remote = strokes(strokeOf(5, 1f to 31f, 9f to 35f, 20f to 32f))
+        assertEquals(local.strokes, merge(base, local, remote, preferLocal = true).strokes)
+        assertEquals(remote.strokes, merge(base, local, remote, preferLocal = false).strokes)
+    }
+
+    /** Two pasted copies of one stroke are alike too, so it takes more than that where the common version is known. */
+    @Test
+    fun aStrokeOnBothSidesIsOneOnlyIfItCanComeFromAThirdDevice() {
+        val local = strokes(stroke(5, 1, version = 1))
+        val remote = strokes(stroke(5, 1, version = 2))
+        fun merged(baseIsLatest: Boolean) = mergePages(strokes(), local, remote, true, TestMath, TestIds(5), baseIsLatest).drawn()
+        assertEquals(setOf(6L to Drawn(1, 1), 5L to Drawn(1, 2)), merged(baseIsLatest = true).toSet())
+        assertEquals(listOf(5L to Drawn(1, 1)), merged(baseIsLatest = false))
+    }
+
+    private fun PageElement.copyWithId(id: Long) = PageElement(id, payload)
+
+    @Test
+    fun aPointThatTookTheIdOfAnErasedOneDoesNotReplaceIt() {
+        val line = Widget(Drawn(2), listOf(1), listOf(1), group = 1, groupMark = 1)
+        val base = math(Widget(Drawn(1)).element(1), line.element(2))
+        val remote = math(Widget(Drawn(1, 1)).element(1), line.copy(drawn = Drawn(2, 1)).element(2))
+        for (prefer in listOf(true, false)) {
+            val merged = merge(base, math(Widget(Drawn(3)).element(1)), remote, prefer)
+            assertEquals(remote.math.toSet() + Widget(Drawn(3)).element(3), merged.math.toSet())
+        }
+    }
+
+    /** Making room for another page changes the group of a widget but not its ID. */
+    @Test
+    fun aWidgetWhoseGroupGotANewIdIsStillTheSource() {
+        val widget = Widget(Drawn(1), group = 7, groupMark = 1)
+        val line = Widget(Drawn(2), listOf(3), listOf(1), group = 8, groupMark = 2)
+        val base = math(widget.element(3), line.element(4))
+        val local = math(widget.copy(drawn = Drawn(1, 1), group = 9).element(3), line.element(4))
+        val recoloured = line.copy(drawn = Drawn(2, 1)).element(4)
+        for (prefer in listOf(true, false)) {
+            assertEquals(listOf(local.math[0], recoloured), merge(base, local, math(base.math[0], recoloured), prefer).math)
+        }
+        // With a change of it on both sides the line must still have a source that is there.
+        val both = merge(base, local, math(widget.copy(drawn = Drawn(1, 2)).element(3), recoloured), preferLocal = false)
+        assertWhole(both)
+        assertTrue(both.math.first { it.widget().drawn == Drawn(2, 1) }.widget().sources.single() in both.math.map { it.id })
     }
 
     @Test
@@ -155,6 +239,36 @@ class PageMergeTest {
             assertNull(kind, receivePage(page, one, smallerDevice = false, TestMath, TestIds()))
         }
         assertEquals(page, receivePage(page, TestUse(), smallerDevice = false, TestMath, TestIds()))
+    }
+
+    /** The line was made from widget 12, which is erased. */
+    @Test
+    fun aNewIdIsNotOneThatAPayloadStillNames() {
+        val page = math(Widget(Drawn(1)).element(5), Widget(Drawn(2), listOf(12), listOf(3), group = 1, groupMark = 1).element(6))
+        val freed = freeTakenIds(page, TestUse { kind, id -> if (kind == "math" && id == 5L) IdUse.SETTLED else IdUse.FREE }, TestMath, TestIds(widgets = 11))
+        assertEquals(listOf(13L, 6L), freed.math.map { it.id })
+        assertEquals(page.math[1], freed.math[1])
+    }
+
+    /** Each widget is made from the one before, and all have new IDs here. */
+    @Test
+    fun aLongConstructionIsMatchedInOneGo() {
+        var calls = 0
+        val counting = object : MathPayloads by TestMath {
+            override fun withIds(payload: ByteArray, widgets: Map<Long, Long>, groups: Map<Long, Long>) = TestMath.withIds(payload, widgets, groups).also { calls++ }
+        }
+        val count = 400
+        fun chain(first: Long) = math(*Array(count) { i ->
+            if (i == 0) Widget(Drawn(1)).element(first) else Widget(Drawn(i + 1), listOf(first + i - 1), listOf(i), group = first + i, groupMark = i).element(first + i)
+        })
+        for (base in listOf(chain(1), null)) {
+            calls = 0
+            val remote = chain(1).let { it.copy(math = it.math + Widget(Drawn(5_000)).element(5_000)) }
+            val merged = mergePages(base, chain(1_001).copy(meta = meta.copy(width = 3f)), remote, true, counting, TestIds(widgets = 9_000, groups = 9_000))
+            assertEquals(count + 1, merged.math.size)
+            assertWhole(merged)
+            assertTrue("$calls calls", calls < 30 * count)
+        }
     }
 
     // Random pages
@@ -256,8 +370,6 @@ class PageMergeTest {
             for (before in listOf(base, null)) {
                 val merged = merge(before, local, remote, prefer)
                 val swapped = merge(before, remote, local, !prefer)
-                fun show(p: PageObject?) = p?.math?.joinToString(" ; ") { "${it.id}=" + String(it.payload) } + " / " + p?.strokes?.map { it.id to it.strokeDrawn() } //DBG
-                try { assertWhole(merged); assertEquals(shown(merged), shown(swapped)) } catch (e: Throwable) { throw AssertionError("${e.message}\nB ${show(before)}\nL ${show(local)}\nR ${show(remote)}\nM ${show(merged)}\nS ${show(swapped)}") } //DBG
                 assertWhole(merged)
                 assertEquals("swapped", shown(merged), shown(swapped))
                 if (merged != swapped) renumbered++

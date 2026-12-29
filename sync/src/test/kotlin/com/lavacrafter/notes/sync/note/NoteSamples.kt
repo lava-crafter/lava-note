@@ -6,7 +6,6 @@ package com.lavacrafter.notes.sync.note
 /** SYNC_RANDOM_SEEDS=<n> runs n times as many seeds, for a longer search. */
 internal fun forSeeds(count: Int, body: (Int) -> Unit) {
     for (seed in 1..count * (System.getenv("SYNC_RANDOM_SEEDS")?.toIntOrNull() ?: 1)) {
-        if ((System.getenv("ONLY")?.toInt() ?: seed) != seed) continue //DBG
         try {
             body(seed)
         } catch (e: Throwable) {
@@ -18,17 +17,22 @@ internal fun forSeeds(count: Int, body: (Int) -> Unit) {
 /** What an element of a test page is: [mark] stays with it for life, and an edit changes [version]. */
 internal data class Drawn(val mark: Int, val version: Int = 0)
 
-/** A stroke whose times are its mark, as no edit changes them. */
-internal fun stroke(id: Long, drawn: Drawn): PageElement {
-    val none = floatArrayOf(StrokeColumns.NONE)
-    val columns = StrokeColumns(floatArrayOf(drawn.version.toFloat()), floatArrayOf(1f), floatArrayOf(1f), longArrayOf(drawn.mark.toLong()), none, none)
+/** A stroke of [points], one per 8 ms as in every recognized shape: like the real ones, its times do not tell it from others. */
+internal fun strokeOf(id: Long, vararg points: Pair<Float, Float>): PageElement {
+    fun column(value: (Int) -> Float) = FloatArray(points.size, value)
+    val columns = StrokeColumns(
+        column { points[it].first }, column { points[it].second }, column { 1f }, LongArray(points.size) { it * 8L }, column { StrokeColumns.NONE }, column { StrokeColumns.NONE },
+    )
     return PageElement(id, NoteObjectCodec.encode(StrokePayload(StrokeStyle(width = 1f), columns)))
 }
+
+/** A line whose slope is its mark; an edit moves it. */
+internal fun stroke(id: Long, drawn: Drawn) = drawn.version.toFloat().let { x -> strokeOf(id, x to 0f, x + 10 to drawn.mark.toFloat()) }
 
 internal fun stroke(id: Long, mark: Int, version: Int = 0) = stroke(id, Drawn(mark, version))
 
 internal fun PageElement.strokeDrawn(): Drawn =
-    NoteObjectCodec.decodeStroke(payload).columns.let { Drawn(it.time.single().toInt(), it.x.single().toInt()) }
+    NoteObjectCodec.decodeStroke(payload).columns.let { Drawn(it.y.last().toInt(), it.x.first().toInt()) }
 
 internal fun image(id: Long, drawn: Drawn) =
     PageElement(id, NoteObjectCodec.encode(ImagePayload("images/${drawn.mark}", x = drawn.version.toFloat())))
@@ -76,6 +80,11 @@ internal class TestIds(private var strokes: Long = 0, private var images: Long =
     override fun math() = ++widgets
     override fun mathGroup() = ++groups
     fun copy() = TestIds(strokes, images, widgets, groups)
+
+    /** What the app does when it opens a note after a restart: an ID whose stroke is erased is given again. */
+    fun restartStrokes(pages: List<PageObject>) {
+        strokes = pages.flatMap(PageObject::strokes).maxOfOrNull(PageElement::id) ?: 0
+    }
 
     fun raiseAbove(page: PageObject) {
         strokes = maxOf(strokes, page.strokes.maxOfOrNull(PageElement::id) ?: 0)

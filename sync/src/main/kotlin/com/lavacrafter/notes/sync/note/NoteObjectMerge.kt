@@ -58,7 +58,7 @@ class NoteObjectMerge(private val math: MathPayloads) {
                     val page = if (local == null || remote == null) survivor(base, local, remote) else {
                         // Of a page that had the ID before.
                         val before = base?.takeIf { it.meta.createdAt == local.meta.createdAt }
-                        mergePages(before, local, remote, prefer, math, ids)
+                        mergePages(before, local, remote, prefer, math, ids, request.ancestorIsLatest)
                     }
                     NoteMerge.Merged(page?.let { freeTakenIds(it, used, math, ids) })
                 }
