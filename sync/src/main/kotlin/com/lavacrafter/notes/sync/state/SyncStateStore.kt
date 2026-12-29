@@ -73,7 +73,10 @@ interface SyncStateStore {
     /** Adds entries of the peer's index (in sequence order) and advances its sequence. */
     fun putPeerRecords(deviceId: String, records: List<ObjectRecord>)
 
-    /** The common ancestor of [key] with the peer: the content both last agreed on, if known. */
+    /**
+     * The common ancestor of [key] with the peer, if known: the content both last agreed on, or the
+     * peer's version this side merged since.
+     */
     fun ancestor(deviceId: String, key: ObjectKey): Ancestor?
 
     /**

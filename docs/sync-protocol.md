@@ -102,6 +102,11 @@ Both sides run the same steps; there is no client or server.
    | Concurrent, same hash | Store the element-wise maximum of both version vectors, with no new counter. Both sides compute the same record. |
    | Concurrent, different hash | Only the side with the **smaller device ID** merges: it fetches the peer's content and asks the repository for a three-way merge of (common ancestor, own, peer's). The result is written with the version vector max(own, peer's) plus one change of its own instance, and announced like any other change; the other side then sees a newer version and fetches it. |
 
+   Storing a merge result also makes the peer's version that went into it the common ancestor with
+   this peer: the result includes all its changes, and until the peer takes the result, for example
+   because it has the object open, its next version comes from that one. Keeping the older ancestor
+   would bring back what the peer then removes, and duplicate elements a merge had to give new IDs.
+
    The repository may defer a write or merge (for example, while the object is open in an
    editor); the object then stays as it is until a later session. Objects larger than the
    receiver's limit are not fetched and also stay for later.

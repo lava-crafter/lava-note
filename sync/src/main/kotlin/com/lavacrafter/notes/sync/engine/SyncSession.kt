@@ -79,7 +79,8 @@ data class SyncStats(
  * The session announces this replica's index, takes the peer's, fetches newer versions by hash and
  * writes them through the [ObjectRepository]. Concurrent versions are merged by the side whose
  * device ID is smaller; the other side receives the result as an ordinary newer version. Both sides
- * then record the agreed content as the common ancestor for the next merge. The session ends when
+ * then record the agreed content as the common ancestor for the next merge; until then it is, for the
+ * side that merged, the peer's version it merged. The session ends when
  * both sides have nothing left to do and say so with matching [Done] frames.
  *
  * The session, its [SyncIndex] and its [SyncStateStore] are used from one thread at a time. A local
@@ -569,6 +570,10 @@ class SyncSession(
                 stats.merges++
                 val version = local.version.merge(remote.version).increment(state.instanceId)
                 index.put(key, version, hash, merged?.size?.toLong() ?: 0L, index.now(), deviceId)
+                // The result holds every change in the peer's version, and until the peer takes the result
+                // its next versions come from that one. With the older ancestor the next merge would
+                // take what this one brought in for additions of both sides.
+                state.putAncestor(peer.deviceId, key, Ancestor(remote.hash, remoteContent))
             }
             WriteResult.STALE -> staleKeys += key
             WriteResult.DEFERRED -> deferred += key

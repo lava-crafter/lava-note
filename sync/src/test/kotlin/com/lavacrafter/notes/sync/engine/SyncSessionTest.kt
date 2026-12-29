@@ -236,6 +236,32 @@ class SyncSessionTest {
         assertEquals(setOf("base", "a", "b"), b.lines(key("1")))
     }
 
+    /** The merge holds everything in the peer's version, so what the peer does next is a change to that version. */
+    @Test
+    fun aMergeThePeerHasNotTakenYetCountsForTheNextMerge() {
+        a.editLines(key("1")) { setOf("both") }
+        sync()
+        a.editLines(key("1")) { it!! + "a1" }
+        b.editLines(key("1")) { it!! + "b1" }
+        b.repository.busy += key("1")
+        sync()
+        assertEquals(setOf("both", "a1", "b1"), a.lines(key("1")))
+        assertEquals("the peer has it open and does not take the result", setOf("both", "b1"), b.lines(key("1")))
+
+        b.editLines(key("1")) { it!! - "b1" + "b2" }
+        sync()
+        assertEquals("the peer removed its own line again", setOf("both", "a1", "b2"), a.lines(key("1")))
+
+        // The same for a deletion the merge overruled.
+        b.put(key("1"), null)
+        sync()
+        b.editLines(key("1")) { setOf("b3") }
+        b.repository.busy.clear()
+        sync()
+        assertEquals(setOf("both", "a1", "b2", "b3"), a.lines(key("1")))
+        assertConverged(a, b)
+    }
+
     @Test
     fun largeObjectsTravelInChunks() {
         val big = ByteArray(10_000) { (it % 251).toByte() }
