@@ -11,8 +11,8 @@ import androidx.room.Query
 @Dao
 internal interface TaskDao {
     @Query("SELECT * FROM tasks") suspend fun tasks(): List<TaskEntity>
-    @Query("SELECT * FROM task_tag_groups") suspend fun groups(): List<TaskTagGroupEntity>
-    @Query("SELECT * FROM task_tags") suspend fun tags(): List<TaskTagEntity>
+    @Query("SELECT * FROM task_tag_groups ORDER BY position, id") suspend fun groups(): List<TaskTagGroupEntity>
+    @Query("SELECT * FROM task_tags ORDER BY position, id") suspend fun tags(): List<TaskTagEntity>
     @Query("SELECT * FROM task_boards") suspend fun boards(): List<TaskBoardEntity>
     @Query("SELECT * FROM task_board_configurations") suspend fun configurations(): List<TaskBoardConfigurationEntity>
     @Query("SELECT * FROM task_tag_columns") suspend fun columns(): List<TaskTagColumnEntity>

@@ -35,7 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         /** The schema version; tests derive "newer than this app" from it. */
-        internal const val VERSION = 13
+        internal const val VERSION = 14
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -131,7 +131,7 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE folders ADD COLUMN deletionBatchId TEXT DEFAULT NULL")
                 db.execSQL("ALTER TABLE notes ADD COLUMN deletionBatchId TEXT DEFAULT NULL")
                 TaskSchema.create(db)
-                TaskSchema.initialize(db)
+                TaskSchema.initializeVersion9(db)
             }
         }
 
@@ -220,6 +220,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Gives task tags and their groups a position, in the order they were shown in until now. */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE task_tag_groups ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE task_tags ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+                TaskSchema.numberLabels(db)
+            }
+        }
+
         /** Every migration, in order; the app and the upgrade tests open older databases with this list. */
         internal val MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
@@ -234,6 +243,7 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_10_11,
             MIGRATION_11_12,
             MIGRATION_12_13,
+            MIGRATION_13_14,
         )
 
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)

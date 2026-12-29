@@ -218,12 +218,13 @@ internal fun ArchivedTaskLibrary.toSnapshot(): TaskSnapshot {
             task.dueReminderLeadMinutes,
         )
     }
-    val groupMap = byId(groups, { it.id }, "group").mapValues { (_, group) ->
-        TagGroup(group.id, group.name, enumValueOf(group.selection))
-    }
-    val tagMap = byId(tags, { it.id }, "tag").mapValues { (_, tag) ->
-        TaskTag(tag.id, tag.groupId, tag.name, tag.enabled, tag.color)
-    }
+    // The lists are in display order.
+    val groupMap = byId(groups, { it.id }, "group").values.mapIndexed { index, group ->
+        TagGroup(group.id, group.name, enumValueOf(group.selection), index.toLong())
+    }.associateBy { it.id }
+    val tagMap = byId(tags, { it.id }, "tag").values.mapIndexed { index, tag ->
+        TaskTag(tag.id, tag.groupId, tag.name, tag.enabled, tag.color, index.toLong())
+    }.associateBy { it.id }
     val boardMap = byId(boards, { it.id }, "board").mapValues { (_, board) ->
         TaskBoard(board.id, board.name, board.activeScope, enumValueOf(board.sort))
     }

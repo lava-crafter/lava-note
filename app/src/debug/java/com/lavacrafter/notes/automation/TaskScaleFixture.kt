@@ -16,7 +16,11 @@ public object TaskScaleFixture {
 
     public fun snapshot(noteUuid: String? = null, folderUuid: String? = null, epochMillis: Long = epoch): TaskSnapshot {
         val base = TaskDefaults.snapshot()
-        val categories = (0 until 96).map { i -> TaskTag("category-$i", "category", "Category ${i.toString().padStart(2, '0')}", enabled = i % 17 != 0) }
+        // The first ones take the place of the default categories, which come last.
+        val firstPosition = base.tags.getValue("category-0").position
+        val categories = (0 until 96).map { i ->
+            TaskTag("category-$i", "category", "Category ${i.toString().padStart(2, '0')}", enabled = i % 17 != 0, position = firstPosition + i)
+        }
         val boards = (0 until 19).associate { i ->
             val id = "scale-board-${i + 1}"
             id to TaskBoard(id, "Scale board ${i + 1}", when (i % 3) { 0 -> TaskScopes.tags("category"); 1 -> TaskScopes.DATES; else -> TaskScopes.tags("status") }, TaskSort.values()[i % TaskSort.values().size])

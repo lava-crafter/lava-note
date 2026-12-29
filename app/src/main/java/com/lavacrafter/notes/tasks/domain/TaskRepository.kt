@@ -269,7 +269,7 @@ class TaskRepository(
 
     suspend fun createGroup(name: String, selection: TagSelection): String = write {
         val id = newId(); require(id !in state.groups)
-        state = state.copy(groups = state.groups + (id to TagGroup(id, title(name), selection)))
+        state = state.copy(groups = state.groups + (id to TagGroup(id, title(name), selection, positionAfter(state.groups.values.map { it.position }))))
         id
     }
     suspend fun renameGroup(groupId: String, name: String) = write {
@@ -287,7 +287,7 @@ class TaskRepository(
     suspend fun createTag(groupId: String, name: String, color: String? = null): String = write {
         group(groupId)
         val id = newId(); require(id !in state.tags)
-        state = state.copy(tags = state.tags + (id to TaskTag(id, groupId, title(name), color = color)))
+        state = state.copy(tags = state.tags + (id to TaskTag(id, groupId, title(name), color = color, position = positionAfter(state.tags.values.map { it.position }))))
         id
     }
     suspend fun updateTag(tagId: String, name: String, enabled: Boolean, color: String? = null) = write {

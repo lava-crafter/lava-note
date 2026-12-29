@@ -5,8 +5,13 @@ package com.lavacrafter.notes.tasks
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.lavacrafter.notes.data.AppDatabase
+import com.lavacrafter.notes.data.NoteContentFileStore
+import com.lavacrafter.notes.data.backup.NoteLibraryBackupService
 import com.lavacrafter.notes.data.tasks.*
 import com.lavacrafter.notes.tasks.domain.*
 import kotlinx.coroutines.runBlocking
@@ -79,22 +84,12 @@ class TaskDatabaseMigrationTest {
 
     @Test fun versionElevenUpgradeKeepsTasksFollowingTheSettingWithoutReminders() = runBlocking {
         fixture(8)
-        // Bring the fixture to version 11 with the real migrations, outside Room, then add a task.
-        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
-            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
-                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
-                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
-                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-                }).build())
-        helper.writableDatabase.let { db ->
-            listOf(AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).forEach { it.migrate(db) }
+        upgradeOutsideRoom(11) { db ->
             db.execSQL("INSERT INTO tasks (id, title, createdAtUtcMillis, updatedAtUtcMillis, description, descriptionFormat, " +
                 "materials, materialsFormat, dueAtUtcMillis, dueDateOnly, deletedAtUtcMillis, hasCompletionHistory, " +
                 "previousStatusTagId, materialsEnabled) VALUES ('t', 'Due', 1, 2, '', 'MARKDOWN', '', 'PLAIN', 500, 0, NULL, 0, NULL, 0)")
             db.execSQL("INSERT INTO task_board_memberships (boardId, taskId) VALUES ('global', 't')")
-            db.version = 11
         }
-        helper.close()
 
         val db = AppDatabase.getDatabase(context)
         val store = RoomTaskStore(db)
@@ -108,6 +103,45 @@ class TaskDatabaseMigrationTest {
         val reopened = RoomTaskStore(AppDatabase.getDatabase(context)).snapshot()
         assertEquals(60, reopened.tasks.getValue("t").dueReminderLeadMinutes)
         assertEquals(mapOf("r" to TaskReminder("r", "t", 400, "Soon")), reopened.reminders)
+    }
+
+    @Test fun versionThirteenUpgradeKeepsTheOrderTagsAndGroupsWereShownIn() = runBlocking {
+        fixture(8)
+        fun ids(db: SupportSQLiteDatabase, table: String) = db.query("SELECT * FROM $table").use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+        lateinit var groups: List<String>
+        lateinit var tags: List<String>
+        upgradeOutsideRoom(13) { db ->
+            db.execSQL("DELETE FROM task_tags WHERE id = 'category-2'")
+            db.execSQL("INSERT INTO task_tag_groups VALUES ('a-group', 'Course', 'course', 'SINGLE')")
+            db.execSQL("INSERT INTO task_tags VALUES ('zz', 'category', 'Late', 'late', 1, NULL), ('a-tag', 'status', 'Later', 'later', 1, NULL)")
+            groups = ids(db, "task_tag_groups")
+            tags = ids(db, "task_tags")
+        }
+        assertEquals(listOf("status", "category", "a-group"), groups)
+        assertEquals(listOf("zz", "a-tag"), tags.takeLast(2))
+
+        val upgraded = RoomTaskStore(AppDatabase.getDatabase(context)).snapshot()
+        assertEquals(groups, upgraded.groups.keys.toList())
+        assertEquals(tags, upgraded.tags.keys.toList())
+        assertEquals(tags.indices.map { it.toLong() }, upgraded.tags.values.map { it.position })
+    }
+
+    /** A restore replaces the starting tags, which it recognises by comparing them with those of a new installation. */
+    @Test fun anUpgradedLibraryNobodyChangedTakesOverTheConfigurationOfABackup() = runBlocking {
+        fixture(8)
+        upgradeOutsideRoom(13) { db -> listOf("notes", "folders", "workspaces").forEach { db.execSQL("DELETE FROM $it") } }
+        val db = AppDatabase.getDatabase(context)
+        val files = java.nio.file.Files.createTempDirectory("upgraded-library").toFile()
+        try {
+            val service = NoteLibraryBackupService(context, db, NoteContentFileStore(context, files))
+            val bytes = java.io.ByteArrayOutputStream().also { service.exportTo(it) }.toByteArray()
+            service.importFrom(java.io.ByteArrayInputStream(bytes))
+        } finally { files.deleteRecursively() }
+        val restored = RoomTaskStore(db).snapshot()
+        assertFalse("status" in restored.groups)
+        assertEquals(TaskDefaults.snapshot().tags.values.map { it.name to it.position }, restored.tags.values.map { it.name to it.position })
     }
 
     @Test fun migrationFailureRollsBackEarlierDdlAndKeepsVersionEightLibrary() {
@@ -134,6 +168,18 @@ class TaskDatabaseMigrationTest {
                 assertTrue(it.moveToFirst()); assertEquals("Trash", it.getString(0))
             }
         }
+    }
+
+    /** Brings the version 8 fixture to [version] with the real migrations and lets [change] add rows as that version stored them. */
+    private fun upgradeOutsideRoom(version: Int, change: (SupportSQLiteDatabase) -> Unit) {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
+            .callback(object : SupportSQLiteOpenHelper.Callback(version) {
+                override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+                    AppDatabase.MIGRATIONS.filter { it.startVersion in oldVersion until newVersion }.forEach { it.migrate(db) }
+            }).build())
+        change(helper.writableDatabase)
+        helper.close()
     }
 
     private fun fixture(version: Int) {

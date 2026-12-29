@@ -13,6 +13,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import kotlinx.serialization.protobuf.schema.ProtoBufSchemaGenerator
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -20,13 +21,12 @@ class TaskLibraryCodecTest {
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
     @Test
-    fun theOrderOfTheInputDoesNotMatter() {
+    fun onlyAnOrderThatIsShownMatters() {
         for (seed in 0 until 200) {
             val random = Random(seed)
             val editor = TaskLibraryEditor(random, "x")
             val library = (0 until 30).fold(STARTER) { state, i -> editor.edit(state, 1000L + i) }
             val shuffled = library.copy(
-                groups = library.groups.shuffled(random).map { it.copy(tags = it.tags.shuffled(random)) },
                 tasks = library.tasks.shuffled(random).map { task ->
                     task.copy(tagIds = task.tagIds.shuffled(random), links = task.links.shuffled(random), reminders = task.reminders.shuffled(random), boardIds = task.boardIds.shuffled(random))
                 },
@@ -34,6 +34,10 @@ class TaskLibraryCodecTest {
             )
             assertArrayEquals(TaskLibraryCodec.encode(library), TaskLibraryCodec.encode(shuffled))
             assertEquals(library, TaskLibraryCodec.decode(TaskLibraryCodec.encode(shuffled)))
+        }
+        for (other in listOf(STARTER.copy(groups = STARTER.groups.reversed()), STARTER.editGroup("status") { it.copy(tags = it.tags.reversed()) })) {
+            assertFalse(TaskLibraryCodec.encode(STARTER).contentEquals(TaskLibraryCodec.encode(other)))
+            assertEquals(other, TaskLibraryCodec.decode(TaskLibraryCodec.encode(other)))
         }
     }
 
@@ -48,7 +52,7 @@ class TaskLibraryCodecTest {
         )
         assertEquals(
             "0801" + "120c0a0173120164" + "1a01692201" + "67" +
-                "1a18" + "0a0173120153" + "2208" + "0a0164120144" + "2200" + "2206" + "0a0169120149",
+                "1a18" + "0a0173120153" + "2206" + "0a0169120149" + "2208" + "0a0164120144" + "2200",
             hex(TaskLibraryCodec.encode(library.copy(tasks = emptyList(), boards = emptyList()))),
         )
         assertEquals(library.let(TaskLibraryCodec::normalized), TaskLibraryCodec.decode(TaskLibraryCodec.encode(library)))
@@ -61,7 +65,7 @@ class TaskLibraryCodecTest {
         assertThrows(TaskLibraryFormatException::class.java) { TaskLibraryCodec.decode(bytes + byteArrayOf(0x7a, 0)) }
         assertThrows(TaskLibraryFormatException::class.java) { TaskLibraryCodec.decode(bytes.copyOf(bytes.size - 1)) }
         assertThrows(TaskLibraryFormatException::class.java) { TaskLibraryCodec.decode(ByteArray(0)) }
-        val unsorted = STARTER.copy(groups = STARTER.groups.reversed())
+        val unsorted = STARTER.copy(tasks = listOf("b", "a").map { SyncTask(it, it, 1, 1) })
         assertThrows(TaskLibraryFormatException::class.java) {
             TaskLibraryCodec.decode(ProtoBuf.encodeToByteArray(TaskLibraryObject.serializer(), unsorted))
         }

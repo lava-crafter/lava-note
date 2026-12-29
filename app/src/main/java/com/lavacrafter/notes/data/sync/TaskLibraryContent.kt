@@ -42,12 +42,12 @@ internal fun TaskSnapshot.toSyncObject(): TaskLibraryObject {
     val boardIds = memberships.filter { it.boardId != roles.globalBoardId }.groupBy({ it.taskId }, { it.boardId })
     val links = references.filter { it.source.kind == ObjectKinds.TASK }.groupBy { it.source.id }
     val remindersOf = reminders.values.groupBy { it.taskId }
-    val tagsOf = tags.values.groupBy { it.groupId }
+    val tagsOf = tags.values.sortedWith(compareBy({ it.position }, { it.id })).groupBy { it.groupId }
     // Equal positions show in this order (TaskProjection), and a move leaves some behind.
     val byPosition = compareBy<TaskOrder> { it.position }.thenBy { tasks.getValue(it.taskId).createdAtUtcMillis }.thenBy { it.taskId }
     return TaskLibraryObject(
         roles = SyncRoles(roles.statusGroupId, roles.completedTagId, roles.defaultTagId, roles.globalBoardId),
-        groups = groups.values.map { group ->
+        groups = groups.values.sortedWith(compareBy({ it.position }, { it.id })).map { group ->
             SyncTagGroup(group.id, group.name, group.selection == TagSelection.MULTIPLE, tagsOf[group.id].orEmpty().map { SyncTag(it.id, it.name, !it.enabled, it.color) })
         },
         tasks = tasks.values.map { task ->
@@ -129,8 +129,12 @@ internal fun TaskLibraryObject.toSnapshot(current: TaskSnapshot): TaskSnapshot {
                 dueReminderLeadMinutes = task.dueReminderLeadMinutes,
             )
         },
-        groups = groups.associate { it.id to TagGroup(it.id, it.name, if (it.multiple) TagSelection.MULTIPLE else TagSelection.SINGLE) },
-        tags = groups.flatMap { group -> group.tags.map { TaskTag(it.id, group.id, it.name, !it.disabled, it.color) } }.associateBy { it.id },
+        groups = groups.mapIndexed { index, group ->
+            TagGroup(group.id, group.name, if (group.multiple) TagSelection.MULTIPLE else TagSelection.SINGLE, index.toLong())
+        }.associateBy { it.id },
+        tags = groups.flatMap { group -> group.tags.map { group.id to it } }.mapIndexed { index, (group, tag) ->
+            TaskTag(tag.id, group, tag.name, !tag.disabled, tag.color, index.toLong())
+        }.associateBy { it.id },
         boards = boards.associate { board ->
             board.id to TaskBoard(board.id, board.name, board.activeScope, when (board.sort) {
                 BoardSort.MANUAL -> TaskSort.MANUAL

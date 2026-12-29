@@ -603,4 +603,69 @@ class TaskLibraryMergeTest {
         assertEquals("x" to listOf("ideas", "music"), combined.task("n").let { it.title to it.tagIds })
         assertEquals(null, merge(renamed, combined, renamed.trash("n", 70)).library.task("n").deletedAt)
     }
+
+    private fun TaskLibraryObject.orderTags(group: String, vararg ids: String) =
+        editGroup(group) { g -> g.copy(tags = ids.map { id -> g.tags.single { it.id == id } }) }
+    private fun TaskLibraryObject.addTags(group: String, vararg ids: String) = editGroup(group) { it.copy(tags = it.tags + ids.map { id -> SyncTag(id, id) }) }
+    private fun TaskLibraryObject.tagsOf(group: String) = groups.single { it.id == group }.tags.map { it.id }
+
+    private val priorities = base.copy(groups = base.groups + SyncTagGroup("p", "priority", tags = listOf("low", "middle", "high").map { SyncTag(it, it) }))
+
+    @Test
+    fun anOrderOneSideChangedStaysWhicheverIsNewer() {
+        val reordered = priorities.orderTags("p", "high", "low", "middle").let { it.copy(groups = it.groups.reversed()) }
+        val used = priorities.addTags("p", "urgent").editTask("t1") { it.copy(title = "x", updatedAt = 50) }
+        for (prefer in listOf(true, false)) {
+            val result = merge(priorities, reordered, used, prefer)
+            assertEquals(listOf("p", "category", "status"), result.library.groups.map { it.id })
+            assertEquals(listOf("high", "urgent", "low", "middle"), result.library.tagsOf("p"))
+            assertTrue(result.conflicts.isEmpty())
+        }
+    }
+
+    @Test
+    fun theNewerOrderCountsIfBothSidesChangedIt() {
+        val local = priorities.orderTags("p", "high", "middle", "low")
+        val remote = priorities.orderTags("p", "middle", "low", "high")
+        assertEquals(local, merge(priorities, local, remote, preferLocal = true).library)
+        assertEquals(remote, merge(priorities, local, remote, preferLocal = false).library)
+        assertTrue(merge(priorities, local, remote).conflicts.isEmpty())
+    }
+
+    @Test
+    fun tagsAddedOnBothSidesFollowThoseTheyWereAddedAfter() {
+        val local = priorities.addTags("p", "z1", "a1")
+        val remote = priorities.addTags("p", "z2", "a2")
+        assertEquals(listOf("low", "middle", "high", "z2", "a2", "z1", "a1"), merge(priorities, local, remote, preferLocal = true).library.tagsOf("p"))
+        assertEquals(listOf("low", "middle", "high", "z1", "a1", "z2", "a2"), merge(priorities, local, remote, preferLocal = false).library.tagsOf("p"))
+    }
+
+    @Test
+    fun aJoinedGroupIsInThePlaceOfTheFirstWithItsOwnTagsFirst() {
+        fun course(id: String) = SyncTagGroup(id, "Course", true, listOf(SyncTag("$id-z", "z $id"), SyncTag("$id-same", "Same"), SyncTag("$id-a", "a $id")))
+        val local = base.copy(groups = base.groups + course("g1"))
+        val remote = base.copy(groups = listOf(course("g2")) + base.groups)
+        for (prefer in listOf(true, false)) {
+            val merged = merge(base, local, remote, prefer).library
+            assertEquals(listOf("g1", "status", "category"), merged.groups.map { it.id })
+            assertEquals(listOf("g1-z", "g1-same", "g1-a", "g2-z", "g2-a"), merged.tagsOf("g1"))
+        }
+    }
+
+    @Test
+    fun aTagOrGroupThatComesBackIsInItsOldPlace() {
+        for (prefer in listOf(true, false)) {
+            val tag = merge(priorities, priorities.deleteTag("middle"), priorities.editTask("t1") { it.copy(tagIds = it.tagIds + "middle", updatedAt = 50) }, prefer)
+            assertEquals(listOf("low", "middle", "high"), tag.library.tagsOf("p"))
+            val group = merge(priorities, priorities.deleteGroup("category"), priorities.editGroup("category") { it.copy(name = "subject") }, prefer)
+            assertEquals(listOf("status", "category", "p"), group.library.groups.map { it.id })
+            assertEquals(listOf("math", "music"), group.library.tagsOf("category"))
+        }
+    }
+
+    @Test
+    fun anotherOrderOfItsTagsDoesNotBringBackADeletedGroup() {
+        val reordered = priorities.orderTags("p", "high", "middle", "low")
+        assertEquals(listOf("status", "category"), merge(priorities, priorities.deleteGroup("p"), reordered).library.groups.map { it.id })
+    }
 }

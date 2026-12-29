@@ -36,8 +36,8 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             it.dueReminderLeadMinutes) }
         return TaskSnapshot(
             roles = TaskRoles(role.statusGroupId, role.completedTagId, role.defaultTagId, role.globalBoardId), tasks = tasks,
-            groups = dao.groups().associate { it.id to TagGroup(it.id, it.name, TagSelection.valueOf(it.selection)) },
-            tags = dao.tags().associate { it.id to TaskTag(it.id, it.groupId, it.name, it.enabled, it.color) },
+            groups = dao.groups().associate { it.id to TagGroup(it.id, it.name, TagSelection.valueOf(it.selection), it.position) },
+            tags = dao.tags().associate { it.id to TaskTag(it.id, it.groupId, it.name, it.enabled, it.color, it.position) },
             boards = dao.boards().associate { it.id to TaskBoard(it.id, it.name, it.activeScope, TaskSort.valueOf(it.sort)) },
             configurations = dao.configurations().map { BoardConfiguration(it.boardId, it.scope, it.defaultColumnKey) }.toSet(),
             columns = dao.columns().map { TagColumn(it.boardId, it.groupId, it.tagId, it.displayName, it.position) }.toSet(),
@@ -59,9 +59,9 @@ class RoomTaskStore(private val database: com.lavacrafter.notes.data.AppDatabase
             r.materialsFormat.name, r.dueAtUtcMillis, r.dueDateOnly, r.deletedAtUtcMillis, r.hasCompletionHistory, r.previousStatusTagId, r.materialsEnabled,
             r.dueReminderLeadMinutes) }
         sync(old.groups.values, value.groups.values, { it.id }, dao::putGroups, dao::updateGroups, { dao.deleteGroup(it.id) }, { normalize(it.name) }) { g ->
-            TaskTagGroupEntity(g.id, g.name, normalize(g.name), g.selection.name) }
+            TaskTagGroupEntity(g.id, g.name, normalize(g.name), g.selection.name, g.position) }
         sync(old.tags.values, value.tags.values, { it.id }, dao::putTags, dao::updateTags, { dao.deleteTag(it.id) }, { it.groupId to normalize(it.name) }) { t ->
-            TaskTagEntity(t.id, t.groupId, t.name, normalize(t.name), t.enabled, t.color) }
+            TaskTagEntity(t.id, t.groupId, t.name, normalize(t.name), t.enabled, t.color, t.position) }
         sync(old.boards.values, value.boards.values, { it.id }, dao::putBoards, dao::updateBoards, { dao.deleteBoard(it.id) }) { b ->
             TaskBoardEntity(b.id, b.name, b.activeScope, b.sort.name) }
         sync(old.configurations, value.configurations, { it.boardId to it.scope }, dao::putConfigurations, dao::updateConfigurations,
