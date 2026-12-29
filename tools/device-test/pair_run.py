@@ -231,20 +231,23 @@ def run_phase(
 
 def finish(adb: str, devices: list[Device]) -> None:
     """Brings back what each device has, however the run ended."""
-    if any(device.timed_out for device in devices):
-        # Killing adb leaves the test going on the device.
-        on_both(devices, "stopping the app", STOP_SECONDS, lambda device: run.command(
-            adb, device.serial, "shell", "am", "force-stop", run.APP_PACKAGE, check=False))
-    on_both([device for device in devices if device.cleared], "artifact collection", COLLECT_SECONDS,
-            lambda device: run.collect_run_as_artifacts(adb, device.serial, device.directory))
-    for device in devices:
-        if device.logcat is not None:
-            device.logcat.terminate()
+    try:
+        if any(device.timed_out for device in devices):
+            # Killing adb leaves the test going on the device.
+            on_both(devices, "stopping the app", STOP_SECONDS, lambda device: run.command(
+                adb, device.serial, "shell", "am", "force-stop", run.APP_PACKAGE, check=False))
+        on_both([device for device in devices if device.cleared], "artifact collection", COLLECT_SECONDS,
+                lambda device: run.collect_run_as_artifacts(adb, device.serial, device.directory))
+    finally:
+        logs = [device.logcat for device in devices if device.logcat is not None]
+        for log in logs:
+            log.terminate()
+        for log in logs:
             try:
-                device.logcat.wait(timeout=5)
+                log.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                device.logcat.kill()
-                device.logcat.wait()
+                log.kill()
+                log.wait()
 
 
 def device_report(device: Device, phases: tuple[Phase, ...], records: list[dict]) -> dict:

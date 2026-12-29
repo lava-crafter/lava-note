@@ -277,6 +277,11 @@ class PairRunTest(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 30)
         self.assertNotIn("com.example.PairTest#check", self.started_tests(A) + self.started_tests(B))
 
+    def test_an_interrupt_while_the_artifacts_are_collected_stops_the_logs(self):
+        self.meeting[A].update(slow="files/test-artifacts/events.jsonl", interrupts=True)
+        self.interrupt(self.meeting)
+        self.assertIn("exec-out", [args[0] for args in self.commands(A)])
+
     def test_a_failed_install_on_one_device_runs_nothing(self):
         self.meeting[B]["install"] = "fails"
         report = self.run_pair(self.meeting)
