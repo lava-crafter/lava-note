@@ -93,19 +93,21 @@ fun <T> mergeOrderedList(base: List<T>, local: List<T>, remote: List<T>, preferL
     }
     val primary = if (primaryIsLocal) local else remote
     val secondary = if (primaryIsLocal) remote else local
-    val result = primary.filterTo(ArrayList()) { it in members }
-    val placed = result.toHashSet()
-    var anchor: T? = null
-    var hasAnchor = false
+    val primarySet = primary.toHashSet()
+    // Every element only the secondary side has, under the element of the primary side it comes after.
+    val atFront = ArrayList<T>()
+    val after = HashMap<T, MutableList<T>>()
+    var run: MutableList<T> = atFront
     for (element in secondary) {
         if (element !in members) continue
-        if (element !in placed) {
-            val at = if (hasAnchor) result.indexOf(anchor) + 1 else 0
-            result.add(at, element)
-            placed += element
-        }
-        anchor = element
-        hasAnchor = true
+        if (element in primarySet) run = after.getOrPut(element) { ArrayList() } else run += element
+    }
+    val result = ArrayList<T>(members.size)
+    result += atFront
+    for (element in primary) {
+        if (element !in members) continue
+        result += element
+        after[element]?.let { result += it }
     }
     return result
 }
