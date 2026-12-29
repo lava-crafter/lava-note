@@ -294,7 +294,7 @@ private class ElementMerge(
             side.inTokens().mapValues { (token, payload) -> if (token in same && token !in sameOnOther) b.getValue(token) else payload }
         val l = inTokens(local, sameHere, sameThere)
         val r = inTokens(remote, sameThere, sameHere)
-        val result = mergeMap(b, l, r) { _, before, x, y -> merged(before != null, before, x, y, preferLocal) }
+        val result = keepTogether(mergeMap(b, l, r) { _, before, x, y -> merged(before != null, before, x, y, preferLocal) })
         // An element that was removed on one side stays if the other edited it; for the order it is new then.
         val order = mergeOrderedList(base.order().filter { it !in result || (it in l && it in r) }, local.order(), remote.order(), preferLocal)
         val named = if (math == null) emptySet() else order.flatMapTo(LinkedHashSet()) { math.widgetsIn(result.getValue(it).bytes) }
@@ -347,11 +347,11 @@ private class ElementMerge(
     }
 
     /**
-     * Takes the elements apart that only have the ID of one in the base, of those each side changed. In the order of their
-     * IDs, as it depends on what was found for the widgets they were made from.
+     * Takes the elements apart that only have the ID of one in the base, of those each side changed. Those a widget was
+     * made from come first, as it depends on what was found for them.
      */
     private fun separate(changedHere: Map<Long, PageElement>, changedThere: Map<Long, PageElement>) {
-        for (e in base.elements.sortedBy(PageElement::id)) {
+        for (e in sourcesFirst()) {
             val l = changedHere[e.id]
             val r = changedThere[e.id]
             if (l == null && r == null) continue
@@ -367,6 +367,58 @@ private class ElementMerge(
             if (here) local.tokens[e.id] = newToken()
             if (there) remote.tokens[e.id] = newToken()
         }
+    }
+
+    /** The elements of the base, each after those it names in any version. A source can have the greater ID, when it got a new one. */
+    private fun sourcesFirst(): List<PageElement> {
+        val ids = base.byId.keys.sorted()
+        if (math == null) return ids.map(base.byId::getValue)
+        val order = LinkedHashSet<Long>()
+        val entered = HashSet<Long>()
+        val open = ArrayDeque(ids.asReversed())
+        while (open.isNotEmpty()) {
+            val id = open.last()
+            if (entered.add(id)) {
+                for (version in listOf(base, local, remote)) version.byId[id]?.let(version::named).orEmpty().filterTo(open) { it in base.byId && it !in entered }
+            } else {
+                order.add(open.removeLast())
+            }
+        }
+        return order.map(base.byId::getValue)
+    }
+
+    /**
+     * When a widget was taken apart, the results of one construction made from it can come from different sides, and name
+     * different ones of the two. They then all take the one of the preferred side, and its group.
+     */
+    private fun keepTogether(result: Map<Long, Payload>): Map<Long, Payload> {
+        val (preferred, other) = if (preferLocal) local to remote else remote to local
+        val counterparts = HashMap<Long, Long>()
+        for (id in base.byId.keys) {
+            val ours = preferred.tokens[id]?.takeIf { it != id } ?: continue
+            val theirs = other.tokens[id]?.takeIf { it != id } ?: continue
+            if (ours != theirs) counterparts[theirs] = ours
+        }
+        if (math == null || counterparts.isEmpty()) return result
+        val kept = counterparts.values.toHashSet()
+        val together = HashMap(result)
+        val numbers = local.groupIds() + remote.groupIds()
+        for ((made, results) in base.elements.filter { it.id in base.groupOf }.groupBy { base.construction(it)!! }) {
+            // Another construction can have got the ID of an erased result.
+            fun isOfIt(payload: ByteArray) = math.operationOf(payload) == made.operation && math.groupOf(payload)?.let { numbers[it] ?: it } == made.number
+            val payloads = results.mapNotNull { e -> result[e.id]?.takeIf { isOfIt(it.bytes) }?.let { e.id to it.bytes } }
+            val model = payloads.firstOrNull { (_, bytes) -> math.widgetsIn(bytes).any(kept::contains) }?.second ?: continue
+            val from = math.widgetsIn(model)
+            val group = math.groupOf(model) ?: continue
+            for ((token, bytes) in payloads) {
+                val named = math.widgetsIn(bytes)
+                val changes = named.filter(counterparts::containsKey).associateWith(counterparts::getValue)
+                val itsGroup = math.groupOf(bytes)
+                if (changes.isEmpty() || itsGroup == null || named.mapTo(HashSet()) { changes[it] ?: it } != from) continue
+                together[token] = Payload(math.withIds(bytes, changes, mapOf(itsGroup to group)))
+            }
+        }
+        return together
     }
 
     /** Finds the elements both sides added, for example each from a third device. */

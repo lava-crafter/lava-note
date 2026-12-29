@@ -120,6 +120,7 @@ that draw offline use the same IDs.
   widget is certain to be the same if its construction is: same number, same operation, made from the same widgets.
   So a stroke that one side moved and the other resized is there twice, and so is a copy, a dot or a free point that
   both moved. What was made from such a point is there twice too if both sides changed it, once with each point.
+  Results that only one side or none changed are there once, and those of one construction keep the same point.
   Two losses remain, since nothing tells the two apart. A construction that took both the widget ID and the `groupId` of an
   erased one made in the same way from the same widgets, or a function that took those of an erased function, counts as an edit
   of it, and the newer wins. And when only one side changed what has the ID, that is always taken for an edit: a point drawn

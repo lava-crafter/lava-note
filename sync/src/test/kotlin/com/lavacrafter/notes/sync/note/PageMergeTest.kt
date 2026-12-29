@@ -233,6 +233,55 @@ class PageMergeTest {
 
     /** Point 2 is there twice then, but only the point was changed, not the line made from it. */
     @Test
+    fun theResultsOfAPointWithAGreaterIdAreTakenApartWithIt() {
+        for (point in listOf(5L, 10L)) for (preferLocal in listOf(true, false)) {
+            fun result(mark: Int, version: Int) = Widget(Drawn(mark, version), listOf(point), listOf(1), group = 1, groupMark = 1)
+            fun page(version: Int) = math(Widget(Drawn(1, version)).element(point), result(2, version).element(6), result(3, version).element(12))
+            val merged = merge(page(0), page(1), page(2), preferLocal)
+            assertEquals("point $point", (page(1).math + page(2).math).map { it.widget().drawn }.toSet(), merged.math.map { it.widget().drawn }.toSet())
+            for (made in merged.math.map { it.widget() }.filter { it.group != null }.groupBy { it.group }.values) {
+                assertEquals("point $point", setOf(2, 3), made.map { it.drawn.mark }.toSet())
+                assertEquals(1, made.map { it.sources }.toSet().size)
+            }
+        }
+    }
+
+    @Test
+    fun theResultsOfAPointTakenApartStayInOneConstruction() {
+        fun page(point: Int, first: Int = 0, second: Int = 0) = math(
+            Widget(Drawn(1, point)).element(1),
+            Widget(Drawn(2, first), listOf(1), listOf(1), group = 1, groupMark = 1).element(2),
+            Widget(Drawn(3, second), listOf(1), listOf(1), group = 1, groupMark = 1).element(3),
+        )
+        for ((local, remote) in listOf(page(1) to page(2, second = 9), page(1, second = 9) to page(2), page(1, first = 8) to page(2, second = 9))) {
+            for (preferLocal in listOf(true, false)) {
+                val widgets = merge(page(0), local, remote, preferLocal).math
+                val results = widgets.map { it.widget() }.filter { it.group != null }
+                assertEquals(listOf(2, 3), results.map { it.drawn.mark })
+                assertEquals(9, results[1].drawn.version)
+                assertEquals(1, results.map { it.group to it.sources }.toSet().size)
+                assertEquals(if (preferLocal) 1 else 2, widgets.single { it.id == results[0].sources.single() }.widget().drawn.version)
+            }
+        }
+    }
+
+    @Test
+    fun aConstructionWithTheIdOfAnErasedResultDoesNotJoinItsGroup() {
+        fun point(version: Int) = Widget(Drawn(1, version)).element(1)
+        fun result(mark: Int, version: Int = 0) = Widget(Drawn(mark, version), listOf(1), listOf(1), group = 1, groupMark = 1).element(mark.toLong())
+        val base = math(point(0), result(2), result(3))
+        val edited = math(point(2), result(2), result(3, 5))
+        for ((group, operation) in listOf(1L to 1, 2L to 1, 2L to 0)) for (preferLocal in listOf(true, false)) {
+            val reused = math(point(1), Widget(Drawn(20), listOf(1), listOf(1), group, groupMark = 9, operation = operation).element(2))
+            for (merged in listOf(merge(base, reused, edited, preferLocal), merge(base, edited, reused, preferLocal))) {
+                val made = merged.math.map { it.widget() }.filter { it.group != null }
+                assertEquals(setOf(20, 3), made.map { it.drawn.mark }.toSet())
+                assertEquals("group $group operation $operation", 2, made.map { it.group }.toSet().size)
+            }
+        }
+    }
+
+    @Test
     fun aPointMovedOnBothSidesDoesNotMakeItsLineChanged() {
         val point = Widget(Drawn(2))
         val line = Widget(Drawn(3), listOf(2), listOf(2), group = 1, groupMark = 1)
