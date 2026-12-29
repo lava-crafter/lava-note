@@ -20,6 +20,9 @@ import kotlinx.serialization.protobuf.ProtoType
 /** The current protocol version. Both sides must send the same one. */
 const val SYNC_PROTOCOL_VERSION = 1
 
+/** The most bytes one [AssetRequest] may ask for. */
+const val MAX_ASSET_CHUNK_BYTES = 1 shl 20
+
 /** One message on the stream. Exactly one body is set. */
 @Serializable
 @SerialName("Frame")
@@ -55,6 +58,14 @@ data class DoneBody(@ProtoNumber(6) val done: Done) : FrameBody
 @Serializable
 @SerialName("CloseBody")
 data class CloseBody(@ProtoNumber(7) val close: Close) : FrameBody
+
+@Serializable
+@SerialName("AssetRequestBody")
+data class AssetRequestBody(@ProtoNumber(8) @SerialName("asset_request") val assetRequest: AssetRequest) : FrameBody
+
+@Serializable
+@SerialName("AssetDataBody")
+data class AssetDataBody(@ProtoNumber(9) @SerialName("asset_data") val assetData: AssetData) : FrameBody
 
 /** The first message each side sends. */
 @Serializable
@@ -150,6 +161,49 @@ class Data(
             totalSize == other.totalSize && offset == other.offset && chunk.contentEquals(other.chunk)
 
     override fun hashCode(): Int = listOf(requestId, unavailable, totalSize, offset, chunk.contentHashCode()).hashCode()
+}
+
+/**
+ * Asks for up to [length] bytes, from [offset], of the file at [path] in note [note]. [hash] is the SHA-256 of
+ * the whole file, or empty when the sender does not know it.
+ */
+@Serializable
+@SerialName("AssetRequest")
+class AssetRequest(
+    @ProtoNumber(1) @SerialName("request_id") val requestId: Long = 0,
+    @ProtoNumber(2) val note: String = "",
+    @ProtoNumber(3) val path: String = "",
+    @ProtoNumber(4) val hash: ByteArray = ByteArray(0),
+    @ProtoNumber(5) val offset: Long = 0,
+    @ProtoNumber(6) val length: Int = 0,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is AssetRequest && requestId == other.requestId && note == other.note && path == other.path &&
+            hash.contentEquals(other.hash) && offset == other.offset && length == other.length
+
+    override fun hashCode(): Int = listOf(requestId, note, path, hash.contentHashCode(), offset, length).hashCode()
+}
+
+/**
+ * The one reply to an [AssetRequest]. [hash] and [totalSize] are those of the whole file; [chunk] is what
+ * was asked for, shorter only at the end of the file. [unavailable] means the sender does not provide
+ * that file, and says nothing about why.
+ */
+@Serializable
+@SerialName("AssetData")
+class AssetData(
+    @ProtoNumber(1) @SerialName("request_id") val requestId: Long = 0,
+    @ProtoNumber(2) val unavailable: Boolean = false,
+    @ProtoNumber(3) val hash: ByteArray = ByteArray(0),
+    @ProtoNumber(4) @SerialName("total_size") val totalSize: Long = 0,
+    @ProtoNumber(5) val offset: Long = 0,
+    @ProtoNumber(6) val chunk: ByteArray = ByteArray(0),
+) {
+    override fun equals(other: Any?): Boolean =
+        other is AssetData && requestId == other.requestId && unavailable == other.unavailable && hash.contentEquals(other.hash) &&
+            totalSize == other.totalSize && offset == other.offset && chunk.contentEquals(other.chunk)
+
+    override fun hashCode(): Int = listOf(requestId, unavailable, hash.contentHashCode(), totalSize, offset, chunk.contentHashCode()).hashCode()
 }
 
 /**

@@ -112,17 +112,19 @@ Both sides run the same steps; there is no client or server.
    content, it replies once with `unavailable = true`; the requester waits for the next record
    of that object. The requester checks the SHA-256 of the assembled content against the
    requested hash and the size against the record; a mismatch is a protocol error.
-7. **Done.** A side that has nothing left to do (no open requests, nothing left to settle, every
-   record of its index sent) sends `Done(local_sequence, peer_sequence)`: the newest sequence of
+7. **Assets.** The files notes refer to (PDFs and images) are not objects; see [Assets](#assets).
+8. **Done.** A side that has nothing left to do (no open requests, nothing left to settle, every
+   record of its index sent, no asset it still wants from the peer) sends `Done(local_sequence, peer_sequence)`: the newest sequence of
    its own index it has sent and the newest sequence of the peer's index it has stored. It sends
    a new `Done` whenever those change and it is idle again. When a side receives a `Done` that is
    the mirror image of a `Done` it sent (`local_sequence` and `peer_sequence` swapped), both sides
    were idle with the same view of each other's index: the session ends. The other side reaches
    the same point when it reads the mirrored `Done`, so neither waits for a frame that never
-   comes. A local change made after that waits for the next session.
-8. **Close.** Either side may send `Close` with a code and a reason on an error and then close
+   comes. A local change made after that waits for the next session. A side that sent `Done` still
+   answers requests until the session ends.
+9. **Close.** Either side may send `Close` with a code and a reason on an error and then close
    the stream. Any frame that breaks these rules (a frame before `Hello`, a second `Hello` or
-   `IndexRequest`, records out of order, data for an unknown request, a malformed frame) is a
+   `IndexRequest`, records out of order, data for an unknown request, an invalid asset request or reply, a malformed frame) is a
    protocol error: the receiver sends `Close(PROTOCOL_ERROR)` and stops.
 
 A side whose session has ended sends its remaining frames, ends its direction of the stream, reads
@@ -132,6 +134,30 @@ frames.
 
 When the stream ends before the session has ended, the session fails. Everything stored up to
 then stays valid; the next session continues from it.
+
+## Assets
+
+An asset is a file a note refers to, named by the note's UUID and its path in the note:
+`pdf/<name>` or `images/<name>`. Assets have no records, versions or deletions. Each side finds for
+itself which files its notes refer to and lack, asks the peer for those, and removes on its own the
+files its notes no longer refer to. That one side removed a file says nothing to the other, which may
+have a page that still needs it. So a page always arrives before the files it refers to.
+
+- `AssetRequest` asks for up to `length` bytes (1 byte to 1 MiB) from `offset`. `hash` is the SHA-256 of the
+  whole file. It is empty when the requester does not know it, which is only so for the first request for
+  a file whose name does not have it: assets are named `<sha256>.<extension>`, older ones are not.
+- Each request gets exactly one `AssetData` with its `request_id`, in the order of the requests. It
+  carries the SHA-256 and the size of the whole file, as the sender computed them, the requested `offset`, and
+  `min(length, total_size - offset)` bytes; none when `offset` is at or past the end.
+- `unavailable = true` is the only other reply: the sender does not have the file, does not offer it to this
+  peer, cannot read it, or has one with another hash than requested. It does not say which. The
+  requester does not ask for the file again in this session.
+- The requester asks for the next part only as it gets the last ones, so neither side ever holds more
+  than the parts in flight. Both keep answering and settling objects meanwhile. To resume a file that
+  an earlier session left unfinished, it asks from the offset it has reached, with the hash.
+- The requester checks the size and the SHA-256 of the complete file before it uses it. A complete
+  file that does not match is dropped: the bytes may have been damaged on its own disk. A reply that
+  does not match its request, or gives another hash or size than an earlier one for the file, is a protocol error.
 
 ## Merging
 

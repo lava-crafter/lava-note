@@ -11,6 +11,10 @@ import com.lavacrafter.notes.sync.model.Ordering
 import com.lavacrafter.notes.sync.state.Ancestor
 import com.lavacrafter.notes.sync.state.PeerState
 import com.lavacrafter.notes.sync.state.SyncStateStore
+import com.lavacrafter.notes.sync.wire.AssetData
+import com.lavacrafter.notes.sync.wire.AssetDataBody
+import com.lavacrafter.notes.sync.wire.AssetRequest
+import com.lavacrafter.notes.sync.wire.AssetRequestBody
 import com.lavacrafter.notes.sync.wire.Close
 import com.lavacrafter.notes.sync.wire.CloseBody
 import com.lavacrafter.notes.sync.wire.CloseCode
@@ -26,6 +30,7 @@ import com.lavacrafter.notes.sync.wire.IndexRequest
 import com.lavacrafter.notes.sync.wire.IndexRequestBody
 import com.lavacrafter.notes.sync.wire.IndexUpdate
 import com.lavacrafter.notes.sync.wire.IndexUpdateBody
+import com.lavacrafter.notes.sync.wire.MAX_ASSET_CHUNK_BYTES
 import com.lavacrafter.notes.sync.wire.Request
 import com.lavacrafter.notes.sync.wire.RequestBody
 import com.lavacrafter.notes.sync.wire.SYNC_PROTOCOL_VERSION
@@ -199,7 +204,11 @@ class SyncSession(
     fun receive(frame: WireFrame): List<WireFrame> {
         if (!isActive) return emptyList()
         try {
-            state.transaction { handle(frame.body) }
+            val body = frame.body
+            // Files, not state: nothing to store.
+            if (status == Status.RUNNING && body is AssetRequestBody) onAssetRequest(body.assetRequest)
+            else if (status == Status.RUNNING && body is AssetDataBody) onAssetData(body.assetData)
+            else state.transaction { handle(body) }
             if (status == Status.RUNNING) pump()
         } catch (e: SyncProtocolException) {
             fail(CloseCode.PROTOCOL_ERROR, e.message ?: "protocol error")
@@ -289,7 +298,20 @@ class SyncSession(
             is DataBody -> onData(body.data)
             is DoneBody -> onDone(body.done)
             is CloseBody -> onClose(body.close)
+            is AssetRequestBody, is AssetDataBody -> error("handled outside the transaction")
         }
+    }
+
+    private fun onAssetRequest(request: AssetRequest) {
+        val hashSize = request.hash.size
+        if (request.length !in 1..MAX_ASSET_CHUNK_BYTES || request.offset < 0 || (hashSize != 0 && hashSize != ContentHash.SIZE_BYTES)) {
+            throw SyncProtocolException("invalid asset request")
+        }
+        emit(AssetDataBody(AssetData(request.requestId, unavailable = true)))
+    }
+
+    private fun onAssetData(data: AssetData) {
+        throw SyncProtocolException("asset data for unknown request ${data.requestId}")
     }
 
     /**

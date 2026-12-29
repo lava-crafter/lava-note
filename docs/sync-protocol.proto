@@ -19,6 +19,8 @@ message Frame {
     Data data = 5;
     Done done = 6;
     Close close = 7;
+    AssetRequest asset_request = 8;
+    AssetData asset_data = 9;
   }
 }
 
@@ -78,6 +80,31 @@ message Data {
   int64 total_size = 3;
   int64 offset = 4;
   bytes chunk = 5;
+}
+
+// Asks for a part of a file a note refers to.
+message AssetRequest {
+  int64 request_id = 1;
+  // Note UUID.
+  string note = 2;
+  // "pdf/<name>" or "images/<name>".
+  string path = 3;
+  // SHA-256 of the whole file; empty when the sender does not know it.
+  bytes hash = 4;
+  int64 offset = 5;
+  // 1 to 1 MiB.
+  int32 length = 6;
+}
+
+// The one reply to an AssetRequest.
+message AssetData {
+  int64 request_id = 1;
+  bool unavailable = 2;
+  // SHA-256 of the whole file, computed by the sender.
+  bytes hash = 3;
+  int64 total_size = 4;
+  int64 offset = 5;
+  bytes chunk = 6;
 }
 
 // The sender has nothing left to do.
