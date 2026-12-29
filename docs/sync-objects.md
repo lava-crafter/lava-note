@@ -6,8 +6,8 @@ hashes; it does not look into them. The schema is [`sync-objects.proto`](./sync-
 encoding is in `:sync` (`com.lavacrafter.notes.sync.note`), the conversion from and to the stored
 note in `:app` (`data/sync/`).
 
-Only finding and encoding the objects exists so far. Nothing in the app runs it, and merging objects
-and writing them back into a note are not implemented. The format can still change without a new
+Only finding, encoding and merging the objects exists so far. Nothing in the app runs it, and writing
+objects back into a note is not implemented. The format can still change without a new
 version until notes sync in a released version.
 
 ## Objects
@@ -86,6 +86,58 @@ so the others keep their bytes and hashes. An object with a higher `format` than
 left as it is and not merged. A change of the normalization rules also needs a new `format`.
 `note-math` and pages with math also rely on the versions of the math files: a new math file version
 needs a new `format`.
+
+## Merging
+
+`NoteObjectMerge` merges two versions of an object that both come from a common one, as the engine asks
+for it. The common version can be unknown; then what is on either side stays. The newer side wins
+where both changed the same value, a change beats a deletion, and lists keep the order of the side that changed
+it. A version in a newer format, or a damaged one, leaves the object for later.
+
+| Object | What is merged on its own | Reported when it loses |
+| --- | --- | --- |
+| `page` | Its size; its kind with its background; every stroke, image and math widget as a whole; the drawing order | |
+| `page-list` | Every page; the order | |
+| `note-meta` | The default size; the default background; each branch, field by field; the order | A branch name |
+| `note-math` | The whole workspace | The workspace that lost |
+
+What each side drew in a row stays together, the newer side's on top.
+
+### IDs that clash
+
+Devices number strokes, images, math widgets, constructions (`groupId`) and pages on their own, so two devices
+that draw offline use the same IDs.
+
+- **On one page.** An ID both sides added with different content is two elements, and both stay. The peer's keeps the ID
+  and this side's gets a new one, along with every place in the math payloads that names it. An element
+  whose ID changed is recognized by its content, so that a change the peer makes under the old ID still
+  reaches it. A different stroke under an ID of the common version is told from an edit by its times, a
+  different image by its file. A math widget has nothing like it but its construction: one that took the ID of another,
+  which was changed since, can be taken for a new version of it, and the newer one wins.
+- **On two pages.** A stroke, image, widget or construction has its ID once in a branch, and the page store takes a
+  stroke off its old page when another page adds it. So before a page is written, `freeTakenIds` (for a merged page) or
+  `receivePage` (for the peer's version) gives new IDs to what clashes with another page. Only the device with
+  the smaller ID does so while the page that holds the ID still differs between the two devices. The other one leaves
+  the page for the next session, by when that has settled: its other pages may just not have arrived, as when strokes
+  moved between pages. Two pages that wait for each other are the exception.
+- **Two pages.** `created_at` tells pages with the same ID apart. One key holds one page, so nothing can be merged:
+  the result is `ChangeFirst(RenumberPages)`, and this device gives its page another ID before the next session.
+
+New IDs are greater than all the device used in the branch. A page that got new IDs differs from the peer's version and counts
+as a change made here.
+
+### Pages and their list
+
+A page and the list it is in are merged apart, so the two are brought together before a list is written:
+
+- `reconcilePageList` takes out the pages that are deleted and puts back those that are not, for example because one side
+  drew on a page that the other deleted. It also names the pages in the list whose content has not
+  arrived; until it has, the list must not be written, or the next scan would report them as deleted.
+- `reconcileBranches` keeps the branches that still have pages. Only pages that were changed come back with a branch
+  that the other side deleted.
+- When each side deleted a different page and none would be left, the result is `ChangeFirst(AddPage)`: the
+  deletions count, and the branch gets a blank page, as when its last page is deleted on one device.
+  `AddBranch` is the same for branches.
 
 ## Finding changes
 
