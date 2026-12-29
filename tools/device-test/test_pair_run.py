@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,7 +18,7 @@ import run
 # Stands in for adb as a real process, so that the runner's threads, pipes and time limits are what is
 # tested. It logs each command, and behaves as behaviour.json says for that serial.
 FAKE_ADB = r'''#!%(python)s -IS
-import io, json, os, sys, tarfile, time
+import io, json, os, signal, sys, tarfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 serial, args = sys.argv[2], sys.argv[3:]
 with open(here + "/commands.jsonl", "a") as log:
@@ -46,6 +47,10 @@ if os.path.exists(gone):
     disconnected()
 if behaviour.get("hang") == args[0]:
     time.sleep(60)
+if behaviour.get("slow") == args[-1]:
+    if behaviour.get("interrupts"):
+        os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(0.5)
 if args[0] == "install":
     if behaviour.get("install") == "fails":
         say("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]\n")
@@ -81,7 +86,9 @@ elif args[:3] == ["shell", "am", "instrument"]:
     if step.get("then") == "disconnects":
         open(gone, "w").close()
         disconnected()
-    if step.get("then") == "hangs":
+    if step.get("then") == "interrupts":
+        os.kill(os.getppid(), signal.SIGINT)
+    if step.get("then") in ("hangs", "interrupts"):
         time.sleep(60)
     time.sleep(step.get("seconds", 0))
     status(step.get("status", 0))
@@ -240,6 +247,35 @@ class PairRunTest(unittest.TestCase):
         self.assertFalse(report["timedOut"])
         self.assertTrue(all(phase["passed"] for phase in report["phases"]))
         self.assertIn("artifact collection: TimeoutExpired", report["devices"]["b"]["error"])
+
+    def interrupt(self, behaviour):
+        """Ctrl-C during a run; returns once every process that the run started has ended."""
+        processes = []
+        popen = subprocess.Popen
+
+        def started(*args, **kwargs):
+            processes.append(popen(*args, **kwargs))
+            return processes[-1]
+
+        with patch.object(subprocess, "Popen", started), self.assertRaises(KeyboardInterrupt):
+            self.run_pair(behaviour)
+        self.assertEqual([], [process.args for process in processes if process.poll() is None])
+
+    def test_an_interrupt_during_the_preparation_stops_before_the_devices_are_changed(self):
+        self.interrupt({A: {"slow": "ro.product.model", "interrupts": True}, B: {"slow": "ro.product.model"}})
+        self.assertEqual({"getprop"}, {args[1] for args in self.commands()})
+
+    def test_an_interrupt_just_before_the_log_starts_leaves_no_log_process(self):
+        self.interrupt({A: {"slow": run.CONNECT_DEBUG_PACKAGE, "interrupts": True}, B: {"slow": run.CONNECT_DEBUG_PACKAGE}})
+        self.assertEqual([], self.started_tests(A) + self.started_tests(B))
+
+    def test_an_interrupt_during_a_phase_stops_both_tests(self):
+        self.meeting[A]["tests"]["com.example.PairTest#a"]["then"] = "interrupts"
+        self.meeting[B]["tests"]["com.example.PairTest#b"]["then"] = "hangs"
+        began = time.monotonic()
+        self.interrupt(self.meeting)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertNotIn("com.example.PairTest#check", self.started_tests(A) + self.started_tests(B))
 
     def test_a_failed_install_on_one_device_runs_nothing(self):
         self.meeting[B]["install"] = "fails"

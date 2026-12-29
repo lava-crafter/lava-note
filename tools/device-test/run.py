@@ -1374,19 +1374,22 @@ _COMMAND_LIMIT = threading.local()
 
 
 @contextmanager
-def commands_within(seconds: float):
-    """All the commands this thread sends in here together take no longer than [seconds]."""
+def commands_within(seconds: float, interrupted: threading.Event):
+    """All the commands this thread sends in here together take no longer than [seconds]; none is sent once [interrupted]."""
     _COMMAND_LIMIT.deadline = time.monotonic() + seconds
+    _COMMAND_LIMIT.interrupted = interrupted
     try:
         yield
     finally:
-        _COMMAND_LIMIT.deadline = None
+        _COMMAND_LIMIT.deadline = _COMMAND_LIMIT.interrupted = None
 
 
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
     require_not_release([adb, "-s", serial, *args])
     deadline = getattr(_COMMAND_LIMIT, "deadline", None)
     if deadline is not None:
+        if _COMMAND_LIMIT.interrupted.is_set():
+            raise RuntimeError("the run was interrupted")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired([adb, "-s", serial, *args], 0)

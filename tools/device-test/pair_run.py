@@ -85,20 +85,30 @@ class Device:
     timed_out: bool = False
     error: str | None = None
     logcat: subprocess.Popen | None = None
+    instrumentation: subprocess.Popen | None = None
+    # Of the current step: Ctrl-C reaches only the main thread, which passes it on to the device's thread.
+    interrupted: threading.Event = field(default_factory=threading.Event)
     transcripts: list[str] = field(default_factory=list)
 
     def fail(self, step: str, error: Exception) -> None:
         self.error = self.error or f"{step}: {error.__class__.__name__}: {error}"
 
+    def interrupt(self) -> None:
+        self.interrupted.set()
+        if self.instrumentation is not None:
+            self.instrumentation.kill()
+
 
 def on_both(devices: list[Device], step: str, seconds: float, work: Callable[[Device], None]) -> bool:
     """[work] for both devices at once, each within [seconds]; what fails on one does not stop the other."""
     results = {}
+    for device in devices:
+        device.interrupted = threading.Event()  # What is brought back after an interrupt still needs commands.
 
     def guarded(device: Device) -> None:
         results[device.role] = False
         try:
-            with run.commands_within(seconds):
+            with run.commands_within(seconds, device.interrupted):
                 work(device)
             results[device.role] = True
         except subprocess.TimeoutExpired as error:
@@ -108,10 +118,18 @@ def on_both(devices: list[Device], step: str, seconds: float, work: Callable[[De
             device.fail(step, error)
 
     threads = [threading.Thread(target=guarded, args=(device,), name=f"device-{device.role}") for device in devices]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    except BaseException:
+        for device in devices:
+            device.interrupt()
+        for thread in threads:
+            if thread.is_alive():
+                thread.join()
+        raise
     return all(results.values())
 
 
@@ -145,6 +163,9 @@ def run_test(adb: str, device: Device, run_id: str, phase: Phase, test: str, dea
         argv, cwd=run.ROOT, text=True, encoding="utf-8", errors="replace",
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
+    device.instrumentation = process
+    if device.interrupted.is_set():
+        process.kill()
 
     def stop() -> None:
         if process.poll() is None:
