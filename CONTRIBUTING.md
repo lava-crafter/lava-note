@@ -113,6 +113,20 @@ both hold the shared permission and that Lava Note can call Lava Connect. **It u
 build of Lava Connect, which loses its paired devices.** With any other suite of
 `deviceAcceptance`, `-PconnectApk` installs that APK next to the app and keeps its data.
 
+`-PpeerSerial=<serial>` runs a suite of `tools/device-test/pair_run.py`, or test classes, on
+two devices at once. `-Pserial` is role `a` and `-PpeerSerial` role `b`; a test reads its role from
+the instrumentation argument `pairRole`, and skips itself without one. The suite `pair-selftest`
+checks the runner itself:
+
+```sh
+./gradlew deviceAcceptance -Psuite=pair-selftest -Pserial=<serial> -PpeerSerial=<serial>
+```
+
+Unlock both screens first: such a run changes no device setting and wakes no screen. It clears the
+data of the Lava Note debug build on both devices and never that of Lava Connect.
+`-PtimeoutMinutes` limits the whole run, by default to 30 minutes. `report.json` covers both
+devices; the files of each are in `a/` and `b/`.
+
 For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
 database to the current schema and checks it again in a new process.
 

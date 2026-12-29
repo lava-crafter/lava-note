@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+from contextlib import contextmanager
 import shlex
 import shutil
 import statistics
@@ -1369,8 +1370,27 @@ def validate_pdf_benchmark(
     }
 
 
+_COMMAND_LIMIT = threading.local()
+
+
+@contextmanager
+def commands_within(seconds: float):
+    """All the commands this thread sends in here together take no longer than [seconds]."""
+    _COMMAND_LIMIT.deadline = time.monotonic() + seconds
+    try:
+        yield
+    finally:
+        _COMMAND_LIMIT.deadline = None
+
+
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
     require_not_release([adb, "-s", serial, *args])
+    deadline = getattr(_COMMAND_LIMIT, "deadline", None)
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired([adb, "-s", serial, *args], 0)
+        timeout = remaining if timeout is None else min(timeout, remaining)
     return subprocess.run(
         [adb, "-s", serial, *args],
         cwd=ROOT,
@@ -3572,6 +3592,8 @@ def write_device_settings_artifact(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--serial")
+    parser.add_argument("--peer-serial",
+                        help="run on two devices at once: --serial is role a and this one role b (see pair_run.py)")
     parser.add_argument("--suite", default="smoke")
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--refresh-rate", type=float)
@@ -3583,7 +3605,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     parser.add_argument("--timeout-minutes", type=float,
-                        help="stop an instrumentation run after this many minutes and record it as failed")
+                        help="stop an instrumentation run after this many minutes and record it as failed; "
+                             "with --peer-serial, the whole run (default 30)")
     parser.add_argument("--measurement-retrieval-seconds", type=float,
                         help="profile-canvas-performance: time allowed to read one iteration's measurement "
                              f"from the device (default {MEASUREMENT_RETRIEVAL_SECONDS:g})")
@@ -3597,6 +3620,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--connect-apk",
                         help="a debug APK of Lava Connect to install next to the app; connect-contract needs it")
     args = parser.parse_args()
+    import pair_run  # It imports this module.
+    pair_run.check_options(args, parser.error)
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
     if args.timeout_minutes is not None and args.timeout_minutes <= 0:
@@ -3632,6 +3657,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK, INSTRUMENTATION_TIMEOUT_SECONDS
     args = parse_args()
+    if getattr(args, "peer_serial", None):
+        import pair_run
+        return pair_run.run_pair(args)
     timeout_minutes = getattr(args, "timeout_minutes", None)
     INSTRUMENTATION_TIMEOUT_SECONDS = timeout_minutes * 60.0 if timeout_minutes else None
     profile_workload = args.suite in PROFILE_SUITES

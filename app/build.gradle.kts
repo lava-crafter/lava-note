@@ -361,6 +361,8 @@ tasks.register<Exec>("deviceAcceptance") {
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
     arguments += deviceRunnerOptions()
+    // A second device: the suite then runs on both at once.
+    providers.gradleProperty("peerSerial").orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--peer-serial", it) }
     // A debug build of Lava Connect to install next to the app.
     arguments += apkOption("connectApk", "--connect-apk")
     if (guidedStylus.get()) arguments += "--guided-stylus"
