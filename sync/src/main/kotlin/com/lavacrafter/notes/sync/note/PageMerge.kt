@@ -68,7 +68,7 @@ interface BranchIds {
  * ID, because its next version will use it, and this side's gets one of [ids].
  *
  * [baseIsLatest] false means the versions have more in common than [base] ([com.lavacrafter.notes.sync.engine.MergeRequest]):
- * a stroke or image under one ID on both sides is then one if it only moved.
+ * a stroke or image under one ID on both sides is then one if it only moved, unless the page has another copy of it.
  *
  * Swapping the sides and negating [preferLocal] gives the same page, except for which elements get new IDs.
  */
@@ -91,14 +91,17 @@ fun mergePages(
     fun <T> field(get: (PageMeta) -> T): T = merged(b != null, b?.meta?.let(get), get(l.meta), get(r.meta), preferLocal)
     val (width, height) = field { it.width to it.height }
     val (kind, background) = field { it.kind to it.background }
-    fun elements(of: (PageObject) -> List<PageElement>, newId: () -> Long, math: MathPayloads? = null, isEdit: (ByteArray, ByteArray) -> Likely) =
-        ElementMerge(b?.let(of).orEmpty(), of(l), of(r), preferLocal, math, newId, ids::mathGroup, baseIsLatest, isEdit).merge()
+    fun elements(of: (PageObject) -> List<PageElement>, newId: () -> Long, math: MathPayloads? = null, lasting: (ByteArray) -> Any? = { null }, isEdit: (ByteArray, ByteArray) -> Likely) =
+        ElementMerge(b?.let(of).orEmpty(), of(l), of(r), preferLocal, math, newId, ids::mathGroup, baseIsLatest, lasting, isEdit).merge()
     return NoteObjectCodec.normalized(
         PageObject(
             meta = PageMeta(kind, width, height, background, l.meta.createdAt),
-            strokes = elements(PageObject::strokes, ids::stroke) { x, y -> isStrokeEdit(NoteObjectCodec.decodeStroke(x).columns, NoteObjectCodec.decodeStroke(y).columns) },
+            strokes = elements(
+                PageObject::strokes, ids::stroke,
+                lasting = { stroke -> NoteObjectCodec.decodeStroke(stroke).columns.let { it.time.asList() to it.pressure.asList() } },
+            ) { x, y -> isStrokeEdit(NoteObjectCodec.decodeStroke(x).columns, NoteObjectCodec.decodeStroke(y).columns) },
             // An image keeps its file.
-            images = elements(PageObject::images, ids::image) { x, y ->
+            images = elements(PageObject::images, ids::image, lasting = { NoteObjectCodec.decodeImage(it).sourcePath }) { x, y ->
                 if (NoteObjectCodec.decodeImage(x).sourcePath == NoteObjectCodec.decodeImage(y).sourcePath) Likely.YES else Likely.NO
             },
             // A widget stays a construction or none, but the number of its construction can change without its ID.
@@ -187,7 +190,8 @@ private fun newIdNotIn(seen: MutableSet<Long>, newId: () -> Long): Long {
  * inside the payloads of math widgets, and the tokens of the result then get IDs.
  *
  * [isEdit] tells whether the second of two different payloads under one ID is the first one edited. When in doubt and
- * both sides changed the element, both stay: one too many can be erased, a lost one is gone.
+ * both sides changed the element, both stay: one too many can be erased, a lost one is gone. [lasting] is
+ * something no edit changes, to find the elements worth asking about.
  */
 private class ElementMerge(
     base: List<PageElement>,
@@ -198,6 +202,7 @@ private class ElementMerge(
     private val newId: () -> Long,
     private val newGroup: () -> Long,
     private val baseIsLatest: Boolean,
+    private val lasting: (ByteArray) -> Any?,
     private val isEdit: (ByteArray, ByteArray) -> Likely,
 ) {
     private var lastToken = Long.MIN_VALUE
@@ -249,14 +254,21 @@ private class ElementMerge(
     fun merge(): List<PageElement> {
         for (id in base.byId.keys) base.tokens[id] = id
         for (group in base.groupOf.values) base.groupTokens[group] = group
-        separate(matchWithBase(local), matchWithBase(remote))
+        val changedHere = matchWithBase(local)
+        val changedThere = matchWithBase(remote)
+        val sameHere = unchanged(local)
+        val sameThere = unchanged(remote)
+        separate(changedHere, changedThere)
         matchAdded()
         if (math != null) for (side in listOf(local, remote)) tellMissing(side)
         matchGroups()
 
         val b = base.inTokens()
-        val l = local.inTokens()
-        val r = remote.inTokens()
+        // A widget made from one that was taken apart has another payload now, which is no change to hold against the other side's.
+        fun inTokens(side: Version, same: Set<Long>, sameOnOther: Set<Long>) =
+            side.inTokens().mapValues { (token, payload) -> if (token in same && token !in sameOnOther) b.getValue(token) else payload }
+        val l = inTokens(local, sameHere, sameThere)
+        val r = inTokens(remote, sameThere, sameHere)
         val result = mergeMap(b, l, r) { _, before, x, y -> merged(before != null, before, x, y, preferLocal) }
         // An element that was removed on one side stays if the other edited it; for the order it is new then.
         val order = mergeOrderedList(base.order().filter { it !in result || (it in l && it in r) }, local.order(), remote.order(), preferLocal)
@@ -294,6 +306,12 @@ private class ElementMerge(
             found.add(e.id)
         }
         return base.elements.filter { it.id in side.byId && it.id !in found && !inPlace(it) }.associate { it.id to side.byId.getValue(it.id) }
+    }
+
+    /** The elements of the base that [side] has as they were, by token. */
+    private fun unchanged(side: Version): Set<Long> = side.elements.mapNotNullTo(HashSet()) { x ->
+        val token = side.tokens.getValue(x.id)
+        token.takeIf { base.byId[token]?.let(base::ungrouped) == side.ungrouped(x) }
     }
 
     /** Takes the elements apart that only have the ID of one in the base, of those each side changed. */
@@ -334,9 +352,14 @@ private class ElementMerge(
         }
         var rest = added.filterNot(::sameId)
         // Not for math: two constructions made on two devices can have all their numbers in common.
-        if (!baseIsLatest && math == null) rest = rest.filterNot { y ->
-            val x = local.byId[y.id]?.takeIf { it.id in openIds }
-            x != null && isEdit(x.payload, y.payload) == Likely.YES && match(x, y)
+        if (!baseIsLatest && math == null) {
+            val alike by lazy { (base.elements + local.elements + remote.elements).groupBy { lasting(it.payload) } }
+            // Each side can have pasted its own copy of an element, and both copies got this ID.
+            fun hasCopy(y: PageElement) = alike[lasting(y.payload)].orEmpty().any { it.id != y.id && isEdit(it.payload, y.payload) == Likely.YES }
+            rest = rest.filterNot { y ->
+                val x = local.byId[y.id]?.takeIf { it.id in openIds }
+                x != null && isEdit(x.payload, y.payload) == Likely.YES && !hasCopy(y) && match(x, y)
+            }
         }
         matchInOrder(rest) { y ->
             if (sameId(y)) return@matchInOrder true
@@ -369,7 +392,7 @@ private class ElementMerge(
     private fun List<PageElement>.byContent(side: Version): Map<Payload, ArrayDeque<PageElement>> =
         sortedBy(PageElement::id).groupByTo(HashMap()) { side.ungrouped(it) }.mapValues { ArrayDeque(it.value) }
 
-    /** A group is the same when it made the same widgets, or else when it has the same number as in the base. */
+    /** A group is the same when it made the same widgets, or else when it has the same number and a widget of the one in the base. */
     private fun matchGroups() {
         fun match(side: Version, with: Version) {
             val idOf = with.ids()
@@ -383,8 +406,8 @@ private class ElementMerge(
         }
         for (side in listOf(local, remote)) {
             match(side, base)
-            for (group in side.groupOf.values) {
-                if (group !in side.groupTokens && group in base.groupTokens && group !in side.groupTokens.values) side.groupTokens[group] = group
+            for ((id, group) in side.groupOf) {
+                if (group !in side.groupTokens && base.groupOf[side.tokens[id]] == group && group !in side.groupTokens.values) side.groupTokens[group] = group
             }
         }
         for (group in local.groupOf.values) if (group !in local.groupTokens) local.groupTokens[group] = newToken()

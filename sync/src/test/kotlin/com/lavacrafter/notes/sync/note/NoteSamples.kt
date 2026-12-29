@@ -86,6 +86,11 @@ internal class TestIds(private var strokes: Long = 0, private var images: Long =
         strokes = pages.flatMap(PageObject::strokes).maxOfOrNull(PageElement::id) ?: 0
     }
 
+    /** The same for constructions, while the numbers of widgets go on, as when the last widget is still there. */
+    fun restartGroups(page: PageObject) {
+        groups = page.math.mapNotNull { TestMath.groupOf(it.payload) }.maxOrNull() ?: 0
+    }
+
     fun raiseAbove(page: PageObject) {
         strokes = maxOf(strokes, page.strokes.maxOfOrNull(PageElement::id) ?: 0)
         images = maxOf(images, page.images.maxOfOrNull(PageElement::id) ?: 0)

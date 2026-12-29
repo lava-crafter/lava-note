@@ -116,13 +116,15 @@ that draw offline use the same IDs.
   the common version can mean another element by now. That matters when the other side changed the old one. A stroke
   is certain to be the same only if it was moved as it is: same times, pressure and shape, and more than a dot, since times
   count from the start of a stroke and are equal in many recognized shapes. An image is the same if its file is, a
-  math widget if its construction has the same number. When in doubt both stay, so a
-  stroke that one side moved and the other resized, or a dot or free point that both moved, is there twice. One loss remains:
+  math widget if its construction has the same number. A construction is the same if it has the old one's number and
+  one of its widgets. When in doubt both stay, so a stroke that one side moved and the other resized, or a dot or free
+  point that both moved, is there twice. What was made from such a point does not count as changed by that. One loss remains:
   a construction that took both the widget ID and the `groupId` of an erased one cannot be told from it, and the newer wins.
 - **Three devices.** What one device made can reach another through a third, so the common version of two devices can be newer
   than all they synced with each other. The engine looks for it among what each shares with others and says when that is
-  not the latest (`ancestorIsLatest`); then a stroke or image under one ID on both sides that only moved is one. A math
-  widget changed in the meantime stays twice, and so does a stroke that got a new ID and was changed before the change
+  not the latest (`ancestorIsLatest`); then a stroke or image under one ID on both sides that only moved is one, unless
+  the page has another copy of it: each side can have pasted its own. If neither side nor the common version has the
+  copied one, that does not show and only the newer paste stays. A math widget changed in the meantime stays twice, and so does a stroke that got a new ID and was changed before the change
   of the other side under the old one arrived.
 - **On two pages.** A stroke, image, widget or construction has its ID once in a branch, and the page store takes a
   stroke off its old page when another page adds it. So before a page is written, `freeTakenIds` (for a merged page) or

@@ -113,6 +113,28 @@ class PageMergeTest {
         assertEquals(listOf(5L to Drawn(1, 1)), merged(baseIsLatest = false))
     }
 
+    /** Each device pasted a copy of 1, and both copies are 5. */
+    @Test
+    fun copiesPastedOnTwoDevicesBothStay() {
+        fun page(vararg versions: Pair<Long, Int>) = PageObject(
+            meta = meta, strokes = versions.map { (id, version) -> stroke(id, 1, version) }, images = versions.map { (id, version) -> image(id, Drawn(1, version)) },
+        )
+        val local = page(1L to 0, 5L to 100)
+        val remote = page(1L to 0, 5L to 900)
+        val cases = listOf(
+            Triple(page(1L to 0), local, remote),
+            Triple(null, local, remote),
+            // It was erased after that, on one side or on both.
+            Triple(null, page(5L to 100), remote),
+            Triple(page(1L to 0), page(5L to 100), page(5L to 900)),
+        )
+        for ((base, l, r) in cases) for (prefer in listOf(true, false)) {
+            val merged = mergePages(base, l, r, prefer, TestMath, TestIds(5, 5), baseIsLatest = false)
+            assertEquals(setOf(6L to Drawn(1, 100), 5L to Drawn(1, 900)), merged.drawn().filter { it.first != 1L }.toSet())
+            assertEquals(setOf(6L to Drawn(1, 100), 5L to Drawn(1, 900)), merged.images.map { it.id to it.imageDrawn() }.filter { it.first != 1L }.toSet())
+        }
+    }
+
     private fun PageElement.copyWithId(id: Long) = PageElement(id, payload)
 
     @Test
@@ -123,6 +145,45 @@ class PageMergeTest {
         for (prefer in listOf(true, false)) {
             val merged = merge(base, math(Widget(Drawn(3)).element(1)), remote, prefer)
             assertEquals(remote.math.toSet() + Widget(Drawn(3)).element(3), merged.math.toSet())
+        }
+    }
+
+    /** The line was erased and the device restarted; a point with a greater ID kept the widgets from starting at the old ID too. */
+    @Test
+    fun aConstructionThatTookTheGroupOfAnErasedOneIsAnother() {
+        val points = arrayOf(Widget(Drawn(1)).element(1), Widget(Drawn(2)).element(11))
+        val line = Widget(Drawn(3), listOf(1), listOf(1), group = 5, groupMark = 1)
+        val base = math(*points, line.element(10))
+        val new = math(*points, Widget(Drawn(4), listOf(11), listOf(2), group = 5, groupMark = 2).element(12))
+        val edited = math(*points, line.copy(drawn = Drawn(3, 1)).element(10))
+        for (prefer in listOf(true, false)) for ((local, remote) in listOf(new to edited, edited to new)) {
+            val merged = merge(base, local, remote, prefer)
+            assertWhole(merged)
+            assertEquals(setOf(1L, 10L, 11L, 12L), merged.math.map { it.id }.toSet())
+            assertTrue("the peer's keeps the number", merged.math.containsAll(remote.math))
+        }
+    }
+
+    /** Point 2 is there twice then, but only the point was changed, not the line made from it. */
+    @Test
+    fun aPointMovedOnBothSidesDoesNotMakeItsLineChanged() {
+        val point = Widget(Drawn(2))
+        val line = Widget(Drawn(3), listOf(2), listOf(2), group = 1, groupMark = 1)
+        val base = math(point.element(2), line.element(3))
+        val here = point.copy(drawn = Drawn(2, 1)).element(2)
+        val there = point.copy(drawn = Drawn(2, 2)).element(2)
+        val recoloured = line.copy(drawn = Drawn(3, 1)).element(3)
+        for (prefer in listOf(true, false)) for (swap in listOf(true, false)) {
+            fun lines(other: PageObject): List<Widget> {
+                val unchanged = math(here, line.element(3))
+                val merged = if (swap) merge(base, other, unchanged, prefer) else merge(base, unchanged, other, prefer)
+                assertWhole(merged)
+                assertEquals(setOf(Drawn(2, 1), Drawn(2, 2)), merged.math.map { it.widget().drawn }.filter { it.mark == 2 }.toSet())
+                return merged.math.map { it.widget() }.filter { it.drawn.mark == 3 }
+            }
+            assertEquals("erased", emptyList<Widget>(), lines(math(there)))
+            assertEquals("changed", listOf(Drawn(3, 1)), lines(math(there, recoloured)).map { it.drawn })
+            assertEquals("unchanged", listOf(Drawn(3)), lines(math(there, line.element(3))).map { it.drawn })
         }
     }
 
@@ -359,8 +420,14 @@ class PageMergeTest {
             val editor = Editor(random)
             val ids = TestIds()
             val base = editor.edits(PageObject(meta = meta), ids, random.nextInt(12))
-            val local = editor.edits(base, ids.copy(), random.nextInt(8))
-            val remote = editor.edits(base, ids.copy(), random.nextInt(8))
+            fun side(): PageObject {
+                val sideIds = ids.copy()
+                val before = editor.edits(base, sideIds, random.nextInt(4))
+                if (random.nextInt(4) == 0) sideIds.restartGroups(before)
+                return editor.edits(before, sideIds, random.nextInt(5))
+            }
+            val local = side()
+            val remote = side()
             val prefer = random.nextBoolean()
             for (side in listOf(local, remote)) {
                 assertArrayEquals(codec.encode(side), codec.encode(merge(base, side, base, prefer)))
@@ -371,6 +438,10 @@ class PageMergeTest {
                 val merged = merge(before, local, remote, prefer)
                 val swapped = merge(before, remote, local, !prefer)
                 assertWhole(merged)
+                if (before != null) for ((side, other) in listOf(local to remote, remote to local)) for (e in base.math) {
+                    val mark = e.widget().drawn.mark
+                    if (e in side.math && other.math.none { it.widget().drawn.mark == mark }) assertTrue("$mark was erased", merged.math.none { it.widget().drawn.mark == mark })
+                }
                 assertEquals("swapped", shown(merged), shown(swapped))
                 if (merged != swapped) renumbered++
                 assertEquals("merging again changes nothing", merged, merge(before, merged, merged, prefer))
