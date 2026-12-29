@@ -76,7 +76,8 @@ below do the same to `com.lavacrafter.notes.profile`). They clear it once,
 before the suite: `-Psuite=task-draft-recovery` and the other suites that stop
 the process keep it between their steps on purpose.
 Do not keep notes you care about in the debug or profile builds. The release
-package is never touched.
+packages of Lava Note and Lava Connect are never touched: the runner refuses
+every command that names one of them, except reading its version and install time.
 
 `-Psuite` also accepts fully qualified instrumentation test classes, joined by
 commas, and `-Porientation=landscape` runs a suite in landscape.

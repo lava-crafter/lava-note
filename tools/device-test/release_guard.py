@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The Lava Note Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Refuse any device command that names the Release package before it is sent.
+"""Refuse any device command that names a Release package before it is sent.
 
-The user's own device keeps important data in Release `com.lavacrafter.notes`; Profile
-(`.profile`) and Debug (`.debug`, `.debug.test`) packages are the only allowed targets.
+The user's own device keeps important data in Release `com.lavacrafter.notes`, and in Release
+`com.lavacrafter.connect` (Lava Connect) its paired devices; Profile (`.profile`) and Debug
+(`.debug`, `.debug.test`) packages are the only allowed targets.
 Package presence/metadata queries stay allowed because the Release `lastUpdateTime` must
 still be checked before and after each run. An APK's package cannot be read from argv, so
 `install` only rejects APK names that say "release"; drivers verify frozen Profile APK SHAs.
@@ -12,11 +13,13 @@ still be checked before and after each run. An APK's package cannot be read from
 import re
 
 RELEASE_PACKAGE = "com.lavacrafter.notes"
+RELEASE_PACKAGES = (RELEASE_PACKAGE, "com.lavacrafter.connect")
+_ANY_RELEASE = "(?:" + "|".join(map(re.escape, RELEASE_PACKAGES)) + ")"
 # `.profile`, `.debug` and Kotlin class names continue with "." or a word character.
-_RELEASE_NAME = re.compile(r"(?<![\w.])com\.lavacrafter\.notes(?![\w.])")
+_RELEASE_NAME = re.compile(rf"(?<![\w.]){_ANY_RELEASE}(?![\w.])")
 _READ_ONLY_METADATA = (
-    re.compile(r"pm list packages(?: -[A-Za-z]+)*(?: com\.lavacrafter\.notes)?"),
-    re.compile(r"dumpsys package com\.lavacrafter\.notes"),
+    re.compile(rf"pm list packages(?: -[A-Za-z]+)*(?: {_ANY_RELEASE})?"),
+    re.compile(rf"dumpsys package {_ANY_RELEASE}"),
 )
 
 
@@ -36,7 +39,7 @@ def _device_args(argv):
 
 
 def release_refusal(argv):
-    """The reason this command would touch the Release package, or None when it may be sent."""
+    """The reason this command would touch a Release package, or None when it may be sent."""
     rest = _device_args(argv)
     if rest is None:
         return None
@@ -45,8 +48,8 @@ def release_refusal(argv):
         script = " ".join(rest[1:]).strip()
         if any(pattern.fullmatch(script) for pattern in _READ_ONLY_METADATA):
             return None
-    if _RELEASE_NAME.search(joined):
-        return f"command names Release package {RELEASE_PACKAGE}"
+    if match := _RELEASE_NAME.search(joined):
+        return f"command names Release package {match[0]}"
     if any(value in ("install", "install-multiple", "install-multi-package") for value in rest) and \
             any(value.lower().endswith(".apk") and "release" in value.lower().rsplit("/", 1)[-1] for value in rest):
         return "command installs an APK named as a Release build"
