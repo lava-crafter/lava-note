@@ -107,6 +107,13 @@ Both sides run the same steps; there is no client or server.
    because it has the object open, its next version comes from that one. Keeping the older ancestor
    would bring back what the peer then removes, and duplicate elements a merge had to give new IDs.
 
+   An ancestor is stored with its version vector. What a peer made can also arrive through a third device, and
+   the newest version both sides come from is then one shared with that device. So a merge takes, of the
+   ancestors shared with any device whose version both sides include, one that no other is newer than, and prefers the
+   one shared with this peer. The latest common version can still be missing, since
+   only one is kept for each device. The repository is told so: both sides then count a change of some instance that
+   the ancestor lacks.
+
    The repository may defer a write or merge (for example, while the object is open in an
    editor); the object then stays as it is until a later session. Objects larger than the
    receiver's limit are not fetched and also stay for later.

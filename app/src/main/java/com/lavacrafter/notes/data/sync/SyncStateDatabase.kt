@@ -34,7 +34,7 @@ internal abstract class SyncStateDatabase : RoomDatabase() {
     abstract fun dao(): SyncStateDao
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }
 
@@ -97,7 +97,8 @@ internal class PeerRecordEntity(
 
 /**
  * The common ancestor of one object with one peer. Its content is the file named by [hash] in the
- * ancestor directory; a null [hash] means both sides last agreed the object was deleted.
+ * ancestor directory; a null [hash] means both sides last agreed the object was deleted. [version] is as in
+ * [LocalRecordEntity].
  */
 @Entity(
     tableName = "ancestors",
@@ -109,6 +110,7 @@ internal class AncestorEntity(
     val type: String,
     val objectId: String,
     @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val hash: ByteArray?,
+    @ColumnInfo(typeAffinity = ColumnInfo.BLOB) val version: ByteArray,
 )
 
 @Dao

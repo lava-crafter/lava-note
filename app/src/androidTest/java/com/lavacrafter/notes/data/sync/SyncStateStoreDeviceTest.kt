@@ -65,7 +65,7 @@ class SyncStateStoreDeviceTest : SyncStateStoreContract() {
         val content = "ancestor".toByteArray()
         store.transaction {
             store.putLocalRecord(record(1))
-            store.putAncestor("p", ObjectKey("t", "1"), Ancestor(ContentHash.of(content), content))
+            store.putAncestor("p", ObjectKey("t", "1"), Ancestor(ContentHash.of(content), content, VersionVector.of(1L to 1L)))
         }
         val directory = store.directory
         val files = directory.walkTopDown().filter { it.isFile }.map { it.relativeTo(directory).path }.sorted().toList()
@@ -84,7 +84,7 @@ class SyncStateStoreDeviceTest : SyncStateStoreContract() {
         val store = newStore() as PersistentSyncStateStore
         store.resetPeer("p", PeerState(1, 2, 0), keepAncestors = false)
         val content = Random(11).nextBytes(3 * 1024 * 1024)
-        store.putAncestor("p", ObjectKey("t", "big"), Ancestor(ContentHash.of(content), content))
+        store.putAncestor("p", ObjectKey("t", "big"), Ancestor(ContentHash.of(content), content, VersionVector.of(1L to 1L)))
         val directory = store.directory
         store.close()
         stores -= store

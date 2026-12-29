@@ -267,7 +267,7 @@ Like the active branch file, it is not part of a backup, a device-to-device tran
 
 ```text
 no_backup/sync/
-  state.db (+ -wal, -shm or -journal)   SQLite (Room), its own database, version 1
+  state.db (+ -wal, -shm or -journal)   SQLite (Room), its own database, version 2
   ancestors/<sha256 hex>                 common ancestor contents, one file per content
   page-hashes/<note UUID>.bin            hashes of a note's pages, a cache
 ```
@@ -275,7 +275,7 @@ no_backup/sync/
 `state.db` has one `meta` row (instance ID, index ID, newest local sequence, a SHA-256 of the
 device's ANDROID_ID), the local index (`local_records`), and per peer device its state (`peers`), its
 index as last received (`peer_records`) and the common ancestor of each object shared with it
-(`ancestors`, a content hash or NULL for an object both sides deleted). A version vector is stored as
+(`ancestors`, its version vector and a content hash, NULL for an object both sides deleted). A version vector is stored as
 (instance, counter) pairs of two big-endian 64-bit integers, sorted by instance. Every change is one
 SQLite transaction with `synchronous=FULL`, committed before the sync session sends anything that
 depends on it. Room also keeps an empty lock file for the database under `cache/`.

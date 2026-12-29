@@ -49,7 +49,9 @@ class MergeSide(val content: ByteArray?, val modifiedAtMillis: Long, val deviceI
 /**
  * [ancestorKnown] false means the two versions have no recorded common ancestor (first sync, or the
  * peer's data went back in time); [ancestor] is then null. With [ancestorKnown] true, a null
- * [ancestor] means the object was deleted or absent at the ancestor. [preferLocal] is the
+ * [ancestor] means the object was deleted or absent at the ancestor. [ancestorIsLatest] false means the versions
+ * share changes that [ancestor] lacks, as they can among three devices: what is on both sides
+ * but not in the ancestor can then be one thing, not two additions. [preferLocal] is the
  * "newer wins" decision ([com.lavacrafter.notes.sync.merge.TieBreak.firstWins]) for conflicts the
  * merge cannot settle otherwise.
  */
@@ -60,6 +62,7 @@ class MergeRequest(
     val local: MergeSide,
     val remote: MergeSide,
     val preferLocal: Boolean,
+    val ancestorIsLatest: Boolean = true,
 )
 
 sealed interface MergeOutcome {

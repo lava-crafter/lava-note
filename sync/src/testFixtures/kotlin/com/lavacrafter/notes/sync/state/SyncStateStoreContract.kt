@@ -31,7 +31,9 @@ abstract class SyncStateStoreContract {
     private val key = ObjectKey("t", "1")
     private val other = ObjectKey("t", "2")
 
-    protected fun ancestor(text: String) = text.toByteArray().let { Ancestor(ContentHash.of(it), it) }
+    protected val version = VersionVector.of(7L to 3L, -5L to 1L)
+
+    protected fun ancestor(text: String) = text.toByteArray().let { Ancestor(ContentHash.of(it), it, version) }
 
     protected fun record(key: ObjectKey, sequence: Long, content: String? = "c$sequence", counter: Long = sequence) = ObjectRecord(
         key = key,
@@ -142,7 +144,7 @@ abstract class SyncStateStoreContract {
         store.removeAncestor("q", key)
         store.removeAncestor("stranger", key)
 
-        store.putAncestor("p", key, Ancestor(null, null))
+        store.putAncestor("p", key, Ancestor(null, null, version))
         assertEquals(0, storedAncestorContents(store))
         store.removeAncestor("p", key)
         assertNull(store.ancestor("p", key))
@@ -153,23 +155,26 @@ abstract class SyncStateStoreContract {
         val store = newStore()
         store.resetPeer("p", PeerState(10, 20, 0), keepAncestors = false)
         val content = ByteArray(70_000) { (it * 31).toByte() }
-        store.putAncestor("p", key, Ancestor(ContentHash.of(content), content))
-        store.putAncestor("p", other, Ancestor(null, null))
+        store.putAncestor("p", key, Ancestor(ContentHash.of(content), content, version))
+        store.putAncestor("p", other, Ancestor(null, null, version))
 
         val stored = store.ancestor("p", key)!!
         assertEquals(ContentHash.of(content), stored.hash)
+        assertEquals(version, stored.version)
         assertArrayEquals(content, stored.content)
         val deleted = store.ancestor("p", other)
         assertNotNull(deleted)
         assertNull(deleted!!.hash)
+        assertEquals(version, deleted.version)
         assertNull(deleted.content)
 
-        assertTrue(store.hasAncestor("p", key, ContentHash.of(content)))
-        assertFalse(store.hasAncestor("p", key, null))
-        assertFalse(store.hasAncestor("p", key, ContentHash.of(byteArrayOf(1))))
-        assertTrue(store.hasAncestor("p", other, null))
-        assertFalse(store.hasAncestor("q", key, ContentHash.of(content)))
-        assertFalse(store.hasAncestor("p", ObjectKey("t", "none"), null))
+        assertTrue(store.hasAncestor("p", key, ContentHash.of(content), version))
+        assertFalse(store.hasAncestor("p", key, null, version))
+        assertFalse(store.hasAncestor("p", key, ContentHash.of(content), version.increment(7L)))
+        assertFalse(store.hasAncestor("p", key, ContentHash.of(byteArrayOf(1)), version))
+        assertTrue(store.hasAncestor("p", other, null, version))
+        assertFalse(store.hasAncestor("q", key, ContentHash.of(content), version))
+        assertFalse(store.hasAncestor("p", ObjectKey("t", "none"), null, version))
     }
 
     @Test
@@ -178,7 +183,7 @@ abstract class SyncStateStoreContract {
         store.resetPeer("p", PeerState(10, 20, 0), keepAncestors = false)
         store.putPeerRecords("p", listOf(record(key, 3)))
         store.putAncestor("p", key, ancestor("kept"))
-        store.putAncestor("p", other, Ancestor(null, null))
+        store.putAncestor("p", other, Ancestor(null, null, version))
 
         store.resetPeer("p", PeerState(10, 21, 0), keepAncestors = true)
 

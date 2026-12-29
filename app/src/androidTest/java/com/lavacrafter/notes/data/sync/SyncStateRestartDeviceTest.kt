@@ -51,7 +51,7 @@ class SyncStateRestartDeviceTest {
         store.transaction {
             store.resetPeer(PEER, PeerState(7, 8, 0), keepAncestors = false)
             store.putPeerRecords(PEER, listOf(record(3).copy(key = peerKey)))
-            store.putAncestor(PEER, ancestorKey, Ancestor(ContentHash.of(committedAncestor), committedAncestor))
+            store.putAncestor(PEER, ancestorKey, Ancestor(ContentHash.of(committedAncestor), committedAncestor, VersionVector.of(1L to 1L)))
         }
         val uncommittedAncestor = ByteArray(256 * 1024) { (it % 251).toByte() }
         val uncommittedFile = File(File(directory, "ancestors"), ContentHash.of(uncommittedAncestor).toHex())
@@ -69,7 +69,7 @@ class SyncStateRestartDeviceTest {
                 // Enough rows that SQLite has to put some of them in the journal or WAL before the commit.
                 for (sequence in COMMITTED + 1..COMMITTED + UNCOMMITTED) store.putLocalRecord(record(sequence))
                 store.putPeerRecords(PEER, listOf(record(9).copy(key = ObjectKey("t", "peer-uncommitted"))))
-                store.putAncestor(PEER, ancestorKey, Ancestor(ContentHash.of(uncommittedAncestor), uncommittedAncestor))
+                store.putAncestor(PEER, ancestorKey, Ancestor(ContentHash.of(uncommittedAncestor), uncommittedAncestor, VersionVector.of(1L to 1L)))
                 written.countDown()
                 // Hold the transaction open until the process is stopped.
                 Thread.sleep(Long.MAX_VALUE)

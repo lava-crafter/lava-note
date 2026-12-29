@@ -262,6 +262,31 @@ class SyncSessionTest {
         assertConverged(a, b)
     }
 
+    /** b's line reached a through c, so a and b both come from b's first version although they never synced it. */
+    @Test
+    fun aVersionThatCameThroughAThirdDeviceIsTheCommonAncestor() {
+        val c = Device("device-c", 0xC1, 0xC2, clock)
+        val k = key("1")
+        a.editLines(k) { setOf("first") }
+        sync()
+        b.editLines(k) { it!! + "passed on" }
+        Link(b, c, random).runToEnd()
+        Link(a, c, random).runToEnd()
+        a.editLines(k) { it!! + "a" }
+        b.editLines(k) { it!! - "passed on" + "b" }
+        sync()
+        assertEquals(setOf("first", "a", "b"), a.lines(k))
+        assertConverged(a, b)
+
+        // What c alone knows of is no common version: b has not seen that.
+        c.editLines(k) { it!! + "c" }
+        Link(a, c, random).runToEnd()
+        a.editLines(k) { it!! - "c" }
+        b.editLines(k) { it!! + "b2" }
+        sync()
+        assertEquals(setOf("first", "a", "b", "b2"), a.lines(k))
+    }
+
     @Test
     fun largeObjectsTravelInChunks() {
         val big = ByteArray(10_000) { (it % 251).toByte() }
