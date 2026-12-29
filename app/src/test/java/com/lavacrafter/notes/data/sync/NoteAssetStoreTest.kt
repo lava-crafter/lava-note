@@ -4,13 +4,20 @@
 package com.lavacrafter.notes.data.sync
 
 import android.content.Context
+import com.lavacrafter.notes.data.BranchPageStore
 import com.lavacrafter.notes.data.DEFAULT_NOTE_BRANCH_ID
 import com.lavacrafter.notes.data.ImageObjectData
+import com.lavacrafter.notes.data.NoteBranchStore
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteContentRepository
 import com.lavacrafter.notes.data.NotePageKind
+import com.lavacrafter.notes.data.NoteQuarantine
 import com.lavacrafter.notes.data.PageBackgroundData
 import com.lavacrafter.notes.data.PageBackgroundKind
+import com.lavacrafter.notes.data.StorageWriteKind
+import com.lavacrafter.notes.data.StorageWriteObserver
+import com.lavacrafter.notes.data.StorageWritePhase
+import com.lavacrafter.notes.data.StorageWriteProbe
 import com.lavacrafter.notes.manager.StrokeManager
 import com.lavacrafter.notes.sync.asset.AssetHashes
 import com.lavacrafter.notes.sync.asset.AssetRef
@@ -22,15 +29,19 @@ import com.lavacrafter.notes.sync.engine.SyncConfig
 import com.lavacrafter.notes.sync.engine.TestClock
 import com.lavacrafter.notes.sync.model.ContentHash
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.protobuf.ProtoBuf
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -44,6 +55,7 @@ import org.robolectric.annotation.Config
 /** The files of real notes: which are missing, which a peer gets, and what adding one does. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@OptIn(ExperimentalSerializationApi::class)
 class NoteAssetStoreTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -154,6 +166,82 @@ class NoteAssetStoreTest {
         assertEquals(setOf("images/new.png"), missingPaths())
     }
 
+    /** A note with [count] pages and one image on each, `images/<index>.png`; returns the page IDs. */
+    private suspend fun fillPages(count: Int): List<Long> {
+        repeat(count - 1) { repository.addStandardPage(noteId, null) }
+        val pageIds = repository.loadPageContents(noteId).map { it.pageId }
+        saveImages(pageIds.mapIndexed { i, pageId -> pageId to "images/$i.png" })
+        return pageIds
+    }
+
+    private suspend fun saveImages(images: List<Pair<Long, String>>) {
+        val pages = repository.loadPageContents(noteId).associateBy { it.pageId }
+        repository.saveImageObjects(
+            noteId, DEFAULT_NOTE_BRANCH_ID,
+            images.mapIndexed { i, (pageId, path) ->
+                val index = pages.getValue(pageId).pageIndex
+                ImageObjectData(id = i + 1L, pageIndex = index, pageId = pageId, sourcePath = path, xOnPage = 0f, yOnPage = 0f, width = 10f, height = 10f)
+            },
+        )
+    }
+
+    /** The note's files under [lock], with [onImagesRead] called for every images file read. */
+    private fun access(lock: NoteReadLock, onImagesRead: () -> Unit = {}) = NoteAssetAccess(
+        fileStore, NoteBranchStore(fileStore, ProtoBuf),
+        BranchPageStore(fileStore, StrokeManager(), ProtoBuf, onFileRead = { if (it.name == "objects.bin") onImagesRead() }),
+        NoteQuarantine(fileStore), lock, { _, _ -> true }, {}, {},
+    )
+
+    @Test
+    fun theLockIsHeldForAFewPagesAtATime() = runBlocking {
+        fillPages(40)
+        val readInHold = mutableListOf<Int>()
+        var held = false
+        val lock = object : NoteReadLock {
+            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T {
+                check(!held)
+                held = true
+                readInHold += 0
+                return try { block() } finally { held = false }
+            }
+            override fun writeGeneration(noteId: Long): Long = 0L
+        }
+        val access = access(lock) {
+            assertTrue(held)
+            readInHold[readInHold.lastIndex]++
+        }
+        assertEquals(List(40) { "images/$it.png" }.toSet(), access.missing(noteId).toSet())
+        assertEquals(40, readInHold.sum())
+        assertTrue("$readInHold", readInHold.all { it <= NoteObjectScanner.BATCH_PAGES })
+        readInHold.clear()
+        access.missing(noteId)
+        assertEquals("nothing was written", 0, readInHold.size)
+    }
+
+    @Test
+    fun aNoteWrittenWhileItIsReadIsReadToItsEndAndAgainNextTime() = runBlocking {
+        val pageIds = fillPages(40)
+        val images = pageIds.mapIndexed { i, pageId -> pageId to "images/$i.png" }
+        var generation = 0L
+        var reads = 0
+        val lock = object : NoteReadLock {
+            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T {
+                // After the branches and one batch of pages: one page goes, one that was read changes, and one that was not.
+                if (++reads == 3) {
+                    repository.deletePage(noteId, pageIds[30])
+                    saveImages(images.filter { it.first != pageIds[30] } + listOf(pageIds[0] to "images/first.png", pageIds[39] to "images/last.png"))
+                    generation++
+                }
+                return block()
+            }
+            override fun writeGeneration(noteId: Long): Long = generation
+        }
+        val access = access(lock)
+        val now = List(40) { "images/$it.png" }.toSet() - "images/30.png" + "images/last.png"
+        assertEquals(now, access.missing(noteId).toSet())
+        assertEquals(now + "images/first.png", access.missing(noteId).toSet())
+    }
+
     @Test
     fun aPeerGetsOnlyCompleteFilesOfTheNotesInItsScope() {
         put("images/a.png", byteArrayOf(1))
@@ -229,6 +317,34 @@ class NoteAssetStoreTest {
         assertFalse(fileStore.assetGcPendingFile(noteId).exists())
         assertTrue("the preview may show it now", fileStore.previewStaleMarkerFile(noteId).exists())
         assertEquals("an open note need not read its page list again", generation, repository.storedWriteGeneration(noteId))
+    }
+
+    @Test
+    fun aFileThatCannotBeAddedIsNotTakenForOneOfADeletedNote() {
+        val content = byteArrayOf(1, 2, 3)
+        setImages(pathOf(content))
+        val directory = fileStore.imageAssetsDir(noteId)
+        directory.deleteRecursively()
+        assertTrue(directory.createNewFile())
+        assertThrows(IOException::class.java) { add(pathOf(content), content) }
+        assertEquals(setOf(pathOf(content)), missingPaths())
+    }
+
+    @Test
+    fun thePreviewIsStaleAlsoWhenAddingTheFileIsCutShort() {
+        val content = byteArrayOf(1, 2, 3)
+        setImages(pathOf(content))
+        fileStore.previewStaleMarkerFile(noteId).delete()
+        StorageWriteProbe.observer = StorageWriteObserver {
+            if (it.kind == StorageWriteKind.ASSET_PUBLISH && it.phase == StorageWritePhase.AFTER) throw IOException("cut short")
+        }
+        try {
+            assertThrows(IOException::class.java) { add(pathOf(content), content) }
+        } finally {
+            StorageWriteProbe.observer = null
+        }
+        assertTrue(assetFile(pathOf(content)).exists())
+        assertTrue(fileStore.previewStaleMarkerFile(noteId).exists())
     }
 
     @Test
