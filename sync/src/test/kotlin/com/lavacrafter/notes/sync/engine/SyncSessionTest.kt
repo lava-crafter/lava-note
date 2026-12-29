@@ -335,6 +335,67 @@ class SyncSessionTest {
         }
     }
 
+    /** The other way round: the version a shares with b still has the w that a removed and put back. */
+    @Test
+    fun anOutdatedVersionSharedWithThePeerRemovesNothingWhenANewerOneIsKnown() {
+        val k = key("1")
+        fun check(name: String, haveBTakeY: (Device, Device, Device) -> Unit) {
+            val a = Device("device-a", 0xA1, 0xA2, clock)
+            val b = Device("device-b", 0xB1, 0xB2, clock)
+            val c = Device("device-c", 0xC1, 0xC2, clock)
+            a.editLines(k) { setOf("w", "x") }
+            Link(a, b, random).runToEnd()
+            a.editLines(k) { it!! - "w" }
+            Link(a, c, random).runToEnd()
+            a.editLines(k) { it!! + "y" }
+            haveBTakeY(a, b, c)
+            assertEquals(name, setOf("x", "y"), b.lines(k))
+            a.editLines(k) { it!! + "w" }
+            b.editLines(k) { it!! + "b" }
+            Link(a, b, random).runToEnd()
+            assertEquals(name, setOf("w", "x", "y", "b"), a.lines(k))
+            assertConverged(a, b)
+        }
+
+        check("the session with c broke off") { a, b, c ->
+            Link(a, c, random).let { while (c.lines(k) != a.lines(k)) assertTrue(it.step()) }
+            Link(c, b, random).runToEnd()
+        }
+        check("through a fourth device") { a, b, _ ->
+            val d = Device("device-d", 0xD1, 0xD2, clock)
+            Link(a, d, random).runToEnd()
+            Link(d, b, random).runToEnd()
+            a.editLines(k) { it!! + "z" }
+            a.editLines(k) { it!! - "z" }
+            Link(a, d, random).runToEnd()
+        }
+    }
+
+    /** What a shares with b lacks the removal of w, and what it shares with c lacks p: neither is newer. */
+    @Test
+    fun anOutdatedVersionSharedWithThePeerRemovesNothingWhenAnotherHasMore() {
+        val c = Device("device-c", 0xC1, 0xC2, clock)
+        val k = key("1")
+        fun link(x: Device, y: Device) = Link(x, y, random).runToEnd()
+        a.editLines(k) { setOf("w", "x") }
+        link(a, b)
+        link(a, c)
+        link(b, c)
+        b.editLines(k) { it!! + "p" }
+        link(a, b)
+        c.editLines(k) { it!! - "w" }
+        c.repository.busy += k
+        link(a, c)
+        link(b, c)
+        assertEquals(setOf("x", "p"), a.lines(k))
+        assertEquals(setOf("x", "p"), b.lines(k))
+        a.editLines(k) { it!! + "w" }
+        b.editLines(k) { it!! + "b" }
+        link(a, b)
+        assertEquals(setOf("w", "x", "p", "b"), a.lines(k))
+        assertConverged(a, b)
+    }
+
     @Test
     fun largeObjectsTravelInChunks() {
         val big = ByteArray(10_000) { (it % 251).toByte() }

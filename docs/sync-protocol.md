@@ -110,10 +110,11 @@ Both sides run the same steps; there is no client or server.
    An ancestor is stored with its version vector. What a peer made can also arrive through a third device, and
    the latest version both sides come from is then one shared with that device. So when the ancestor shared with this
    peer lacks a change that both sides count, a merge takes one shared with another device, if both sides include
-   its version and it lacks none. An outdated one is not taken: it can hold what both sides removed since, and what
-   one of them then put back would be removed again. The latest common version can be missing, since only one is
-   kept for each device. Then the merge uses the older one shared with this peer, or none, and the repository is
-   told that it is not the latest.
+   its version and it lacks none. The latest common version can be missing, since only one is kept for each device.
+   Then the merge uses the older one shared with this peer, and the repository is told that it is not the latest.
+   This has a limit: an outdated ancestor can hold what both sides removed since, and what one of them then put back
+   is removed again. So where one shared with another device shows that both sides had a newer common version, the
+   merge uses none: nothing is lost, but what one side removed can come back.
 
    The repository may defer a write or merge (for example, while the object is open in an
    editor); the object then stays as it is until a later session. Objects larger than the

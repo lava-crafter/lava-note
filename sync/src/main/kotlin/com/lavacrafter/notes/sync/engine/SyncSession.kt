@@ -584,17 +584,16 @@ class SyncSession(
     /**
      * The version shared with the peer, or else with another device, that is the latest both [local] and [remote] come
      * from: what the peer made can have come here through that device, and is no addition of both sides. When there is
-     * none, only the older one shared with the peer counts. One shared with another device could hold what both sides
-     * removed since, and the merge would remove it again where one side put it back.
+     * none, the older one shared with the peer counts, unless another has a change it lacks and is outdated too. Then
+     * either could hold what both sides removed since, and the merge would remove it again where one side put it back.
      */
     private fun commonAncestor(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord): Ancestor? {
         val own = state.ancestor(peer.deviceId, key)
         if (own.isLatest(local, remote)) return own
-        return (state.peerIds() - peer.deviceId).firstNotNullOfOrNull { other ->
-            state.ancestor(other, key)?.takeIf {
-                local.version.dominates(it.version) && remote.version.dominates(it.version) && it.isLatest(local, remote)
-            }
-        } ?: own
+        val others = (state.peerIds() - peer.deviceId).mapNotNull { state.ancestor(it, key) }
+            .filter { local.version.dominates(it.version) && remote.version.dominates(it.version) }
+        return others.firstOrNull { it.isLatest(local, remote) }
+            ?: own?.takeIf { others.all { other -> it.version.dominates(other.version) } }
     }
 
     /** Whether it has every change that both sides have. */
