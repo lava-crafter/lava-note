@@ -334,15 +334,15 @@ fun deviceRunnerOptions(): List<String> = buildList {
     providers.gradleProperty("measurementRetrievalSeconds").orNull?.takeIf(String::isNotBlank)?.let {
         addAll(listOf("--measurement-retrieval-seconds", it))
     }
-    // -Psuite=storage-upgrade: the older debug build whose notes this build must read. A relative
-    // path is taken from where Gradle was started; run.py itself runs in app/.
-    fun apkOption(property: String, option: String) =
-        providers.gradleProperty(property).orNull?.takeIf(String::isNotBlank)?.let {
-            addAll(listOf(option, gradle.startParameter.currentDir.resolve(it).absolutePath))
-        }
-    apkOption("upgradeFromAppApk", "--upgrade-from-app-apk")
-    apkOption("upgradeFromTestApk", "--upgrade-from-test-apk")
+    // -Psuite=storage-upgrade: the older debug build whose notes this build must read.
+    addAll(apkOption("upgradeFromAppApk", "--upgrade-from-app-apk"))
+    addAll(apkOption("upgradeFromTestApk", "--upgrade-from-test-apk"))
 }
+
+/** A relative path is taken from where Gradle was started; run.py itself runs in app/. */
+fun apkOption(property: String, option: String): List<String> =
+    providers.gradleProperty(property).orNull?.takeIf(String::isNotBlank)
+        ?.let { listOf(option, gradle.startParameter.currentDir.resolve(it).absolutePath) }.orEmpty()
 
 tasks.register<Exec>("deviceAcceptance") {
     group = "verification"
@@ -361,6 +361,8 @@ tasks.register<Exec>("deviceAcceptance") {
     serial.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--serial", it) }
     orientation.orNull?.takeIf(String::isNotBlank)?.let { arguments += listOf("--orientation", it) }
     arguments += deviceRunnerOptions()
+    // A debug build of Lava Connect to install next to the app.
+    arguments += apkOption("connectApk", "--connect-apk")
     if (guidedStylus.get()) arguments += "--guided-stylus"
     commandLine(arguments)
 }

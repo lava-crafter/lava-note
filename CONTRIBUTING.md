@@ -100,6 +100,19 @@ For changes to the sync state store (`data/sync/`), `-Psuite=sync-state-restart`
 app in the middle of a transaction and checks in a new process that only what was committed is
 there.
 
+For changes to the connection with Lava Connect (`connect/`, the sync services and their
+permission), build a debug APK of Lava Connect on the same computer, so that both apps carry the
+same debug signature, and run:
+
+```sh
+./gradlew deviceAcceptance -Psuite=connect-contract -PconnectApk=<lava-connect-debug.apk> -Pserial=<serial>
+```
+
+It installs, updates and removes the two debug apps in different orders and checks each time that
+both hold the shared permission and that Lava Note can call Lava Connect. **It uninstalls the debug
+build of Lava Connect, which loses its paired devices.** With any other suite of
+`deviceAcceptance`, `-PconnectApk` installs that APK next to the app and keeps its data.
+
 For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
 database to the current schema and checks it again in a new process.
 
