@@ -19,6 +19,7 @@ Ink branch storage is a breaking on-disk change. Before testing the current bran
 | `noteDir/pdf/` | Default home for imported PDF assets. Files here are sandbox-local copies owned by the note. |
 | `noteDir/images/` | Shared binary asset pool for imported images. Placement remains branch-local. |
 | `no_backup/pdf-import-preview/` | App-wide copies of PDFs whose pages the user is choosing; none belongs to a note yet. |
+| `no_backup/sync/assets/` | App-wide PDFs and images sync has not received completely yet; no note uses them. |
 | Snapshot / operation / math / preview files | Derived note sidecars managed by `NoteContentFileStore`. They are not the source of truth for document binding. |
 
 ## PDF import flow
@@ -72,6 +73,10 @@ The default remains the sandbox-copy strategy because it gives predictable lifet
 - **Deleting a note** removes the note directory and its owned `pdf/` assets.
 - **Deleting pages** must also clear any now-unreferenced PDF assets.
 - **Orphan cleanup** removes copied assets only when no branch-local page/image metadata references them.
+- **Sync** brings pages before the files they refer to, so a referenced asset can be missing for a while.
+  A received file is added under the note's lock, so a cleanup never sees half of one, and never to a note
+  that was deleted meanwhile. If the note changed since the file was asked for, a cleanup is requested, in case
+  its last reference is gone. A cleanup on one device never removes a file on another.
 
 The important guarantee is that the on-disk PDF payload follows page metadata, not the other way around.
 

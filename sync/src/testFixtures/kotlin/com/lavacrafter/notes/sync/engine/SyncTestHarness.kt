@@ -161,6 +161,9 @@ class Device(val id: String, initialState: SyncStateStore, private val clock: ()
 
     /** Its files; null for a replica without. */
     var assets: FakeAssets? = null
+
+    /** What each session moves files with. */
+    var transfers: () -> AssetTransfers? = { assets?.transfers() }
     var state: SyncStateStore = initialState
         private set
     var index = SyncIndex(state, id, clock)
@@ -201,7 +204,7 @@ class Device(val id: String, initialState: SyncStateStore, private val clock: ()
         index = SyncIndex(state, id, clock)
     }
 
-    fun session(config: SyncConfig = SyncConfig()) = SyncSession(id, state, index, repository, config, assets = assets?.transfers())
+    fun session(config: SyncConfig = SyncConfig()) = SyncSession(id, state, index, repository, config, assets = transfers())
 }
 
 /**

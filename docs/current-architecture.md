@@ -352,7 +352,8 @@ stable through device regression and performance testing.
 
 `:sync` is not one of these splits: it has no Android or app dependency and only
 knows a byte stream, an object repository and a state store. The app implements the
-state store (`PersistentSyncStateStore`) and the byte stream (`SyncChannel`); the
+state store (`PersistentSyncStateStore`), the byte stream (`SyncChannel`) and the access to
+the notes' PDFs and images (`NoteAssetStore`, not used by any session yet); the
 repositories are still to come.
 
 ## Sync transport
