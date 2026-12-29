@@ -297,6 +297,8 @@ private fun withoutRevived(sides: Sides, roles: SyncRoles): TaskLibraryObject {
         boards = base.boards.filter { it.id !in boards },
     )
 
+    /** Another order of the tags is no change of the group: the user cannot make one, only a merge does. */
+    fun content(group: SyncTagGroup) = group.copy(tags = group.tags.sortedBy(SyncTag::id))
     val tags = HashSet<String>()
     val groups = HashSet<String>()
     for ((side, other) in listOf(sides.local to sides.remote, sides.remote to sides.local)) {
@@ -333,7 +335,7 @@ private fun withoutRevived(sides: Sides, roles: SyncRoles): TaskLibraryObject {
             val old = before[group.id] ?: continue
             val alive = group.tags.mapTo(HashSet(), SyncTag::id)
             if (group.id in goneGroups &&
-                (revived.isNotEmpty() || group.id in usedGroups || group != old.copy(tags = old.tags.filter { it.id in alive }))
+                (revived.isNotEmpty() || group.id in usedGroups || content(group) != content(old.copy(tags = old.tags.filter { it.id in alive })))
             ) {
                 groups += group.id
                 tags += alive + old.tags.map(SyncTag::id)
@@ -421,7 +423,7 @@ private class LibraryMerge(origin: Sides, private val base: TaskLibraryObject, p
     }
 
     fun merge(): TaskLibraryObject {
-        val groups = oneGroupForEachTag(records(base.groups, local.groups, remote.groups, SyncTagGroup::id, ::mergeGroup))
+        val groups = oneGroupForEachTag(ordered(base.groups, local.groups, remote.groups, SyncTagGroup::id, ::mergeGroup))
         for (group in groups) for (tag in group.tags) groupOfTag[tag.id] = group.id
         // A task only one side has is completed by the merged completed tag too.
         fun own(view: TaskView) = { task: SyncTask ->
@@ -460,6 +462,12 @@ private class LibraryMerge(origin: Sides, private val base: TaskLibraryObject, p
         }
     }
 
+    /** [records] in the order that the lists of the two sides merge to. */
+    private fun <T : Any> ordered(base: List<T>, local: List<T>, remote: List<T>, id: (T) -> String, merge: (T?, T, T) -> T): List<T> {
+        val merged = records(base, local, remote, id, merge).associateBy(id)
+        return mergeOrderedList(base.map(id), local.map(id), remote.map(id), preferLocal).map(merged::getValue)
+    }
+
     private fun <T : Any, V> value(base: T?, local: T, remote: T, prefer: Boolean, get: (T) -> V): V =
         if (base != null) mergeValue(get(base), get(local), get(remote), prefer).value
         else mergeValueWithoutBase(get(local), get(remote), prefer).value
@@ -467,7 +475,7 @@ private class LibraryMerge(origin: Sides, private val base: TaskLibraryObject, p
     private fun mergeGroup(base: SyncTagGroup?, local: SyncTagGroup, remote: SyncTagGroup): SyncTagGroup {
         val merged = GROUP.merge(base, local, remote, preferLocal)
         report(TaskLibraryConflict.Record.GROUP, local.id, merged.conflicts, NAMES)
-        return merged.value.copy(tags = records(base?.tags.orEmpty(), local.tags, remote.tags, SyncTag::id) { _, tag, _ -> sharedTags.getValue(tag.id) })
+        return merged.value.copy(tags = ordered(base?.tags.orEmpty(), local.tags, remote.tags, SyncTag::id) { _, tag, _ -> sharedTags.getValue(tag.id) })
     }
 
     private fun mergeTask(base: SyncTask?, local: SyncTask, remote: SyncTask): SyncTask {
@@ -667,7 +675,8 @@ private fun repaired(merged: TaskLibraryObject, base: TaskLibraryObject, preferr
     var library = TaskLibraryCodec.normalized(merged)
     val protected = setOf(library.roles.completedTagId, library.roles.defaultTagId)
 
-    // Groups with one name become one group. The status group keeps its meaning, so others give way to it.
+    // Groups with one name become one group, in the place of the first. The status group keeps its meaning, so others
+    // give way to it.
     val oldGroups = base.groupIds()
     val groups = foldNames(library.groups, SyncTagGroup::id, SyncTagGroup::name, library.roles.statusGroupId, oldGroups)
     library = library.copy(
@@ -676,7 +685,7 @@ private fun repaired(merged: TaskLibraryObject, base: TaskLibraryObject, preferr
             kept.copy(
                 name = groups.names[id] ?: kept.name,
                 multiple = same.any(SyncTagGroup::multiple),
-                tags = same.flatMap(SyncTagGroup::tags),
+                tags = kept.tags + same.filter { it.id != id }.flatMap(SyncTagGroup::tags),
             )
         },
     ).withIds(group = groups::kept).mergeLayouts()

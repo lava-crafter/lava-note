@@ -42,12 +42,12 @@ internal fun TaskSnapshot.toSyncObject(): TaskLibraryObject {
     val boardIds = memberships.filter { it.boardId != roles.globalBoardId }.groupBy({ it.taskId }, { it.boardId })
     val links = references.filter { it.source.kind == ObjectKinds.TASK }.groupBy { it.source.id }
     val remindersOf = reminders.values.groupBy { it.taskId }
-    val tagsOf = tags.values.groupBy { it.groupId }
+    val tagsOf = tags.values.sortedWith(compareBy({ it.position }, { it.id })).groupBy { it.groupId }
     // Equal positions show in this order (TaskProjection), and a move leaves some behind.
     val byPosition = compareBy<TaskOrder> { it.position }.thenBy { tasks.getValue(it.taskId).createdAtUtcMillis }.thenBy { it.taskId }
     return TaskLibraryObject(
         roles = SyncRoles(roles.statusGroupId, roles.completedTagId, roles.defaultTagId, roles.globalBoardId),
-        groups = groups.values.map { group ->
+        groups = groups.values.sortedWith(compareBy({ it.position }, { it.id })).map { group ->
             SyncTagGroup(group.id, group.name, group.selection == TagSelection.MULTIPLE, tagsOf[group.id].orEmpty().map { SyncTag(it.id, it.name, !it.enabled, it.color) })
         },
         tasks = tasks.values.map { task ->

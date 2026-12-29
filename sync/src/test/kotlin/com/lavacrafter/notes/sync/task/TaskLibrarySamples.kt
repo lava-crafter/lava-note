@@ -152,7 +152,11 @@ internal class TaskLibraryEditor(
             15 -> newName(names, library.groups.map { it.name })?.let { name -> library.editGroup(group.id) { it.copy(name = name) } } ?: library
             16 -> library.copy(boards = library.boards + SyncBoard(id(), "board $now", "dates", layouts = listOf(SyncBoardLayout("dates"))))
             17 -> if (board.id == roles.globalBoardId) library else library.editTask(task.id) { it.copy(boardIds = (it.boardIds + board.id).distinct()) }
-            18 -> reorder(library, board)
+            18 -> when (random.nextInt(3)) {
+                0 -> reorder(library, board)
+                1 -> library.copy(groups = library.groups.shuffled(random))
+                else -> library.editGroup(group.id) { it.copy(tags = it.tags.shuffled(random)) }
+            }
             19 -> edited { it.copy(deletedAt = if (it.deletedAt == null) now else null) }
             20 -> library.tasks.firstOrNull { it.deletedAt != null }?.let { library.deleteTask(it.id) } ?: library
             21 -> group.tags.filter { it.id != roles.completedTagId && it.id != roles.defaultTagId }.randomOrNull(random)?.let { library.deleteTag(it.id) } ?: library

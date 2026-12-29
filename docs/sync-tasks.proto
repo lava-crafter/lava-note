@@ -14,6 +14,7 @@ message TaskLibraryObject {
   // The oldest format version that can represent this content.
   int32 format = 1;
   Roles roles = 2;
+  // In display order.
   repeated TagGroup groups = 3;
   repeated Task tasks = 4;
   repeated Board boards = 5;
@@ -33,6 +34,7 @@ message TagGroup {
   string name = 2;
   // A task may have several tags of the group.
   bool multiple = 3;
+  // In display order.
   repeated Tag tags = 4;
 }
 

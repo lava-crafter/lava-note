@@ -32,8 +32,8 @@ object TaskLibraryCodec {
     /** The library as decoding its bytes returns it: everything without an order of its own is sorted. */
     fun normalized(library: TaskLibraryObject): TaskLibraryObject = library.copy(
         format = FORMAT,
-        groups = library.groups.map { group -> group.copy(tags = group.tags.sortedDistinct("tag", SyncTag::id)) }
-            .sortedDistinct("group", SyncTagGroup::id),
+        groups = library.groups.onEach { group -> group.tags.requireDistinct("tag", SyncTag::id) }
+            .requireDistinct("group", SyncTagGroup::id),
         tasks = library.tasks.map { task ->
             task.copy(
                 tagIds = task.tagIds.sortedDistinct("tag of a task") { it },
@@ -75,15 +75,13 @@ object TaskLibraryCodec {
         }
     }
 
-    private fun <T> List<T>.requireDistinct(what: String, id: (T) -> String) {
+    private fun <T> List<T>.requireDistinct(what: String, id: (T) -> String): List<T> {
         val seen = HashSet<String>(size * 2)
-        forEach { require(seen.add(id(it))) { "$what ${id(it)} is there twice" } }
+        return onEach { require(seen.add(id(it))) { "$what ${id(it)} is there twice" } }
     }
 
-    private fun <T> List<T>.sortedDistinct(what: String, id: (T) -> String): List<T> {
-        requireDistinct(what, id)
-        return sortedWith { a, b -> ID_ORDER.compare(id(a), id(b)) }
-    }
+    private fun <T> List<T>.sortedDistinct(what: String, id: (T) -> String): List<T> =
+        requireDistinct(what, id).sortedWith { a, b -> ID_ORDER.compare(id(a), id(b)) }
 
     @Serializable
     private class Format(@ProtoNumber(1) val format: Int = 0)

@@ -147,6 +147,38 @@ class TaskLibrarySyncTypeTest {
     }
 
     @Test
+    fun tagsAndGroupsHaveTheSameOrderOnBothDevices() {
+        val a = Replica("a", 1)
+        val b = Replica("b", 2)
+        fun shown(replica: Replica) = replica.snapshot().let { state ->
+            state.groups.values.map { group -> group.name to state.tags.values.filter { it.groupId == group.id }.map { it.name } }
+        }
+        a.edit {
+            val priority = createGroup("Priority", TagSelection.SINGLE)
+            for (name in listOf("low", "middle", "high")) createTag(priority, name)
+            createTag("status", "waiting")
+        }
+        sync(a, b)
+        assertEquals(listOf("status", "category", "Priority"), shown(b).map { it.first })
+        assertEquals(listOf("low", "middle", "high"), shown(b).last().second)
+        assertEquals(shown(a), shown(b))
+
+        // One device changes the order alone, the other adds a tag.
+        val priority = b.snapshot().groups.values.last().id
+        runBlocking {
+            b.store.transaction { before -> before.copy(tags = before.tags.mapValues { (_, tag) -> tag.copy(position = -tag.position) }) to Unit }
+        }
+        a.edit { createTag(priority, "urgent") }
+        assertEquals(1, sync(a, b))
+        assertEquals(listOf("high", "urgent", "middle", "low"), shown(a).last().second)
+        assertEquals(shown(a), shown(b))
+
+        val sequences = listOf(a, b).map { it.state.localSequence }
+        assertEquals(0, sync(a, b))
+        assertEquals("syncing again changes nothing", sequences, listOf(a, b).map { it.state.localSequence })
+    }
+
+    @Test
     fun aLibraryTheAppWouldNotAcceptIsNotWritten() {
         val a = Replica("a", 1)
         a.edit { create(NewTask("kept")) }
@@ -320,9 +352,19 @@ class TaskLibrarySyncTypeTest {
     private inner class Editor(private val replica: Replica, private val random: Random) {
         fun step() {
             try {
-                replica.edit { change() }
+                replica.edit { if (random.nextInt(12) == 0) reorder() else change() }
             } catch (_: IllegalArgumentException) {
             }
+        }
+
+        /** The app has no action for it, but a merge can leave any order. */
+        private suspend fun reorder() = replica.store.transaction { before ->
+            val positions = before.tags.keys.shuffled(random).withIndex().associate { (index, id) -> id to index.toLong() }
+            val groups = before.groups.keys.shuffled(random).withIndex().associate { (index, id) -> id to index.toLong() }
+            before.copy(
+                tags = before.tags.mapValues { (id, tag) -> tag.copy(position = positions.getValue(id)) },
+                groups = before.groups.mapValues { (id, group) -> group.copy(position = groups.getValue(id)) },
+            ) to Unit
         }
 
         private suspend fun TaskRepository.change() {
