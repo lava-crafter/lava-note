@@ -29,15 +29,31 @@ internal object TaskSchema {
         ).forEach(db::execSQL)
     }
 
-    /** Called ONLY by onCreate and 8->9 migration, within their database transaction. */
+    /** Called ONLY by onCreate, within its database transaction. */
     fun initialize(db: SupportSQLiteDatabase) {
+        initializeVersion9(db)
+        numberLabels(db)
+    }
+
+    /** What the 8->9 migration starts with. The tables of a new database have more columns, so the tag inserts name theirs. */
+    fun initializeVersion9(db: SupportSQLiteDatabase) {
         val seed = TaskDefaults.snapshot()
-        seed.groups.values.forEach { db.execSQL("INSERT INTO task_tag_groups VALUES (?, ?, ?, ?)", arrayOf(it.id, it.name, it.name.lowercase(Locale.ROOT), it.selection.name)) }
-        seed.tags.values.forEach { db.execSQL("INSERT INTO task_tags VALUES (?, ?, ?, ?, ?, ?)", arrayOf<Any?>(it.id, it.groupId, it.name, it.name.lowercase(Locale.ROOT), if (it.enabled) 1 else 0, it.color)) }
+        seed.groups.values.forEach { db.execSQL("INSERT INTO task_tag_groups (id, name, normalizedName, selection) VALUES (?, ?, ?, ?)", arrayOf(it.id, it.name, it.name.lowercase(Locale.ROOT), it.selection.name)) }
+        seed.tags.values.forEach { db.execSQL("INSERT INTO task_tags (id, groupId, name, normalizedName, enabled, color) VALUES (?, ?, ?, ?, ?, ?)", arrayOf<Any?>(it.id, it.groupId, it.name, it.name.lowercase(Locale.ROOT), if (it.enabled) 1 else 0, it.color)) }
         seed.boards.values.forEach { db.execSQL("INSERT INTO task_boards VALUES (?, ?, ?, ?)", arrayOf(it.id, it.name, it.activeScope, it.sort.name)) }
         seed.configurations.forEach { db.execSQL("INSERT INTO task_board_configurations VALUES (?, ?, ?)", arrayOf(it.boardId, it.scope, it.defaultColumnKey)) }
         seed.columns.forEach { db.execSQL("INSERT INTO task_tag_columns VALUES (?, ?, ?, ?, ?)", arrayOf<Any?>(it.boardId, it.groupId, it.tagId, it.displayName, it.position)) }
         val roles = seed.roles
         db.execSQL("INSERT INTO task_roles VALUES (1, ?, ?, ?, ?)", arrayOf(roles.statusGroupId, roles.completedTagId, roles.defaultTagId, roles.globalBoardId))
+    }
+
+    /**
+     * Numbers groups and tags in the order of their rows. That is how they were shown before they had a position; a query
+     * for the IDs alone would read them from the index of the key, in ID order.
+     */
+    fun numberLabels(db: SupportSQLiteDatabase) {
+        for (table in listOf("task_tag_groups", "task_tags")) {
+            db.execSQL("UPDATE $table SET position = (SELECT COUNT(*) FROM $table AS earlier WHERE earlier.rowid < $table.rowid)")
+        }
     }
 }

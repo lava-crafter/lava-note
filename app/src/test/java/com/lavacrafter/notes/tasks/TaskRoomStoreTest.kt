@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.lavacrafter.notes.data.AppDatabase
 import com.lavacrafter.notes.data.tasks.TaskSchema
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
+import com.lavacrafter.notes.references.TargetResolvers
 import com.lavacrafter.notes.tasks.domain.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -94,5 +95,42 @@ class TaskRoomStoreTest {
         subscribed.await()
         store.transaction { it.copy(reminders = mapOf("r" to TaskReminder("r", "task", 1))) to Unit }
         assertEquals(setOf("r"), withTimeout(10_000) { changed.await() }.reminders.keys)
+    }
+
+    @Test fun tagsAndGroupsKeepTheirOrderWhateverChangesAboutThem() = runBlocking {
+        val repository = TaskRepository(store, targets = TargetResolvers(emptyList()))
+        // A name another row gives up is taken by deleting and inserting the row, which gives it the last row number.
+        store.transaction { before ->
+            val (ideas, ready) = before.tags.getValue("status-0") to before.tags.getValue("status-1")
+            val (status, category) = before.groups.getValue("status") to before.groups.getValue("category")
+            before.copy(
+                tags = before.tags + (ideas.id to ideas.copy(name = ready.name)) + (ready.id to ready.copy(name = ideas.name)),
+                groups = before.groups + (status.id to status.copy(name = category.name)) + (category.id to category.copy(name = status.name)),
+            ) to Unit
+        }
+        repository.updateTag("category-3", "renamed", enabled = false)
+        val initial = TaskDefaults.snapshot()
+        assertEquals(initial.tags.keys.toList(), store.snapshot().tags.keys.toList())
+        assertEquals(initial.groups.keys.toList(), store.snapshot().groups.keys.toList())
+
+        val name = store.snapshot().tags.getValue("category-0").name
+        repository.deleteTag("category-0")
+        val again = repository.createTag("category", name)
+        val status = repository.createTag("status", "waiting")
+        val group = repository.createGroup("Course", TagSelection.SINGLE)
+        assertEquals((initial.tags.keys - "category-0").toList() + again + status, store.snapshot().tags.keys.toList())
+        assertEquals(initial.groups.keys.toList() + group, store.snapshot().groups.keys.toList())
+    }
+
+    @Test fun observeEmitsWhenOnlyTheOrderOfTagsChanges() = runBlocking {
+        val subscribed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val changed = async(kotlinx.coroutines.Dispatchers.Default) {
+            store.observe().onEach { subscribed.complete(Unit) }.first { it.tags.keys.first() == "status-1" }
+        }
+        subscribed.await()
+        store.transaction { before ->
+            before.copy(tags = before.tags + listOf("status-0" to 1L, "status-1" to 0L).map { (id, position) -> id to before.tags.getValue(id).copy(position = position) }) to Unit
+        }
+        assertEquals(listOf("status-1", "status-0", "status-2"), withTimeout(10_000) { changed.await() }.tags.keys.take(3))
     }
 }

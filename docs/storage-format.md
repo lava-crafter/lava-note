@@ -14,7 +14,13 @@ Room stores note/folder/workspace metadata and the task domain (records, tags, r
 boards, classification configuration, memberships, manual orders and references).
 Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
-The Room database is version **13**. Migration 12→13 adds what sync between devices will need;
+The Room database is version **14**. Migration 13→14 adds `position` to `task_tag_groups` and
+`task_tags`: groups and tags are shown by it, equal positions by `id`. Tags are counted over all
+groups together. Only which position is smaller matters, so there can be gaps; a new group or tag
+gets the largest plus one. The migration numbers existing rows in `rowid` order, which is the order
+they were shown in before. A version 13 app cannot open a version 14 database.
+
+Migration 12→13 adds what sync between devices will need;
 nothing reads it yet. A version 12 app cannot open a version 13 database.
 
 | Column | Meaning |
@@ -88,6 +94,10 @@ archived task and field **16**, the list of reminders (`id`, `taskId`, `atUtcMil
 app setting and have no reminders. Import gives each reminder a new ID and maps it to its
 task's new ID, like every other task object. Which reminders have already been shown,
 and snoozed reminders, are kept per device and are not backed up.
+
+The lists of tag groups and tags in the task archive are in display order; there is no position
+field. Import numbers them by their place in the list, and puts the ones it adds to an existing
+library after those already there.
 
 Manifest version 4 adds the optional `uuid` to archived folders (field **8**) and notes
 (field **11**). Import keeps an archived UUID unless this device already has it, or has an

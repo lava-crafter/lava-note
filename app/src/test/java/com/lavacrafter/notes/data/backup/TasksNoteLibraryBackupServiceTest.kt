@@ -439,6 +439,57 @@ class TasksNoteLibraryBackupServiceTest {
         assertEquals("Changed after snapshot", snapshot(source).boards.getValue(captured.roles.globalBoardId).name)
     }
 
+    private fun TaskSnapshot.groupNames() = groups.values.map { it.name }
+    private fun TaskSnapshot.tagNames() = tags.values.map { it.name }
+
+    @Test fun tagsAndGroupsAreRestoredInTheOrderTheyWereShownIn() = runBlocking {
+        val before = snapshot(source).let { initial ->
+            initial.copy(
+                groups = initial.groups.mapValues { (_, group) -> group.copy(position = 7 - group.position) },
+                tags = initial.tags.mapValues { (_, tag) -> tag.copy(position = 100 - 3 * tag.position) },
+            )
+        }
+        set(source, before)
+        import(export())
+        val after = snapshot(target)
+        assertFalse("status" in after.groups)
+        assertEquals(listOf("category", "status"), after.groupNames())
+        assertEquals(TaskDefaults.snapshot().tagNames().reversed(), after.tagNames())
+    }
+
+    /** Archives never had a position: older versions wrote the lists as they showed them. */
+    @Test fun anArchiveIsOrderedByItsLists() = runBlocking {
+        val archive = ArchivedTaskLibrary(
+            statusGroupId = "s", completedTagId = "a", defaultTagId = "z", globalBoardId = "g",
+            groups = listOf(ArchivedGroup("x", "Priority", "SINGLE"), ArchivedGroup("s", "Status", "SINGLE")),
+            tags = listOf(ArchivedTag("m", "x", "low"), ArchivedTag("z", "s", "open"), ArchivedTag("k", "x", "middle"),
+                ArchivedTag("a", "s", "closed"), ArchivedTag("b", "x", "high")),
+            boards = listOf(ArchivedBoard("g", "All", TaskScopes.tags("s"))),
+            configurations = listOf(ArchivedConfiguration("g", TaskScopes.tags("s"))),
+        )
+        val current = manifest(export())
+        val bytes = zip(current.copy(taskLibrary = archive))
+        val tags = listOf("low", "open", "middle", "closed", "high")
+        import(bytes)
+        assertEquals(listOf("Priority", "Status"), snapshot(target).groupNames())
+        assertEquals(tags, snapshot(target).tagNames())
+
+        // Into a library in use: what is there stays in place, and the rest follows as in the archive.
+        val initial = snapshot(source)
+        val category = initial.groups.getValue("category")
+        set(source, initial.copy(
+            groups = initial.groups + ("category" to category.copy(position = 9)),
+            tags = initial.tags + ("status-2" to initial.tags.getValue("status-2").copy(name = "Open", position = 50)),
+        ))
+        val local = snapshot(source)
+        service(source, sourceRoot).importFrom(ByteArrayInputStream(bytes))
+        val merged = snapshot(source)
+        assertEquals(local.groups.values.toList(), merged.groups.values.take(2))
+        assertEquals(local.tags.values.toList(), merged.tags.values.take(local.tags.size))
+        assertEquals(listOf("Priority"), merged.groupNames().drop(2))
+        assertEquals(listOf("low", "middle", "high"), merged.tagNames().drop(local.tags.size))
+    }
+
     /** Tasks from another device can link to notes that are not here. */
     @Test fun aLinkToWhatThisDeviceDoesNotHaveIsRestoredAsMissing() = runBlocking {
         val state = fixture()

@@ -129,8 +129,12 @@ internal fun TaskLibraryObject.toSnapshot(current: TaskSnapshot): TaskSnapshot {
                 dueReminderLeadMinutes = task.dueReminderLeadMinutes,
             )
         },
-        groups = groups.associate { it.id to TagGroup(it.id, it.name, if (it.multiple) TagSelection.MULTIPLE else TagSelection.SINGLE) },
-        tags = groups.flatMap { group -> group.tags.map { TaskTag(it.id, group.id, it.name, !it.disabled, it.color) } }.associateBy { it.id },
+        groups = groups.mapIndexed { index, group ->
+            TagGroup(group.id, group.name, if (group.multiple) TagSelection.MULTIPLE else TagSelection.SINGLE, index.toLong())
+        }.associateBy { it.id },
+        tags = groups.flatMap { group -> group.tags.map { group.id to it } }.mapIndexed { index, (group, tag) ->
+            TaskTag(tag.id, group, tag.name, !tag.disabled, tag.color, index.toLong())
+        }.associateBy { it.id },
         boards = boards.associate { board ->
             board.id to TaskBoard(board.id, board.name, board.activeScope, when (board.sort) {
                 BoardSort.MANUAL -> TaskSort.MANUAL

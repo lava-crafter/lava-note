@@ -19,11 +19,12 @@ data class TaskEntity(@PrimaryKey val id: String, val title: String, val created
 data class TaskReminderEntity(@PrimaryKey val id: String, val taskId: String, val atUtcMillis: Long, val message: String)
 
 @Entity(tableName = "task_tag_groups", indices = [Index(value = ["normalizedName"], unique = true)])
-data class TaskTagGroupEntity(@PrimaryKey val id: String, val name: String, val normalizedName: String, val selection: String)
+data class TaskTagGroupEntity(@PrimaryKey val id: String, val name: String, val normalizedName: String, val selection: String,
+    @ColumnInfo(defaultValue = "0") val position: Long = 0)
 
 @Entity(tableName = "task_tags", indices = [Index(value = ["groupId", "normalizedName"], unique = true)])
 data class TaskTagEntity(@PrimaryKey val id: String, val groupId: String, val name: String, val normalizedName: String,
-    val enabled: Boolean, val color: String?)
+    val enabled: Boolean, val color: String?, @ColumnInfo(defaultValue = "0") val position: Long = 0)
 
 @Entity(tableName = "task_boards")
 data class TaskBoardEntity(@PrimaryKey val id: String, val name: String, val activeScope: String, val sort: String)

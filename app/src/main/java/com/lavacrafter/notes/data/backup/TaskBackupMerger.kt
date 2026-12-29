@@ -36,6 +36,7 @@ internal object TaskBackupMerger {
         val taskIds = source.tasks.keys.associateWith { fresh() }
         val boardIds = source.boards.keys.associateWith { fresh() }
 
+        // What is new here goes after what is already here, in the order it has in the source.
         source.groups.values.forEach { group ->
             val existing = if (!restoreInitialConfiguration && group.id == source.roles.statusGroupId) {
                 groups.getValue(local.roles.statusGroupId)
@@ -44,6 +45,7 @@ internal object TaskBackupMerger {
             }
             val mapped = existing ?: group.copy(
                 id = fresh(), name = uniqueName(group.name, groups.values.map { it.name }),
+                position = positionAfter(groups.values.map { it.position }),
             ).also { groups[it.id] = it }
             groupIds[group.id] = mapped.id
         }
@@ -60,6 +62,7 @@ internal object TaskBackupMerger {
             val mapped = existing ?: tag.copy(
                 id = fresh(), groupId = groupId,
                 name = uniqueName(tag.name, tags.values.filter { it.groupId == groupId }.map { it.name }),
+                position = positionAfter(tags.values.map { it.position }),
             ).also { tags[it.id] = it }
             tagIds[tag.id] = mapped.id
         }

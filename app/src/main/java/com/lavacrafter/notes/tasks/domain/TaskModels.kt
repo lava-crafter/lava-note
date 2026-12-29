@@ -50,8 +50,12 @@ object DueReminder {
     val LEADS = listOf(0, 15, 60, 3 * 60, 24 * 60)
     fun isValidLead(minutes: Int) = minutes in 0..MAX_LEAD_MINUTES
 }
-data class TagGroup(val id: String, val name: String, val selection: TagSelection)
-data class TaskTag(val id: String, val groupId: String, val name: String, val enabled: Boolean = true, val color: String? = null)
+/** Groups are shown by [position]; only its relative value matters, and numbers can be missing. */
+data class TagGroup(val id: String, val name: String, val selection: TagSelection, val position: Long = 0)
+/** Tags are shown by [position], which is counted over the tags of all groups together. */
+data class TaskTag(val id: String, val groupId: String, val name: String, val enabled: Boolean = true, val color: String? = null, val position: Long = 0)
+/** The position that puts a new group or tag after those at [used]. */
+internal fun positionAfter(used: List<Long>): Long = (used.maxOrNull() ?: -1) + 1
 data class TaskRoles(val statusGroupId: String, val completedTagId: String, val defaultTagId: String, val globalBoardId: String)
 data class TaskBoard(val id: String, val name: String, val activeScope: String, val sort: TaskSort = TaskSort.MANUAL)
 data class BoardConfiguration(val boardId: String, val scope: String, val defaultColumnKey: String? = null)
@@ -70,6 +74,7 @@ object TaskScopes {
     fun group(scope: String): String? = scope.takeIf { it.startsWith("tags:") }?.removePrefix("tags:")
 }
 
+/** [groups] and [tags] of a stored library iterate in the order they are shown in. */
 data class TaskSnapshot(
     val roles: TaskRoles,
     val tasks: Map<String, TaskRecord> = emptyMap(),
