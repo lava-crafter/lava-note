@@ -78,10 +78,12 @@ class LibraryStoreTest {
         assertEquals(mapOf(noteId to RowChange(null, note)), inserted.notes)
 
         store.transaction { tx -> tx.updateNote(note.copy(title = "Renamed")) }
-        assertEquals(mapOf(noteId to RowChange(note, note.copy(title = "Renamed"))), single().notes)
+        val renamed = requireNotNull(dao.getNoteById(noteId))
+        assertEquals(note.copy(title = "Renamed", modifiedAt = requireNotNull(renamed.modifiedAt)), renamed)
+        assertEquals(mapOf(noteId to RowChange(note, renamed)), single().notes)
 
         store.transaction { tx -> tx.deleteNotes(listOf(noteId)) }
-        assertEquals(mapOf(noteId to RowChange(note.copy(title = "Renamed"), null)), single().notes)
+        assertEquals(mapOf(noteId to RowChange(renamed, null)), single().notes)
         assertNull(dao.getNoteById(noteId))
     }
 
@@ -92,7 +94,9 @@ class LibraryStoreTest {
             tx.updateNote(original.copy(title = "B"))
             tx.updateNote(original.copy(title = "C"))
         }
-        assertEquals(mapOf(noteId to RowChange(original, original.copy(title = "C"))), single().notes)
+        val last = requireNotNull(dao.getNoteById(noteId))
+        assertEquals("C", last.title)
+        assertEquals(mapOf(noteId to RowChange(original, last)), single().notes)
     }
 
     @Test fun rowsThatEndAsTheyStartedAreNotReported() = runBlocking {

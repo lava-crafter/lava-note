@@ -14,7 +14,27 @@ Room stores note/folder/workspace metadata and the task domain (records, tags, r
 boards, classification configuration, memberships, manual orders and references).
 Heavy note content stays in the note directory owned by `NoteContentFileStore`.
 
-The Room database is version **12**. Migration 11→12 adds task reminders: the nullable
+The Room database is version **13**. Migration 12→13 adds what sync between devices will need;
+nothing reads it yet. A version 12 app cannot open a version 13 database.
+
+| Column | Meaning |
+| --- | --- |
+| `folders.syncMark` | 0 follows the parent folder (the library root for a top-level folder), 1 syncs, 2 does not sync. Any other value reads as 2. |
+| `folders.syncMarkChangedAt` | When the mark was last set; NULL when nobody set it. |
+| `folders.modifiedAt` | When anything but the mark last changed: name, parent, icon, Trash. |
+| `notes.modifiedAt` | When title, folder or Trash state last changed. The preview and the canvas size do not count, and page content is not in Room. |
+| `library_settings` | At most one row (`id` 0): `rootSyncMark`, 1 or 2, and `rootSyncMarkChangedAt`. Without a row the root does not sync. |
+
+A NULL `modifiedAt` means unchanged since the row was created, or since the upgrade: existing rows
+get no time, as their real one is unknown. All existing folders follow. `LibraryStore` sets the times
+as part of each update, always later than the time before even when the clock was set back (a note
+without one counts from `createdAt`), and leaves them alone for a row that ends its transaction as it
+started. Notes that lose their folder because it was deleted keep their time. New folders follow;
+rename, move, Trash and restore keep the mark. A copied folder keeps the marks of its whole tree, so
+each copy syncs exactly when its original does, and copies of folders and notes start with no
+`modifiedAt`.
+
+Migration 11→12 adds task reminders: the nullable
 `tasks.dueReminderLeadMinutes` (NULL follows the app's due reminder setting, `-1` turns the
 task's due reminder off, any other value is the lead in minutes, at most one week) and the
 `task_reminders` table (`id`, `taskId`, `atUtcMillis`, `message`; indexed by task and time),

@@ -231,6 +231,8 @@ class LibraryRepository(
                             deletedAt = null,
                             deletionBatchId = null,
                             uuid = newLibraryUuid(),
+                            // The sync marks stay: next to the original, each copy then syncs exactly when its original does.
+                            modifiedAt = null,
                         )
                     )
                 }
@@ -678,6 +680,7 @@ class LibraryRepository(
             createdAt = System.currentTimeMillis(),
             deletedAt = null,
             deletionBatchId = null,
+            modifiedAt = null,
             previewPath = null,
             canvasWidth = note.canvasWidth,
             canvasHeight = note.canvasHeight,

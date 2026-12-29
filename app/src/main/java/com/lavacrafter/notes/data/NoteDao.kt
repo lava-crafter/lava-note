@@ -7,8 +7,8 @@ import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Room access to the note library. App code writes the `folders` and `notes` tables through
- * [LibraryStore], which records every change; the one exception is the canvas size cache that
+ * Room access to the note library. App code writes the `folders`, `notes` and `library_settings`
+ * tables through [LibraryStore], which records every change; the one exception is the canvas size cache that
  * [com.lavacrafter.notes.canvas.viewport.CanvasViewportController] keeps per note. The write methods
  * here stay public for that and for test fixtures.
  */
@@ -136,6 +136,15 @@ interface NoteDao {
 
     @Query("SELECT * FROM notes WHERE id IN (:ids)")
     suspend fun getNotesByIds(ids: List<Long>): List<NoteEntity>
+
+    @Query("SELECT * FROM library_settings WHERE id = 0")
+    suspend fun getLibrarySettings(): LibrarySettingsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertLibrarySettings(settings: LibrarySettingsEntity)
+
+    @Update
+    suspend fun updateLibrarySettings(settings: LibrarySettingsEntity)
 
     /** Only these columns: the note may be renamed or moved while its canvas is open. */
     @Query("UPDATE notes SET canvasWidth = :width, canvasHeight = :height, canvasPageHeight = :pageHeight WHERE id = :noteId")

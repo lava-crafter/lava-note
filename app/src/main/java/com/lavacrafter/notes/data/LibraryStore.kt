@@ -11,9 +11,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 
 /**
- * The one way app code writes the note library, the `folders` and `notes` tables. Every write runs in
- * [transaction], which records each row it changes and, before the transaction commits, hands the net
- * changes to the listeners added with [addChangeListener].
+ * The one way app code writes the note library, the `folders`, `notes` and `library_settings`
+ * tables. Every write runs in [transaction], which records each row it changes and, before the
+ * transaction commits, hands the net changes to the listeners added with [addChangeListener].
  *
  * Unlike [com.lavacrafter.notes.data.tasks.RoomTaskStore.transaction], the block does not get a copy of
  * the whole library to return changed: rows have local auto-generated IDs that copies and restores need
@@ -21,9 +21,16 @@ import kotlinx.coroutines.withContext
  * each write goes to Room at once and only its before and after images are kept. For the rows a
  * transaction touches, [LibraryChanges] is what comparing a snapshot before and after would give.
  *
+ * It also keeps the rows' modification times: an update that changes a row sets its time, always later than
+ * the time before; a row that ends the transaction as it started keeps its time; an inserted row is stored
+ * as given.
+ *
  * One instance per database: [AppDatabase.libraryStore].
  */
-class LibraryStore internal constructor(private val database: AppDatabase) {
+class LibraryStore internal constructor(
+    private val database: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
     private val dao = database.noteDao()
     private val listeners = CopyOnWriteArrayList<LibraryChangeListener>()
 
@@ -47,7 +54,7 @@ class LibraryStore internal constructor(private val database: AppDatabase) {
         val outer = currentCoroutineContext()[ActiveLibraryTransaction]?.takeIf { it.store === this }
         return database.withTransaction {
             if (outer != null) return@withTransaction block(outer.transaction)
-            val transaction = LibraryTransaction(dao)
+            val transaction = LibraryTransaction(dao, clock)
             try {
                 withContext(ActiveLibraryTransaction(this, transaction)) {
                     try {
@@ -89,17 +96,20 @@ data class RowChange<T : Any>(val before: T?, val after: T?)
 data class LibraryChanges(
     val folders: Map<Long, RowChange<FolderEntity>>,
     val notes: Map<Long, RowChange<NoteEntity>>,
+    /** Null when the library settings did not change. */
+    val settings: RowChange<LibrarySettingsEntity>? = null,
 ) {
-    val isEmpty: Boolean get() = folders.isEmpty() && notes.isEmpty()
+    val isEmpty: Boolean get() = folders.isEmpty() && notes.isEmpty() && settings == null
 }
 
 /**
  * The writes of one [LibraryStore.transaction]. Each goes to the database at once, so reads through
  * [NoteDao] in the same transaction see it; reads need nothing from here.
  */
-class LibraryTransaction internal constructor(private val dao: NoteDao) {
+class LibraryTransaction internal constructor(private val dao: NoteDao, private val clock: () -> Long) {
     private val folders = linkedMapOf<Long, RowChange<FolderEntity>>()
     private val notes = linkedMapOf<Long, RowChange<NoteEntity>>()
+    private var settings: RowChange<LibrarySettingsEntity>? = null
     private val failureActions = mutableListOf<(Throwable) -> Unit>()
 
     /**
@@ -135,17 +145,27 @@ class LibraryTransaction internal constructor(private val dao: NoteDao) {
     suspend fun ensureRootFolder(name: String): Long =
         dao.getRootFolderByName(name)?.id ?: insertFolder(FolderEntity(name = name))
 
-    /** Writes [folder] over the row with its ID; nothing happens when the row is missing or already equal. */
+    /**
+     * Writes [folder] over the row with its ID; nothing happens when the row is missing or already equal.
+     * The times of [folder] are ignored: changing the sync mark sets [FolderEntity.syncMarkChangedAt], and
+     * changing anything else sets [FolderEntity.modifiedAt].
+     */
     suspend fun updateFolder(folder: FolderEntity) {
         val current = dao.getFolderById(folder.id) ?: return
-        if (current == folder) return
-        dao.updateFolder(folder)
-        record(folders, folder.id, current, folder)
+        val recorded = folders[folder.id]
+        val updated = folder.copy(
+            syncMarkChangedAt = changeTime(recorded, current, folder, { it.syncMark }, { it.syncMarkChangedAt }),
+            modifiedAt = changeTime(recorded, current, folder, { it.timedByModifiedAt() }, { it.modifiedAt }),
+        )
+        if (current == updated) return
+        dao.updateFolder(updated)
+        record(folders, folder.id, current, updated)
     }
 
     /**
      * Deletes the folders with [ids]. Notes still in them are kept with no folder (the foreign key sets
-     * `folderId` to null); they are recorded as changed too.
+     * `folderId` to null); they are recorded as changed too, but their [NoteEntity.modifiedAt] stays, as
+     * nobody changed the notes themselves.
      */
     suspend fun deleteFolders(ids: List<Long>) {
         if (ids.isEmpty()) return
@@ -167,12 +187,19 @@ class LibraryTransaction internal constructor(private val dao: NoteDao) {
         return id
     }
 
-    /** Writes [note] over the row with its ID; nothing happens when the row is missing or already equal. */
+    /**
+     * Writes [note] over the row with its ID; nothing happens when the row is missing or already equal.
+     * The [NoteEntity.modifiedAt] of [note] is ignored: changing anything but the preview and the canvas
+     * size sets it.
+     */
     suspend fun updateNote(note: NoteEntity) {
         val current = dao.getNoteById(note.id) ?: return
-        if (current == note) return
-        dao.updateNote(note)
-        record(notes, note.id, current, note)
+        val updated = note.copy(
+            modifiedAt = changeTime(notes[note.id], current, note, { it.timedByModifiedAt() }, { it.modifiedAt }, { it.createdAt }),
+        )
+        if (current == updated) return
+        dao.updateNote(updated)
+        record(notes, note.id, current, updated)
     }
 
     /** Deletes the notes with [ids]. */
@@ -192,12 +219,62 @@ class LibraryTransaction internal constructor(private val dao: NoteDao) {
         if (after != current) record(notes, noteId, current, after)
     }
 
+    /** Sets the sync mark of the library root, which has nothing to follow; nothing happens when it is set to [mark] already. */
+    suspend fun setRootSyncMark(mark: SyncMark) {
+        require(mark != SyncMark.FOLLOW) { "The library root has nothing to follow" }
+        val current = dao.getLibrarySettings()
+        if (current?.rootSyncMark == mark) return
+        val base = settings.let { if (it == null) current else it.before }
+        val updated = base?.takeIf { it.rootSyncMark == mark }
+            ?: LibrarySettingsEntity(rootSyncMark = mark, rootSyncMarkChangedAt = timeAfter(base?.rootSyncMarkChangedAt))
+        if (current == null) dao.insertLibrarySettings(updated) else dao.updateLibrarySettings(updated)
+        settings = RowChange(base, updated)
+    }
+
+    /** Stores [restored] as given; fails when the library already has settings. */
+    internal suspend fun insertLibrarySettings(restored: LibrarySettingsEntity) {
+        dao.insertLibrarySettings(restored)
+        settings = RowChange(null, restored)
+    }
+
     internal fun changes(): LibraryChanges = LibraryChanges(
         folders = folders.filterValues { it.before != it.after },
         notes = notes.filterValues { it.before != it.after },
+        settings = settings?.takeIf { it.before != it.after },
     )
 
     private fun <T : Any> record(rows: MutableMap<Long, RowChange<T>>, id: Long, before: T?, after: T?) {
         rows[id] = rows[id]?.copy(after = after) ?: RowChange(before, after)
     }
+
+    /**
+     * The time [time] for a row that [updated] is about to replace: a new one if [updated] differs in
+     * [fields] from [current] and from the row at the start of the transaction, else the time of the one it
+     * equals. A row inserted in this transaction keeps the time it was inserted with. [created] stands in
+     * for the time of a row that has none.
+     */
+    private fun <T : Any> changeTime(
+        recorded: RowChange<T>?,
+        current: T,
+        updated: T,
+        fields: (T) -> Any,
+        time: (T) -> Long?,
+        created: (T) -> Long? = { null },
+    ): Long? {
+        val first = if (recorded == null) current else recorded.before ?: return time(current)
+        return when (fields(updated)) {
+            fields(current) -> time(current)
+            fields(first) -> time(first)
+            else -> timeAfter(time(first) ?: created(first))
+        }
+    }
+
+    /** Now, or just after [previous] when the clock was set back: the later change must have the later time. */
+    private fun timeAfter(previous: Long?): Long = maxOf(clock(), (previous ?: 0L) + 1)
+
+    /** Written as what does not count, so that a column added later counts until it is listed here. */
+    private fun FolderEntity.timedByModifiedAt() = copy(syncMark = SyncMark.FOLLOW, syncMarkChangedAt = null, modifiedAt = null)
+
+    private fun NoteEntity.timedByModifiedAt() = copy(previewPath = null, previewRevision = 0L,
+        canvasWidth = null, canvasHeight = null, canvasPageHeight = null, modifiedAt = null)
 }
