@@ -47,6 +47,7 @@ class PartialAssets(
         return PartialAsset(file, hash)
     }
 
+    @Suppress("UsableSpace") // Android's StorageManager, which lint suggests, does not exist here.
     internal fun hasRoomFor(bytes: Long): Boolean = directory.usableSpace - reserveBytes >= bytes
 
     private fun prefix(ref: AssetRef) = ContentHash.of("${ref.noteUuid}/${ref.path}".toByteArray()).toHex() + "."
