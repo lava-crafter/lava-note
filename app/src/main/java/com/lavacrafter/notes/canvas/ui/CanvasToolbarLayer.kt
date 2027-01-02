@@ -26,6 +26,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.lavacrafter.notes.canvas.input.penCountsInWindowBelow
 import com.lavacrafter.notes.data.BrushKind
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
@@ -830,7 +831,7 @@ internal fun ToolButtonWithMenu(
             dismissOnClickOutside = menuFocusable,
             closeWithoutAnimation = closePanelWithoutAnimation,
             containerColor = toolbarBandColor(MaterialTheme.colorScheme),
-            modifier = Modifier.automationTag(AutomationTags.canvasToolPanel),
+            modifier = Modifier.penCountsInWindowBelow().automationTag(AutomationTags.canvasToolPanel),
             content = menuContent,
         )
     }

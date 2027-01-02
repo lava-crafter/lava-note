@@ -322,6 +322,7 @@ internal fun WorkspacePaneHost(
                         workspacePaneBounds = currentPaneBounds,
                         onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
                         onDocumentInteractionStart = onInteractionStart,
+                        besideAnotherPage = state.panes.size > 1,
                         initialReadingViewports = viewState.readingViewports,
                         readingModeActive = readingTabId == tabId,
                         onReadingViewportChanged = { viewport ->
