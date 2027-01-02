@@ -68,6 +68,12 @@ Room owns folder and note metadata through `AppDatabase` and `NoteDao`. This
 includes title, folder, deletion state, preview path, and legacy/default canvas
 dimensions. Heavy note content is not stored in Room.
 
+App code writes this metadata through `LibraryStore.transaction`, except the canvas size cache.
+It hands each transaction's net row changes to its listeners before the commit, and keeps the
+modification times of folders and notes and the sync marks: whether a folder syncs, does not, or
+follows its parent, and whether the library root syncs (by default it does not). Nothing reads the
+marks yet. See [storage-format.md](storage-format.md).
+
 `LibraryRepository` centralizes folder/note queries, note initialization,
 copy/move/delete operations, and is shared by the home and workspace library
 ViewModels.

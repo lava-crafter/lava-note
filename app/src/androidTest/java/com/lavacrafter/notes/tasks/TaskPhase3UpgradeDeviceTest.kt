@@ -72,7 +72,7 @@ class TaskPhase3UpgradeDeviceTest {
     }
 
     private fun openUpgraded(name: String) = Room.databaseBuilder(context, AppDatabase::class.java, name)
-        .addMigrations(AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
+        .addMigrations(*AppDatabase.MIGRATIONS).build()
 
     /** Turns materials off through the editor, as a user would. */
     private suspend fun hideMaterials(repository: TaskRepository, id: String) {
@@ -95,7 +95,7 @@ class TaskPhase3UpgradeDeviceTest {
         try {
             val store = RoomTaskStore(db)
             val before = store.snapshot()
-            assertEquals(12, db.openHelper.readableDatabase.version)
+            assertEquals(AppDatabase.VERSION, db.openHelper.readableDatabase.version)
             assertEquals(setOf("body", "link", "invalid", "trash", "whitespace"), before.tasks.values.filter { it.materialsEnabled }.map { it.id }.toSet())
             assertEquals(RAW, before.tasks.getValue("empty").description)
             assertTrue(before.tasks.values.all { it.descriptionFormat == TextFormat.MARKDOWN })
@@ -131,7 +131,7 @@ class TaskPhase3UpgradeDeviceTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("phase3UpgradeVerify") == "true")
         val db = openUpgraded(NAME)
         try {
-            assertEquals(12, db.openHelper.readableDatabase.version)
+            assertEquals(AppDatabase.VERSION, db.openHelper.readableDatabase.version)
             assertHiddenDataSurvives(RoomTaskStore(db).snapshot())
         } finally { db.close() }
         val draft = com.lavacrafter.notes.tasks.editor.FileTaskDraftStore(java.io.File(context.noBackupFilesDir, "ui-phase3-drafts")).load("visibility")!!

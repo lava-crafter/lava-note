@@ -38,6 +38,12 @@ data class NoteEntity(
      * note and gets a new one; see [newLibraryUuid].
      */
     val uuid: String = newLibraryUuid(),
+    /**
+     * When this row last changed, kept by [LibraryStore]; the preview and the canvas size, which are derived
+     * from the content, do not count. Null when nothing changed since [createdAt], or since the upgrade that
+     * added this column.
+     */
+    val modifiedAt: Long? = null,
 )
 
 /** Lower-case, hyphenated random (version 4) UUID, the form every note and folder identity uses. */

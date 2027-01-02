@@ -12,12 +12,15 @@ import com.lavacrafter.notes.data.FolderEntity
 import com.lavacrafter.notes.data.NoteContentFileStore
 import com.lavacrafter.notes.data.NoteEntity
 import com.lavacrafter.notes.data.FrozenNoteFiles
+import com.lavacrafter.notes.data.LibrarySettingsEntity
 import com.lavacrafter.notes.data.NoteFileSnapshots
 import com.lavacrafter.notes.data.NoteDirStaging
 import com.lavacrafter.notes.data.NoteLastSessionEntity
 import com.lavacrafter.notes.data.StagedNoteDir
+import com.lavacrafter.notes.data.SyncMark
 import com.lavacrafter.notes.data.WorkspaceEntity
 import com.lavacrafter.notes.data.newLibraryUuid
+import com.lavacrafter.notes.data.rootMark
 import com.lavacrafter.notes.data.withNoteDirAdoption
 import com.lavacrafter.notes.data.tasks.RoomTaskStore
 import com.lavacrafter.notes.references.ObjectIdentity
@@ -98,6 +101,9 @@ class NoteLibraryBackupService(
                         deletedAt = folder.deletedAt,
                         deletionBatchId = folder.deletionBatchId,
                         uuid = folder.uuid,
+                        syncMark = folder.syncMark.stored,
+                        syncMarkChangedAt = folder.syncMarkChangedAt,
+                        modifiedAt = folder.modifiedAt,
                     )
                 },
                 notes = notes.map { note ->
@@ -115,6 +121,7 @@ class NoteLibraryBackupService(
                         canvasPageHeight = note.canvasPageHeight,
                         deletionBatchId = note.deletionBatchId,
                         uuid = note.uuid,
+                        modifiedAt = note.modifiedAt,
                     )
                 },
                 pinnedWorkspaces = pinnedWorkspaces.map { ArchivedWorkspace(it.snapshotBlob) },
@@ -122,6 +129,9 @@ class NoteLibraryBackupService(
                     ArchivedNoteLastSession(it.noteId, it.stateBlob, it.updatedAtUtcMillis)
                 },
                 taskLibrary = taskStore.snapshot().toArchive(archivedTarget = archivedTargets(folders, notes)),
+                librarySettings = noteDao.getLibrarySettings()?.let {
+                    ArchivedLibrarySettings(it.rootMark.stored, it.rootSyncMarkChangedAt)
+                },
             )
         }
 
@@ -178,9 +188,17 @@ class NoteLibraryBackupService(
 
             database.withNoteDirAdoption(fileStore) { library, adoption ->
                 val localTasks = taskStore.snapshot()
-                val restoreInitialConfiguration = localTasks == TaskDefaults.snapshot() &&
-                    noteDao.getAllNotesSnapshot().isEmpty() && noteDao.getAllFoldersSnapshot().isEmpty() &&
+                val noNotesOrFolders = noteDao.getAllNotesSnapshot().isEmpty() && noteDao.getAllFoldersSnapshot().isEmpty()
+                val restoreInitialConfiguration = localTasks == TaskDefaults.snapshot() && noNotesOrFolders &&
                     workspaceDao.getWorkspacesSnapshot().isEmpty()
+                val localSettings = noteDao.getLibrarySettings()
+                // Only a library nobody has used takes over what the backup says about sync.
+                val keepMarks = noNotesOrFolders && localSettings == null
+                val archivedSettings = manifest.librarySettings?.let {
+                    LibrarySettingsEntity(rootSyncMark = SyncMark.fromStored(it.rootSyncMark))
+                        .run { copy(rootSyncMark = rootMark, rootSyncMarkChangedAt = restoredTime(it.rootSyncMarkChangedAt)) }
+                }
+                if (keepMarks && archivedSettings != null) library.insertLibrarySettings(archivedSettings)
                 val batchIds = (manifest.folders.mapNotNull { it.deletionBatchId } + manifest.notes.mapNotNull { it.deletionBatchId })
                     .distinct().associateWith { UUID.randomUUID().toString() }
                 val folderIdMap = mutableMapOf<Long, Long>()
@@ -213,6 +231,9 @@ class NoteLibraryBackupService(
                             "Backup folder name must contain 1 to 30 characters."
                         }
                         val uuid = uuidFor(folder.uuid, ObjectKinds.FOLDER, noteDao::folderUuidExists)
+                        val archivedMark = SyncMark.fromStored(folder.syncMark)
+                        val syncMark = restoredSyncMark(archivedMark, topLevel = folder.parentId == null, keepMarks,
+                            localRoot = localSettings.rootMark, archivedRoot = archivedSettings.rootMark)
                         val newFolderId = library.insertFolder(
                             FolderEntity(
                                 uuid = uuid,
@@ -222,6 +243,10 @@ class NoteLibraryBackupService(
                                 iconColor = folder.iconColor.takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#1976D2",
                                 deletedAt = folder.deletedAt,
                                 deletionBatchId = folder.deletionBatchId?.let(batchIds::getValue),
+                                syncMark = syncMark,
+                                // Without a time, a changed mark gives way to one somebody set on another device.
+                                syncMarkChangedAt = if (syncMark == archivedMark) restoredTime(folder.syncMarkChangedAt) else null,
+                                modifiedAt = restoredTime(folder.modifiedAt),
                             )
                         )
                         folderIdMap[sourceId] = newFolderId
@@ -254,6 +279,7 @@ class NoteLibraryBackupService(
                         canvasHeight = archivedNote.canvasHeight,
                         canvasPageHeight = archivedNote.canvasPageHeight,
                         deletionBatchId = archivedNote.deletionBatchId?.let(batchIds::getValue),
+                        modifiedAt = restoredTime(archivedNote.modifiedAt),
                     )
                     val newNoteId = library.insertNote(insertedNote)
                     noteIdMap[archivedNote.id] = newNoteId
@@ -320,6 +346,9 @@ class NoteLibraryBackupService(
             staged.values.forEach { dir -> runCatching { dir.close() }.onFailure { Log.w(TAG, "Unable to remove ${dir.dir}", it) } }
         }
     }
+
+    /** A time from the future would win over every later change; one that is not positive says nothing. */
+    private fun restoredTime(archived: Long?): Long? = archived?.takeIf { it > 0 }?.coerceAtMost(clock())
 
     /** Best effort: an import should not fail because files of an earlier one could not be removed. */
     private suspend fun removeUnfinishedNoteDirs() {
@@ -472,4 +501,23 @@ class NoteLibraryBackupService(
     private companion object {
         const val TAG = "NoteLibraryBackup"
     }
+}
+
+/**
+ * The sync mark a restored folder gets. A library that was in use ([keepMarks] false) keeps its own root
+ * mark, and a restore must not make a folder sync that did not sync where the backup was made. So the
+ * backup's [SyncMark.SYNC] is not taken over, and where this library syncs by default and the backup's did
+ * not, a top-level folder that followed its root is marked not to sync.
+ */
+internal fun restoredSyncMark(
+    archived: SyncMark,
+    topLevel: Boolean,
+    keepMarks: Boolean,
+    localRoot: SyncMark,
+    archivedRoot: SyncMark,
+): SyncMark = when {
+    keepMarks -> archived
+    archived == SyncMark.SYNC -> SyncMark.FOLLOW
+    archived == SyncMark.FOLLOW && topLevel && localRoot == SyncMark.SYNC && archivedRoot != SyncMark.SYNC -> SyncMark.DO_NOT_SYNC
+    else -> archived
 }

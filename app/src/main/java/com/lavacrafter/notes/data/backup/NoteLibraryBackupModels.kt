@@ -29,6 +29,16 @@ data class NoteLibraryBackupManifest(
     @ProtoNumber(5) val pinnedWorkspaces: List<ArchivedWorkspace> = emptyList(),
     @ProtoNumber(6) val noteLastSessions: List<ArchivedNoteLastSession> = emptyList(),
     @ProtoNumber(7) val taskLibrary: ArchivedTaskLibrary? = null,
+    /** Left out while nothing was set, and by writers that did not have it. */
+    @ProtoNumber(8) val librarySettings: ArchivedLibrarySettings? = null,
+)
+
+/** Marks are [com.lavacrafter.notes.data.SyncMark.stored]. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class ArchivedLibrarySettings(
+    @ProtoNumber(1) val rootSyncMark: Int = 0,
+    @ProtoNumber(2) val rootSyncMarkChangedAt: Long? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -57,6 +67,9 @@ data class ArchivedFolder(
     @ProtoNumber(7) val deletionBatchId: String? = null,
     /** Since version 4. The import keeps it unless this device already has a folder with it. */
     @ProtoNumber(8) val uuid: String? = null,
+    @ProtoNumber(9) val syncMark: Int = 0,
+    @ProtoNumber(10) val syncMarkChangedAt: Long? = null,
+    @ProtoNumber(11) val modifiedAt: Long? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -74,6 +87,7 @@ data class ArchivedNote(
     @ProtoNumber(10) val deletionBatchId: String? = null,
     /** Since version 4. The import keeps it unless this device already has a note with it. */
     @ProtoNumber(11) val uuid: String? = null,
+    @ProtoNumber(12) val modifiedAt: Long? = null,
 )
 
 data class NoteLibraryBackupExportResult(

@@ -8,6 +8,7 @@ import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -19,10 +20,11 @@ import com.lavacrafter.notes.references.ObjectKinds
         TaskEntity::class, TaskTagGroupEntity::class, TaskTagEntity::class, TaskBoardEntity::class,
         TaskBoardConfigurationEntity::class, TaskTagColumnEntity::class, TaskTagAssignmentEntity::class,
         TaskBoardMembershipEntity::class, TaskOrderEntity::class, TaskRoleEntity::class, TaskReferenceEntity::class,
-        TaskReminderEntity::class],
+        TaskReminderEntity::class, LibrarySettingsEntity::class],
     version = AppDatabase.VERSION,
     exportSchema = false,
 )
+@TypeConverters(SyncMarkConverter::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun workspaceDao(): WorkspaceDao
@@ -33,7 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         /** The schema version; tests derive "newer than this app" from it. */
-        internal const val VERSION = 12
+        internal const val VERSION = 13
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -202,6 +204,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the sync marks of folders and of the library root, and the modification times of folders and
+         * notes. Existing folders follow the root, which has no settings row and so does not sync. When
+         * existing rows were last changed is not known, so their times stay empty.
+         */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE folders ADD COLUMN syncMark INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE folders ADD COLUMN syncMarkChangedAt INTEGER")
+                db.execSQL("ALTER TABLE folders ADD COLUMN modifiedAt INTEGER")
+                db.execSQL("ALTER TABLE notes ADD COLUMN modifiedAt INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS library_settings (id INTEGER NOT NULL, " +
+                    "rootSyncMark INTEGER NOT NULL, rootSyncMarkChangedAt INTEGER, PRIMARY KEY(id))")
+            }
+        }
+
+        /** Every migration, in order; the app and the upgrade tests open older databases with this list. */
+        internal val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+        )
+
         @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
         fun closeAndClearForTesting() {
             synchronized(this) {
@@ -217,19 +251,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lava_note_database"
                 )
-                .addMigrations(
-                    MIGRATION_1_2,
-                    MIGRATION_2_3,
-                    MIGRATION_3_4,
-                    MIGRATION_4_5,
-                    MIGRATION_5_6,
-                    MIGRATION_6_7,
-                    MIGRATION_7_8,
-                    MIGRATION_8_9,
-                    MIGRATION_9_10,
-                    MIGRATION_10_11,
-                    MIGRATION_11_12,
-                )
+                .addMigrations(*MIGRATIONS)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         TaskSchema.initialize(db)
