@@ -31,6 +31,9 @@ class FrameCodecTest {
         DataBody(Data(2, unavailable = true)),
         DoneBody(Done(5, 6)),
         CloseBody(Close(CloseCode.WRONG_PEER, "no")),
+        AssetRequestBody(AssetRequest(3, "note", "pdf/a.pdf", ByteArray(32) { 2 }, 1L shl 33, 1 shl 18)),
+        AssetDataBody(AssetData(3, false, ByteArray(32) { 2 }, 1L shl 34, 1L shl 33, byteArrayOf(4, 5))),
+        AssetDataBody(AssetData(4, unavailable = true)),
     ).map(::WireFrame)
 
     @Test
@@ -60,8 +63,8 @@ class FrameCodecTest {
 
     @Test
     fun unknownFrameTypeIsRejected() {
-        // Field 8 of Frame (an empty message): a frame type from a newer protocol version.
-        assertThrows(SyncProtocolException::class.java) { FrameCodec.decodeBody(byteArrayOf(0x42, 0)) }
+        // Field 10 of Frame (an empty message): a frame type from a newer protocol version.
+        assertThrows(SyncProtocolException::class.java) { FrameCodec.decodeBody(byteArrayOf(0x52, 0)) }
     }
 
     @Test

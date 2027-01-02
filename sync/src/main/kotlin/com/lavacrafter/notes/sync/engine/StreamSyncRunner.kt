@@ -3,6 +3,7 @@
 
 package com.lavacrafter.notes.sync.engine
 
+import com.lavacrafter.notes.sync.asset.AssetRef
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.wire.FrameCodec
@@ -22,6 +23,10 @@ data class SyncResult(
     val deferredKeys: Set<ObjectKey>,
     /** The peer has not confirmed everything this side has ([SyncSession.hasUnsentChanges]); run another session. */
     val hasUnsentChanges: Boolean,
+    /** Files the notes here refer to and still lack ([SyncSession.missingAssets]). */
+    val missingAssets: Set<AssetRef>,
+    /** Some of them for want of space on the disk. */
+    val outOfSpace: Boolean,
     val stats: SyncStats,
 )
 
@@ -36,7 +41,7 @@ data class SyncResult(
  * While [run] runs, report local changes through [notifyLocalChange], which records them on the
  * session's thread; record them in the [SyncIndex] directly only when no session is running.
  *
- * [run] always closes the stream before it returns, also when it throws: an exception from the
+ * [run] always closes the stream and the session before it returns, also when it throws: an exception from the
  * repository or the state store ends it with that exception. When the session itself came to an end
  * (it finished, or either side sent `Close`), the runner first ends its output and reads to the end
  * of the peer's. Closing a socket with unread bytes in it resets the connection, and the peer could
@@ -119,7 +124,11 @@ class StreamSyncRunner(
             try {
                 recordLeftoverChanges()
             } finally {
-                endStream(reader, writer, gracefully = ended)
+                try {
+                    endStream(reader, writer, gracefully = ended)
+                } finally {
+                    session.close()
+                }
             }
         }
         return SyncResult(
@@ -127,6 +136,8 @@ class StreamSyncRunner(
             failure = session.failure,
             deferredKeys = session.deferredKeys.toSet(),
             hasUnsentChanges = session.hasUnsentChanges,
+            missingAssets = session.missingAssets,
+            outOfSpace = session.outOfSpace,
             stats = session.stats.copy(),
         )
     }

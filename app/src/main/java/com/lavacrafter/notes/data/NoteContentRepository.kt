@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import com.lavacrafter.notes.automation.ProfileCanvasAutomationBridge
+import com.lavacrafter.notes.data.sync.NoteAssetAccess
 import com.lavacrafter.notes.data.sync.NoteObjectScan
 import com.lavacrafter.notes.data.sync.NoteObjectScanner
 import com.lavacrafter.notes.data.sync.NoteReadLock
@@ -138,17 +139,32 @@ class NoteContentRepository internal constructor(
     )
     private val mathWorkspaceService = MathWorkspaceService(sharedContentStore = sharedContentStore)
 
+    private val noteReadLock = object : NoteReadLock {
+        override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = mutexFor(noteId).readLocked { block() }
+        override fun writeGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration
+    }
+    private val isInLibrary: suspend (Long, String) -> Boolean = { noteId, uuid -> noteUuid == null || noteUuid(noteId) == uuid }
+
     private val noteObjectScanner = NoteObjectScanner(
         fileStore = fileStore,
         branchStore = branchStore,
         pageMetadataStore = pageMetadataStore,
         pageStore = branchPageStore,
         cache = PageHashCache(NoteObjectScanner.cacheDirectory(context.noBackupFilesDir)),
-        isInLibrary = { noteId, uuid -> noteUuid == null || noteUuid(noteId) == uuid },
-        lock = object : NoteReadLock {
-            override suspend fun <T> read(noteId: Long, block: suspend () -> T): T = mutexFor(noteId).readLocked { block() }
-            override fun writeGeneration(noteId: Long): Long = mutexFor(noteId).writeGeneration
-        },
+        isInLibrary = isInLibrary,
+        lock = noteReadLock,
+    )
+
+    /** The notes' PDFs and images, for sync. */
+    internal val noteAssets = NoteAssetAccess(
+        fileStore = fileStore,
+        branchStore = branchStore,
+        pageStore = branchPageStore,
+        quarantine = quarantine,
+        lock = noteReadLock,
+        isInLibrary = isInLibrary,
+        markPreviewStale = ::markPreviewStaleLocked,
+        markAssetGcPending = ::markAssetGcPending,
     )
 
     private val unsavedStrokes = UnsavedStrokes(
@@ -176,8 +192,8 @@ class NoteContentRepository internal constructor(
      * capturing the note's files. A decode may run a snapshot recovery, which renames or deletes
      * `.new`/`.bak` files: that leaves the generation alone, because a recovery only makes durable
      * the value every read of that file already returns, so nothing a session read changes.
-     * One writer uses it too: publishing a preview, which writes only derived files no
-     * session reads.
+     * Two writers use it too: publishing a preview, which writes only derived files no
+     * session reads, and adding a file sync received, which was missing until then.
      */
     private class NoteLock(private val noteId: Long) {
         private val mutex = Mutex()

@@ -270,6 +270,7 @@ no_backup/sync/
   state.db (+ -wal, -shm or -journal)   SQLite (Room), its own database, version 1
   ancestors/<sha256 hex>                 common ancestor contents, one file per content
   page-hashes/<note UUID>.bin            hashes of a note's pages, a cache
+  assets/<key>.<sha256 hex>.part         PDFs and images that have not arrived completely
 ```
 
 `state.db` has one `meta` row (instance ID, index ID, newest local sequence, a SHA-256 of the
@@ -293,6 +294,14 @@ has the page's fingerprint (what the page depends on, see
 [sync-objects.md](./sync-objects.md#finding-changes)) and the SHA-256 and size of the object the page
 encodes to, and it names the quarantined math workspaces that a new one has followed. A file that is missing, damaged or made by other encoding rules only means that the note's
 pages are read again. Nothing in the app writes these files yet.
+
+An `assets` file is the beginning of a PDF or image a note refers to and lacks. `<key>` is the SHA-256 of
+`<note UUID>/<path in the note>`, the second hash is that of the complete file, and the file's length is how
+much has arrived, so a later session goes on from there. Once complete, it is fsynced and read back; if its
+SHA-256 is right it is renamed into the note's `pdf/` or `images/`, otherwise deleted. A file that is named by
+its hash and already there is handled as for an import (reused, or set aside in `quarantine/` and replaced
+if damaged); one with an older name is kept as it is. Before each file a session fetches, and when it ends,
+partial files not written to for 7 days and all but the 3 newest are deleted. Nothing in the app fetches files yet.
 
 The whole directory may be deleted at any time: the next open starts over with a new instance ID and
 index ID, and the next session with each peer compares everything again. The same happens when the

@@ -7,6 +7,10 @@ import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.state.InMemorySyncStateStore
 import com.lavacrafter.notes.sync.state.SyncStateStore
+import com.lavacrafter.notes.sync.wire.AssetData
+import com.lavacrafter.notes.sync.wire.AssetDataBody
+import com.lavacrafter.notes.sync.wire.AssetRequest
+import com.lavacrafter.notes.sync.wire.AssetRequestBody
 import com.lavacrafter.notes.sync.wire.Close
 import com.lavacrafter.notes.sync.wire.CloseBody
 import com.lavacrafter.notes.sync.wire.CloseCode
@@ -52,6 +56,40 @@ class SyncSessionTest {
         assertConverged(a, b)
         assertEquals(setOf("a1"), b.lines(key("1")))
         assertEquals(setOf("b1"), a.lines(key("2")))
+    }
+
+    /** A session of [a] after the peer's Hello. */
+    private fun runningSession(): SyncSession = a.session().also { session ->
+        session.start()
+        session.receive(WireFrame(HelloBody(Hello(1, "device-b", 0xB1, 0xB2))))
+        assertEquals(SyncSession.Status.RUNNING, session.status)
+    }
+
+    @Test
+    fun aSideWithoutAssetsHasNone() {
+        val reply = runningSession().receive(WireFrame(AssetRequestBody(AssetRequest(5, "note", "pdf/a.pdf", length = 100))))
+
+        assertEquals(listOf(WireFrame(AssetDataBody(AssetData(5, unavailable = true)))), reply)
+    }
+
+    @Test
+    fun wrongAssetFramesAreProtocolErrors() {
+        val wrong = listOf(
+            AssetRequestBody(AssetRequest(1, "note", "pdf/a.pdf", length = 0)),
+            AssetRequestBody(AssetRequest(1, "note", "pdf/a.pdf", length = (1 shl 20) + 1)),
+            AssetRequestBody(AssetRequest(1, "note", "pdf/a.pdf", offset = -1, length = 1)),
+            AssetRequestBody(AssetRequest(1, "note", "pdf/a.pdf", hash = ByteArray(31), length = 1)),
+            AssetDataBody(AssetData(1, unavailable = true)),
+        )
+        for (body in wrong) {
+            val session = runningSession()
+            val reply = session.receive(WireFrame(body)).single().body
+            assertEquals(CloseCode.PROTOCOL_ERROR, (reply as CloseBody).close.code)
+            assertEquals(SyncSession.Status.FAILED, session.status)
+        }
+        val beforeHello = a.session().also { it.start() }
+        beforeHello.receive(WireFrame(AssetRequestBody(AssetRequest(1, "note", "pdf/a.pdf", length = 1))))
+        assertEquals(SyncSession.Status.FAILED, beforeHello.status)
     }
 
     @Test
