@@ -1033,6 +1033,29 @@ class WorkspaceViewModelTest {
         assertTrue(earlier.workspaceId !in repository.dirtyWorkspaces().map { it.workspaceId })
     }
 
+    @Test fun aSecondWindowDoesNotTakeWhatTheFirstHasOnTheScreenForInterrupted() = runBlocking {
+        suspend fun marked() = database.workspaceDao().getDirtyWorkspaces().map { WorkspaceId(it.workspaceId) }.toSet()
+        val interrupted = workspaceWithNotes(3L, 4L)
+        val reopenedByFirst = workspaceWithNotes(5L, 6L)
+        viewModel.onForeground()
+        viewModel.openNote(1L)
+        viewModel.openNote(2L)
+        val onScreen = viewModel.state.value.workspaceId
+        awaitMain { marked() == setOf(onScreen) }
+        listOf(interrupted, reopenedByFirst).forEach { database.workspaceDao().upsertWorkspace(workspaceEntity(it, foregroundDirty = true, updatedAtUtcMillis = 20L)) }
+
+        val second = createViewModel()
+        awaitMain { second.interruptedWorkspaces.value.isNotEmpty() }
+        assertEquals(setOf(interrupted.workspaceId, reopenedByFirst.workspaceId), second.interruptedWorkspaces.value.map { it.workspaceId }.toSet())
+
+        // Opened in the first window while the second still asks.
+        repository.markForegroundDirty(listOf(reopenedByFirst.workspaceId), true)
+        second.resolveInterrupted(reopen = true)
+        awaitMain { second.reopened.value }
+        assertEquals(setOf(interrupted.workspaceId), second.managerState.value.workspaces.keys)
+        assertTrue(marked().containsAll(listOf(onScreen, reopenedByFirst.workspaceId)))
+    }
+
     @Test fun interruptedWorkspacesOpenAsTheyAreNowAndDeletedOnesDoNot() = runBlocking {
         val renamed = workspaceWithNotes(1L, 2L)
         val deleted = workspaceWithNotes(3L, 4L)

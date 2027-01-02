@@ -18,6 +18,9 @@ class WorkspaceRepository(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val noteSessionMutex = Mutex()
+
+    /** Marked as on the screen by this process, which has one of these for all its windows. */
+    private val markedHere = java.util.concurrent.ConcurrentHashMap.newKeySet<WorkspaceId>()
     fun observeWorkspaceEntities(): Flow<List<WorkspaceEntity>> = dao.observeWorkspaces()
 
     fun observeAll(): Flow<List<WorkspaceState>> = observeWorkspaceEntities().map { rows ->
@@ -59,14 +62,23 @@ class WorkspaceRepository(
         dao.getWorkspace(workspaceId.value)?.decode()
     }
 
-    /** Open when the app was interrupted, the last saved first. */
+    /** Open when the app was interrupted, the last saved first. Not what another window has on the screen now. */
     suspend fun dirtyWorkspaces(): List<WorkspaceState> = withContext(Dispatchers.Default) {
-        dao.getDirtyWorkspaces().mapNotNull { it.decode() }
+        dao.getDirtyWorkspaces().filterNot { isOnScreen(WorkspaceId(it.workspaceId)) }.mapNotNull { it.decode() }
+    }
+
+    /** Whether a window of this process has the workspace on the screen. */
+    fun isOnScreen(workspaceId: WorkspaceId): Boolean = workspaceId in markedHere
+
+    /** Before the mark is written, so that no other window takes it for one that an interruption left. */
+    private fun noteMark(workspaceIds: Collection<WorkspaceId>, dirty: Boolean) {
+        if (dirty) markedHere.addAll(workspaceIds) else markedHere.removeAll(workspaceIds.toSet())
     }
 
     suspend fun workspaceExists(workspaceId: WorkspaceId): Boolean = dao.workspaceExists(workspaceId.value)
 
     suspend fun save(state: WorkspaceState, foregroundDirty: Boolean? = null): Set<WorkspaceId> {
+        foregroundDirty?.let { noteMark(listOf(state.workspaceId), it) }
         val now = clock()
         val metadata = state.metadata
         val previous = dao.getWorkspace(state.workspaceId.value)
@@ -99,10 +111,12 @@ class WorkspaceRepository(
     }
 
     suspend fun markForegroundDirty(workspaceIds: Collection<WorkspaceId>, dirty: Boolean) {
+        noteMark(workspaceIds, dirty)
         dao.setForegroundDirty(workspaceIds.map { it.value }, dirty)
     }
 
     suspend fun delete(workspaceId: WorkspaceId) {
+        noteMark(listOf(workspaceId), false)
         dao.deleteWorkspace(workspaceId.value)
     }
 

@@ -604,7 +604,9 @@ class WorkspaceViewModel(
     fun reopenedShown() {
         _reopened.value = false
     }
-    private suspend fun resolveInterrupted(pending: List<WorkspaceId>, reopen: Boolean): Boolean {
+    private suspend fun resolveInterrupted(asked: List<WorkspaceId>, reopen: Boolean): Boolean {
+        // One that is on the screen by now, in this window or another, is open and keeps its mark.
+        val pending = asked.filterNot(workspaceRepository::isOnScreen)
         // Read again: while the question was open they could be renamed, pinned, changed or deleted.
         // After any such write that is still waiting.
         val asTheyAre = if (reopen) workspacePersistenceMutex.withLock { pending.mapNotNull { workspaceRepository.load(it) } } else emptyList()
