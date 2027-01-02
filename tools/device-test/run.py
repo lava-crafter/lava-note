@@ -18,6 +18,7 @@ import json
 import math
 import os
 from pathlib import Path
+from contextlib import contextmanager
 import shlex
 import shutil
 import statistics
@@ -98,6 +99,8 @@ PROFILE_APP_PACKAGE = "com.lavacrafter.notes.profile"
 # accidentally collected from an installed debug process.
 APP_PACKAGE = DEBUG_APP_PACKAGE
 TEST_PACKAGE = f"{DEBUG_APP_PACKAGE}.test"
+# Installed next to the app when --connect-apk names its APK.
+CONNECT_DEBUG_PACKAGE = "com.lavacrafter.connect.debug"
 RUNNER = "androidx.test.runner.AndroidJUnitRunner"
 # Set from --timeout-minutes; None lets an instrumentation run take as long as it takes.
 INSTRUMENTATION_TIMEOUT_SECONDS: float | None = None
@@ -1367,8 +1370,30 @@ def validate_pdf_benchmark(
     }
 
 
+_COMMAND_LIMIT = threading.local()
+
+
+@contextmanager
+def commands_within(seconds: float, interrupted: threading.Event):
+    """All the commands this thread sends in here together take no longer than [seconds]; none is sent once [interrupted]."""
+    _COMMAND_LIMIT.deadline = time.monotonic() + seconds
+    _COMMAND_LIMIT.interrupted = interrupted
+    try:
+        yield
+    finally:
+        _COMMAND_LIMIT.deadline = _COMMAND_LIMIT.interrupted = None
+
+
 def command(adb: str, serial: str, *args: str, check: bool = True, text: bool = True, timeout: float | None = None):
     require_not_release([adb, "-s", serial, *args])
+    deadline = getattr(_COMMAND_LIMIT, "deadline", None)
+    if deadline is not None:
+        if _COMMAND_LIMIT.interrupted.is_set():
+            raise RuntimeError("the run was interrupted")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired([adb, "-s", serial, *args], 0)
+        timeout = remaining if timeout is None else min(timeout, remaining)
     return subprocess.run(
         [adb, "-s", serial, *args],
         cwd=ROOT,
@@ -1615,15 +1640,18 @@ def _identity_event(
         "identityValid": error is None, "identityError": error,
     }
 
-def resolve_uid(adb: str, serial: str) -> str | None:
+def resolve_uid(adb: str, serial: str, package: str | None = None) -> str | None:
+    """The uid of [package], or of the app under test."""
+    package = package or APP_PACKAGE
     packages = command(
-        adb, serial, "shell", "cmd", "package", "list", "packages", "--user", "0", "-U", APP_PACKAGE,
+        adb, serial, "shell", "cmd", "package", "list", "packages", "--user", "0", "-U", package,
         check=False,
     ).stdout
-    for token in packages.replace("\r", "").split():
-        if token.startswith("uid:"):
-            return token.split(":", 1)[1]
-    result = command(adb, serial, "shell", "dumpsys", "package", APP_PACKAGE, check=False).stdout
+    # The filter matches substrings: the app's own test package is listed as well.
+    for line in packages.splitlines():
+        if match := re.fullmatch(rf"package:{re.escape(package)}\s+uid:(\d+)\s*", line):
+            return match[1]
+    result = command(adb, serial, "shell", "dumpsys", "package", package, check=False).stdout
     for line in result.splitlines():
         if "userId=" in line:
             return line.split("userId=", 1)[1].split()[0]
@@ -1632,19 +1660,35 @@ def resolve_uid(adb: str, serial: str) -> str | None:
     return None
 
 
+def logcat_uid_option(adb: str, serial: str, *packages: str) -> list[str]:
+    """Limits logcat to those of [packages] that are installed; without any there is no limit."""
+    uids = [uid for package in packages if (uid := resolve_uid(adb, serial, package))]
+    return [f"--uid={','.join(uids)}"] if uids else []
+
+
+def install_apk(adb: str, serial: str, apk: Path) -> None:
+    if not apk.is_file():
+        raise FileNotFoundError(f"Missing APK: {apk}")
+    result = command(adb, serial, "install", "-r", "-t", str(apk), check=False)
+    if result.returncode != 0 or "Success" not in result.stdout:
+        raise RuntimeError(f"Failed to install {apk.name}:\n{result.stdout}{result.stderr}")
+
+
 def install_apks(adb: str, serial: str, include_test_apk: bool) -> None:
-    apks = (APP_APK, TEST_APK) if include_test_apk else (APP_APK,)
-    for apk in apks:
-        if not apk.is_file():
-            raise FileNotFoundError(f"Missing APK: {apk}")
-        result = command(adb, serial, "install", "-r", "-t", str(apk), check=False)
-        if result.returncode != 0 or "Success" not in result.stdout:
-            raise RuntimeError(f"Failed to install {apk.name}:\n{result.stdout}{result.stderr}")
+    for apk in (APP_APK, TEST_APK) if include_test_apk else (APP_APK,):
+        install_apk(adb, serial, apk)
 
 
 def install_debug_apks(adb: str, serial: str) -> None:
     """Compatibility wrapper for the debug acceptance path."""
     install_apks(adb, serial, include_test_apk=True)
+
+
+def require_connect_apk(apk: Path) -> None:
+    """The release guard judges an APK by its name only: refuse anything but a debug Lava Connect."""
+    package = apk_package(apk)
+    if package != CONNECT_DEBUG_PACKAGE:
+        raise RuntimeError(f"--connect-apk installs only {CONNECT_DEBUG_PACKAGE}; {apk} is {package}")
 
 
 def orientation_for_suite(suite: str, requested: str | None = None) -> str:
@@ -2029,6 +2073,12 @@ def instrumentation_transcript_passed(transcript: str) -> bool:
     finished = sum(code <= 0 for code in codes)
     announced = [int(count) for count in re.findall(r"^INSTRUMENTATION_STATUS: numtests=(\d+)\s*$", transcript, re.MULTILINE)]
     return started == finished and finished >= max(announced, default=0)
+
+
+def every_test_passed(transcript: str) -> bool:
+    """Stricter than [instrumentation_transcript_passed]: at least one test ran, and none was skipped."""
+    codes = instrumentation_status_codes(transcript)
+    return instrumentation_transcript_passed(transcript) and 0 in codes and not any(code in (-3, -4) for code in codes)
 
 
 def run_instrumentation(
@@ -3265,6 +3315,76 @@ def run_storage_upgrade_suite(
     return bool(record["assertSuccess"])
 
 
+CONNECT_CONTRACT_CLASS = "com.lavacrafter.notes.connect.ConnectContractDeviceTest"
+# Every way the two apps can come to be installed together: step -> what it does. "-app" removes one.
+CONNECT_CONTRACT_STEPS = (
+    ("note-first", ("-note", "-connect", "note", "connect")),
+    ("note-reinstalled", ("-note", "note")),
+    ("connect-updated", ("connect",)),
+    ("note-updated", ("note",)),
+    ("connect-first", ("-note", "-connect", "connect", "note")),
+    ("connect-reinstalled", ("-connect", "connect")),
+)
+
+
+def run_connect_contract_suite(adb: str, serial: str, run_id: str, artifacts: Path, connect_apk: Path) -> bool:
+    """Whether Lava Note and Lava Connect can use each other however they were installed.
+
+    Both declare the permission that guards their services, and whichever was installed first owns it.
+    A failed check does not stop the later steps; a failed install does. Both debug apps lose their data.
+    """
+    apps = {"note": (APP_PACKAGE, APP_APK), "connect": (CONNECT_DEBUG_PACKAGE, connect_apk)}
+    packages = [package for package, _ in apps.values()]
+    permission = f"{APP_PACKAGE}.permission.SYNC"
+    record = {
+        "appSha256": _file_sha256(APP_APK), "connectApk": str(connect_apk), "connectSha256": _file_sha256(connect_apk),
+        "steps": [{"name": name, "passed": None, "declaredBy": None} for name, _ in CONNECT_CONTRACT_STEPS],
+    }
+    transcripts = []
+
+    def save() -> None:
+        (artifacts / "connect-contract.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    save()
+    for number, (step, (name, actions)) in enumerate(zip(record["steps"], CONNECT_CONTRACT_STEPS), start=1):
+        prefix = f"contract-{number}"
+
+        def keep_permission_state(when: str) -> None:
+            dump = command(adb, serial, "shell", "dumpsys", "package", "permission", permission, check=False)
+            with (artifacts / f"{prefix}-permission.txt").open("a", encoding="utf-8") as stream:
+                stream.write(f"=== {when} ===\n{dump.stdout}{dump.stderr}\n")
+
+        command(adb, serial, "logcat", "-c", check=False)
+        for index, action in enumerate(actions):
+            package, apk = apps[action.removeprefix("-")]
+            if action.startswith("-"):
+                result = command(adb, serial, "uninstall", package, check=False)
+                if result.returncode != 0 or "Success" not in result.stdout:
+                    raise RuntimeError(f"Failed to uninstall {package}:\n{result.stdout}{result.stderr}")
+            else:
+                install_apk(adb, serial, apk)
+            if index < len(actions) - 1:
+                keep_permission_state(f"after {'uninstalling' if action.startswith('-') else 'installing'} {package}")
+        output = artifacts / f"{prefix}-{name}.txt"
+        completed = run_instrumentation(
+            adb, serial, run_id, CONNECT_CONTRACT_CLASS, output, {"connectContract": "true"},
+        )
+        keep_permission_state("after the check")
+        # The uids can change with every install, so each step reads its own log.
+        log = command(
+            adb, serial, "logcat", "-d", "-v", "threadtime", *logcat_uid_option(adb, serial, *packages), check=False,
+        ).stdout
+        (artifacts / f"{prefix}-logcat.txt").write_text(log, encoding="utf-8")
+        transcript = output.read_text(encoding="utf-8")
+        transcripts.append(transcript)
+        declared_by = re.search(r"^INSTRUMENTATION_STATUS: syncPermissionDeclaredBy=(\S+)", transcript, re.M)
+        step["declaredBy"] = declared_by[1] if declared_by else None
+        step["passed"] = completed and every_test_passed(transcript) and "FATAL EXCEPTION" not in log
+        save()
+        (artifacts / "instrumentation.txt").write_text("\n".join(transcripts), encoding="utf-8")
+    return all(step["passed"] for step in record["steps"])
+
+
 def run_task_draft_recovery_suite(adb: str, serial: str, run_id: str, artifacts: Path) -> bool:
     test_class = "com.lavacrafter.notes.tasks.TaskEditorProcessRecoveryTest"
     prepare_name = "prepareDraftBeforeHostTerminatesProcess"
@@ -3475,6 +3595,8 @@ def write_device_settings_artifact(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--serial")
+    parser.add_argument("--peer-serial",
+                        help="run on two devices at once: --serial is role a and this one role b (see pair_run.py)")
     parser.add_argument("--suite", default="smoke")
     parser.add_argument("--orientation", choices=ORIENTATION_CHOICES)
     parser.add_argument("--refresh-rate", type=float)
@@ -3486,7 +3608,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-device-settings", action="store_true",
                         help="change no device setting (some remote device labs drop the device on svc power); settings are read only")
     parser.add_argument("--timeout-minutes", type=float,
-                        help="stop an instrumentation run after this many minutes and record it as failed")
+                        help="stop an instrumentation run after this many minutes and record it as failed; "
+                             "with --peer-serial, the whole run (default 30)")
     parser.add_argument("--measurement-retrieval-seconds", type=float,
                         help="profile-canvas-performance: time allowed to read one iteration's measurement "
                              f"from the device (default {MEASUREMENT_RETRIEVAL_SECONDS:g})")
@@ -3497,7 +3620,11 @@ def parse_args() -> argparse.Namespace:
                         help="storage-upgrade: the older debug app APK that writes the notes")
     parser.add_argument("--upgrade-from-test-apk",
                         help="storage-upgrade: the older debug test APK built with it")
+    parser.add_argument("--connect-apk",
+                        help="a debug APK of Lava Connect to install next to the app; connect-contract needs it")
     args = parser.parse_args()
+    import pair_run  # It imports this module.
+    pair_run.check_options(args, parser.error)
     if args.iterations is not None and args.iterations < 1:
         parser.error("--iterations must be at least 1")
     if args.timeout_minutes is not None and args.timeout_minutes <= 0:
@@ -3518,6 +3645,14 @@ def parse_args() -> argparse.Namespace:
         # adb runs in the repository root, not where run.py was started (Gradle starts it in app/).
         args.upgrade_from_app_apk = str(Path(args.upgrade_from_app_apk).resolve())
         args.upgrade_from_test_apk = str(Path(args.upgrade_from_test_apk).resolve())
+    if args.suite == "connect-contract" and not args.connect_apk:
+        parser.error("connect-contract needs --connect-apk")
+    if args.connect_apk is not None:
+        if args.suite in PROFILE_SUITES or args.guided_stylus:
+            parser.error("--connect-apk does not apply to profile suites and --guided-stylus")
+        if not Path(args.connect_apk).is_file():
+            parser.error("--connect-apk must name an existing APK")
+        args.connect_apk = str(Path(args.connect_apk).resolve())
     args.orientation = orientation_for_suite(args.suite, args.orientation)
     return args
 
@@ -3525,6 +3660,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     global APP_PACKAGE, TEST_PACKAGE, APP_APK, TEST_APK, INSTRUMENTATION_TIMEOUT_SECONDS
     args = parse_args()
+    if getattr(args, "peer_serial", None):
+        import pair_run
+        return pair_run.run_pair(args)
     timeout_minutes = getattr(args, "timeout_minutes", None)
     INSTRUMENTATION_TIMEOUT_SECONDS = timeout_minutes * 60.0 if timeout_minutes else None
     profile_workload = args.suite in PROFILE_SUITES
@@ -3540,6 +3678,9 @@ def main() -> int:
     orientation = orientation_for_suite(args.suite, getattr(args, "orientation", None))
     if shutil.which(args.adb) is None:
         raise RuntimeError(f"ADB executable not found: {args.adb}")
+    connect_apk = Path(args.connect_apk) if getattr(args, "connect_apk", None) else None
+    if connect_apk is not None:
+        require_connect_apk(connect_apk)
     serial = select_serial(args.adb, args.serial)
     run_id = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     artifacts = Path(args.artifacts) if args.artifacts else ROOT / "build/test-artifacts" / run_id
@@ -3558,7 +3699,6 @@ def main() -> int:
     restored_device_settings = {name: False for name in DEVICE_SETTING_NAMES}
     settings_snapshot_complete = False
     task_timezone: dict[str, str] | None = None
-    uid: str | None = None
     log_file = None
     log_process = None
     stats_sampler: DeviceStatsSampler | None = None
@@ -3592,6 +3732,8 @@ def main() -> int:
             install_apks(args.adb, serial, include_test_apk=False)
         else:
             install_debug_apks(args.adb, serial)
+        if connect_apk is not None:
+            install_apk(args.adb, serial, connect_apk)
         if not getattr(args, "no_device_settings", False): prepare_device(
             args.adb,
             serial,
@@ -3604,7 +3746,9 @@ def main() -> int:
         # stops the process in between need what the step before them wrote.
         command(args.adb, serial, "shell", "pm", "clear", APP_PACKAGE, check=False)
         command(args.adb, serial, "logcat", "-c", check=False)
-        uid = resolve_uid(args.adb, serial)
+        uid_option = logcat_uid_option(
+            args.adb, serial, APP_PACKAGE, *((CONNECT_DEBUG_PACKAGE,) if connect_apk is not None else ()),
+        )
 
         if args.suite == "pdf-performance":
             original_log_tags = set_debug_log_tags(args.adb, serial)
@@ -3618,9 +3762,7 @@ def main() -> int:
             )
 
         log_file = (artifacts / "logcat.txt").open("w", encoding="utf-8")
-        log_command = [args.adb, "-s", serial, "logcat", "-v", "threadtime"]
-        if uid:
-            log_command += [f"--uid={uid}"]
+        log_command = [args.adb, "-s", serial, "logcat", "-v", "threadtime", *uid_option]
         log_process = subprocess.Popen(
             log_command,
             cwd=ROOT,
@@ -3655,6 +3797,8 @@ def main() -> int:
                 Path(args.upgrade_from_app_apk), Path(args.upgrade_from_test_apk),
             )
             if args.suite == "storage-upgrade" and not args.guided_stylus
+            else run_connect_contract_suite(args.adb, serial, run_id, artifacts, connect_apk)
+            if args.suite == "connect-contract"
             else run_cold_start_suite(args.adb, serial, run_id, artifacts, *COLD_START_SUITES[args.suite])
             if args.suite in COLD_START_SUITES and not args.guided_stylus
             else run_instrumentation(args.adb, serial, run_id, requested_suite, artifacts / "instrumentation.txt")

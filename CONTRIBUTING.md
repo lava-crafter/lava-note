@@ -76,7 +76,8 @@ below do the same to `com.lavacrafter.notes.profile`). They clear it once,
 before the suite: `-Psuite=task-draft-recovery` and the other suites that stop
 the process keep it between their steps on purpose.
 Do not keep notes you care about in the debug or profile builds. The release
-package is never touched.
+packages of Lava Note and Lava Connect are never touched: the runner refuses
+every command that names one of them, except reading its version and install time.
 
 `-Psuite` also accepts fully qualified instrumentation test classes, joined by
 commas, and `-Porientation=landscape` runs a suite in landscape.
@@ -98,6 +99,33 @@ either absolute or relative to the directory you run Gradle from.
 For changes to the sync state store (`data/sync/`), `-Psuite=sync-state-restart` stops the
 app in the middle of a transaction and checks in a new process that only what was committed is
 there.
+
+For changes to the connection with Lava Connect (`connect/`, the sync services and their
+permission), build a debug APK of Lava Connect on the same computer, so that both apps carry the
+same debug signature, and run:
+
+```sh
+./gradlew deviceAcceptance -Psuite=connect-contract -PconnectApk=<lava-connect-debug.apk> -Pserial=<serial>
+```
+
+It installs, updates and removes the two debug apps in different orders and checks each time that
+both hold the shared permission and that Lava Note can call Lava Connect. **It uninstalls the debug
+build of Lava Connect, which loses its paired devices.** With any other suite of
+`deviceAcceptance`, `-PconnectApk` installs that APK next to the app and keeps its data.
+
+`-PpeerSerial=<serial>` runs a suite of `tools/device-test/pair_run.py`, or test classes, on
+two devices at once. `-Pserial` is role `a` and `-PpeerSerial` role `b`; a test reads its role from
+the instrumentation argument `pairRole`, and skips itself without one. The suite `pair-selftest`
+checks the runner itself:
+
+```sh
+./gradlew deviceAcceptance -Psuite=pair-selftest -Pserial=<serial> -PpeerSerial=<serial>
+```
+
+Unlock both screens first: such a run changes no device setting and wakes no screen. It clears the
+data of the Lava Note debug build on both devices and never that of Lava Connect.
+`-PtimeoutMinutes` limits the whole run, by default to 30 minutes. `report.json` covers both
+devices; the files of each are in `a/` and `b/`.
 
 For database schema changes, `-Psuite=task-phase3-upgrade` upgrades a version 9
 database to the current schema and checks it again in a new process.

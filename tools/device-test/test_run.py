@@ -2084,6 +2084,152 @@ class InstrumentationResultTest(unittest.TestCase):
             self.assertFalse(run.run_instrumentation("adb", "serial", "run", "com.example.SomeTest", Path(directory) / "instrumentation.txt"))
 
 
+class LavaConnectTest(unittest.TestCase):
+    CONNECT_APK = Path("/connect/app-debug.apk")
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.artifacts = Path(directory.name)
+        self.commands = []
+
+    def fake_command(self, adb, serial, *args, check=True, text=True, timeout=None):
+        self.commands.append(args)
+        output = "Success\n" if args[0] in ("install", "uninstall") else ""
+        if args[:4] == ("shell", "cmd", "package", "list"):
+            package = args[-1]
+            uid = 10300 if package == run.APP_PACKAGE else 10200
+            # As on a device: the filter matches the test package too, which can come first.
+            output = f"package:{package}.test uid:9999\npackage:{package} uid:{uid}\n"
+        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    def contract(self, transcripts=None, command=None):
+        """The steps with the transcript each check produced; [transcripts] replaces some, by step number."""
+        checks = []
+
+        def instrument(adb, serial, run_id, suite, output, extra_args=None):
+            checks.append((suite, extra_args))
+            self.commands.append(("check",))
+            passed = InstrumentationResultTest.transcript(0, 0)
+            transcript = (transcripts or {}).get(len(checks), passed)
+            output.write_text(f"INSTRUMENTATION_STATUS: syncPermissionDeclaredBy=app{len(checks)}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: 0\n{transcript}", encoding="utf-8")
+            return run.instrumentation_transcript_passed(transcript)
+
+        with patch.object(run, "command", side_effect=command or self.fake_command), \
+                patch.object(run, "run_instrumentation", side_effect=instrument), \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(run, "_file_sha256", return_value="0" * 64):
+            try:
+                passed = run.run_connect_contract_suite("adb", "serial", "run", self.artifacts, self.CONNECT_APK)
+            finally:
+                self.record = json.loads((self.artifacts / "connect-contract.json").read_text(encoding="utf-8"))
+        self.assertEqual({(run.CONNECT_CONTRACT_CLASS, (("connectContract", "true"),))},
+                         {(suite, tuple(extra.items())) for suite, extra in checks})
+        return passed
+
+    def test_the_contract_is_checked_after_every_order_of_installing(self):
+        self.assertTrue(self.contract())
+        note, connect = ("install", "-r", "-t", str(run.APP_APK)), ("install", "-r", "-t", str(self.CONNECT_APK))
+        no_note, no_connect, check = ("uninstall", run.APP_PACKAGE), ("uninstall", run.CONNECT_DEBUG_PACKAGE), ("check",)
+        self.assertEqual([
+            no_note, no_connect, note, connect, check,
+            no_note, note, check,
+            connect, check,
+            note, check,
+            no_note, no_connect, connect, note, check,
+            no_connect, connect, check,
+        ], [args for args in self.commands if args[0] in ("install", "uninstall", "check")])
+        self.assertEqual([name for name, _ in run.CONNECT_CONTRACT_STEPS], [step["name"] for step in self.record["steps"]])
+        self.assertEqual([f"app{number}" for number in range(1, 7)], [step["declaredBy"] for step in self.record["steps"]])
+        self.assertIn(("logcat", "-d", "-v", "threadtime", "--uid=10300,10200"), self.commands)
+        self.assertTrue((self.artifacts / "contract-6-connect-reinstalled.txt").is_file())
+        self.assertEqual(6, (self.artifacts / "instrumentation.txt").read_text(encoding="utf-8").count("OK (1 test)"))
+        self.assertIn(f"after uninstalling {run.CONNECT_DEBUG_PACKAGE}",
+                      (self.artifacts / "contract-1-permission.txt").read_text(encoding="utf-8"))
+
+    def test_a_failed_or_skipped_check_fails_the_suite_and_the_later_steps_still_run(self):
+        for result in (-2, -3, -4):
+            with self.subTest(result=result):
+                self.assertFalse(self.contract({2: InstrumentationResultTest.transcript(0, result)}))
+                self.assertEqual([True, False, True, True, True, True], [step["passed"] for step in self.record["steps"]])
+
+    def test_a_crash_of_either_app_fails_the_check(self):
+        def command(adb, serial, *args, **options):
+            result = self.fake_command(adb, serial, *args, **options)
+            if args[:2] == ("logcat", "-d"):
+                result.stdout = "E AndroidRuntime: FATAL EXCEPTION: main\n"
+            return result
+
+        self.assertFalse(self.contract(command=command))
+
+    def test_a_failed_install_stops_the_suite(self):
+        def command(adb, serial, *args, **options):
+            result = self.fake_command(adb, serial, *args, **options)
+            if args[0] == "install" and args[-1] == str(self.CONNECT_APK):
+                result.returncode, result.stdout = 1, "Failure [INSTALL_FAILED_DUPLICATE_PERMISSION]"
+            return result
+
+        with self.assertRaisesRegex(RuntimeError, "INSTALL_FAILED_DUPLICATE_PERMISSION"):
+            self.contract(command=command)
+        self.assertEqual([None] * 6, [step["passed"] for step in self.record["steps"]])
+
+    def main(self, package=run.CONNECT_DEBUG_PACKAGE, **options):
+        """run.main() of an ordinary suite; returns the commands it started besides [command]."""
+        args = SimpleNamespace(
+            adb="adb", serial="serial", suite="com.example.SomeTest", orientation=None, artifacts=str(self.artifacts),
+            guided_stylus=False, screenshot_on_failure=False, no_device_settings=True, **options,
+        )
+        process = SimpleNamespace(terminate=lambda: None, wait=lambda timeout=None: 0)
+        with patch.object(run, "parse_args", return_value=args), \
+                patch.object(run.shutil, "which", return_value="/usr/bin/adb"), \
+                patch.object(run, "command", side_effect=self.fake_command), \
+                patch.object(run, "select_serial", return_value="serial"), \
+                patch.object(run, "collect_run_as_artifacts"), \
+                patch.object(run, "run_instrumentation", return_value=True), \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(run, "apk_package", return_value=package), \
+                patch.object(run, "current_commit", return_value=None), \
+                patch.object(Path, "read_text", return_value=""), \
+                patch("sys.stdout", new=io.StringIO()), \
+                patch.object(run.subprocess, "Popen", return_value=process) as popen:
+            self.assertEqual(0, run.main())
+        return [started.args[0] for started in popen.call_args_list]
+
+    def test_another_suite_installs_lava_connect_next_to_the_app_only_when_asked(self):
+        installs = [("install", "-r", "-t", str(run.APP_APK)), ("install", "-r", "-t", str(run.TEST_APK))]
+        logcat = self.main()
+        self.assertEqual(installs, [args for args in self.commands if args[0] == "install"])
+        self.assertFalse([args for args in self.commands if run.CONNECT_DEBUG_PACKAGE in args])
+        self.assertEqual([["adb", "-s", "serial", "logcat", "-v", "threadtime", "--uid=10300"]], logcat)
+
+        self.commands.clear()
+        logcat = self.main(connect_apk=str(self.CONNECT_APK))
+        self.assertEqual([*installs, ("install", "-r", "-t", str(self.CONNECT_APK))],
+                         [args for args in self.commands if args[0] == "install"])
+        self.assertEqual("--uid=10300,10200", logcat[0][-1])
+
+    def test_an_apk_of_another_package_is_refused_before_any_command(self):
+        for wrong in ("com.lavacrafter.connect", "com.lavacrafter.connect.profile", run.APP_PACKAGE):
+            with self.subTest(package=wrong), self.assertRaisesRegex(RuntimeError, "installs only"):
+                self.main(package=wrong, connect_apk=str(self.CONNECT_APK))
+        self.assertEqual([], self.commands)
+
+    def test_the_option_is_checked(self):
+        with tempfile.NamedTemporaryFile(suffix=".apk") as apk, patch("sys.stderr"):
+            for wrong in (
+                ["--suite", "connect-contract"],
+                ["--connect-apk", "/missing.apk"],
+                ["--suite", "profile-baseline", "--connect-apk", apk.name],
+                ["--guided-stylus", "--connect-apk", apk.name],
+            ):
+                with self.subTest(options=wrong), patch("sys.argv", ["run.py", *wrong]), self.assertRaises(SystemExit):
+                    run.parse_args()
+            relative = os.path.relpath(apk.name)
+            with patch("sys.argv", ["run.py", "--suite", "connect-contract", "--connect-apk", relative]):
+                self.assertEqual(str(Path(apk.name).resolve()), run.parse_args().connect_apk)
+
+
 class InstrumentationTimeoutTest(unittest.TestCase):
     def test_a_run_that_takes_too_long_is_stopped_and_recorded(self):
         calls = []
