@@ -6,6 +6,7 @@ package com.lavacrafter.notes.sync.state
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.model.ObjectRecord
+import com.lavacrafter.notes.sync.model.VersionVector
 
 /** What this replica remembers about one peer device. */
 data class PeerState(
@@ -73,16 +74,19 @@ interface SyncStateStore {
     /** Adds entries of the peer's index (in sequence order) and advances its sequence. */
     fun putPeerRecords(deviceId: String, records: List<ObjectRecord>)
 
-    /** The common ancestor of [key] with the peer: the content both last agreed on, if known. */
+    /**
+     * The common ancestor of [key] with the peer, if known: the content both last agreed on, or the
+     * peer's version this side merged since.
+     */
     fun ancestor(deviceId: String, key: ObjectKey): Ancestor?
 
     /**
-     * Whether [ancestor] would return an ancestor with [hash] (null: a deletion). The session asks
+     * Whether [ancestor] would return an ancestor with [version] and [hash] (null: a deletion). The session asks
      * this for every key both sides agree on, so a durable implementation should answer without
      * reading the content; it may then answer true for content that [ancestor] later finds damaged.
      */
-    fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?): Boolean =
-        ancestor(deviceId, key)?.let { it.hash == hash } ?: false
+    fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?, version: VersionVector): Boolean =
+        ancestor(deviceId, key)?.let { it.hash == hash && it.version == version } ?: false
 
     fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor)
 
@@ -104,8 +108,11 @@ interface SyncStateStore {
     fun <T> transaction(block: () -> T): T
 }
 
-/** A common ancestor: [content] is null for a deleted object, and then [hash] is null too. */
-class Ancestor(val hash: ContentHash?, val content: ByteArray?) {
+/**
+ * A common ancestor: [content] is null for a deleted object, and then [hash] is null too. [version] is the
+ * object's version with that content.
+ */
+class Ancestor(val hash: ContentHash?, val content: ByteArray?, val version: VersionVector) {
     init {
         require((hash == null) == (content == null)) { "an ancestor has both hash and content, or neither" }
     }

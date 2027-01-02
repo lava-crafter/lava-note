@@ -134,16 +134,16 @@ class PersistentSyncStateStore private constructor(
 
     override fun ancestor(deviceId: String, key: ObjectKey): Ancestor? = synchronized(lock) {
         val row = dao.ancestor(deviceId, key.type, key.id) ?: return null
-        val hash = row.hash?.let(ContentHash::fromBytes) ?: return Ancestor(null, null)
+        val hash = row.hash?.let(ContentHash::fromBytes) ?: return Ancestor(null, null, row.version.toVersion())
         // Without its content the ancestor is unknown: the next merge is a two-way one.
         val content = files.read(hash) ?: return null
-        Ancestor(hash, content)
+        Ancestor(hash, content, row.version.toVersion())
     }
 
-    /** Compares with the stored hash and checks that the file is there, without reading the content. */
-    override fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?): Boolean = synchronized(lock) {
+    /** Compares with the stored hash and version and checks that the file is there, without reading the content. */
+    override fun hasAncestor(deviceId: String, key: ObjectKey, hash: ContentHash?, version: VersionVector): Boolean = synchronized(lock) {
         val row = dao.ancestor(deviceId, key.type, key.id) ?: return false
-        if (row.hash?.let(ContentHash::fromBytes) != hash) return false
+        if (row.hash?.let(ContentHash::fromBytes) != hash || row.version.toVersion() != version) return false
         hash == null || files.file(hash).isFile
     }
 
@@ -154,7 +154,7 @@ class PersistentSyncStateStore private constructor(
             files.write(ancestor.hash!!, ancestor.content!!)
             written += ancestor.hash!!
         }
-        dao.putAncestor(AncestorEntity(deviceId, key.type, key.id, ancestor.hash?.toByteArray()))
+        dao.putAncestor(AncestorEntity(deviceId, key.type, key.id, ancestor.hash?.toByteArray(), ancestor.version.toBytes()))
         if (old != null && old != ancestor.hash) released += old
     }
 

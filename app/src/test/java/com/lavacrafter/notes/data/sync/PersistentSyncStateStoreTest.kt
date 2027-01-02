@@ -77,7 +77,9 @@ class PersistentSyncStateStoreTest {
         modifiedBy = "device",
     )
 
-    private fun ancestor(content: ByteArray) = Ancestor(ContentHash.of(content), content)
+    private val version = VersionVector.of(1L to 1L)
+
+    private fun ancestor(content: ByteArray) = Ancestor(ContentHash.of(content), content, version)
 
     private fun ancestorFile(store: PersistentSyncStateStore, content: ByteArray) =
         File(store.ancestorDirectory, ContentHash.of(content).toHex())
@@ -89,7 +91,7 @@ class PersistentSyncStateStoreTest {
         store.resetPeer("p", PeerState(10, 20, 0), keepAncestors = false)
         store.putPeerRecords("p", listOf(record(key, 5), record(other, 8)))
         store.putAncestor("p", key, ancestor("shared".toByteArray()))
-        store.putAncestor("p", other, Ancestor(null, null))
+        store.putAncestor("p", other, Ancestor(null, null, version))
     }
 
     @Test
@@ -221,10 +223,10 @@ class PersistentSyncStateStoreTest {
         file.writeText("SHARED")
 
         // The check the session makes for every agreed key does not read the content.
-        assertTrue(store.hasAncestor("p", key, ContentHash.of(shared)))
+        assertTrue(store.hasAncestor("p", key, ContentHash.of(shared), version))
         assertNull(store.ancestor("p", key))
         assertFalse("a file that does not match is deleted when read", file.exists())
-        assertFalse(store.hasAncestor("p", key, ContentHash.of(shared)))
+        assertFalse(store.hasAncestor("p", key, ContentHash.of(shared), version))
         store.putAncestor("p", key, ancestor(shared))
         assertEquals("shared", String(store.ancestor("p", key)!!.content!!))
     }

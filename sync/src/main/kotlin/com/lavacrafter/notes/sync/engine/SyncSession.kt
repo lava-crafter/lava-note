@@ -79,7 +79,8 @@ data class SyncStats(
  * The session announces this replica's index, takes the peer's, fetches newer versions by hash and
  * writes them through the [ObjectRepository]. Concurrent versions are merged by the side whose
  * device ID is smaller; the other side receives the result as an ordinary newer version. Both sides
- * then record the agreed content as the common ancestor for the next merge. The session ends when
+ * then record the agreed content as the common ancestor for the next merge; until then it is, for the
+ * side that merged, the peer's version it merged. The session ends when
  * both sides have nothing left to do and say so with matching [Done] frames.
  *
  * The session, its [SyncIndex] and its [SyncStateStore] are used from one thread at a time. A local
@@ -489,7 +490,7 @@ class SyncSession(
                 local!!.hash == remote.hash -> state.transaction {
                     val winner = if (preferFirst(local, remote)) local else remote
                     index.put(key, local.version.merge(remote.version), local.hash, local.size, winner.modifiedAtMillis, winner.modifiedBy)
-                    recordAncestor(local)
+                    recordAncestor(state.localRecord(key)!!)
                 }
                 TieBreak.compareDeviceIds(deviceId, peer.deviceId) > 0 -> Unit // the peer merges
                 // Before the peer's content is fetched for a merge that cannot be made.
@@ -531,7 +532,7 @@ class SyncSession(
      */
     private fun adopt(remote: ObjectRecord, content: ByteArray?) {
         adopt(remote)
-        state.putAncestor(peer.deviceId, remote.key, Ancestor(remote.hash, content))
+        state.putAncestor(peer.deviceId, remote.key, Ancestor(remote.hash, content, remote.version))
     }
 
     private fun adopt(remote: ObjectRecord) {
@@ -544,7 +545,7 @@ class SyncSession(
             staleKeys += key
             return
         }
-        val ancestor = state.ancestor(peer.deviceId, key)
+        val ancestor = commonAncestor(key, local, remote)
         val outcome = repository.merge(
             MergeRequest(
                 key = key,
@@ -553,6 +554,7 @@ class SyncSession(
                 local = MergeSide(localContent, local.modifiedAtMillis, local.modifiedBy),
                 remote = MergeSide(remoteContent, remote.modifiedAtMillis, remote.modifiedBy),
                 preferLocal = preferFirst(local, remote),
+                ancestorIsLatest = ancestor.isLatest(local, remote),
             ),
         )
         val merged = when (outcome) {
@@ -569,18 +571,41 @@ class SyncSession(
                 stats.merges++
                 val version = local.version.merge(remote.version).increment(state.instanceId)
                 index.put(key, version, hash, merged?.size?.toLong() ?: 0L, index.now(), deviceId)
+                // The result holds every change in the peer's version, and until the peer takes the result
+                // its next versions come from that one. With the older ancestor the next merge would
+                // take what this one brought in for additions of both sides.
+                state.putAncestor(peer.deviceId, key, Ancestor(remote.hash, remoteContent, remote.version))
             }
             WriteResult.STALE -> staleKeys += key
             WriteResult.DEFERRED -> deferred += key
         }
     }
 
+    /**
+     * The version shared with the peer, or else with another device, that is the latest both [local] and [remote] come
+     * from: what the peer made can have come here through that device, and is no addition of both sides. When there is
+     * none, the older one shared with the peer counts, unless another has a change it lacks and is outdated too. Then
+     * either could hold what both sides removed since, and the merge would remove it again where one side put it back.
+     */
+    private fun commonAncestor(key: ObjectKey, local: ObjectRecord, remote: ObjectRecord): Ancestor? {
+        val own = state.ancestor(peer.deviceId, key)
+        if (own.isLatest(local, remote)) return own
+        val others = (state.peerIds() - peer.deviceId).mapNotNull { state.ancestor(it, key) }
+            .filter { local.version.dominates(it.version) && remote.version.dominates(it.version) }
+        return others.firstOrNull { it.isLatest(local, remote) }
+            ?: own?.takeIf { others.all { other -> it.version.dominates(other.version) } }
+    }
+
+    /** Whether it has every change that both sides have. */
+    private fun Ancestor?.isLatest(local: ObjectRecord, remote: ObjectRecord): Boolean =
+        local.version.entries.all { (instance, count) -> minOf(count, remote.version[instance]) <= (this?.version?.get(instance) ?: 0L) }
+
     /** Both sides hold the content of [record]: it becomes the common ancestor for the next merge with this peer. */
     private fun recordAncestor(record: ObjectRecord) {
         val key = record.key
-        if (state.hasAncestor(peer.deviceId, key, record.hash)) return
+        if (state.hasAncestor(peer.deviceId, key, record.hash, record.version)) return
         if (record.deleted) {
-            state.putAncestor(peer.deviceId, key, Ancestor(null, null))
+            state.putAncestor(peer.deviceId, key, Ancestor(null, null, record.version))
             return
         }
         if (record.size > config.maxObjectBytes) {
@@ -591,7 +616,7 @@ class SyncSession(
         // Without it, as after a change here that is not reported yet, the older one is better than none:
         // with none the next merge would bring back whatever either side removed.
         val content = repository.read(key, record.hash!!) ?: return
-        state.putAncestor(peer.deviceId, key, Ancestor(record.hash, content))
+        state.putAncestor(peer.deviceId, key, Ancestor(record.hash, content, record.version))
     }
 
     private fun sendIndexUpdates() {

@@ -124,6 +124,50 @@ class ThreeWayMergeTest {
         assertEquals(listOf("b", "a"), mergeOrderedList(listOf("a", "b", "c"), listOf("b", "a"), listOf("c", "b", "a"), preferLocal = true))
     }
 
+    /** The rule of [mergeOrderedList] taken literally, one insertion at a time. */
+    private fun <T> insertOneByOne(base: List<T>, local: List<T>, remote: List<T>, preferLocal: Boolean): List<T> {
+        fun reordered(side: List<T>) = base.filter { it in side } != side.filter { it in base }
+        val members = mergeSet(base.toSet(), local.toSet(), remote.toSet())
+        val primaryIsLocal = if (reordered(local) != reordered(remote)) reordered(local) else preferLocal
+        val result = (if (primaryIsLocal) local else remote).filterTo(ArrayList()) { it in members }
+        var at = 0
+        for (element in (if (primaryIsLocal) remote else local).filter { it in members }) {
+            if (element !in result) result.add(at, element)
+            at = result.indexOf(element) + 1
+        }
+        return result
+    }
+
+    @Test
+    fun orderedListMergeInsertsAsOneByOne() {
+        repeat(5_000) {
+            val base = randomList()
+            // Unrelated lists too, which share fewer elements and in any order.
+            val (local, remote) = List(2) { if (random.nextInt(4) == 0) randomList() else editList(editList(base)) }
+            val p = random.nextBoolean()
+            assertEquals(insertOneByOne(base, local, remote, p), mergeOrderedList(base, local, remote, p))
+        }
+    }
+
+    private class Counted(val value: Int, private val calls: IntArray) {
+        override fun equals(other: Any?): Boolean {
+            calls[0]++
+            return other is Counted && value == other.value
+        }
+
+        override fun hashCode(): Int = value
+    }
+
+    @Test
+    fun theWorkOfAnOrderedListMergeGrowsWithItsLength() {
+        val calls = IntArray(1)
+        fun list(values: IntRange) = values.map { Counted(it, calls) }
+        val base = list(0 until 10_000)
+        val merged = mergeOrderedList(base, base + list(10_000 until 15_000), base + list(20_000 until 25_000), preferLocal = true)
+        assertEquals(20_000, merged.size)
+        assertTrue("${calls[0]} comparisons", calls[0] < 20 * merged.size)
+    }
+
     private data class Task(val title: String, val done: Boolean, val note: String)
 
     private val taskMerge = RecordMerge(

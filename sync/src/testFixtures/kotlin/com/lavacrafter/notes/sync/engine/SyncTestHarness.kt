@@ -29,7 +29,7 @@ fun encodeSet(lines: Set<String>): ByteArray = lines.sorted().joinToString("\n")
 fun decodeSet(bytes: ByteArray): Set<String> = String(bytes).split("\n").filter { it.isNotEmpty() }.toSet()
 
 /** An in-memory [ObjectRepository] with the two test object types. */
-class FakeRepository : ObjectRepository {
+open class FakeRepository : ObjectRepository {
     val objects = TreeMap<ObjectKey, ByteArray>()
 
     /** Keys the "editor" holds open: writes and merges are deferred. */
@@ -93,11 +93,10 @@ class FakeRepository : ObjectRepository {
 class SimulatedCrash(message: String) : RuntimeException(message)
 
 /** One replica: a repository, its sync state and its index. */
-class Device(val id: String, initialState: SyncStateStore, private val clock: () -> Long) {
-    constructor(id: String, instanceId: Long, indexId: Long, clock: () -> Long) :
-        this(id, InMemorySyncStateStore(instanceId, indexId), clock)
+class Device(val id: String, initialState: SyncStateStore, private val clock: () -> Long, val repository: FakeRepository = FakeRepository()) {
+    constructor(id: String, instanceId: Long, indexId: Long, clock: () -> Long, repository: FakeRepository = FakeRepository()) :
+        this(id, InMemorySyncStateStore(instanceId, indexId), clock, repository)
 
-    val repository = FakeRepository()
     var state: SyncStateStore = initialState
         private set
     var index = SyncIndex(state, id, clock)

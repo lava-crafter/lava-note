@@ -6,6 +6,7 @@ package com.lavacrafter.notes.sync.state
 import com.lavacrafter.notes.sync.model.ContentHash
 import com.lavacrafter.notes.sync.model.ObjectKey
 import com.lavacrafter.notes.sync.model.ObjectRecord
+import com.lavacrafter.notes.sync.model.VersionVector
 import java.util.TreeMap
 
 /**
@@ -25,7 +26,7 @@ class InMemorySyncStateStore(
 
     private class PeerData(var state: PeerState) {
         val records = HashMap<ObjectKey, ObjectRecord>()
-        val ancestors = HashMap<ObjectKey, ContentHash?>()
+        val ancestors = HashMap<ObjectKey, Pair<ContentHash?, VersionVector>>()
 
         fun copy() = PeerData(state).also {
             it.records.putAll(records)
@@ -78,10 +79,8 @@ class InMemorySyncStateStore(
     }
 
     override fun ancestor(deviceId: String, key: ObjectKey): Ancestor? {
-        val ancestors = peers[deviceId]?.ancestors ?: return null
-        if (!ancestors.containsKey(key)) return null
-        val hash = ancestors[key] ?: return Ancestor(null, null)
-        return Ancestor(hash, contents.getValue(hash).copyOf())
+        val (hash, version) = peers[deviceId]?.ancestors?.get(key) ?: return null
+        return Ancestor(hash, hash?.let { contents.getValue(it).copyOf() }, version)
     }
 
     override fun removeAncestor(deviceId: String, key: ObjectKey) {
@@ -92,7 +91,7 @@ class InMemorySyncStateStore(
     override fun putAncestor(deviceId: String, key: ObjectKey, ancestor: Ancestor) {
         val data = peers[deviceId] ?: error("unknown peer $deviceId")
         if (ancestor.hash != null) contents.getOrPut(ancestor.hash) { ancestor.content!!.copyOf() }
-        data.ancestors[key] = ancestor.hash
+        data.ancestors[key] = ancestor.hash to ancestor.version
         dropUnreferencedContent()
     }
 
@@ -132,7 +131,7 @@ class InMemorySyncStateStore(
     val storedAncestorContents: Int get() = contents.size
 
     private fun dropUnreferencedContent() {
-        val referenced = peers.values.flatMapTo(HashSet()) { it.ancestors.values.filterNotNull() }
+        val referenced = peers.values.flatMapTo(HashSet()) { it.ancestors.values.mapNotNull { (hash) -> hash } }
         contents.keys.retainAll(referenced)
     }
 }

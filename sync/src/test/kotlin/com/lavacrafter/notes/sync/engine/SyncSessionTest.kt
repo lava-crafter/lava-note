@@ -236,6 +236,166 @@ class SyncSessionTest {
         assertEquals(setOf("base", "a", "b"), b.lines(key("1")))
     }
 
+    /** The merge holds everything in the peer's version, so what the peer does next is a change to that version. */
+    @Test
+    fun aMergeThePeerHasNotTakenYetCountsForTheNextMerge() {
+        a.editLines(key("1")) { setOf("both") }
+        sync()
+        a.editLines(key("1")) { it!! + "a1" }
+        b.editLines(key("1")) { it!! + "b1" }
+        b.repository.busy += key("1")
+        sync()
+        assertEquals(setOf("both", "a1", "b1"), a.lines(key("1")))
+        assertEquals("the peer has it open and does not take the result", setOf("both", "b1"), b.lines(key("1")))
+
+        b.editLines(key("1")) { it!! - "b1" + "b2" }
+        sync()
+        assertEquals("the peer removed its own line again", setOf("both", "a1", "b2"), a.lines(key("1")))
+
+        // The same for a deletion the merge overruled.
+        b.put(key("1"), null)
+        sync()
+        b.editLines(key("1")) { setOf("b3") }
+        b.repository.busy.clear()
+        sync()
+        assertEquals(setOf("both", "a1", "b2", "b3"), a.lines(key("1")))
+        assertConverged(a, b)
+    }
+
+    /** b's line reached a through c, so a and b both come from b's first version although they never synced it. */
+    @Test
+    fun aVersionThatCameThroughAThirdDeviceIsTheCommonAncestor() {
+        val c = Device("device-c", 0xC1, 0xC2, clock)
+        val k = key("1")
+        a.editLines(k) { setOf("first") }
+        sync()
+        b.editLines(k) { it!! + "passed on" }
+        Link(b, c, random).runToEnd()
+        Link(a, c, random).runToEnd()
+        a.editLines(k) { it!! + "a" }
+        b.editLines(k) { it!! - "passed on" + "b" }
+        sync()
+        assertEquals(setOf("first", "a", "b"), a.lines(k))
+        assertConverged(a, b)
+
+        // What c alone knows of is no common version: b has not seen that.
+        c.editLines(k) { it!! + "c" }
+        Link(a, c, random).runToEnd()
+        a.editLines(k) { it!! - "c" }
+        b.editLines(k) { it!! + "b2" }
+        sync()
+        assertEquals(setOf("first", "a", "b", "b2"), a.lines(k))
+    }
+
+    /** a removed w and put it back. An outdated version shared with c must not make that look like a removal by b. */
+    @Test
+    fun anOutdatedVersionSharedWithAThirdDeviceRemovesNothing() {
+        fun check(name: String, config: SyncConfig = SyncConfig(), removeAndAgree: (Device, Device, Device, ObjectKey) -> Unit) {
+            val a = Device("device-a", 0xA1, 0xA2, clock)
+            val b = Device("device-b", 0xB1, 0xB2, clock)
+            val c = Device("device-c", 0xC1, 0xC2, clock)
+            val k = key("1")
+            removeAndAgree(a, b, c, k)
+            assertEquals(name, setOf("x"), a.lines(k))
+            assertEquals(name, setOf("x"), b.lines(k))
+            a.editLines(k) { it!! + "w" }
+            b.editLines(k) { it!! + "b" }
+            Link(a, b, random, config).runToEnd()
+            assertEquals(name, setOf("w", "x", "b"), a.lines(k))
+            assertConverged(a, b)
+        }
+        fun link(x: Device, y: Device, config: SyncConfig = SyncConfig()) = Link(x, y, random, config).also { it.runToEnd() }
+        fun linkUntilTaken(x: Device, y: Device, k: ObjectKey) = Link(x, y, random).let { while (y.lines(k) != x.lines(k)) assertTrue(it.step()) }
+
+        check("paired again") { a, b, c, k ->
+            a.editLines(k) { setOf("w", "x") }
+            link(a, b)
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            link(a, b)
+            a.state.forgetPeer(b.id)
+            b.state.forgetPeer(a.id)
+        }
+        check("never synced before") { a, b, c, k ->
+            a.editLines(k) { setOf("w", "x") }
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            linkUntilTaken(a, c, k)
+            link(c, b)
+        }
+        check("an older version is shared with the peer") { a, b, c, k ->
+            a.editLines(k) { setOf("x") }
+            link(a, b)
+            b.editLines(k) { it!! + "w" }
+            link(b, c)
+            link(a, c)
+            a.editLines(k) { it!! - "w" }
+            linkUntilTaken(a, c, k)
+            link(c, b)
+        }
+    }
+
+    /** The other way round: the version a shares with b still has the w that a removed and put back. */
+    @Test
+    fun anOutdatedVersionSharedWithThePeerRemovesNothingWhenANewerOneIsKnown() {
+        val k = key("1")
+        fun check(name: String, haveBTakeY: (Device, Device, Device) -> Unit) {
+            val a = Device("device-a", 0xA1, 0xA2, clock)
+            val b = Device("device-b", 0xB1, 0xB2, clock)
+            val c = Device("device-c", 0xC1, 0xC2, clock)
+            a.editLines(k) { setOf("w", "x") }
+            Link(a, b, random).runToEnd()
+            a.editLines(k) { it!! - "w" }
+            Link(a, c, random).runToEnd()
+            a.editLines(k) { it!! + "y" }
+            haveBTakeY(a, b, c)
+            assertEquals(name, setOf("x", "y"), b.lines(k))
+            a.editLines(k) { it!! + "w" }
+            b.editLines(k) { it!! + "b" }
+            Link(a, b, random).runToEnd()
+            assertEquals(name, setOf("w", "x", "y", "b"), a.lines(k))
+            assertConverged(a, b)
+        }
+
+        check("the session with c broke off") { a, b, c ->
+            Link(a, c, random).let { while (c.lines(k) != a.lines(k)) assertTrue(it.step()) }
+            Link(c, b, random).runToEnd()
+        }
+        check("through a fourth device") { a, b, _ ->
+            val d = Device("device-d", 0xD1, 0xD2, clock)
+            Link(a, d, random).runToEnd()
+            Link(d, b, random).runToEnd()
+            a.editLines(k) { it!! + "z" }
+            a.editLines(k) { it!! - "z" }
+            Link(a, d, random).runToEnd()
+        }
+    }
+
+    /** What a shares with b lacks the removal of w, and what it shares with c lacks p: neither is newer. */
+    @Test
+    fun anOutdatedVersionSharedWithThePeerRemovesNothingWhenAnotherHasMore() {
+        val c = Device("device-c", 0xC1, 0xC2, clock)
+        val k = key("1")
+        fun link(x: Device, y: Device) = Link(x, y, random).runToEnd()
+        a.editLines(k) { setOf("w", "x") }
+        link(a, b)
+        link(a, c)
+        link(b, c)
+        b.editLines(k) { it!! + "p" }
+        link(a, b)
+        c.editLines(k) { it!! - "w" }
+        c.repository.busy += k
+        link(a, c)
+        link(b, c)
+        assertEquals(setOf("x", "p"), a.lines(k))
+        assertEquals(setOf("x", "p"), b.lines(k))
+        a.editLines(k) { it!! + "w" }
+        b.editLines(k) { it!! + "b" }
+        link(a, b)
+        assertEquals(setOf("w", "x", "p", "b"), a.lines(k))
+        assertConverged(a, b)
+    }
+
     @Test
     fun largeObjectsTravelInChunks() {
         val big = ByteArray(10_000) { (it % 251).toByte() }
