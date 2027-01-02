@@ -91,6 +91,7 @@ class WorkspaceTabBarRobolectricTest {
                     managerState = WorkspaceManagerState(state.workspaceId, listOfNotNull(state, other.takeIf { twoWorkspaces }).associateBy { it.workspaceId }),
                     collapsed = collapsed,
                     onActivate = { events += "open ${it.tabId.value}"; if (it.workspaceId == state.workspaceId) current = it.tabId.value },
+                    onStep = { events += "step to ${it.tabId.value}"; if (it.workspaceId == state.workspaceId) current = it.tabId.value },
                     onClose = { events += "close ${it.tabId.value}" },
                     onDuplicate = { events += "duplicate ${it.tabId.value}" },
                     onTabReorder = { tab, index -> events += "move ${tab.tabId.value} to $index" },
@@ -191,11 +192,11 @@ class WorkspaceTabBarRobolectricTest {
         compose.waitForIdle()
         button.performTouchInput { swipeRight() }
         compose.waitForIdle()
-        assertEquals(listOf("open a2", "open a3", "open a2"), events)
+        assertEquals(listOf("step to a2", "step to a3", "step to a2"), events)
         assertTrue(collapsed)
         val next = button.fetchSemanticsNode().config[SemanticsActions.CustomActions].first { it.label == "Next tab" }
         compose.runOnIdle { next.action() }
-        assertEquals("open a3", events.last())
+        assertEquals("step to a3", events.last())
 
         button.performClick()
         assertEquals(false, collapsed)

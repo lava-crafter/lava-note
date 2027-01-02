@@ -21,7 +21,7 @@ class WorkspaceController(
         mode: OpenNoteMode = OpenNoteMode.ActivateExisting,
     ): OpenNoteResult {
         val pane = state.panes[targetPaneId] ?: return OpenNoteResult.MaxDocuments
-        val existingTabId = pane.tabIds.firstOrNull { state.tabs[it]?.noteId == noteId }
+        val existingTabId = tabOfNote(targetPaneId, noteId)
         if (mode == OpenNoteMode.ActivateExisting && existingTabId != null) {
             activate(targetPaneId, existingTabId)
             return OpenNoteResult.Activated
@@ -98,12 +98,44 @@ class WorkspaceController(
     }
 
     fun activate(paneId: PaneId, noteId: Long): Boolean {
-        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return false
+        val tabId = tabOfNote(paneId, noteId) ?: return false
         return activate(paneId, tabId)
     }
 
     fun activateTab(tab: WorkspaceTabRef): Boolean =
         tab.workspaceId == state.workspaceId && activate(tab.paneId, tab.tabId)
+
+    /**
+     * Shows a tab in the focused pane. One that another pane shows stays there and gets the focus;
+     * so no pane loses the tab it shows, and none becomes empty.
+     */
+    fun showInFocusedPane(tab: WorkspaceTabRef): Boolean {
+        if (tab.workspaceId != state.workspaceId) return false
+        val source = state.panes[tab.paneId]?.takeIf { tab.tabId in it.tabIds } ?: return false
+        val target = state.panes.getValue(state.focusedPaneId)
+        if (source.paneId == target.paneId || source.activeTabId == tab.tabId) return activate(source.paneId, tab.tabId)
+        state = state.copy(
+            panes = state.panes + (source.paneId to source.copy(tabIds = source.tabIds - tab.tabId)) +
+                (target.paneId to target.withTabShown(tab.tabId)),
+        )
+        return true
+    }
+
+    /** Adds a tab taken from another workspace to the focused pane and shows it. */
+    fun showExistingTabInFocusedPane(tab: WorkspaceTabState): Boolean {
+        if (tab.tabId in state.tabs || state.tabs.size >= MAX_OPEN_TABS) return false
+        val target = state.panes.getValue(state.focusedPaneId)
+        state = state.copy(
+            tabs = state.tabs + (tab.tabId to tab.copy(tabOrderKey = nextTabOrderKey())),
+            documents = state.documents + (tab.noteId to WorkspaceDocument(tab.noteId, tab.title)),
+            panes = state.panes + (target.paneId to target.withTabShown(tab.tabId)),
+        )
+        return true
+    }
+
+    /** [tabId] next to the tab shown so far. */
+    private fun WorkspacePaneState.withTabShown(tabId: TabId): WorkspacePaneState =
+        copy(tabIds = tabIds.toMutableList().apply { add(tabIds.indexOf(activeTabId) + 1, tabId) }, activeTabId = tabId)
 
     /**
      * Moves a tab within its pane without changing the active tab or pane focus.
@@ -131,7 +163,7 @@ class WorkspaceController(
     }
 
     fun updateViewState(paneId: PaneId, noteId: Long, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
-        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return
+        val tabId = tabOfNote(paneId, noteId) ?: return
         updateViewState(tabId, transform)
     }
 
@@ -234,7 +266,7 @@ class WorkspaceController(
     }
 
     fun closeTab(paneId: PaneId, noteId: Long): Boolean {
-        val tabId = state.panes[paneId]?.tabIds?.firstOrNull { state.tabs[it]?.noteId == noteId } ?: return false
+        val tabId = tabOfNote(paneId, noteId) ?: return false
         return closeTab(paneId, tabId)
     }
 
@@ -273,6 +305,12 @@ class WorkspaceController(
             state.panes.values.all { pane -> pane.activeTabId == null || pane.activeTabId in pane.tabIds } &&
             state.tabs.keys == paneTabIds.toSet() &&
             state.documents.keys == state.tabs.values.map { it.noteId }.toSet()
+    }
+
+    /** A pane can hold two tabs of one note: the one it shows is meant, if it is one of them. */
+    private fun tabOfNote(paneId: PaneId, noteId: Long): TabId? {
+        val pane = state.panes[paneId] ?: return null
+        return (listOfNotNull(pane.activeTabId) + pane.tabIds).firstOrNull { state.tabs[it]?.noteId == noteId }
     }
 
     private fun updatePaneNoteBranch(

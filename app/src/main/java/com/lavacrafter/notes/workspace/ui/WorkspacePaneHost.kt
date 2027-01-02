@@ -217,7 +217,7 @@ internal fun WorkspacePaneHost(
                         brushController = brushController,
                         noteDao = noteDao,
                         pendingMathEmbedInsert = viewState.pendingMathEmbedInsert,
-                        onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(paneId, noteId) },
+                        onConsumePendingMathEmbedInsert = { workspaceViewModel.consumeMathEmbed(tabId) },
                         mathRefreshToken = viewState.mathRefreshToken,
                         onNavigateToMathPage = { workspaceViewModel.openMath(paneId, noteId, it) },
                         onNavigateBack = {
@@ -345,15 +345,15 @@ internal fun WorkspacePaneHost(
                                 contentRepository = contentRepository,
                                 appPreferences = appPreferences,
                                 returnTarget = destination.returnTarget,
-                                onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(paneId, noteId, it) },
-                                onNavigateBack = { workspaceViewModel.showCanvas(paneId, noteId) },
+                                onConfirmEmbedSelection = { workspaceViewModel.confirmMathEmbed(tabId, it) },
+                                onNavigateBack = { workspaceViewModel.showCanvas(tabId) },
                                 onPreviewPathUpdated = { onPreviewPathUpdated(noteId, it) },
                                 pageSessionProvider = retainedDocument::mathWorkspaceSession,
                                 viewportStateProvider = { workspaceId, pageId -> retainedPane.mathViewport(noteId, workspaceId, pageId) },
                                 draftStateProvider = { workspaceId, pageId -> retainedPane.mathDraft(noteId, workspaceId, pageId) },
                                 pageStateStore = workspaceViewModel.mathPageStateStore,
                                 onPageSelected = { page, target ->
-                                    workspaceViewModel.selectMathPage(paneId, noteId, page.workspaceId, page.workspacePageId, target)
+                                    workspaceViewModel.selectMathPage(tabId, page.workspaceId, page.workspacePageId, target)
                                 },
                                 focused = focused,
                                 manageWindowExperience = false,

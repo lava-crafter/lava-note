@@ -92,16 +92,48 @@ class WorkspaceViewModelTest {
         fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        viewModel.showCanvas(viewModel.state.value.tabs.keys.single())
         assertEquals(PaneDestination.Canvas, currentView().destination)
         assertEquals(1L, currentView().mathRefreshToken)
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
         val embed = MathEmbedInsertPayload(target, 0f, 0f, 10f, 10f)
-        viewModel.confirmMathEmbed(ROOT_PANE_ID, 1L, embed)
+        viewModel.confirmMathEmbed(viewModel.state.value.tabs.keys.single(), embed)
         assertEquals(PaneDestination.Canvas, currentView().destination)
         assertEquals(embed, currentView().pendingMathEmbedInsert)
         assertEquals(2L, currentView().mathRefreshToken)
+    }
+
+    @Test
+    fun anEmbedSavedAfterATabWasLeftGoesToThatTab() = runBlocking {
+        assertEquals(OpenNoteResult.Opened, viewModel.openNote(1L))
+        val workspaceId = viewModel.state.value.workspaceId
+        val mathTab = viewModel.state.value.tabs.keys.single()
+        fun ref() = WorkspaceTabRef(workspaceId, ROOT_PANE_ID, mathTab, 1L)
+        fun view(tab: TabId) = viewModel.managerState.value.workspaces.values.firstNotNullOf { it.tabs[tab] }.persistedViewState
+        val target = MathEmbedReturnTarget(noteId = 1L, viewportCenterDocumentX = 0f, viewportCenterDocumentY = 0f)
+        val embed = MathEmbedInsertPayload(target, 0f, 0f, 10f, 10f)
+
+        // To another tab of the same note in the same pane.
+        viewModel.openMath(ROOT_PANE_ID, 1L, target)
+        val otherTab = requireNotNull(viewModel.duplicate(ref())).tabId
+        viewModel.activate(WorkspaceTabRef(workspaceId, ROOT_PANE_ID, otherTab, 1L))
+        val otherBefore = view(otherTab)
+        viewModel.confirmMathEmbed(mathTab, embed)
+        assertEquals(embed, view(mathTab).pendingMathEmbedInsert)
+        assertEquals(PaneDestination.Canvas, view(mathTab).destination)
+        assertEquals(otherBefore, view(otherTab))
+
+        // To another workspace, where its canvas also reports late that it took the embed.
+        assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(2L))
+        val shown = viewModel.state.value
+        viewModel.consumeMathEmbed(mathTab)
+        assertEquals(null, view(mathTab).pendingMathEmbedInsert)
+        viewModel.confirmMathEmbed(mathTab, embed)
+        assertEquals(embed, view(mathTab).pendingMathEmbedInsert)
+        assertEquals(shown, viewModel.state.value)
+        viewModel.activate(ref())
+        assertEquals(embed, viewModel.state.value.tabs.getValue(mathTab).persistedViewState.pendingMathEmbedInsert)
     }
 
     @Test
@@ -182,13 +214,13 @@ class WorkspaceViewModelTest {
         fun currentView() = viewModel.state.value.tabs.values.single().persistedViewState
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.showCanvas(ROOT_PANE_ID, 1L)
+        viewModel.showCanvas(viewModel.state.value.tabs.keys.single())
         // The Math screen finishes loading its pages after the pane already left it.
-        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        viewModel.selectMathPage(viewModel.state.value.tabs.keys.single(), 1L, 2L, target)
         assertEquals(PaneDestination.Canvas, currentView().destination)
 
         viewModel.openMath(ROOT_PANE_ID, 1L, target)
-        viewModel.selectMathPage(ROOT_PANE_ID, 1L, 1L, 2L, target)
+        viewModel.selectMathPage(viewModel.state.value.tabs.keys.single(), 1L, 2L, target)
         assertEquals(PaneDestination.MathPage(1L, 2L, target), currentView().destination)
     }
 
@@ -965,6 +997,121 @@ class WorkspaceViewModelTest {
             assertEquals(switched, guarded.state.value)
             assertEquals(listOf(3L), guarded.state.value.tabs.values.map { it.noteId })
         } finally { release.complete(Unit); store.clear() }
+    }
+
+    @Test fun aTabOfANoteOpenOnItsOwnIsTakenIntoTheFocusedPaneAndAnArrangementIsGoneTo() = runBlocking {
+        fun ref(noteId: Long) = viewModel.managerState.value.workspaces.values.firstNotNullOf { workspace ->
+            workspace.panes.values.firstNotNullOfOrNull { pane ->
+                pane.tabIds.firstOrNull { workspace.tabs.getValue(it).noteId == noteId }
+                    ?.let { WorkspaceTabRef(workspace.workspaceId, pane.paneId, it, noteId) }
+            }
+        }
+        for (noteId in 1L..4L) assertEquals(OpenNoteResult.Opened, viewModel.openStandaloneNote(noteId))
+        val split = viewModel.state.value.workspaceId
+        // Without a split a tap goes to the other workspace.
+        viewModel.showTab(ref(3L))
+        assertEquals(ref(3L).workspaceId, viewModel.state.value.workspaceId)
+        viewModel.showTab(ref(4L))
+        assertEquals(split, viewModel.state.value.workspaceId)
+        viewModel.setWorkspacePinned(ref(2L).workspaceId, true)
+        // At the limit of five tabs: showing one adds none.
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 5L))
+
+        val taken = ref(1L)
+        viewModel.showTab(taken)
+        assertEquals(split, viewModel.state.value.workspaceId)
+        assertEquals(right, viewModel.state.value.focusedPaneId)
+        assertEquals(taken.tabId, viewModel.state.value.panes.getValue(right).activeTabId)
+        assertEquals(2, viewModel.state.value.panes.size)
+        assertTrue(taken.workspaceId !in viewModel.managerState.value.workspaces)
+        assertEquals(5, viewModel.managerState.value.globalTabCount)
+        awaitMain {
+            repository.load(split)?.tabs?.containsKey(taken.tabId) == true && !repository.workspaceExists(taken.workspaceId)
+        }
+
+        // Shown before in the same pane, so it changes there.
+        viewModel.showTab(ref(5L))
+        assertEquals(ref(5L).tabId, viewModel.state.value.panes.getValue(right).activeTabId)
+
+        val pinned = ref(2L)
+        viewModel.showTab(pinned)
+        assertEquals(pinned.workspaceId, viewModel.state.value.workspaceId)
+        assertEquals(2, viewModel.managerState.value.workspaces.getValue(split).panes.size)
+    }
+
+    @Test fun aNamedWorkspaceIsGoneToAndKeepsItsName() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        val named = viewModel.state.value.workspaceId
+        viewModel.renameWorkspace(named, "Physics")
+        val tab = viewModel.state.value.let { WorkspaceTabRef(named, it.focusedPaneId, it.tabs.keys.single(), 1L) }
+        viewModel.openStandaloneNote(2L)
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+        viewModel.showTab(tab)
+        assertEquals(named, viewModel.state.value.workspaceId)
+        assertEquals("Physics", viewModel.state.value.metadata.name)
+    }
+
+    @Test fun aTabTakenInIsSavedInTheSplitBeforeItsOwnWorkspaceIsDeleted() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(4L)
+        val source = viewModel.state.value.workspaceId
+        awaitMain { repository.workspaceExists(source) }
+        fun tab(noteId: Long) = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, state.focusedPaneId, state.tabs.values.single { it.noteId == noteId }.tabId, noteId) }
+        viewModel.close(tab(4L))
+        val taken = tab(1L)
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+        viewModel.showTab(taken)
+        awaitMain { !repository.workspaceExists(source) }
+        assertTrue(requireNotNull(repository.load(split)).tabs.containsKey(taken.tabId))
+    }
+
+    @Test fun aSecondTapWithTheOldPlaceStaysInTheSplit() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(4L)
+        val source = viewModel.state.value.workspaceId
+        fun tab(noteId: Long) = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, state.focusedPaneId, state.tabs.values.single { it.noteId == noteId }.tabId, noteId) }
+        // It is in the catalog too, from which it could be opened again.
+        awaitMain { viewModel.catalogWorkspaces.value.any { it.workspaceId == source } }
+        viewModel.close(tab(4L))
+        val taken = tab(1L)
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+
+        viewModel.showTab(taken)
+        viewModel.showTab(taken)
+        assertEquals(split, viewModel.state.value.workspaceId)
+        assertEquals(setOf(split), viewModel.managerState.value.workspaces.keys)
+        assertEquals(3, viewModel.managerState.value.globalTabCount)
+    }
+
+    @Test fun aNoteTappedWhileTheSplitCloseIsUnderWayStaysOpen() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        val own = viewModel.state.value.workspaceId
+        val tab = viewModel.state.value.let { WorkspaceTabRef(own, it.focusedPaneId, it.tabs.keys.single(), 1L) }
+        viewModel.openStandaloneNote(2L)
+        val split = viewModel.state.value.workspaceId
+        viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L)
+
+        viewModel.closeWorkspaceAfterViewportFlush()
+        viewModel.showTab(tab)
+        awaitMain { split !in viewModel.managerState.value.workspaces }
+        assertEquals(own, viewModel.state.value.workspaceId)
+        assertEquals(listOf(1L), viewModel.state.value.tabs.values.map { it.noteId })
+    }
+
+    @Test fun aTabMovedWhileItsCloseIsUnderWayIsClosedWhereItIs() = runBlocking {
+        viewModel.openStandaloneNote(1L)
+        viewModel.openNote(2L)
+        val hidden = viewModel.state.value.let { state -> WorkspaceTabRef(state.workspaceId, ROOT_PANE_ID, state.tabs.values.single { it.noteId == 1L }.tabId, 1L) }
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 3L))
+        viewModel.showTab(hidden)
+        assertTrue(hidden.tabId in viewModel.state.value.panes.getValue(right).tabIds)
+        viewModel.close(hidden)
+        assertFalse(hidden.tabId in viewModel.state.value.tabs)
+        assertEquals(setOf(2L, 3L), viewModel.state.value.tabs.values.map { it.noteId }.toSet())
     }
 
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {

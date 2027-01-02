@@ -229,6 +229,51 @@ class WorkspaceControllerTest {
         assertEquals(MAX_OPEN_TABS, manager.globalTabCount)
     }
 
+    @Test fun `a hidden tab is shown in the focused pane and a shown one is focused where it is`() {
+        val controller = WorkspaceController()
+        for (noteId in 1L..3L) controller.openNote(noteId)
+        val right = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 4L))
+        val bottom = requireNotNull(controller.splitPaneWithNote(right, SplitDirection.Bottom, 5L))
+        fun ref(noteId: Long) = controller.orderedTabsForGlobalBar().single { it.noteId == noteId }
+
+        controller.focusPane(right)
+        assertTrue(controller.showInFocusedPane(ref(1L)))
+        assertEquals(listOf(2L, 3L), noteIdsInPane(controller, ROOT_PANE_ID))
+        assertEquals(3L, activeNoteId(controller, ROOT_PANE_ID))
+        assertEquals(listOf(4L, 1L), noteIdsInPane(controller, right))
+        assertEquals(1L, activeNoteId(controller, right))
+        assertEquals(right, controller.state.focusedPaneId)
+
+        // The first pane shows it.
+        assertTrue(controller.showInFocusedPane(ref(3L)))
+        assertEquals(ROOT_PANE_ID, controller.state.focusedPaneId)
+        assertEquals(listOf(4L, 1L), noteIdsInPane(controller, right))
+
+        controller.focusPane(bottom)
+        assertTrue(controller.showInFocusedPane(ref(4L)))
+        assertEquals(listOf(5L, 4L), noteIdsInPane(controller, bottom))
+        assertEquals(3, controller.state.panes.size)
+        assertTrue(controller.validateStateInvariants())
+    }
+
+    @Test fun `of two tabs of a note in a pane the one shown is meant`() {
+        val controller = WorkspaceController()
+        controller.openNote(1L)
+        val right = requireNotNull(controller.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
+        controller.openNote(2L, targetPaneId = ROOT_PANE_ID)
+        controller.focusPane(right)
+        val hidden = controller.state.panes.getValue(right).activeTabId!!
+        val moved = controller.orderedTabsForGlobalBar().first { it.noteId == 1L }
+        assertTrue(controller.showInFocusedPane(moved))
+        assertEquals(listOf(hidden, moved.tabId), controller.state.panes.getValue(right).tabIds)
+
+        controller.updateViewState(right, 1L) { it.copy(mathRefreshToken = 7L) }
+        assertEquals(7L, controller.state.tabs.getValue(moved.tabId).persistedViewState.mathRefreshToken)
+        assertEquals(0L, controller.state.tabs.getValue(hidden).persistedViewState.mathRefreshToken)
+        controller.openNote(1L, targetPaneId = right)
+        assertEquals(moved.tabId, controller.state.panes.getValue(right).activeTabId)
+    }
+
     private fun noteIdsInPane(controller: WorkspaceController, paneId: PaneId): List<Long> =
         controller.state.panes.getValue(paneId).tabIds.map { controller.state.tabs.getValue(it).noteId }
 

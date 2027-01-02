@@ -786,7 +786,7 @@ class ProfileCanvasPerformanceActivity : AppCompatActivity() {
         delay(IDLE_OBSERVATION_MS)
         val afterRuntime = runtimeSample()
         val afterMetrics = CanvasPerformanceMetrics.snapshot()
-        withContext(Dispatchers.Main) { workspaceViewModel.showCanvas(paneId, noteId) }
+        withContext(Dispatchers.Main) { workspaceViewModel.state.value.panes.getValue(paneId).activeTabId?.let(workspaceViewModel::showCanvas) }
         val resumed = awaitCondition(CANVAS_READY_TIMEOUT_MS) {
             ProfileCanvasAutomationBridge.sessionsForNote(noteId)
                 .firstOrNull { it.sessionId == session.sessionId }

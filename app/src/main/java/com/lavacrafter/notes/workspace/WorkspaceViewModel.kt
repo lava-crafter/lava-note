@@ -108,6 +108,7 @@ class WorkspaceViewModel(
     private val latestViewportGenerationByNote = mutableMapOf<Long, Long>()
     private val viewportSessionByTab = mutableMapOf<TabId, ViewportSessionOwner>()
     private val persistedNoteViewports = mutableMapOf<Long, CanvasViewportSnapshot>()
+    private val workspacesBeingClosed = mutableSetOf<WorkspaceId>()
     private val memoryPressureOwner = Any()
     private fun setWorkspaceState(workspace: WorkspaceState) {
         _state.value = workspace
@@ -707,6 +708,42 @@ class WorkspaceViewModel(
             state.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available
         if (activated) recordOpened(tab.noteId)
     }
+    /**
+     * What a tap in the tab bar does. While the page is split, the tab is shown in the focused pane, unless
+     * another pane shows it. That also takes in a note that is open on its own; a workspace that is pinned
+     * or named, or holds more, is an arrangement of the user's, and is gone to instead.
+     */
+    fun showTab(asked: WorkspaceTabRef) {
+        // The second of two quick taps still names the place from before the first.
+        val tab = currentRef(asked.tabId) ?: return
+        // What is taken into a workspace that is being closed would be closed with it.
+        if (controller.state.panes.size == 1 || controller.state.workspaceId in workspacesBeingClosed) return activate(tab)
+        if (tab.workspaceId == controller.state.workspaceId) {
+            if (!controller.showInFocusedPane(tab)) return
+            publish()
+        } else if (!takeInStandaloneTab(tab)) {
+            return activate(tab)
+        }
+        if (controller.state.tabs[tab.tabId]?.availability == WorkspaceTabAvailability.Available) recordOpened(tab.noteId)
+    }
+
+    private fun takeInStandaloneTab(tab: WorkspaceTabRef): Boolean {
+        val source = _managerState.value.workspaces[tab.workspaceId] ?: return false
+        if (source.metadata.isPinned || source.metadata.name.isNotBlank() || source.tabs.size != 1 || tab.tabId !in source.tabs) return false
+        val capture = captureRuntimeViewports(source)
+        if (!controller.showExistingTabInFocusedPane(capture.workspace.tabs.getValue(tab.tabId))) return false
+        cancelScheduledSave(source.workspaceId)
+        _managerState.value = _managerState.value.let { WorkspaceManagerState(it.activeWorkspaceId, it.workspaces - source.workspaceId + (controller.state.workspaceId to controller.state)) }
+        publish()
+        val targetWorkspaceId = controller.state.workspaceId
+        viewModelScope.launch {
+            // Before the other is deleted: until then the tab is in neither, if the app ends.
+            persistRuntimeWorkspaceAsItIs(targetWorkspaceId)
+            persistCapturedNoteSessions(capture.noteSessions)
+            deletePersistedWorkspaceIfPresent(source.workspaceId)
+        }
+        return true
+    }
     fun duplicate(tab: WorkspaceTabRef): WorkspaceTabRef? {
         if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
@@ -727,7 +764,9 @@ class WorkspaceViewModel(
             }
         }
     }
-    fun close(tab: WorkspaceTabRef) {
+    fun close(asked: WorkspaceTabRef) {
+        // The close waits for the position to be saved; a tap can have moved the tab by then.
+        val tab = currentRef(asked.tabId) ?: return
         if (tab.workspaceId != controller.state.workspaceId) {
             val workspace = _managerState.value.workspaces[tab.workspaceId] ?: return
             val otherController = WorkspaceController(workspace)
@@ -754,45 +793,59 @@ class WorkspaceViewModel(
             publish()
         }
     }
+    private fun currentRef(tabId: TabId): WorkspaceTabRef? = _managerState.value.workspaces.values.firstNotNullOfOrNull { workspace ->
+        val pane = workspace.panes.values.firstOrNull { tabId in it.tabIds } ?: return@firstNotNullOfOrNull null
+        workspace.tabs[tabId]?.let { WorkspaceTabRef(workspace.workspaceId, pane.paneId, tabId, it.noteId) }
+    }
     fun openMath(paneId: PaneId, noteId: Long, target: MathEmbedReturnTarget) {
         controller.updateViewState(paneId, noteId) {
             it.copy(destination = PaneDestination.MathPage(target.workspaceId, target.workspacePageId, target))
         }
         publish()
     }
-    fun selectMathPage(paneId: PaneId, noteId: Long, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
-        controller.updateViewState(paneId, noteId) {
+    /**
+     * For what a page reports after a load or a save. Another tab can be shown by then, also one of the same
+     * note, or one of another workspace.
+     */
+    private fun updateViewStateWhereverItIs(tabId: TabId, transform: (PaneDocumentViewState) -> PaneDocumentViewState) {
+        if (tabId in controller.state.tabs) {
+            controller.updateViewState(tabId, transform)
+            return publish()
+        }
+        val manager = _managerState.value
+        val workspace = manager.workspaces.values.firstOrNull { tabId in it.tabs } ?: return
+        val updated = WorkspaceController(workspace).apply { updateViewState(tabId, transform) }.state
+        _managerState.value = WorkspaceManagerState(manager.activeWorkspaceId, manager.workspaces + (updated.workspaceId to updated))
+        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(updated, foregroundDirty) }
+    }
+    fun selectMathPage(tabId: TabId, workspaceId: Long, pageId: Long, target: MathEmbedReturnTarget?) {
+        updateViewStateWhereverItIs(tabId) {
             // The Math screen reports its page only after an asynchronous load. By then the pane may have
             // already returned to the canvas; a late report must not pull it back.
             if (it.destination !is PaneDestination.MathPage) it
             else it.copy(destination = PaneDestination.MathPage(workspaceId, pageId, target))
         }
-        publish()
     }
     internal fun refreshCanvasMath(noteId: Long) {
         if (controller.refreshCanvasMath(noteId)) publish()
     }
 
-    fun showCanvas(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) {
+    fun showCanvas(tabId: TabId) {
+        updateViewStateWhereverItIs(tabId) {
             it.copy(destination = PaneDestination.Canvas, mathRefreshToken = it.mathRefreshToken + 1)
         }
-        publish()
     }
-    fun confirmMathEmbed(paneId: PaneId, noteId: Long, payload: MathEmbedInsertPayload) {
-        controller.updateViewState(paneId, noteId) {
+    fun confirmMathEmbed(tabId: TabId, payload: MathEmbedInsertPayload) {
+        updateViewStateWhereverItIs(tabId) {
             it.copy(
                 destination = PaneDestination.Canvas,
                 pendingMathEmbedInsert = payload,
                 mathRefreshToken = it.mathRefreshToken + 1,
             )
         }
-        publish()
     }
-    fun consumeMathEmbed(paneId: PaneId, noteId: Long) {
-        controller.updateViewState(paneId, noteId) { it.copy(pendingMathEmbedInsert = null) }
-        publish()
-    }
+    /** Its canvas may have been left by then. */
+    fun consumeMathEmbed(tabId: TabId) = updateViewStateWhereverItIs(tabId) { it.copy(pendingMathEmbedInsert = null) }
     internal fun documentSession(noteId: Long): WorkspaceRetainedDocumentState =
         sessionRegistry.documentState(noteId)
 
@@ -1024,13 +1077,18 @@ class WorkspaceViewModel(
 
     private suspend fun finalizeWorkspaceClose(workspaceId: WorkspaceId) {
         cancelScheduledSave(workspaceId)
-        val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
-        if (isRetainableWorkspace(finalWorkspace)) {
-            persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
-        } else {
-            deletePersistedWorkspaceIfPresent(workspaceId)
+        workspacesBeingClosed += workspaceId
+        try {
+            val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
+            if (isRetainableWorkspace(finalWorkspace)) {
+                persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
+            } else {
+                deletePersistedWorkspaceIfPresent(workspaceId)
+            }
+            removeWorkspaceFromRuntime(workspaceId)
+        } finally {
+            workspacesBeingClosed -= workspaceId
         }
-        removeWorkspaceFromRuntime(workspaceId)
     }
 
     private fun cancelScheduledSave(workspaceId: WorkspaceId) {
@@ -1051,6 +1109,14 @@ class WorkspaceViewModel(
         val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
         if (currentRuntime != state) return@withLock
         if (!isRetainableWorkspace(state) && state.workspaceId !in persistedWorkspaceIds) return@withLock
+        val persistedIds = workspaceRepository.save(state, foregroundDirty)
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(persistedIds)
+    }
+
+    /** The state when its turn comes: one captured before could undo a later save. */
+    private suspend fun persistRuntimeWorkspaceAsItIs(workspaceId: WorkspaceId) = workspacePersistenceMutex.withLock {
+        val state = _managerState.value.workspaces[workspaceId]?.takeIf(::isRetainableWorkspace) ?: return@withLock
         val persistedIds = workspaceRepository.save(state, foregroundDirty)
         persistedWorkspaceIds.clear()
         persistedWorkspaceIds.addAll(persistedIds)

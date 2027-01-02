@@ -308,6 +308,10 @@ internal fun WorkspaceRoute(
                 pane.activeTabId?.let(state.tabs::get)?.persistedViewState?.destination is PaneDestination.Canvas
             }
         }
+        fun useBranchOf(tab: com.lavacrafter.notes.workspace.WorkspaceTabRef) {
+            val branchId = managerState.workspaces[tab.workspaceId]?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId ?: return
+            scope.launch { contentRepository.setActiveNoteBranch(tab.noteId, branchId) }
+        }
         val hasMultipleTabs = managerState.globalTabCount > 1
         WorkspaceChromeHost(
             sidebarContent = if (focusedCanvasContentEnabled) workspaceSidebarContents[state.focusedPaneId] else null,
@@ -323,12 +327,12 @@ internal fun WorkspaceRoute(
                     managerState = managerState,
                     collapsed = tabBarCollapsed,
                     onActivate = { tab ->
+                        workspaceViewModel.showTab(tab)
+                        useBranchOf(tab)
+                    },
+                    onStep = { tab ->
                         workspaceViewModel.activate(tab)
-                        val branchId = managerState.workspaces[tab.workspaceId]
-                            ?.tabs?.get(tab.tabId)?.persistedViewState?.activeBranchId
-                        if (branchId != null) scope.launch {
-                            contentRepository.setActiveNoteBranch(tab.noteId, branchId)
-                        }
+                        useBranchOf(tab)
                     },
                     onClose = workspaceViewModel::closeAfterViewportFlush,
                     onDuplicate = { workspaceViewModel.duplicate(it) },
