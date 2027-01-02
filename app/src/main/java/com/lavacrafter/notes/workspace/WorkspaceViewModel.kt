@@ -18,10 +18,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val NOTE_ID_QUERY_BATCH_SIZE = 900
 
@@ -97,9 +99,15 @@ class WorkspaceViewModel(
     val recoveryWorkspace = _recoveryWorkspace.asStateFlow()
     private var saveJob: Job? = null
     private var saveJobWorkspaceId: WorkspaceId? = null
+    /**
+     * The workspace is on the screen. What is saved meanwhile is marked in the database, and leaving the screen
+     * takes the marks off again; a mark found at the next start means that the app was interrupted.
+     */
     private var foregroundDirty = false
     private val workspacePersistenceMutex = Mutex()
     private val persistedWorkspaceIds = mutableSetOf<WorkspaceId>()
+    /** What each open workspace was last saved as, to tell which has changed since. */
+    private val lastSaved = mutableMapOf<WorkspaceId, WorkspaceState>()
     private val noteViewportRestoreMutex = Mutex()
     private val noteViewportRestoreStarted = mutableMapOf<Pair<WorkspaceId, TabId>, Long>()
     private val noteViewportPersistenceMutex = Mutex()
@@ -298,7 +306,7 @@ class WorkspaceViewModel(
         reconcileSessionRegistry()
         viewModelScope.launch {
             persistCapturedNoteSessions(sourceCapture.noteSessions)
-            persistRuntimeWorkspaceIfEligible(updatedTarget, foregroundDirty)
+            persistRuntimeWorkspaceIfEligible(updatedTarget)
             deletePersistedWorkspaceIfPresent(source.workspaceId)
         }
         return newPaneId
@@ -400,7 +408,6 @@ class WorkspaceViewModel(
             }
             persistRuntimeWorkspaceIfEligible(
                 state = restoredWorkspace,
-                foregroundDirty = foregroundDirty,
                 viewportOwnership = noteId to viewportGeneration,
             )
         }
@@ -438,7 +445,6 @@ class WorkspaceViewModel(
         }?.let {
             persistRuntimeWorkspaceIfEligible(
                 state = it,
-                foregroundDirty = foregroundDirty,
                 viewportOwnership = noteId to viewportGeneration,
             )
         }
@@ -604,10 +610,25 @@ class WorkspaceViewModel(
     fun onForeground() {
         foregroundDirty = true
         val snapshot = controller.state
-        viewModelScope.launch { persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = true) }
+        viewModelScope.launch {
+            persistRuntimeWorkspaceIfEligible(snapshot)
+            markOpenWorkspaces()
+        }
     }
     fun flushForBackground() {
-        viewModelScope.launch { flushNow(clearDirty = true) }
+        // At once: a save that is still under way must not put its mark back.
+        foregroundDirty = false
+        viewModelScope.launch {
+            // Closing the app clears this view model right after; what was begun here still has to be written.
+            withContext(NonCancellable) {
+                flushNow()
+                markOpenWorkspaces()
+            }
+        }
+    }
+    /** Every open workspace, not only the one shown: each was marked when it was last saved. */
+    private suspend fun markOpenWorkspaces() = workspacePersistenceMutex.withLock {
+        workspaceRepository.markForegroundDirty(_managerState.value.workspaces.keys, foregroundDirty)
     }
     fun closeAfterViewportFlush(tab: WorkspaceTabRef) {
         val generation = resolveViewportGeneration(tab.workspaceId, tab.tabId, tab.noteId, null)
@@ -689,7 +710,7 @@ class WorkspaceViewModel(
         cancelScheduledSave(workspaceId)
         viewModelScope.launch {
             if (workspaceId in manager.workspaces) {
-                persistRuntimeWorkspaceIfEligible(updated, foregroundDirty)
+                persistRuntimeWorkspaceIfEligible(updated)
             } else {
                 persistWorkspaceExplicitly(updated, foregroundDirty = null)
             }
@@ -745,7 +766,7 @@ class WorkspaceViewModel(
                 val workspaces = _managerState.value.workspaces + (tab.workspaceId to otherController.state)
                 _managerState.value = WorkspaceManagerState(controller.state.workspaceId, workspaces)
                 viewModelScope.launch {
-                    persistRuntimeWorkspaceIfEligible(otherController.state, foregroundDirty)
+                    persistRuntimeWorkspaceIfEligible(otherController.state)
                 }
             }
             reconcileSessionRegistry()
@@ -832,7 +853,7 @@ class WorkspaceViewModel(
         saveJobWorkspaceId = snapshot.workspaceId
         saveJob = viewModelScope.launch {
             delay(250L)
-            persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty)
+            persistRuntimeWorkspaceIfEligible(snapshot)
         }
     }
 
@@ -854,16 +875,24 @@ class WorkspaceViewModel(
         return removed
     }
 
-    private suspend fun flushNow(clearDirty: Boolean) {
+    private suspend fun flushNow() {
         saveJob?.cancelAndJoin()
         saveJob = null
         saveJobWorkspaceId = null
+        // The one in view first: it has the newest changes, and the app can be ended at any moment from here on.
+        val currentId = controller.state.workspaceId
         flushRuntimeViewports()
-        val snapshot = controller.state
-        persistRuntimeWorkspaceIfEligible(snapshot, foregroundDirty = !clearDirty)
-        if (clearDirty) {
-            foregroundDirty = false
+        persistRuntimeWorkspaceIfEligible(controller.state)
+        // A save begun on leaving another, or on changing it, may have been cancelled.
+        var savedAnother = false
+        for (workspaceId in _managerState.value.workspaces.keys - currentId) {
+            val workspace = flushRuntimeViewports(workspaceId) ?: continue
+            if (lastSaved[workspaceId] == workspace) continue
+            persistRuntimeWorkspaceIfEligible(workspace)
+            savedAnother = true
         }
+        // The one saved last counts as the one used last.
+        if (savedAnother) persistRuntimeWorkspaceIfEligible(controller.state)
     }
 
     private suspend fun flushTabViewport(tab: WorkspaceTabRef, generation: Long) {
@@ -1014,14 +1043,13 @@ class WorkspaceViewModel(
         val current = controller.state
         val capture = captureRuntimeViewports(current)
         cancelScheduledSave(current.workspaceId)
-        val foregroundState = foregroundDirty
         _managerState.value = WorkspaceManagerState(
             _managerState.value.activeWorkspaceId,
             _managerState.value.workspaces + (current.workspaceId to capture.workspace),
         )
         viewModelScope.launch {
             persistCapturedNoteSessions(capture.noteSessions)
-            persistRuntimeWorkspaceIfEligible(capture.workspace, foregroundState)
+            persistRuntimeWorkspaceIfEligible(capture.workspace)
         }
     }
 
@@ -1031,12 +1059,11 @@ class WorkspaceViewModel(
     private suspend fun finalizeWorkspaceClose(workspaceId: WorkspaceId) {
         cancelScheduledSave(workspaceId)
         val finalWorkspace = flushRuntimeViewports(workspaceId) ?: return
-        if (isRetainableWorkspace(finalWorkspace)) {
-            persistWorkspaceExplicitly(finalWorkspace, foregroundDirty = false)
-        } else {
-            deletePersistedWorkspaceIfPresent(workspaceId)
+        // In one turn: marking the open workspaces, or a save, that waits must not find this one still open.
+        workspacePersistenceMutex.withLock {
+            if (isRetainableWorkspace(finalWorkspace)) saveRow(finalWorkspace, foregroundDirty = false) else deleteRowIfPresent(workspaceId)
+            removeWorkspaceFromRuntime(workspaceId)
         }
-        removeWorkspaceFromRuntime(workspaceId)
     }
 
     private fun cancelScheduledSave(workspaceId: WorkspaceId) {
@@ -1048,7 +1075,6 @@ class WorkspaceViewModel(
 
     private suspend fun persistRuntimeWorkspaceIfEligible(
         state: WorkspaceState,
-        foregroundDirty: Boolean,
         viewportOwnership: Pair<Long, Long>? = null,
     ) = workspacePersistenceMutex.withLock {
         viewportOwnership?.let { (noteId, generation) ->
@@ -1057,26 +1083,34 @@ class WorkspaceViewModel(
         val currentRuntime = _managerState.value.workspaces[state.workspaceId] ?: return@withLock
         if (currentRuntime != state) return@withLock
         if (!isRetainableWorkspace(state) && state.workspaceId !in persistedWorkspaceIds) return@withLock
-        val persistedIds = workspaceRepository.save(state, foregroundDirty)
-        persistedWorkspaceIds.clear()
-        persistedWorkspaceIds.addAll(persistedIds)
+        saveRow(state, foregroundDirty)
     }
 
     private suspend fun persistWorkspaceExplicitly(
         state: WorkspaceState,
         foregroundDirty: Boolean?,
     ) = workspacePersistenceMutex.withLock {
-        val persistedIds = workspaceRepository.save(state, foregroundDirty)
-        persistedWorkspaceIds.clear()
-        persistedWorkspaceIds.addAll(persistedIds)
+        saveRow(state, foregroundDirty)
     }
 
     private suspend fun deletePersistedWorkspaceIfPresent(workspaceId: WorkspaceId) =
-        workspacePersistenceMutex.withLock {
-            if (!workspaceRepository.workspaceExists(workspaceId)) return@withLock
-            workspaceRepository.delete(workspaceId)
-            persistedWorkspaceIds.remove(workspaceId)
-        }
+        workspacePersistenceMutex.withLock { deleteRowIfPresent(workspaceId) }
+
+    /** Like [deleteRowIfPresent], with [workspacePersistenceMutex] held. */
+    private suspend fun saveRow(state: WorkspaceState, foregroundDirty: Boolean?) {
+        val persistedIds = workspaceRepository.save(state, foregroundDirty)
+        persistedWorkspaceIds.clear()
+        persistedWorkspaceIds.addAll(persistedIds)
+        lastSaved[state.workspaceId] = state
+        lastSaved.keys.retainAll(persistedIds)
+    }
+
+    private suspend fun deleteRowIfPresent(workspaceId: WorkspaceId) {
+        if (!workspaceRepository.workspaceExists(workspaceId)) return
+        workspaceRepository.delete(workspaceId)
+        persistedWorkspaceIds.remove(workspaceId)
+        lastSaved.remove(workspaceId)
+    }
 
     private suspend fun deleteWorkspacePersistently(workspaceId: WorkspaceId) =
         workspacePersistenceMutex.withLock {
