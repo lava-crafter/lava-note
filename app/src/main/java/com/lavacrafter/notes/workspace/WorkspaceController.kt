@@ -29,7 +29,7 @@ class WorkspaceController(
         if (state.tabs.size >= MAX_OPEN_TABS) return OpenNoteResult.MaxDocuments
 
         val tabId = uniqueTabId()
-        val resolvedTitle = title ?: state.documents[noteId]?.title ?: "笔记 $noteId"
+        val resolvedTitle = title ?: state.documents[noteId]?.title ?: ""
         val tab = WorkspaceTabState(
             tabId = tabId,
             noteId = noteId,
@@ -172,7 +172,7 @@ class WorkspaceController(
         val updatedLayout = state.layout.replacePaneWithSplit(paneId, direction, newPaneId) ?: return null
         if (!updatedLayout.validateLayoutInvariants()) return null
         val tabId = uniqueTabId()
-        val resolvedTitle = title ?: state.documents[noteId]?.title ?: "笔记 $noteId"
+        val resolvedTitle = title ?: state.documents[noteId]?.title ?: ""
         val tab = WorkspaceTabState(tabId, noteId, resolvedTitle, tabOrderKey = nextTabOrderKey())
         val colorSlot = (0 until MAX_VISIBLE_PANES).first { slot -> state.panes.values.none { it.colorSlot == slot } }
         state = state.copy(

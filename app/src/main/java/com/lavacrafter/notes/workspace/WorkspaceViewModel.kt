@@ -251,15 +251,21 @@ class WorkspaceViewModel(
         val workspaceId = controller.state.workspaceId
         val note = availableNote(noteId) ?: return null
         if (controller.state.workspaceId != workspaceId) return null
-        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
+        if (refusedAtTabLimit()) return null
         val newPaneId = controller.splitPaneWithNote(paneId, direction, noteId)
         note.title?.let { controller.updateDocumentTitle(noteId, it) }
         publish()
         if (newPaneId != null) recordOpened(noteId)
         return newPaneId
     }
+    /** The limit is for the tabs of all workspaces together. */
+    private fun refusedAtTabLimit(): Boolean {
+        if (_managerState.value.globalTabCount < MAX_OPEN_TABS) return false
+        _events.tryEmit(WorkspaceEvent.MaxDocuments)
+        return true
+    }
     fun allowedDropTargets(paneId: PaneId, noteId: Long): Set<SplitDirection> =
-        controller.allowedDropTargets(paneId, noteId)
+        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) emptySet() else controller.allowedDropTargets(paneId, noteId)
     fun allowedTabMoveTargets(targetWorkspaceId: WorkspaceId, paneId: PaneId, source: WorkspaceTabRef): Set<SplitDirection> {
         val sourceWorkspace = _managerState.value.workspaces[source.workspaceId] ?: return emptySet()
         val targetWorkspace = _managerState.value.workspaces[targetWorkspaceId] ?: return emptySet()
@@ -708,7 +714,7 @@ class WorkspaceViewModel(
         if (activated) recordOpened(tab.noteId)
     }
     fun duplicate(tab: WorkspaceTabRef): WorkspaceTabRef? {
-        if (_managerState.value.globalTabCount >= MAX_OPEN_TABS) return null
+        if (refusedAtTabLimit()) return null
         if (tab.workspaceId != controller.state.workspaceId) activateWorkspace(tab.workspaceId)
         return controller.duplicateTab(tab).also { publish() }
     }
