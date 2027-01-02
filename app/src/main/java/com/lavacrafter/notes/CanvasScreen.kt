@@ -55,6 +55,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
+import com.lavacrafter.notes.canvas.math.placePendingMathEmbed
 import com.lavacrafter.notes.canvas.viewport.MAX_CANVAS_SCALE
 import com.lavacrafter.notes.canvas.viewport.PreciseViewportPosition
 import com.lavacrafter.notes.canvas.viewport.PreciseViewport
@@ -2505,53 +2506,59 @@ internal fun CanvasScreen(
             val notePageRect = layout.pageRect(targetPageIndex) ?: return@LaunchedEffect
             try {
                 val branchId = documentState.activeNoteBranchId
-                val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
-                val built = upsertMathEmbedWidget(
-                    widgets = latestWidgets,
-                    payload = payload,
-                    notePageRect = notePageRect,
-                    visibleDocumentRect = viewportRect,
-                )
-                // The placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
-                val sourcePage = contentRepository.loadMathWorkspacePages(noteId, payload.returnTarget.workspaceId)
-                    .firstOrNull { it.workspacePageId == payload.returnTarget.workspacePageId }
-                val upsertResult = built.copy(widgets = built.widgets.map {
-                    if (it.id != built.selectedWidgetId) it else it.copy(embedCoordinates = sourcePage?.coordinates,
-                        embedSourcePageExists = sourcePage != null, embedSourceMissing = it.embedSourceMissing && sourcePage == null)
-                        // A new embed has document bounds: tie it to its page so it is saved relative to the page.
-                        .let { embed ->
-                            if (embed.pagePlacement != null) embed
-                            else {
-                                val ownPageRect = embed.notePageId?.let(layout::pageSpecById)?.let(layout::pageRect) ?: notePageRect
-                                embed.placedAt(ownPageRect.left, ownPageRect.top)
-                            }
+                placePendingMathEmbed(
+                    prepare = {
+                        val latestWidgets = contentRepository.loadMathWidgets(noteId, branchId)
+                        val built = upsertMathEmbedWidget(
+                            widgets = latestWidgets,
+                            payload = payload,
+                            notePageRect = notePageRect,
+                            visibleDocumentRect = viewportRect,
+                        )
+                        // The placed embed draws its source page's coordinate system (loaded embeds get it from the loader).
+                        val sourcePage = contentRepository.loadMathWorkspacePages(noteId, payload.returnTarget.workspaceId)
+                            .firstOrNull { it.workspacePageId == payload.returnTarget.workspacePageId }
+                        val upsertResult = built.copy(widgets = built.widgets.map {
+                            if (it.id != built.selectedWidgetId) it else it.copy(embedCoordinates = sourcePage?.coordinates,
+                                embedSourcePageExists = sourcePage != null, embedSourceMissing = it.embedSourceMissing && sourcePage == null)
+                                // A new embed has document bounds: tie it to its page so it is saved relative to the page.
+                                .let { embed ->
+                                    if (embed.pagePlacement != null) embed
+                                    else {
+                                        val ownPageRect = embed.notePageId?.let(layout::pageSpecById)?.let(layout::pageRect) ?: notePageRect
+                                        embed.placedAt(ownPageRect.left, ownPageRect.top)
+                                    }
+                                }
+                        })
+                        latestWidgets to upsertResult
+                    },
+                    consume = onConsumePendingMathEmbedInsert,
+                    place = { (latestWidgets, upsertResult) ->
+                        val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
+                        onPreviewPathUpdated(previewResult)
+                        documentState.replaceMathWidgets(upsertResult.widgets)
+                        documentState.recordMathPersisted(documentState.materializedPageIds(), upsertResult.widgets)
+                        // Placing an embed (or re-placing the one being edited) is undoable like a paste or a transform.
+                        val placed = upsertResult.widgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                        val previous = latestWidgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
+                        when {
+                            placed == null || placed == previous -> Unit
+                            previous == null -> historyController.addUndoAction(HistoryAction.AddMathWidgets(listOf(placed)))
+                            else -> historyController.addUndoAction(HistoryAction.ReplaceMathWidgets(listOf(previous), listOf(placed)))
                         }
-                })
-                val previewResult = contentRepository.saveMathWidgets(noteId, branchId, upsertResult.widgets)
-                onPreviewPathUpdated(previewResult)
-                documentState.replaceMathWidgets(upsertResult.widgets)
-                documentState.recordMathPersisted(documentState.materializedPageIds(), upsertResult.widgets)
-                // Placing an embed (or re-placing the one being edited) is undoable like a paste or a transform.
-                val placed = upsertResult.widgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
-                val previous = latestWidgets.firstOrNull { it.id == upsertResult.selectedWidgetId }
-                when {
-                    placed == null || placed == previous -> Unit
-                    previous == null -> historyController.addUndoAction(HistoryAction.AddMathWidgets(listOf(placed)))
-                    else -> historyController.addUndoAction(HistoryAction.ReplaceMathWidgets(listOf(previous), listOf(placed)))
-                }
-                val insertedWidgets = mathController.currentMainNoteWidgets()
-                selectedMathWidgetIndex = insertedWidgets
-                    .indexOfFirst { it.id == upsertResult.selectedWidgetId }
-                    .takeIf { it >= 0 }
-                pageBackgroundCanvasViewRef.value?.invalidate()
-                mathOverlayBridge.onWidgetsChanged()
+                        val insertedWidgets = mathController.currentMainNoteWidgets()
+                        selectedMathWidgetIndex = insertedWidgets
+                            .indexOfFirst { it.id == upsertResult.selectedWidgetId }
+                            .takeIf { it >= 0 }
+                        pageBackgroundCanvasViewRef.value?.invalidate()
+                        mathOverlayBridge.onWidgetsChanged()
+                    },
+                )
             } catch (t: Throwable) {
                 if (t is java.util.concurrent.CancellationException) {
                     throw t
                 }
                 android.util.Log.e("CanvasScreen", "upsert math embed failed noteId=$noteId", t)
-            } finally {
-                onConsumePendingMathEmbedInsert()
             }
         }
 

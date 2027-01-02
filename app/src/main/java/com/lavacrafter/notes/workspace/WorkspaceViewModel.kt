@@ -844,7 +844,7 @@ class WorkspaceViewModel(
             )
         }
     }
-    /** Its canvas does this also on being left. */
+    /** Its canvas may have been left by then. */
     fun consumeMathEmbed(tabId: TabId) = updateViewStateWhereverItIs(tabId) { it.copy(pendingMathEmbedInsert = null) }
     internal fun documentSession(noteId: Long): WorkspaceRetainedDocumentState =
         sessionRegistry.documentState(noteId)
