@@ -992,6 +992,125 @@ class WorkspaceViewModelTest {
         } finally { release.complete(Unit); store.clear() }
     }
 
+    @Test fun bothPanesOfOneNoteKeepTheirPositionAndTheOneLeftOpenBecomesTheNotesLast() = runBlocking {
+        viewModel.openNote(1L)
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
+        val workspace = viewModel.state.value
+        val leftTab = requireNotNull(workspace.panes.getValue(ROOT_PANE_ID).activeTabId)
+        val rightTab = requireNotNull(workspace.panes.getValue(right).activeTabId)
+        val leftSession = viewModel.acquireCanvasViewportSession(workspace.workspaceId, ROOT_PANE_ID, leftTab, 1L)
+        val rightSession = viewModel.acquireCanvasViewportSession(workspace.workspaceId, right, rightTab, 1L)
+        val leftPlace = CanvasViewportSnapshot(1f, 10.0, 20.0)
+        val rightPlace = CanvasViewportSnapshot(2f, 30.0, 40.0)
+        suspend fun saved(tab: TabId) = decodeOnlyWorkspace().tabs.getValue(tab).persistedViewState.canvasViewport
+        suspend fun lastOfNote() = repository.loadNoteLastSession(1L)?.canvasViewport
+
+        viewModel.persistCanvasViewport(workspace.workspaceId, rightTab, 1L, rightPlace, rightSession)
+        viewModel.persistCanvasViewport(workspace.workspaceId, leftTab, 1L, leftPlace, leftSession)
+        assertEquals(leftPlace, saved(leftTab))
+        assertEquals(rightPlace, saved(rightTab))
+        assertEquals(rightPlace, lastOfNote())
+
+        viewModel.closeAfterViewportFlush(WorkspaceTabRef(workspace.workspaceId, right, rightTab, 1L), rightSession)
+        awaitMain { rightTab !in viewModel.state.value.tabs }
+        val moved = CanvasViewportSnapshot(3f, 50.0, 60.0)
+        viewModel.persistCanvasViewport(workspace.workspaceId, leftTab, 1L, moved, leftSession)
+        assertEquals(moved, lastOfNote())
+        // The canvas of the closed tab may still report where it was.
+        viewModel.persistCanvasViewport(workspace.workspaceId, rightTab, 1L, rightPlace, rightSession)
+        assertEquals(moved, lastOfNote())
+    }
+
+    @Test fun aHiddenTabDoesNotTakeOverTheLastPlaceOfANoteThatIsClosed() = runBlocking {
+        viewModel.openNote(1L)
+        val workspaceId = viewModel.state.value.workspaceId
+        fun shown(pane: PaneId) = requireNotNull(viewModel.state.value.panes.getValue(pane).activeTabId)
+        fun showAt(pane: PaneId, y: Double): Long {
+            val session = viewModel.acquireCanvasViewportSession(workspaceId, pane, shown(pane), 1L)
+            viewModel.paneSession(PaneDocumentKey(pane, shown(pane), 1L)).canvasUiState.apply {
+                scale = 1f
+                preciseScreenOriginDocumentY = y
+                initialViewportSet = true
+            }
+            return session
+        }
+        showAt(ROOT_PANE_ID, 100.0)
+        viewModel.openNote(2L)
+        val right = requireNotNull(viewModel.splitPaneWithNote(ROOT_PANE_ID, SplitDirection.Right, 1L))
+        val rightTab = shown(right)
+        val session = showAt(right, 500.0)
+
+        viewModel.closeAfterViewportFlush(WorkspaceTabRef(workspaceId, right, rightTab, 1L), session)
+        awaitMain { rightTab !in viewModel.state.value.tabs }
+        viewModel.closeWorkspaceAfterViewportFlush()
+        awaitMain { viewModel.managerState.value.workspaces.isEmpty() }
+        assertEquals(500.0, requireNotNull(repository.loadNoteLastSession(1L)?.canvasViewport).originY, 0.0)
+    }
+
+    @Test fun closingAllWorkspacesKeepsThePlaceOfANoteOpenInTwoFromTheOneShownLast() = runBlocking {
+        fun showAt(y: Double) {
+            val workspace = viewModel.state.value
+            val tab = workspace.tabs.keys.single()
+            viewModel.acquireCanvasViewportSession(workspace.workspaceId, workspace.focusedPaneId, tab, 1L)
+            viewModel.paneSession(PaneDocumentKey(workspace.focusedPaneId, tab, 1L)).canvasUiState.apply {
+                scale = 1f
+                preciseScreenOriginDocumentY = y
+                initialViewportSet = true
+            }
+        }
+        val first = workspaceWithNotes(1L)
+        val second = workspaceWithNotes(1L)
+        for (workspace in listOf(first, second)) database.workspaceDao().upsertWorkspace(workspaceEntity(workspace, isPinned = true, updatedAtUtcMillis = 1L))
+        awaitMain { viewModel.catalogWorkspaces.value.size == 2 }
+        viewModel.activateWorkspace(first.workspaceId)
+        viewModel.activateWorkspace(second.workspaceId)
+        showAt(100.0)
+        viewModel.activateWorkspace(first.workspaceId)
+        showAt(500.0)
+
+        viewModel.closeAllWorkspacesAfterViewportFlush()
+        awaitMain { viewModel.managerState.value.workspaces.isEmpty() }
+        assertEquals(500.0, requireNotNull(repository.loadNoteLastSession(1L)?.canvasViewport).originY, 0.0)
+        assertEquals(100.0, requireNotNull(repository.load(second.workspaceId)).tabs.values.single().persistedViewState.canvasViewport!!.originY, 0.0)
+    }
+
+    @Test fun deletingTheActiveWorkspaceLeavesTheLastPlaceOfANoteAlsoOpenInAnother() = runBlocking {
+        fun showAt(y: Double) {
+            val workspace = viewModel.state.value
+            val tab = workspace.tabs.keys.single()
+            viewModel.acquireCanvasViewportSession(workspace.workspaceId, workspace.focusedPaneId, tab, 1L)
+            viewModel.paneSession(PaneDocumentKey(workspace.focusedPaneId, tab, 1L)).canvasUiState.apply {
+                scale = 1f
+                preciseScreenOriginDocumentY = y
+                initialViewportSet = true
+            }
+        }
+        val first = workspaceWithNotes(1L)
+        val second = workspaceWithNotes(1L)
+        for (workspace in listOf(first, second)) database.workspaceDao().upsertWorkspace(workspaceEntity(workspace, isPinned = true, updatedAtUtcMillis = 1L))
+        awaitMain { viewModel.catalogWorkspaces.value.size == 2 }
+        viewModel.activateWorkspace(first.workspaceId)
+        viewModel.activateWorkspace(second.workspaceId)
+        showAt(100.0)
+        viewModel.activateWorkspace(first.workspaceId)
+        showAt(500.0)
+
+        viewModel.flushForBackground()
+        suspend fun lastPlace() = repository.loadNoteLastSession(1L)?.canvasViewport?.originY
+        awaitMain { lastPlace() == 500.0 }
+
+        // From the home screen: the other becomes the active one, but is not shown.
+        viewModel.deleteWorkspace(first.workspaceId)
+        assertEquals(second.workspaceId, viewModel.managerState.value.activeWorkspaceId)
+        viewModel.flushForBackground()
+        settleMain()
+        assertEquals(500.0, lastPlace())
+        // Shown, it counts again.
+        showAt(200.0)
+        viewModel.flushForBackground()
+        awaitMain { lastPlace() == 200.0 }
+    }
+
     private fun workspaceWithNotes(vararg noteIds: Long): WorkspaceState {
         val controller = WorkspaceController(WorkspaceState())
         noteIds.forEach { noteId ->
