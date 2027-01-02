@@ -360,16 +360,12 @@ internal fun CanvasScreen(
                 if (readingMode) {
                     null
                 } else {
-                    canvasUiState.preciseViewportPosition().let { position ->
-                        position.takeIf { it.scale.isFinite() && it.scale > 0f &&
-                            it.screenOriginDocumentX.isFinite() && it.screenOriginDocumentY.isFinite() }
-                            ?.let { valid ->
-                                com.lavacrafter.notes.workspace.CanvasViewportSnapshot(
-                                    scale = valid.scale,
-                                    originX = valid.screenOriginDocumentX,
-                                    originY = valid.screenOriginDocumentY,
-                                )
-                            }
+                    canvasUiState.viewportToSave()?.let { valid ->
+                        com.lavacrafter.notes.workspace.CanvasViewportSnapshot(
+                            scale = valid.scale,
+                            originX = valid.screenOriginDocumentX,
+                            originY = valid.screenOriginDocumentY,
+                        )
                     }
                 }
             },

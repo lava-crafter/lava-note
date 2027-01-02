@@ -47,4 +47,15 @@ class CanvasUiStateTest {
         state.selectedToolType = ToolType.LASSO
         assertEquals(ToolType.SHAPES, state.toolBeforeLasso)
     }
+
+    @Test
+    fun aPlaceholderViewportIsNotSaved() {
+        val state = CanvasUiState(initialSavedCanvasPageHeight = null)
+        // What the canvas shows while the note loads: leaving the app then must not save it as the note's place.
+        state.updateViewport(scale = 1f, offsetX = 0f, offsetY = 0f)
+        assertEquals(null, state.viewportToSave())
+
+        state.initialViewportSet = true
+        assertEquals(state.preciseViewportPosition(), state.viewportToSave())
+    }
 }

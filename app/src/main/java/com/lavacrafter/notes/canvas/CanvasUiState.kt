@@ -247,6 +247,12 @@ internal class CanvasUiState(
         )
     }
 
+    /** The position to save; null while the note loads, when the viewport is only a placeholder at its start. */
+    fun viewportToSave(): PreciseViewportPosition? = preciseViewportPosition().takeIf {
+        initialViewportSet && it.scale.isFinite() && it.scale > 0f &&
+            it.screenOriginDocumentX.isFinite() && it.screenOriginDocumentY.isFinite()
+    }
+
     fun updateViewport(position: PreciseViewportPosition) {
         scaleState = position.scale
         preciseScreenOriginDocumentX = position.screenOriginDocumentX
