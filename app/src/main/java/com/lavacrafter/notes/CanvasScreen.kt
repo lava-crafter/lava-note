@@ -106,6 +106,8 @@ import com.lavacrafter.notes.canvas.input.rememberCanvasStrokeSession
 import com.lavacrafter.notes.canvas.input.TouchNavigationController
 import com.lavacrafter.notes.canvas.input.TouchNavigationConfiguration
 import com.lavacrafter.notes.canvas.input.StylusPresenceTracker
+import com.lavacrafter.notes.canvas.input.PenHandStream
+import com.lavacrafter.notes.canvas.input.StylusInputPolicy
 import com.lavacrafter.notes.canvas.input.WindowStylusSignals
 import com.lavacrafter.notes.canvas.input.PalmInputPolicy
 import com.lavacrafter.notes.canvas.input.PalmNavigationIntent
@@ -263,6 +265,8 @@ internal fun CanvasScreen(
     workspaceTabsBounds: Rect? = null,
     onWorkspaceToolbarBoundsChanged: (Rect?) -> Unit = {},
     onDocumentInteractionStart: () -> Unit = {},
+    /** The page is split: the pen may be on the page beside this one, where this canvas does not see it. */
+    besideAnotherPage: Boolean = false,
     readingModeActive: Boolean = false,
     initialReadingViewports: Map<Long, ReadingPageViewportState> = emptyMap(),
     onReadingViewportChanged: (ReadingPageViewportState) -> Unit = {},
@@ -546,6 +550,8 @@ internal fun CanvasScreen(
         pasteMenuState = null
     }
     val windowInfo = LocalWindowInfo.current
+    val penHandStream = remember(noteId) { PenHandStream() }
+    val besideAnotherPageState = rememberUpdatedState(besideAnotherPage)
     LaunchedEffect(windowInfo.isWindowFocused, stylusPresenceTracker) {
         if (!windowInfo.isWindowFocused) {
             stylusPresenceTracker.clear()
@@ -2568,7 +2574,7 @@ internal fun CanvasScreen(
         val lowLatencyTouchDispatcher = strokeSession.createLowLatencyTouchDispatcher(
             environment = inputEnvironment,
             isSamsungSpenLike = ::isSamsungSpenLike,
-            stylusPresent = { stylusPresenceTracker.stylusPresent },
+            stylusPresent = { stylusPresenceTracker.stylusPresent || penHandStream.active },
             onApplyTouchNavigationGesture = { event ->
                 touchNavigationController.applyTouchNavigationGesture(
                     event = event,
@@ -2615,7 +2621,7 @@ internal fun CanvasScreen(
                     },
                     palmRejectionEnabled = palmRejectionEnabledState.value,
                     isSamsungSpenLike = ::isSamsungSpenLike,
-                    stylusPresent = stylusPresenceTracker.stylusPresent,
+                    stylusPresent = stylusPresenceTracker.stylusPresent || penHandStream.active,
                     twoFingerScrollOnly = twoFingerScrollOnlyEnabledState.value,
                 )
             },
@@ -2712,7 +2718,7 @@ internal fun CanvasScreen(
         fun dispatchCanvasLongPressEvent(event: MotionEvent) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) pasteMenuState = null
             if (event.isCanceledTermination() || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN ||
-                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent ||
+                twoFingerScrollOnlyEnabledState.value || stylusPresenceTracker.stylusPresent || penHandStream.active ||
                 event.pointerCount == 0 || event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
             ) {
                 cancelCanvasLongPress()
@@ -2889,6 +2895,11 @@ internal fun CanvasScreen(
                         // Switching Android input targets here used to lose the first physical
                         // S Pen stream after leaving lasso even when all Kotlin state was reset.
                         stylusPresenceTracker.onMotionEvent(rawEvent)
+                        penHandStream.onEvent(
+                            rawEvent,
+                            besideAnotherPage = besideAnotherPageState.value,
+                            ofPen = StylusInputPolicy.isStylusLike(rawEvent, rawEvent.actionIndex, ::isSamsungSpenLike),
+                        )
                         val palmTrace = PalmInputDiagnostics.begin(
                             event = rawEvent,
                             stylusPresent = stylusPresenceTracker.stylusPresent,
@@ -2965,8 +2976,15 @@ internal fun CanvasScreen(
                         val isPalmLikeTouch = fastScrollContactRejected ||
                             navigationPalmLikeTouch
                         if (isPalmLikeTouch) cancelCanvasLongPress()
+                        // The pen may be on the page beside this one, where the tracker of this canvas does not see it.
+                        val contactMeant = isStylusOrEraser || !isPalmLikeTouch && !WindowStylusSignals.pen.ownsFinger(rawEvent.eventTime)
+                        val fingersSuppressed = stylusPresenceTracker.stylusPresent || penHandStream.active
+                        // Also a later contact: the pen can come down in the stream of a hand that lies there already.
+                        val contactAccepted = (isStylusOrEraser || contactMeant && !fingersSuppressed) &&
+                            (rawEvent.actionMasked == MotionEvent.ACTION_DOWN || rawEvent.actionMasked == MotionEvent.ACTION_POINTER_DOWN)
                         imageCropSession.draft?.let { draft ->
                             cancelCanvasLongPress()
+                            if (contactAccepted) onDocumentInteractionStart()
                             val pageRect = viewportController.currentPageLayout()?.pageRect(draft.before.pageIndex)
                             return@lowLatencyTouch imageCropInput.onTouch(
                                 event = rawEvent,
@@ -2974,12 +2992,13 @@ internal fun CanvasScreen(
                                     viewportTransform.screenToDocument(point) - Offset(pageRect?.left ?: 0f, pageRect?.top ?: 0f)
                                 },
                                 touchRadiusOnPage = selectionHandleTouchRadiusPx / currentCanvasScale(),
-                                inputAllowed = !isPalmLikeTouch && (isStylusOrEraser || !stylusPresenceTracker.stylusPresent),
+                                inputAllowed = !isPalmLikeTouch && (isStylusOrEraser || !fingersSuppressed),
                                 navigate = { event -> lowLatencyTouchDispatcher.onTouch(inkView, event) },
                                 stylusInput = isStylusOrEraser,
                             )
                         }
                         if (selectedToolTypeState.value == ToolType.LASSO && isStylusOrEraser) {
+                            if (contactAccepted) onDocumentInteractionStart()
                             val handled = selectionOverlayController.handleTouchEvent(
                                 CanvasSelectionOverlayTouchInput(
                                     event = rawEvent,
@@ -3011,7 +3030,7 @@ internal fun CanvasScreen(
                         if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) viewportController.cancelFling()
                         val fastScrollGutterHit = action == CanvasPointerAction.Down &&
                             !twoFingerScrollOnlyEnabledState.value &&
-                            !stylusPresenceTracker.stylusPresent &&
+                            !fingersSuppressed &&
                             fastScrollState.interactive &&
                             isTouchPointer &&
                             !isPalmLikeTouch &&
@@ -3172,9 +3191,7 @@ internal fun CanvasScreen(
                             true
                         } else {
                             val handled = lowLatencyTouchDispatcher.onTouch(inkView, rawEvent)
-                            if (rawEvent.actionMasked == MotionEvent.ACTION_DOWN) {
-                                onDocumentInteractionStart()
-                            }
+                            if (contactAccepted) onDocumentInteractionStart()
                             if (LONG_NOTE_INK_EXPERIMENT_LOGS_ENABLED && WorkspaceInputTrace.isBoundaryEvent(rawEvent)) {
                                 Log.d(
                                     LONG_NOTE_INK_EXPERIMENT_TAG,
@@ -3186,6 +3203,7 @@ internal fun CanvasScreen(
                         }
                         }
                         } finally {
+                            penHandStream.afterEvent(rawEvent)
                             PalmInputDiagnostics.finish(
                                 trace = palmTrace,
                                 navigationStateAfter = touchNavigationController.navigationState(),

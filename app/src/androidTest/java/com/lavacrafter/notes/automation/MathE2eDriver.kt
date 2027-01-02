@@ -53,6 +53,11 @@ class MathE2eDriver(
     private val compose: AndroidComposeTestRule<ActivityScenarioRule<MainActivity>, MainActivity>,
     outDirName: String,
 ) : TestWatcher() {
+    private companion object {
+        /** A fingertip's contact size. One of 0.8 or more is taken for a palm. */
+        const val FINGER_SIZE = 0.1f
+    }
+
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     val context get() = instrumentation.targetContext
     val out by lazy { File(context.getExternalFilesDir(null), "e2e/$outDirName").apply { mkdirs() } }
@@ -88,9 +93,9 @@ class MathE2eDriver(
         try { File(out, name).outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) } } finally { image.recycle() }
     }
 
-    private fun inject(action: Int, at: Offset, downTime: Long, toolType: Int) {
+    private fun inject(action: Int, at: Offset, downTime: Long, toolType: Int, size: Float = if (toolType == MotionEvent.TOOL_TYPE_FINGER) FINGER_SIZE else 1f) {
         val properties = arrayOf(MotionEvent.PointerProperties().apply { id = 0; this.toolType = toolType })
-        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = at.x; y = at.y; pressure = 1f; size = 1f })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply { x = at.x; y = at.y; pressure = 1f; this.size = size })
         val source = if (toolType == MotionEvent.TOOL_TYPE_STYLUS) InputDevice.SOURCE_STYLUS else InputDevice.SOURCE_TOUCHSCREEN
         val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1, properties, coords, 0, 0, 1f, 1f, 0, 0, source, 0)
         try { instrumentation.uiAutomation.injectInputEvent(event, true) } finally { event.recycle() }
@@ -99,6 +104,57 @@ class MathE2eDriver(
     fun tap(at: Offset, toolType: Int = MotionEvent.TOOL_TYPE_STYLUS) {
         val down = SystemClock.uptimeMillis()
         inject(MotionEvent.ACTION_DOWN, at, down, toolType); SystemClock.sleep(50); inject(MotionEvent.ACTION_UP, at, down, toolType)
+        compose.waitForIdle()
+    }
+
+    /** A contact as large as a resting hand. */
+    fun tapWithPalm(at: Offset) {
+        val down = SystemClock.uptimeMillis()
+        inject(MotionEvent.ACTION_DOWN, at, down, MotionEvent.TOOL_TYPE_FINGER, size = 1f)
+        SystemClock.sleep(50)
+        inject(MotionEvent.ACTION_UP, at, down, MotionEvent.TOOL_TYPE_FINGER, size = 1f)
+        compose.waitForIdle()
+    }
+
+    /** A pen stroke during which a finger or hand comes down at [hand] and lifts again. */
+    /** Two contacts of one hand, [apartMs] apart. */
+    fun restHand(first: Offset, second: Offset, apartMs: Long) {
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, count: Int) {
+            val places = listOf(first, second).take(count)
+            val properties = Array(count) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+            val coords = Array(count) { index -> MotionEvent.PointerCoords().apply { x = places[index].x; y = places[index].y; pressure = 1f; size = FINGER_SIZE } }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, count, properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "refused: $event" } } finally { event.recycle() }
+        }
+        val secondIndex = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        send(MotionEvent.ACTION_DOWN, 1)
+        SystemClock.sleep(apartMs)
+        send(MotionEvent.ACTION_POINTER_DOWN or secondIndex, 2)
+        SystemClock.sleep(50)
+        send(MotionEvent.ACTION_POINTER_UP or secondIndex, 2)
+        send(MotionEvent.ACTION_UP, 1)
+        compose.waitForIdle()
+    }
+    fun drawWithHandOn(from: Offset, to: Offset, hand: Offset) {
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, pen: Offset, withHand: Boolean) {
+            val places = if (withHand) listOf(pen, hand) else listOf(pen)
+            val properties = Array(places.size) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = if (index == 0) MotionEvent.TOOL_TYPE_STYLUS else MotionEvent.TOOL_TYPE_FINGER } }
+            val coords = Array(places.size) { index -> MotionEvent.PointerCoords().apply { x = places[index].x; y = places[index].y; pressure = 1f; size = FINGER_SIZE } }
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, places.size, properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { check(instrumentation.uiAutomation.injectInputEvent(event, true)) { "refused: $event" } } finally { event.recycle() }
+            SystemClock.sleep(16)
+        }
+        fun at(step: Int) = from + (to - from) * (step / 12f)
+        val handIndex = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+        send(MotionEvent.ACTION_DOWN, from, withHand = false)
+        for (step in 1..4) send(MotionEvent.ACTION_MOVE, at(step), withHand = false)
+        send(MotionEvent.ACTION_POINTER_DOWN or handIndex, at(4), withHand = true)
+        for (step in 5..8) send(MotionEvent.ACTION_MOVE, at(step), withHand = true)
+        send(MotionEvent.ACTION_POINTER_UP or handIndex, at(8), withHand = true)
+        for (step in 9..12) send(MotionEvent.ACTION_MOVE, at(step), withHand = false)
+        send(MotionEvent.ACTION_UP, to, withHand = false)
         compose.waitForIdle()
     }
 

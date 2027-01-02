@@ -4,6 +4,7 @@
 package com.lavacrafter.notes.canvas.input
 
 import android.view.MotionEvent
+import com.lavacrafter.notes.manager.isSamsungSpenLike
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -13,6 +14,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * taps a toolbar button, the window receives HOVER_EXIT but the ink view does not, so the canvas
  * kept treating the pen as present and swallowed fingers. The activity forwards the few events
  * that end hover here; listeners may only clear presence, never set it.
+ *
+ * [pen] is about the whole window instead: a page does not see what the pen does on the page beside it.
  */
 internal object WindowStylusSignals {
     private val listeners = CopyOnWriteArrayList<(MotionEvent) -> Unit>()
@@ -21,12 +24,16 @@ internal object WindowStylusSignals {
         listeners += listener
     }
 
+    /** Tells which fingers of the window belong to the hand that holds the pen. Main thread only. */
+    val pen = WindowPenPresence(::isSamsungSpenLike)
+
     fun removeListener(listener: (MotionEvent) -> Unit) {
         listeners -= listener
     }
 
-    /** Called by the activity before its own dispatch; ignores every action that cannot end hover. */
+    /** Called by the activity before its own dispatch. Canvases do not get an action that cannot end hover. */
     fun dispatch(event: MotionEvent) {
+        pen.onWindowEvent(event)
         if (!endsHover(event.actionMasked) || listeners.isEmpty()) return
         listeners.forEach { it(event) }
     }

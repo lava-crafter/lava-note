@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.MaterialTheme
@@ -141,11 +142,8 @@ internal fun WorkspacePaneHost(
             }
             .drawBehind {
                 drawRect(
-                    color = color.copy(alpha = if (focused) 0.9f else 0.35f),
-                    size = androidx.compose.ui.geometry.Size(
-                        width = if (focused) 3.dp.toPx() else 1.dp.toPx(),
-                        height = size.height,
-                    ),
+                    color = color.copy(alpha = 0.35f),
+                    size = androidx.compose.ui.geometry.Size(width = 1.dp.toPx(), height = size.height),
                 )
             },
     ) {
@@ -198,6 +196,19 @@ internal fun WorkspacePaneHost(
                         visible = workspaceVisible && canvasDestinationVisible,
                         focused = focused,
                     )
+                    val onInteractionStart = {
+                        workspaceViewModel.focusPane(paneId)
+                        scope.launch {
+                            try {
+                                contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId)
+                            } catch (failure: Exception) {
+                                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                                // Uncaught it would end the process, and with it any strokes not saved yet.
+                                Log.e("WorkspacePaneHost", "active branch not saved noteId=$noteId", failure)
+                            }
+                        }
+                        Unit
+                    }
                     CanvasScreen(
                         noteId = noteId,
                         strokeManager = strokeManager,
@@ -310,18 +321,8 @@ internal fun WorkspacePaneHost(
                         workspaceTabsBounds = workspaceTabsBounds,
                         workspacePaneBounds = currentPaneBounds,
                         onWorkspaceToolbarBoundsChanged = onWorkspaceToolbarBoundsChanged,
-                        onDocumentInteractionStart = {
-                            workspaceViewModel.focusPane(paneId)
-                            scope.launch {
-                                try {
-                                    contentRepository.setActiveNoteBranch(noteId, viewState.activeBranchId)
-                                } catch (failure: Exception) {
-                                    if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                    // Uncaught it would end the process, and with it any strokes not saved yet.
-                                    Log.e("WorkspacePaneHost", "active branch not saved noteId=$noteId", failure)
-                                }
-                            }
-                        },
+                        onDocumentInteractionStart = onInteractionStart,
+                        besideAnotherPage = state.panes.size > 1,
                         initialReadingViewports = viewState.readingViewports,
                         readingModeActive = readingTabId == tabId,
                         onReadingViewportChanged = { viewport ->
@@ -333,9 +334,10 @@ internal fun WorkspacePaneHost(
                     )
                     val destination = viewState.destination
                     if (destination is PaneDestination.MathPage) {
+                        val palmRejectionEnabled by appPreferences.isStylusOnly.collectAsState(initial = true)
                         val underTabBar = with(LocalDensity.current) { heightUnderTabBar(currentPaneBounds, workspaceTabsBounds).toDp() }
                         // A surface, so that a touch beside the bar does not go to the canvas behind.
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
+                        Surface(Modifier.fillMaxSize().onPressWithin(rememberPalmFilter(palmRejectionEnabled), onInteractionStart), color = MaterialTheme.colorScheme.surface) { Box(Modifier.padding(top = underTabBar)) {
                             MathPageScreen(
                                 noteId = noteId,
                                 workspaceId = destination.workspaceId,
@@ -362,5 +364,13 @@ internal fun WorkspacePaneHost(
                 }
             }
         }
+        // The only pane on the screen needs no sign: without a split, and in reading mode.
+        if (focused && state.panes.size > 1 && readingTabId == null) PaneFocusFrame()
     }
+}
+
+/** Marks the pane that the toolbar, the sidebar and Back belong to. It lies over the page and takes no touches. */
+@Composable
+internal fun BoxScope.PaneFocusFrame() {
+    Box(Modifier.matchParentSize().border(2.dp, MaterialTheme.colorScheme.primary))
 }
